@@ -3,6 +3,7 @@
 Run:  RIG_WEB_FAKE=1 RIG_WEB_PORT=18090 python server/app.py
 """
 import asyncio
+import ipaddress
 import json
 import subprocess
 import time
@@ -149,6 +150,53 @@ else:
     @app.get("/")
     def index():
         return PlainTextResponse("frontend not built")
+
+
+# ---------------------------------------------------------- access network
+def _allowed_nets():
+    nets = []
+    for part in config.ALLOWED_NETS.split(","):
+        part = part.strip()
+        if part:
+            nets.append(ipaddress.ip_network(part, strict=False))
+    # loopback always allowed: health-checks and local tooling
+    nets.append(ipaddress.ip_network("127.0.0.0/8"))
+    nets.append(ipaddress.ip_network("::1/128"))
+    return nets
+
+
+class LocalNetOnly:
+    """ASGI middleware: reject peers outside the allowed LAN (plus loopback).
+
+    The rig-web UI carries no auth, so by default it stays open only to the
+    local network (RIG_WEB_ALLOWED_NET). Covers HTTP and WebSocket scopes;
+    a WebSocket closed before accept becomes an HTTP 403 on the handshake.
+    """
+
+    def __init__(self, app, nets):
+        self.app = app
+        self.nets = nets
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            client = scope.get("client") or ("", 0)
+            try:
+                addr = ipaddress.ip_address(client[0])
+            except ValueError:
+                addr = None
+            if addr is None or not any(addr in net for net in self.nets):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1008})
+                else:
+                    resp = PlainTextResponse(
+                        f"403: only local network ({config.ALLOWED_NETS})", status_code=403
+                    )
+                    await resp(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app = LocalNetOnly(app, _allowed_nets())
 
 
 if __name__ == "__main__":

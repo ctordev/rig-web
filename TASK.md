@@ -163,6 +163,7 @@ UI требует второго нажатия в течение 5 с (защи
 | `RIG_WEB_STRATA_DIR` | `/home/ashirin/Strata/terminal` | каталог Strata на риге |
 | `RIG_WEB_MONITOR` | `/home/ashirin/Strata/monitor.sh` | монитор |
 | `RIG_WEB_FAKE` | — | `1` — синтетические данные |
+| `RIG_WEB_ALLOWED_NET` | `192.168.1.0/24` | CIDR(ы) через запятой, которым открыт UI; loopback (127.0.0.0/8, ::1) разрешён всегда. Чужой peer получает `403` (HTTP) или close 1008 до accept (WebSocket) — ASGI-мидлварь `LocalNetOnly` в `server/app.py`; аутентификации в приложении нет, поэтому по умолчанию оно живёт только в LAN |
 
 ## Ограничения (правила машины)
 
