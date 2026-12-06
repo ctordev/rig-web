@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import type { StateSnapshot } from "../api";
 import { fmtNum } from "../api";
-import { Chart, Sparkline, type SeriesSpec } from "../components/Chart";
+import { Chart, type SeriesSpec } from "../components/Chart";
 import { CpuCores } from "../components/CpuCores";
 import { Badge, Card, Stats } from "../components/ui";
 import { C, FILL } from "../palette";
@@ -170,7 +170,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                   { label: "load 15", value: fmtNum(latest?.cpu?.load15, 2) },
                 ]}
               />
-              <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={CPU_SPECS} height={170} windowSec={windowSec} />
+              <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={CPU_SPECS} height={140} windowSec={windowSec} />
             </div>
             <div className="cpu-col">
               <CpuCores points={points} />
@@ -184,20 +184,15 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
             title={`GPU ${g.idx} · ${g.name}`}
             badge={<Badge tone={(g.util_pct ?? 0) > 50 ? "ok" : "dim"}>{fmtNum(g.util_pct, 0)} %</Badge>}
           >
-            <div className="card-row">
-              <Stats
-                items={[
-                  { label: "память", value: `${fmtNum(g.mem_used_mib, 0)} / ${fmtNum(g.mem_total_mib, 0)} МиБ` },
-                  { label: "темп.", value: `${fmtNum(g.temp_c, 0)} °C` },
-                  { label: "мощн.", value: `${fmtNum(g.power_w, 0)} Вт` },
-                ]}
-              />
-              <div className="spark">
-                <Sparkline times={times} values={[d.gpuUtil[i] ?? []]} color={C.green} fill={FILL.green} />
-              </div>
-            </div>
-            <Chart times={times} values={[d.gpuUtil[i] ?? [], d.gpuMem[i] ?? []]} specs={GPU_WORK_SPECS} height={120} windowSec={windowSec} yRange={PCT_RANGE} />
-            <Chart times={times} values={[d.gpuTemp[i] ?? [], d.gpuPower[i] ?? []]} specs={GPU_TEMP_SPECS} height={110} windowSec={windowSec} y2Range={POWER_RANGE} />
+            <Stats
+              items={[
+                { label: "память", value: `${fmtNum(g.mem_used_mib, 0)} / ${fmtNum(g.mem_total_mib, 0)} МиБ` },
+                { label: "темп.", value: `${fmtNum(g.temp_c, 0)} °C` },
+                { label: "мощн.", value: `${fmtNum(g.power_w, 0)} Вт` },
+              ]}
+            />
+            <Chart times={times} values={[d.gpuUtil[i] ?? [], d.gpuMem[i] ?? []]} specs={GPU_WORK_SPECS} height={100} windowSec={windowSec} yRange={PCT_RANGE} />
+            <Chart times={times} values={[d.gpuTemp[i] ?? [], d.gpuPower[i] ?? []]} specs={GPU_TEMP_SPECS} height={90} windowSec={windowSec} y2Range={POWER_RANGE} />
           </Card>
         ))}
         {gpus.length === 0 && (
@@ -207,35 +202,25 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
         )}
 
         <Card title="RAM">
-          <div className="card-row">
-            <Stats
-              items={[
-                { label: "занято", value: `${fmtNum(latest?.mem?.used_gib, 1)} / ${fmtNum(latest?.mem?.total_gib, 0)} ГиБ` },
-                { label: "доступно", value: `${fmtNum(latest?.mem?.avail_gib, 1)} ГиБ` },
-                { label: "hugepages", value: `${fmtNum((latest?.mem?.hugepages_mib ?? 0) / 1024, 1)} ГиБ` },
-                { label: "swap", value: `${fmtNum(latest?.mem?.swap_used_gib, 1)} ГиБ` },
-              ]}
-            />
-            <div className="spark">
-              <Sparkline times={times} values={[d.memUsed]} color={C.blue} fill={FILL.blue} />
-            </div>
-          </div>
-          <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={150} windowSec={windowSec} />
+          <Stats
+            items={[
+              { label: "занято", value: `${fmtNum(latest?.mem?.used_gib, 1)} / ${fmtNum(latest?.mem?.total_gib, 0)} ГиБ` },
+              { label: "доступно", value: `${fmtNum(latest?.mem?.avail_gib, 1)} ГиБ` },
+              { label: "hugepages", value: `${fmtNum((latest?.mem?.hugepages_mib ?? 0) / 1024, 1)} ГиБ` },
+              { label: "swap", value: `${fmtNum(latest?.mem?.swap_used_gib, 1)} ГиБ` },
+            ]}
+          />
+          <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={120} windowSec={windowSec} />
         </Card>
 
         <Card title="Сеть">
-          <div className="card-row">
-            <Stats
-              items={[
-                { label: "rx", value: `${fmtNum(latest?.net?.rx_mib_s, 2)} МиБ/с` },
-                { label: "tx", value: `${fmtNum(latest?.net?.tx_mib_s, 2)} МиБ/с` },
-              ]}
-            />
-            <div className="spark">
-              <Sparkline times={times} values={[d.netRx]} color={C.green} fill={FILL.green} />
-            </div>
-          </div>
-          <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={150} windowSec={windowSec} />
+          <Stats
+            items={[
+              { label: "rx", value: `${fmtNum(latest?.net?.rx_mib_s, 2)} МиБ/с` },
+              { label: "tx", value: `${fmtNum(latest?.net?.tx_mib_s, 2)} МиБ/с` },
+            ]}
+          />
+          <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={120} windowSec={windowSec} />
         </Card>
 
         <Card
@@ -247,19 +232,14 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
             </Badge>
           }
         >
-          <div className="card-row">
-            <Stats
-              items={[
-                { label: "чтение", value: `${fmtNum(latest?.disk?.read_mib_s, 1)} МиБ/с` },
-                { label: "запись", value: `${fmtNum(latest?.disk?.write_mib_s, 1)} МиБ/с` },
-                { label: "%io", value: `${fmtNum(latest?.disk?.io_pct, 0)} %` },
-              ]}
-            />
-            <div className="spark">
-              <Sparkline times={times} values={[d.dRead]} color={C.cyan} fill={FILL.cyan} />
-            </div>
-          </div>
-          <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={DISK_SPECS} height={150} windowSec={windowSec} y2Range={PCT_RANGE} />
+          <Stats
+            items={[
+              { label: "чтение", value: `${fmtNum(latest?.disk?.read_mib_s, 1)} МиБ/с` },
+              { label: "запись", value: `${fmtNum(latest?.disk?.write_mib_s, 1)} МиБ/с` },
+              { label: "%io", value: `${fmtNum(latest?.disk?.io_pct, 0)} %` },
+            ]}
+          />
+          <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={DISK_SPECS} height={120} windowSec={windowSec} y2Range={PCT_RANGE} />
           <div className="table-wrap">
             <table className="table">
               <thead>
