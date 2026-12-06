@@ -170,7 +170,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                   { label: "load 15", value: fmtNum(latest?.cpu?.load15, 2) },
                 ]}
               />
-              <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={CPU_SPECS} height={140} windowSec={windowSec} />
+              <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={CPU_SPECS} height={140} windowSec={windowSec} yRange={PCT_RANGE} />
             </div>
             <div className="cpu-col">
               <CpuCores points={points} />
