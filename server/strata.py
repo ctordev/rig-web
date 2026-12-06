@@ -121,8 +121,10 @@ def _scan_starters() -> list[dict]:
         if m:
             raw = m.group(1)
             candidate = Path(raw)
-            if not candidate.is_absolute():
-                candidate = directory / raw
+            if not (candidate.is_absolute() and candidate.is_file()):
+                # The starter paths usually go through a shell variable ("$D/strata-x.json"):
+                # the config sits next to the starter, so resolve by basename.
+                candidate = directory / candidate.name
             cfg_path = candidate
         cfg_name = cfg_path.name if cfg_path else ""
         cfg = _parse_config(cfg_path) if cfg_path and cfg_path.is_file() else {}

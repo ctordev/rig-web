@@ -25,7 +25,11 @@ echo "== venv и зависимости на риге"
 ssh "$RIG_HOST" "cd $RIG_DIR && { [ -x .venv/bin/python ] || python3 -m venv .venv; } && .venv/bin/pip install -q -r server/requirements.txt"
 
 echo "== рестарт"
-ssh "$RIG_HOST" "pkill -f 'rig-web/.venv/bin/python.*server/app.py' 2>/dev/null || true; cd $RIG_DIR && setsid nohup .venv/bin/python server/app.py > /tmp/rig-web.log 2>&1 < /dev/null & echo started"
+# Два отдельных ssh-вызова: в командной строке shell, который ЗАПУСКАЕТ процесс, есть литерал
+# server/app.py, поэтому pkill в том же вызове убил бы сам ssh-сеанс (Error 255). Класс-запись [s]
+# в паттерне не даёт pkill совпасть с самим собой и с bash -c этого вызова (там "[s]erver...", а не "server...").
+ssh "$RIG_HOST" "pkill -f '[s]erver/app\.py' 2>/dev/null || true; sleep 1"
+ssh "$RIG_HOST" "cd $RIG_DIR && setsid nohup .venv/bin/python server/app.py > /tmp/rig-web.log 2>&1 < /dev/null & echo started"
 
 echo "== health-check /api/state (до 30 с)"
 for _ in $(seq 1 30); do

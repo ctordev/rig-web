@@ -9,6 +9,7 @@ import os
 import subprocess
 import time
 import urllib.request
+from pathlib import Path
 
 import config
 
@@ -32,14 +33,17 @@ def _fake():
             "model": {"id": "qwen4-35b-a3b-ud-q4_k_xl-p16-256k",
                       "context": 262144, "parallel": 16},
             "work": {
+                "slots_requested": 4,
+                "slots_effective": 4,
+                "queued": int(abs(math.sin(t / 21.0)) * 3),
+                "waiting": 0,
+                "admission_rejected": 0,
                 "slots": [
-                    {"idx": i, "state": "busy" if i % 3 == 0 else "idle",
-                     "tok_s": round(util * (0.5 + 0.5 * math.sin(t / 3.0 + i)), 1),
-                     "queued": 0}
+                    {"slot": i, "state": "busy" if i % 3 == 0 else "idle",
+                     "held_tokens": 128 if i % 3 == 0 else 0,
+                     "tok_s": round(util * (0.5 + 0.5 * math.sin(t / 3.0 + i)), 1)}
                     for i in range(4)
                 ],
-                "queue_len": int(abs(math.sin(t / 21.0)) * 3),
-                "admission": "open",
             },
         },
     }}
@@ -56,11 +60,13 @@ def _poll_engine():
             return {"up": True, "model_id": "", "state": "unknown",
                     "context": 0, "parallel": 0}
         m = models[0]
+        status = m.get("status")
+        state = (status.get("value") if isinstance(status, dict) else None) or m.get("state") or "loaded"
         return {
             "up": True,
             "model_id": m.get("id", ""),
-            "state": m.get("state", "loaded"),
-            "context": m.get("max_context_length") or m.get("context") or 0,
+            "state": state,
+            "context": m.get("max_context_length") or m.get("context_length") or m.get("context") or 0,
             "parallel": m.get("n_parallel") or m.get("parallel") or 0,
         }
     except Exception:
@@ -69,30 +75,33 @@ def _poll_engine():
 
 
 def _conf_for_model(model_id):
-    """Find strata-*.json config of the running model in STRATA_DIR (read-only)."""
-    if not model_id or not os.path.isdir(str(config.STRATA_DIR)):
+    """Config path of the running model, via the parsed starter list (read-only).
+
+    The starter text often names the model only inside the config (and the path goes
+    through a shell variable), so the search goes through strata._scan_starters, which
+    resolves model_name/config properly."""
+    if not model_id:
         return None
-    for entry in os.listdir(config.STRATA_DIR):
-        if not entry.startswith("run-") or not entry.endswith(".sh"):
-            continue
-        try:
-            with open(config.STRATA_DIR / entry) as f:
-                text = f.read()
-        except OSError:
-            continue
-        if model_id in text or entry.replace("run-", "").replace(".sh", "") == model_id:
-            for marker in ("strata-",):
-                idx = text.find(marker)
-                while idx != -1:
-                    end = text.find(".json", idx)
-                    if end == -1:
-                        break
-                    name = text[idx:end + 5]
-                    path = config.STRATA_DIR / name
-                    if path.exists():
-                        return str(path)
-                    idx = text.find(marker, idx + 1)
+    try:
+        import strata as ctl
+        item = ctl.find_model(model_id)
+        if item and item.get("config"):
+            p = Path(config.STRATA_DIR) / item["config"]
+            if p.is_file():
+                return str(p)
+    except Exception:
+        pass
     return None
+
+
+def _config_field(conf, key):
+    """A top-level field of the config JSON (0 when missing/unreadable)."""
+    if not conf:
+        return 0
+    try:
+        return int(json.loads(Path(conf).read_text()).get(key) or 0)
+    except Exception:
+        return 0
 
 
 def _monitor_snapshot(conf):
@@ -126,5 +135,9 @@ def collect() -> dict:
     monitor = None
     if engine["up"]:
         conf = _conf_for_model(engine["model_id"])
+        if not engine["parallel"]:
+            engine["parallel"] = _config_field(conf, "parallel")   # /v1/models does not report it
         monitor = _monitor_snapshot(conf)
+        if isinstance(monitor, dict) and "snapshot" in monitor:
+            monitor = monitor.get("snapshot")   # monitor.sh wraps: {schema_version, ok, snapshot}
     return {"strata": {"engine": engine, "monitor": monitor}}
