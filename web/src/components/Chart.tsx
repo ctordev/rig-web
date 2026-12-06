@@ -85,6 +85,7 @@ export function Chart({
 
   const yKey = yRange ? yRange.join(":") : "";
   const y2Key = y2Range ? y2Range.join(":") : "";
+  const hasY2 = specs.some((s) => s.scale === "y2");
   const specsKey = specs.map((s) => `${s.label}|${s.scale ?? "y"}`).join(",");
   const empty = times.length === 0;
 
@@ -97,7 +98,7 @@ export function Chart({
     const axisColor = cssVar("--chart-axis", "#626c7d");
 
     const axes: uPlot.Axis[] = compact
-      ? [{ show: false }, { show: false }, { show: false }]
+      ? [{ show: false }, { show: false }]
       : [
           {
             stroke: axisColor,
@@ -114,12 +115,21 @@ export function Chart({
               ? (_self: uPlot, splits: number[]) => splits.map((v) => yTickFmt(v))
               : undefined,
           },
-          {
-            stroke: axisColor,
-            font: AXIS_FONT,
-            size: 46,
-            grid: { show: false },
-          },
+          // uPlot's default side for the third axis is LEFT (side: 3), which
+          // drew a second column of ticks next to the y axis; only create it
+          // when a series actually uses the y2 scale, and pin it to the right
+          ...(hasY2
+            ? [
+                {
+                  stroke: axisColor,
+                  font: AXIS_FONT,
+                  size: 46,
+                  scale: "y2",
+                  side: 1,
+                  grid: { show: false },
+                },
+              ]
+            : []),
         ];
 
     const scales: Record<string, uPlot.Scale> = { x: { time: true } };
