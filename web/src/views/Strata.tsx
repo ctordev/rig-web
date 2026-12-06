@@ -303,18 +303,18 @@ export function Strata({
           <div className="speed-mini-grid">
             <div className="speed-mini">
               <div className="speed-mini-title">answer, tok/s</div>
-              <Chart times={hist.times} values={[hist.ans]} specs={ANSWER_SPEC} height={80} windowSec={300} fmt={(v) => num(v, 1)} />
+              <Chart times={hist.times} values={[hist.ans]} specs={ANSWER_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 1)} />
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">prefill, tok/s</div>
-              <Chart times={hist.times} values={[hist.pre]} specs={PREFILL_LIVE_SPEC} height={80} windowSec={300} fmt={(v) => num(v, 0)} />
+              <Chart times={hist.times} values={[hist.pre]} specs={PREFILL_LIVE_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 0)} />
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">активных запросов</div>
-              <Chart times={hist.times} values={[hist.act]} specs={ACTIVE_SPEC} height={80} windowSec={300} fmt={(v) => num(v, 0)} />
+              <Chart times={hist.times} values={[hist.act]} specs={ACTIVE_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 0)} />
             </div>
           </div>
-          <div className="hint">история за 5 мин · шаг потока 500 мс, монитор обновляется раз в 1 с</div>
+          <div className="hint">история за 1 мин · шаг потока 500 мс, монитор обновляется раз в 1 с</div>
         </Card>
 
         <Card
@@ -325,19 +325,19 @@ export function Strata({
           <div className="speed-mini-grid">
             <div className="speed-mini">
               <div className="speed-mini-title">decode, tok/s</div>
-              <Chart times={reqHist.times} values={[reqHist.dec]} specs={DECODE_SPEC} height={80} windowSec={null} fmt={(v) => num(v, 1)} />
+              <Chart times={reqHist.times} values={[reqHist.dec]} specs={DECODE_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 1)} />
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">prefill, tok/s (новые токены)</div>
-              <Chart times={reqHist.times} values={[reqHist.pre]} specs={PREFILL_SPEC} height={80} windowSec={null} fmt={(v) => num(v, 0)} />
+              <Chart times={reqHist.times} values={[reqHist.pre]} specs={PREFILL_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 0)} />
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">TTFT, с</div>
-              <Chart times={reqHist.times} values={[reqHist.ttft]} specs={TTFT_SPEC} height={80} windowSec={null} fmt={(v) => num(v, 2)} />
+              <Chart times={reqHist.times} values={[reqHist.ttft]} specs={TTFT_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 2)} />
             </div>
           </div>
           <div className="hint">
-            по завершённым запросам из кольца recent; prefill — только токены вне prompt cache
+            по завершённым запросам из кольца recent, окно 1 мин; prefill — только токены вне prompt cache
           </div>
           <div className="speeds-grid">
             {Array.from({ length: slotCount }, (_, c) => {
