@@ -98,7 +98,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, canvasH);
-    ctx.font = "9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
     ctx.textBaseline = "alphabetic";
 
     const gw = CELL_W - 2 * PAD;              // history strip width (1 sample = 1 px)
@@ -118,15 +118,19 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
 
       const arr = hist.cores[i];
       const lastV = lastFinite(arr);
-      // core index (top-left), current value (top-right)
-      ctx.fillStyle = "#5d6879";
+      // core index (top-left), current value (top-right); dark shadow keeps
+      // the glyphs readable over the coloured load bars
+      ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+      ctx.shadowBlur = 3;
+      ctx.fillStyle = "#98a2b3";
       ctx.textAlign = "left";
-      ctx.fillText(String(i), cx + PAD + 1, cy + PAD + 8);
+      ctx.fillText(String(i), cx + PAD + 1, cy + PAD + 9);
       if (lastV !== null) {
         ctx.fillStyle = heat(lastV);
         ctx.textAlign = "right";
-        ctx.fillText(`${Math.round(lastV)}%`, cx + CELL_W - PAD - 1, cy + PAD + 8);
+        ctx.fillText(`${Math.round(lastV)}%`, cx + CELL_W - PAD - 1, cy + PAD + 9);
       }
+      ctx.shadowBlur = 0;
 
       // history: newest at the right, 1 px per sample, coloured by load
       const start = Math.max(0, arr.length - Math.floor(gw));

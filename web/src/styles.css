@@ -957,6 +957,25 @@ body {
   background: transparent;
 }
 
+/* ---- dashboard: CPU card split (aggregate chart | per-core grid) ---- */
+.cpu-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  margin-top: 4px;
+}
+
+.cpu-split .stats {
+  margin-bottom: 8px;
+}
+
+@media (max-width: 1200px) {
+  .cpu-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* ---- btop-style per-core CPU grid (CpuCores) ---- */
 .cpu-cores {
   margin: 10px 0 6px;
@@ -964,7 +983,7 @@ body {
 
 .cpu-cores-hint {
   font-size: 11px;
-  color: var(--text-faint);
+  color: var(--text-dim);
   margin-bottom: 6px;
 }
 

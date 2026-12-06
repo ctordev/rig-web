@@ -160,21 +160,22 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
 
       <div className="dash-grid">
         <Card wide title="ЦП" badge={<Badge tone={cores ? "info" : "dim"}>{cores} ядер</Badge>}>
-          <div className="card-row">
-            <Stats
-              items={[
-                { label: "загрузка", value: `${fmtNum(cpuNow, 0)} %` },
-                { label: "load 1", value: fmtNum(latest?.cpu?.load1, 2) },
-                { label: "load 5", value: fmtNum(latest?.cpu?.load5, 2) },
-                { label: "load 15", value: fmtNum(latest?.cpu?.load15, 2) },
-              ]}
-            />
-            <div className="spark">
-              <Sparkline times={times} values={[d.cpuAvg]} color={C.blue} fill={FILL.blue} />
+          <div className="cpu-split">
+            <div className="cpu-col">
+              <Stats
+                items={[
+                  { label: "загрузка", value: `${fmtNum(cpuNow, 0)} %` },
+                  { label: "load 1", value: fmtNum(latest?.cpu?.load1, 2) },
+                  { label: "load 5", value: fmtNum(latest?.cpu?.load5, 2) },
+                  { label: "load 15", value: fmtNum(latest?.cpu?.load15, 2) },
+                ]}
+              />
+              <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={CPU_SPECS} height={170} windowSec={windowSec} />
+            </div>
+            <div className="cpu-col">
+              <CpuCores points={points} />
             </div>
           </div>
-          <CpuCores points={points} />
-          <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={CPU_SPECS} height={170} windowSec={windowSec} />
         </Card>
 
         {gpus.map((g, i) => (
