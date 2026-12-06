@@ -55,9 +55,6 @@ const NET_SPECS: SeriesSpec[] = [
 const STRATA_ANSWER_SPEC: SeriesSpec[] = [{ label: "answer, tok/s", color: C.green, fill: FILL.green }];
 const STRATA_PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const STRATA_ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
-const STRATA_DECODE_SPEC: SeriesSpec[] = [{ label: "decode, tok/s", color: C.green, fill: FILL.green }];
-const STRATA_REQ_PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
-const STRATA_TTFT_SPEC: SeriesSpec[] = [{ label: "TTFT, с", color: C.amber }];
 
 function avg(arr: number[] | undefined): number | null {
   if (!arr || arr.length === 0) return null;
@@ -174,24 +171,6 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
   const strataAns = lastFinite(strataHist.ans);
   const strataAct = lastFinite(strataHist.act) ?? 0;
 
-  // per-request speeds from the finished-requests ring (chronological order)
-  const strataReq = useMemo(() => {
-    const rows = [...(latest?.strata?.monitor?.recent ?? [])].sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
-    const times: number[] = [];
-    const dec: (number | null)[] = [];
-    const pre: (number | null)[] = [];
-    const ttft: (number | null)[] = [];
-    for (const r of rows) {
-      if (r.time == null) continue;
-      times.push(r.time);
-      dec.push(r.decode_ms ? ((r.output_tokens ?? 0) / r.decode_ms) * 1000 : null);
-      const fresh = (r.prompt_tokens ?? 0) - (r.reused ?? 0);
-      pre.push(r.prompt_ms && fresh > 0 ? (fresh / r.prompt_ms) * 1000 : null);
-      ttft.push(r.first_engine_token_s ?? null);
-    }
-    return { times, dec, pre, ttft };
-  }, [latest]);
-
   return (
     <div className="dash">
       <div className="dash-toolbar">
@@ -257,23 +236,6 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
               <div className="speed-mini-title">активных запросов</div>
               <Chart times={strataHist.times} values={[strataHist.act]} specs={STRATA_ACTIVE_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
             </div>
-          </div>
-          <div className="speed-mini-grid">
-            <div className="speed-mini">
-              <div className="speed-mini-title">decode, tok/s</div>
-              <Chart times={strataReq.times} values={[strataReq.dec]} specs={STRATA_DECODE_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
-            </div>
-            <div className="speed-mini">
-              <div className="speed-mini-title">prefill, tok/s (новые токены)</div>
-              <Chart times={strataReq.times} values={[strataReq.pre]} specs={STRATA_REQ_PREFILL_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
-            </div>
-            <div className="speed-mini">
-              <div className="speed-mini-title">TTFT, с</div>
-              <Chart times={strataReq.times} values={[strataReq.ttft]} specs={STRATA_TTFT_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} />
-            </div>
-          </div>
-          <div className="hint">
-            по завершённым запросам из кольца recent, окно 1 мин; prefill — только токены вне prompt cache
           </div>
           <div className="hint">
             дубль карточки «Скорость» со вкладки Strata · монитор движка обновляется раз в 1 с
