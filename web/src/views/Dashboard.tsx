@@ -52,6 +52,13 @@ const NET_SPECS: SeriesSpec[] = [
   { label: "tx, МиБ/с", color: C.blue, fill: FILL.blue },
 ];
 
+const STRATA_ANSWER_SPEC: SeriesSpec[] = [{ label: "answer, tok/s", color: C.green, fill: FILL.green }];
+const STRATA_PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
+const STRATA_ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
+const STRATA_DECODE_SPEC: SeriesSpec[] = [{ label: "decode, tok/s", color: C.green, fill: FILL.green }];
+const STRATA_REQ_PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
+const STRATA_TTFT_SPEC: SeriesSpec[] = [{ label: "TTFT, с", color: C.amber }];
+
 function avg(arr: number[] | undefined): number | null {
   if (!arr || arr.length === 0) return null;
   let s = 0;
@@ -142,6 +149,49 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
   const cores = latest?.cpu?.cores_pct?.length ?? 0;
   const cpuNow = avg(latest?.cpu?.cores_pct);
 
+  // Strata rates duplicated from the Strata tab (same SSE stream, 1 Hz cache)
+  const strataHist = useMemo(() => {
+    const times: number[] = [];
+    const ans: (number | null)[] = [];
+    const pre: (number | null)[] = [];
+    const act: (number | null)[] = [];
+    for (const p of points) {
+      times.push(p.ts);
+      const r = p.strata?.monitor?.rates ?? null;
+      ans.push(r?.answer_tok_s ?? null);
+      pre.push(r?.prefill_tok_s ?? null);
+      act.push(p.strata?.monitor?.work?.active ?? null);
+    }
+    return { times, ans, pre, act };
+  }, [points]);
+  const lastFinite = (arr: (number | null)[]): number | null => {
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const v = arr[i];
+      if (v !== null && v !== undefined && !Number.isNaN(v)) return v;
+    }
+    return null;
+  };
+  const strataAns = lastFinite(strataHist.ans);
+  const strataAct = lastFinite(strataHist.act) ?? 0;
+
+  // per-request speeds from the finished-requests ring (chronological order)
+  const strataReq = useMemo(() => {
+    const rows = [...(latest?.strata?.monitor?.recent ?? [])].sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+    const times: number[] = [];
+    const dec: (number | null)[] = [];
+    const pre: (number | null)[] = [];
+    const ttft: (number | null)[] = [];
+    for (const r of rows) {
+      if (r.time == null) continue;
+      times.push(r.time);
+      dec.push(r.decode_ms ? ((r.output_tokens ?? 0) / r.decode_ms) * 1000 : null);
+      const fresh = (r.prompt_tokens ?? 0) - (r.reused ?? 0);
+      pre.push(r.prompt_ms && fresh > 0 ? (fresh / r.prompt_ms) * 1000 : null);
+      ttft.push(r.first_engine_token_s ?? null);
+    }
+    return { times, dec, pre, ttft };
+  }, [latest]);
+
   return (
     <div className="dash">
       <div className="dash-toolbar">
@@ -159,7 +209,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
       </div>
 
       <div className="dash-grid">
-        <Card wide title="ЦП" badge={<Badge tone={cores ? "info" : "dim"}>{cores} ядер</Badge>}>
+        <Card title="ЦП" badge={<Badge tone={cores ? "info" : "dim"}>{cores} ядер</Badge>}>
           <div className="cpu-split">
             <div className="cpu-col">
               <Stats
@@ -175,6 +225,58 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
             <div className="cpu-col">
               <CpuCores points={points} />
             </div>
+          </div>
+        </Card>
+
+        <Card
+          title="Strata · скорость"
+          badge={
+            <Badge tone={strataAns != null ? "ok" : "dim"}>
+              {strataAns != null ? `ответ: ${fmtNum(strataAns, 0)} tok/s` : "движок простаивает"}
+            </Badge>
+          }
+        >
+          <Stats
+            items={[
+              { label: "answer, tok/s", value: fmtNum(strataAns, 1) },
+              { label: "prefill, tok/s", value: fmtNum(lastFinite(strataHist.pre), 1) },
+              { label: "активных запросов", value: fmtNum(strataAct, 0) },
+              { label: "output всего", value: fmtNum(latest?.strata?.monitor?.rates?.output_tokens_server_counter) },
+            ]}
+          />
+          <div className="speed-mini-grid">
+            <div className="speed-mini">
+              <div className="speed-mini-title">answer, tok/s</div>
+              <Chart times={strataHist.times} values={[strataHist.ans]} specs={STRATA_ANSWER_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">prefill, tok/s</div>
+              <Chart times={strataHist.times} values={[strataHist.pre]} specs={STRATA_PREFILL_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">активных запросов</div>
+              <Chart times={strataHist.times} values={[strataHist.act]} specs={STRATA_ACTIVE_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
+            </div>
+          </div>
+          <div className="speed-mini-grid">
+            <div className="speed-mini">
+              <div className="speed-mini-title">decode, tok/s</div>
+              <Chart times={strataReq.times} values={[strataReq.dec]} specs={STRATA_DECODE_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">prefill, tok/s (новые токены)</div>
+              <Chart times={strataReq.times} values={[strataReq.pre]} specs={STRATA_REQ_PREFILL_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">TTFT, с</div>
+              <Chart times={strataReq.times} values={[strataReq.ttft]} specs={STRATA_TTFT_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} />
+            </div>
+          </div>
+          <div className="hint">
+            по завершённым запросам из кольца recent, окно 1 мин; prefill — только токены вне prompt cache
+          </div>
+          <div className="hint">
+            дубль карточки «Скорость» со вкладки Strata · монитор движка обновляется раз в 1 с
           </div>
         </Card>
 
