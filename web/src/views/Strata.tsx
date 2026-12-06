@@ -14,7 +14,7 @@ import {
   type MonitorWork,
   type StateSnapshot,
 } from "../api";
-import { Chart, type SeriesSpec } from "../components/Chart";
+import { Chart, Sparkline, type SeriesSpec } from "../components/Chart";
 import { Badge, Card, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { C, FILL } from "../palette";
 
@@ -23,6 +23,10 @@ const RATE_SPECS: SeriesSpec[] = [
   { label: "prefill, tok/s", color: C.cyan },
   { label: "активных слотов", color: C.amber, scale: "y2" },
 ];
+
+const DECODE_SPEC: SeriesSpec[] = [{ label: "decode, tok/s", color: C.green, fill: FILL.green }];
+const PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
+const TTFT_SPEC: SeriesSpec[] = [{ label: "TTFT, с", color: C.amber }];
 
 function slotStateClass(state: string | null | undefined): string {
   switch (state) {
@@ -57,6 +61,14 @@ function gib(bytes: number | null | undefined, digits = 1): string {
   return (bytes / 2 ** 30).toFixed(digits);
 }
 
+function lastFinite(arr: (number | null)[]): number | null {
+  for (let i = arr.length - 1; i >= 0; i--) {
+    const v = arr[i];
+    if (v !== null && v !== undefined && !Number.isNaN(v)) return v;
+  }
+  return null;
+}
+
 export function Strata({
   snapshot,
   points,
@@ -65,6 +77,7 @@ export function Strata({
   points: StateSnapshot[];
 }) {
   // live history of rates / active slots for the chart (500 ms ticks)
+  const recentSrc = snapshot?.strata?.monitor?.recent ?? [];
   const hist = useMemo(() => {
     const times: number[] = [];
     const ans: (number | null)[] = [];
@@ -78,6 +91,52 @@ export function Strata({
       act.push(p.strata?.monitor?.work?.active ?? null);
     }
     return { times, ans, pre, act };
+  }, [points]);
+
+  // per-request speeds from the finished-requests ring (oldest first)
+  const reqHist = useMemo(() => {
+    const rows = [...recentSrc].reverse();
+    const times: number[] = [];
+    const dec: (number | null)[] = [];
+    const pre: (number | null)[] = [];
+    const ttft: (number | null)[] = [];
+    for (const r of rows) {
+      if (r.time == null) continue;
+      times.push(r.time);
+      dec.push(r.decode_ms ? ((r.output_tokens ?? 0) / r.decode_ms) * 1000 : null);
+      // prefill counts only the tokens the engine actually processed: the
+      // reused ones come from the prompt cache and were never re-read
+      const fresh = (r.prompt_tokens ?? 0) - (r.reused ?? 0);
+      pre.push(r.prompt_ms && fresh > 0 ? (fresh / r.prompt_ms) * 1000 : null);
+      ttft.push(r.first_engine_token_s ?? null);
+    }
+    return { times, dec, pre, ttft };
+  }, [recentSrc]);
+
+  // per-slot decode speed history (60 s) from the SSE points; the monitor
+  // cache behind it refreshes every 5 s, so the grid steps at that rate
+  const slotHist = useMemo(() => {
+    if (points.length === 0) return { times: [] as number[], series: [] as (number | null)[][] };
+    const t0 = points[points.length - 1].ts - 60;
+    let i = points.length - 1;
+    while (i >= 0 && points[i].ts >= t0) i--;
+    const win = points.slice(i + 1);
+    const times = win.map((p) => p.ts);
+    const last = win[win.length - 1];
+    const n =
+      last?.strata?.monitor?.work?.slots?.length ??
+      last?.strata?.engine?.parallel ??
+      0;
+    const series: (number | null)[][] = Array.from({ length: n }, () => []);
+    for (const p of win) {
+      const bySlot = new Map<number, number>();
+      (p.strata?.monitor?.work?.slots ?? []).forEach((s, idx) => {
+        const k = typeof s.slot === "number" ? s.slot : idx;
+        if (s.tok_s != null) bySlot.set(k, s.tok_s);
+      });
+      for (let c = 0; c < n; c++) series[c].push(bySlot.get(c) ?? null);
+    }
+    return { times, series };
   }, [points]);
 
   if (!snapshot) {
@@ -246,6 +305,45 @@ export function Strata({
             fmt={(v) => num(v, 1)}
           />
           <div className="hint">история за 5 мин · шаг потока 500 мс, монитор кэшируется на 5 с</div>
+        </Card>
+
+        <Card
+          wide
+          title="Скорости по запросам и слотам"
+          badge={<Badge tone="dim">{recent.length} запросов в кольце</Badge>}
+        >
+          <div className="speed-mini-grid">
+            <div className="speed-mini">
+              <div className="speed-mini-title">decode, tok/s</div>
+              <Chart times={reqHist.times} values={[reqHist.dec]} specs={DECODE_SPEC} height={80} windowSec={null} fmt={(v) => num(v, 1)} />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">prefill, tok/s (новые токены)</div>
+              <Chart times={reqHist.times} values={[reqHist.pre]} specs={PREFILL_SPEC} height={80} windowSec={null} fmt={(v) => num(v, 0)} />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">TTFT, с</div>
+              <Chart times={reqHist.times} values={[reqHist.ttft]} specs={TTFT_SPEC} height={80} windowSec={null} fmt={(v) => num(v, 2)} />
+            </div>
+          </div>
+          <div className="hint">
+            по завершённым запросам из кольца recent; prefill — только токены вне prompt cache
+          </div>
+          <div className="speeds-grid">
+            {Array.from({ length: slotCount }, (_, c) => {
+              const cur = lastFinite(slotHist.series[c] ?? []);
+              return (
+                <div key={c} className={`speed-cell${cur == null ? " speed-cell-idle" : ""}`}>
+                  <div className="speed-head">
+                    <span className="mono">#{c}</span>
+                    <span className="mono speed-val">{cur != null ? num(cur, 1) : "—"}</span>
+                  </div>
+                  <Sparkline times={slotHist.times} values={[slotHist.series[c] ?? []]} color={C.green} fill={FILL.green} height={26} />
+                </div>
+              );
+            })}
+          </div>
+          <div className="hint">послестопная скорость, tok/s · история 60 с · монитор кэшируется на 5 с</div>
         </Card>
 
         <Card
