@@ -3,12 +3,105 @@ broadcasts to subscribers; also emits `models` events when the model list
 changes.
 """
 import asyncio
+import collections
 import json
 import threading
 import time
 
 import collectors
 import strata as models_ctl
+
+# server-side chart history: a compact projection of every snapshot, so a
+# freshly opened page draws full charts instead of waiting for the buffer to
+# fill. 1800 points = 15 min at 2 Hz, ~1 MB of memory.
+_HISTORY_MAX = 1800
+_HISTORY: collections.deque = collections.deque(maxlen=_HISTORY_MAX)
+
+
+def _compact(snap: dict) -> dict:
+    """Chart-only projection of a snapshot (no slot tables, rings, topology)."""
+    cpu = snap.get("cpu") or {}
+    mem = snap.get("mem") or {}
+    disk = snap.get("disk") or {}
+    net = snap.get("net") or {}
+    strata = snap.get("strata") or {}
+    engine = strata.get("engine") or {}
+    mon = strata.get("monitor") or None
+    record = {
+        "ts": snap.get("ts"),
+        "cpu": {
+            "load1": cpu.get("load1") or 0.0,
+            "load5": cpu.get("load5") or 0.0,
+            "load15": cpu.get("load15") or 0.0,
+            "cores_pct": cpu.get("cores_pct") or [],
+        },
+        "gpus": [
+            {
+                "idx": g.get("idx") or 0,
+                "name": g.get("name") or "",
+                "util_pct": g.get("util_pct") or 0,
+                "mem_used_mib": g.get("mem_used_mib") or 0,
+                "mem_total_mib": g.get("mem_total_mib") or 0,
+                "temp_c": g.get("temp_c") or 0,
+                "power_w": g.get("power_w") or 0,
+            }
+            for g in (snap.get("gpus") or [])
+        ],
+        "mem": {
+            "total_gib": mem.get("total_gib") or 0.0,
+            "used_gib": mem.get("used_gib") or 0.0,
+            "avail_gib": mem.get("avail_gib") or 0.0,
+            "swap_used_gib": mem.get("swap_used_gib") or 0.0,
+            "hugepages_mib": mem.get("hugepages_mib") or 0.0,
+        },
+        "disk": {
+            "read_mib_s": disk.get("read_mib_s") or 0.0,
+            "write_mib_s": disk.get("write_mib_s") or 0.0,
+            "io_pct": disk.get("io_pct") or 0.0,
+            "top": [],
+        },
+        "net": {
+            "rx_mib_s": net.get("rx_mib_s") or 0.0,
+            "tx_mib_s": net.get("tx_mib_s") or 0.0,
+        },
+        "strata": {
+            "engine": {
+                "up": bool(engine.get("up")),
+                "model_id": engine.get("model_id"),
+                "state": engine.get("state") or "",
+                "context": engine.get("context"),
+                "parallel": engine.get("parallel"),
+            },
+            "monitor": None,
+        },
+    }
+    if mon:
+        work = mon.get("work") or {}
+        rates = mon.get("rates") or {}
+        record["strata"]["monitor"] = {
+            "sampled_at": mon.get("sampled_at"),
+            "rates": {
+                "answer_tok_s": rates.get("answer_tok_s"),
+                "prefill_tok_s": rates.get("prefill_tok_s"),
+            },
+            "work": {
+                "active": work.get("active"),
+                "slots": [
+                    {
+                        "slot": s.get("slot"),
+                        "state": s.get("state"),
+                        "tok_s": s.get("tok_s"),
+                    }
+                    for s in (work.get("slots") or [])
+                ],
+            },
+        }
+    return record
+
+
+def history_points() -> list:
+    """Compact chart history, oldest first."""
+    return list(_HISTORY)
 
 
 def _sse_frame(event: str, data) -> str:
@@ -57,6 +150,7 @@ class Hub:
             try:
                 snap = collectors.collect_snapshot()
                 snap = {"ts": time.time(), **snap}
+                _HISTORY.append(_compact(snap))
                 self._broadcast("snapshot", snap)
             except Exception:
                 pass  # never kill the hub because of a bad collector

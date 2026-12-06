@@ -324,6 +324,9 @@ export interface UseSSEOptions {
   bufferSize?: number;
   /** base reconnect delay in ms, exponential backoff up to 10 s (default 1000) */
   reconnectMs?: number;
+  /** one-shot URL returning {points: T[]}: server-side chart history that
+   *  pre-fills the buffer, so a freshly opened page starts with full graphs */
+  historyUrl?: string;
 }
 
 export interface UseSSEResult<T> {
@@ -340,8 +343,9 @@ export interface UseSSEResult<T> {
  * the most recent parsed points. Reconnects automatically after a drop.
  */
 export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResult<T> {
-  const { event, bufferSize = 1800, reconnectMs = 1000 } = options;
+  const { event, bufferSize = 1800, reconnectMs = 1000, historyUrl } = options;
   const [points, setPoints] = useState<T[]>([]);
+  const [live, setLive] = useState<T | null>(null);
   const [connected, setConnected] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
   const bufRef = useRef<T[]>([]);
@@ -351,6 +355,29 @@ export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResul
     let timer: number | undefined;
     let retry = 0;
     let disposed = false;
+
+    const tsOf = (p: T): number => (p as unknown as { ts?: number }).ts ?? 0;
+
+    // seed the buffer from the server-side history (if configured); merged by
+    // ts so points that already arrived over SSE during the fetch are not
+    // duplicated. `latest` stays driven by live frames only — history records
+    // are a chart-only projection and may lack full-state fields.
+    if (historyUrl) {
+      fetch(historyUrl)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { points?: T[] } | null) => {
+          if (disposed || !d || !Array.isArray(d.points) || d.points.length === 0) return;
+          const seen = new Set(bufRef.current.map(tsOf));
+          const seeded = d.points.filter((p) => !seen.has(tsOf(p)));
+          const buf = seeded.concat(bufRef.current);
+          if (buf.length > bufferSize) buf.splice(0, buf.length - bufferSize);
+          bufRef.current = buf;
+          setPoints(buf);
+        })
+        .catch(() => {
+          /* no history (or old server) — charts fill from the live stream */
+        });
+    }
 
     const connect = () => {
       if (disposed) return;
@@ -363,6 +390,7 @@ export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResul
           if (buf.length > bufferSize) buf.splice(0, buf.length - bufferSize);
           bufRef.current = buf;
           setPoints(buf);
+          setLive(data);
         } catch {
           /* malformed frame — skip */
         }
@@ -395,11 +423,11 @@ export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResul
       if (timer !== undefined) window.clearTimeout(timer);
       es?.close();
     };
-  }, [url, event, bufferSize, reconnectMs]);
+  }, [url, event, bufferSize, reconnectMs, historyUrl]);
 
   return {
     points,
-    latest: points.length > 0 ? points[points.length - 1] : null,
+    latest: live,
     connected,
     lastError,
   };

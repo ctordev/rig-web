@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 import collectors
 import config
 import strata as models_ctl
-from events import hub
+from events import hub, history_points
 
 SSE_HEADERS = {
     "Cache-Control": "no-cache",
@@ -41,6 +41,13 @@ def api_state():
     except Exception as exc:  # degrade, never 500
         snap = {}
     return JSONResponse({"ts": time.time(), **snap})
+
+
+# ------------------------------------------------------------------ history
+@app.get("/api/history")
+def api_history():
+    """Chart history kept server-side: a fresh page opens with filled charts."""
+    return {"points": history_points()}
 
 
 # ------------------------------------------------------------------ models

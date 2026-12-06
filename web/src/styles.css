@@ -1022,13 +1022,6 @@ body {
   line-height: 1.5;
 }
 
-/* ---- dashboard: Strata speed stack (charts as tall as the CPU card) ---- */
-.dash-speed-stack {
-  display: grid;
-  gap: 10px;
-  margin-top: 4px;
-}
-
 /* ---- strata view: per-slot speed cells ---- */
 .speed-mini-grid {
   display: grid;
