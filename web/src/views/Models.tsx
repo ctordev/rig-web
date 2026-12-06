@@ -3,7 +3,7 @@
 // indicator; readiness is detected by polling /api/state until
 // engine.model_id matches the started model.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   fetchModels,
@@ -32,6 +32,10 @@ function errText(e: unknown): string {
     return e.message;
   }
   return e instanceof Error ? e.message : String(e);
+}
+
+function groupLabel(family: string): string {
+  return family.charAt(0).toUpperCase() + family.slice(1);
 }
 
 export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
@@ -136,6 +140,18 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const currentId = models?.current ?? snapshot?.strata?.engine?.model_id ?? null;
   const engineUp = snapshot?.strata?.engine?.up ?? false;
 
+  // family groups, keeping the backend order (family, then context desc)
+  const groups = useMemo(() => {
+    const map = new Map<string, ModelItem[]>();
+    for (const m of models?.items ?? []) {
+      const f = m.family || "другое";
+      const arr = map.get(f);
+      if (arr) arr.push(m);
+      else map.set(f, [m]);
+    }
+    return Array.from(map, ([family, items]) => ({ family, items }));
+  }, [models]);
+
   return (
     <div className="models">
       {(actionError || listError) && (
@@ -172,71 +188,79 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                   <th className="actions-col">действие</th>
                 </tr>
               </thead>
-              <tbody>
-                {models.items.map((m) => {
-                  const isCurrent = currentId === m.id;
-                  const isPending = pending?.id === m.id;
-                  const elapsed = isPending ? Math.max(0, Math.round((now - pending.startedAt) / 1000)) : 0;
-                  const pct = isPending ? Math.min(96, Math.round((elapsed / LOAD_ESTIMATE_SEC) * 100)) : 0;
-                  const overloaded = elapsed > 240;
-                  return (
-                    <tr key={m.id} className={isCurrent ? "row-current" : ""}>
-                      <td>
-                        <div className="model-name">
-                          {m.name}
-                          {isCurrent && <Badge tone="accent">текущая</Badge>}
-                        </div>
-                        <div className="model-sub mono">
-                          {m.starter} · {m.config}
-                        </div>
-                        {isPending && (
-                          <div className="load-progress">
-                            <div className="progress">
-                              <i style={{ width: `${pct}%` }} />
-                            </div>
-                            <div className={`load-text${overloaded ? " warn" : ""}`}>
-                              загружается… {elapsed} с
-                              {overloaded ? " (затянулось — см. лог на риге)" : ""}
-                            </div>
+              {groups.map((g) => (
+                <tbody key={g.family}>
+                  <tr className="group-row">
+                    <td colSpan={5}>
+                      <span className="group-title">{groupLabel(g.family)}</span>
+                      <span className="group-count">{g.items.length}</span>
+                    </td>
+                  </tr>
+                  {g.items.map((m) => {
+                    const isCurrent = currentId === m.id;
+                    const isPending = pending?.id === m.id;
+                    const elapsed = isPending ? Math.max(0, Math.round((now - pending.startedAt) / 1000)) : 0;
+                    const pct = isPending ? Math.min(96, Math.round((elapsed / LOAD_ESTIMATE_SEC) * 100)) : 0;
+                    const overloaded = elapsed > 240;
+                    return (
+                      <tr key={m.id} className={isCurrent ? "row-current" : ""}>
+                        <td>
+                          <div className="model-name">
+                            {m.name}
+                            {isCurrent && <Badge tone="accent">текущая</Badge>}
                           </div>
-                        )}
-                      </td>
-                      <td className="mono">{fmtContext(m.context)}</td>
-                      <td className="mono">{m.parallel}</td>
-                      <td>
-                        {isPending ? (
-                          <Badge tone="warn">загружается</Badge>
-                        ) : isCurrent || m.running ? (
-                          <Badge tone="ok">loaded</Badge>
-                        ) : (
-                          <Badge tone="dim">stopped</Badge>
-                        )}
-                      </td>
-                      <td className="actions-col">
-                        {isCurrent || m.running ? (
-                          <button
-                            type="button"
-                            className="btn btn-danger"
-                            disabled={pending !== null}
-                            onClick={() => onStop(m)}
-                          >
-                            Остановить
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            disabled={pending !== null}
-                            onClick={() => onStart(m)}
-                          >
-                            Запустить
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
+                          <div className="model-sub mono">
+                            {m.starter} · {m.config}
+                          </div>
+                          {isPending && (
+                            <div className="load-progress">
+                              <div className="progress">
+                                <i style={{ width: `${pct}%` }} />
+                              </div>
+                              <div className={`load-text${overloaded ? " warn" : ""}`}>
+                                загружается… {elapsed} с
+                                {overloaded ? " (затянулось — см. лог на риге)" : ""}
+                              </div>
+                            </div>
+                          )}
+                        </td>
+                        <td className="mono">{fmtContext(m.context)}</td>
+                        <td className="mono">{m.parallel}</td>
+                        <td>
+                          {isPending ? (
+                            <Badge tone="warn">загружается</Badge>
+                          ) : isCurrent || m.running ? (
+                            <Badge tone="ok">loaded</Badge>
+                          ) : (
+                            <Badge tone="dim">stopped</Badge>
+                          )}
+                        </td>
+                        <td className="actions-col">
+                          {isCurrent || m.running ? (
+                            <button
+                              type="button"
+                              className="btn btn-danger"
+                              disabled={pending !== null}
+                              onClick={() => onStop(m)}
+                            >
+                              Остановить
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              disabled={pending !== null}
+                              onClick={() => onStart(m)}
+                            >
+                              Запустить
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              ))}
             </table>
           </div>
         )}

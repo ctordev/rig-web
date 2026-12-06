@@ -1,5 +1,6 @@
-"""SSE hub: background thread collects a snapshot at 1 Hz and broadcasts to
-subscribers; also emits `models` events when the model list changes.
+"""SSE hub: background thread collects a snapshot at 2 Hz (500 ms) and
+broadcasts to subscribers; also emits `models` events when the model list
+changes.
 """
 import asyncio
 import json
@@ -48,9 +49,11 @@ class Hub:
         self._thread.start()
 
     def _run(self) -> None:
-        models_every = 5  # seconds between model-list polls
+        tick = 0.5          # seconds between snapshots (2 Hz)
+        models_every = 5.0  # seconds between model-list polls
         last_models_poll = 0.0
         while True:
+            t0 = time.monotonic()
             try:
                 snap = collectors.collect_snapshot()
                 snap = {"ts": time.time(), **snap}
@@ -67,7 +70,8 @@ class Hub:
                         self._broadcast("models", dump)
                 except Exception:
                     pass
-            time.sleep(1.0)
+            # keep the 500 ms cadence even if a collector was slow
+            time.sleep(max(0.05, tick - (time.monotonic() - t0)))
 
     def _broadcast(self, event: str, data) -> None:
         loop = self._loop

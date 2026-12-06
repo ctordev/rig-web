@@ -12,7 +12,7 @@ import { createServer } from "node:http";
 
 const PORT = Number(process.env.MOCK_PORT ?? 18091);
 const HOST = "127.0.0.1";
-const TICK_MS = 1000;
+const TICK_MS = 500;
 const LOAD_SEC = 8; // simulated model-load duration (real rig: 40–120 s)
 
 // ---------------------------------------------------------------- catalog --

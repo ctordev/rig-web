@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import type { StateSnapshot } from "../api";
 import { fmtNum } from "../api";
 import { Chart, Sparkline, type SeriesSpec } from "../components/Chart";
+import { CpuCores } from "../components/CpuCores";
 import { Badge, Card, Stats } from "../components/ui";
 import { C, FILL } from "../palette";
 
@@ -172,6 +173,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
               <Sparkline times={times} values={[d.cpuAvg]} color={C.blue} fill={FILL.blue} />
             </div>
           </div>
+          <CpuCores points={points} />
           <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={CPU_SPECS} height={170} windowSec={windowSec} />
         </Card>
 

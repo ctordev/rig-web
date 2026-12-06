@@ -104,4 +104,7 @@ else:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="info")
+    # timeout_graceful_shutdown: open SSE streams never finish on their own —
+    # without this a SIGTERM'd instance lingers forever holding a stale hub
+    uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="info",
+                timeout_graceful_shutdown=3)

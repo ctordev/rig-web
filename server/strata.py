@@ -7,11 +7,18 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import config
 
 _CONFIG_RE = re.compile(r"""--config\s+["']?([^\s"']*strata-[^\s"']*\.json)""")
+
+# The events hub ticks at 2 Hz and _conf_for_model() resolves the running
+# model through find_model() -> list_models(); a 3 s cache keeps the starter
+# directory scan off the hot path (the `models` SSE poll is 5 s anyway).
+_LIST_CACHE_SEC = 3.0
+_LIST_CACHE = {"ts": 0.0, "data": None}
 
 # Built-in fallback list for fake mode on a machine without the Strata dir.
 # Starter names here are placeholders; the real list comes from run-*.sh.
@@ -60,6 +67,11 @@ def _model_id_from_starter(starter_name: str) -> str:
     """run-qwen4-256k-p16.sh -> qwen4-256k-p16 (used as model id fallback)."""
     return starter_name[len("run-"):-len(".sh")] if starter_name.startswith("run-") \
         else Path(starter_name).stem
+
+
+def _family_of(model_id: str) -> str:
+    """Model family = first token of the id: qwen4-… -> qwen4, hy4-… -> hy4."""
+    return (model_id or "").split("-", 1)[0] or "?"
 
 
 def _parse_config(path: Path) -> dict:
@@ -132,6 +144,7 @@ def _scan_starters() -> list[dict]:
         items.append({
             "id": model_id,
             "name": cfg.get("model_name") or model_id,
+            "family": _family_of(model_id),
             "starter": starter.name,
             "config": cfg_name,
             "context": cfg.get("context", 0),
@@ -153,14 +166,22 @@ def _engine_current() -> str:
 
 
 def list_models() -> dict:
-    """GET /api/models payload."""
+    """GET /api/models payload (cached for a few seconds)."""
+    now = time.monotonic()
+    if _LIST_CACHE["data"] is not None and now - _LIST_CACHE["ts"] < _LIST_CACHE_SEC:
+        return _LIST_CACHE["data"]
     items = _scan_starters()
     if config.FAKE and not items:
         items = [dict(m) for m in _FAKE_MODELS]
     current = _engine_current()
     for it in items:
         it["running"] = bool(current) and it["id"] == current
-    return {"current": current, "items": items}
+        it.setdefault("family", _family_of(it["id"]))
+    # grouped listing: family first, then the biggest context within a family
+    items.sort(key=lambda it: (it.get("family", ""), -it.get("context", 0), it["id"]))
+    result = {"current": current, "items": items}
+    _LIST_CACHE.update(ts=now, data=result)
+    return result
 
 
 def find_model(model_id: str) -> dict | None:

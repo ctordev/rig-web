@@ -15,6 +15,9 @@ import config
 
 _MONITOR_CACHE_SEC = 5.0
 _MONITOR_CACHE = {"ts": 0.0, "data": None, "conf": None}
+# the hub ticks at 2 Hz: one engine poll per second is plenty
+_ENGINE_CACHE_SEC = 1.0
+_ENGINE_CACHE = {"ts": 0.0, "data": None}
 
 
 def _fake():
@@ -50,7 +53,16 @@ def _fake():
 
 
 def _poll_engine():
-    """GET /v1/models with a short timeout. Returns engine dict or None."""
+    """GET /v1/models with a short timeout, cached for 1 s. Engine dict or down-state."""
+    now = time.monotonic()
+    if _ENGINE_CACHE["data"] is not None and now - _ENGINE_CACHE["ts"] < _ENGINE_CACHE_SEC:
+        return dict(_ENGINE_CACHE["data"])   # a copy: collect() may fill in `parallel`
+    result = _poll_engine_fresh()
+    _ENGINE_CACHE.update(ts=now, data=result)
+    return result
+
+
+def _poll_engine_fresh():
     try:
         req = urllib.request.Request(config.STRATA_API, method="GET")
         with urllib.request.urlopen(req, timeout=1.0) as resp:

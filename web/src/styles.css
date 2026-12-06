@@ -956,3 +956,59 @@ body {
 *::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* ---- btop-style per-core CPU grid (CpuCores) ---- */
+.cpu-cores {
+  margin: 10px 0 6px;
+}
+
+.cpu-cores-hint {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-bottom: 6px;
+}
+
+.cpu-cores-plot {
+  position: relative;
+}
+
+.cpu-cores-plot canvas {
+  display: block;
+}
+
+.cpu-cores-tip {
+  position: absolute;
+  transform: translate(-50%, -135%);
+  pointer-events: none;
+  z-index: 5;
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-family: var(--mono);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+/* ---- models table: family group rows ---- */
+.group-row td {
+  background: var(--bg-soft);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-soft);
+  padding: 7px 12px;
+}
+
+.group-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text);
+  letter-spacing: 0.02em;
+}
+
+.group-count {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+}

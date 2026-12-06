@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 
 // ---------------------------------------------------------------------------
-// /api/state  (same body arrives in SSE event "snapshot", 1 Hz)
+// /api/state  (same body arrives in SSE event "snapshot", 2 Hz / 500 ms)
 // ---------------------------------------------------------------------------
 
 export interface CpuState {
@@ -156,6 +156,8 @@ export interface StateSnapshot {
 export interface ModelItem {
   id: string;
   name: string;
+  /** model family (first token of the id): qwen4 / hy4 / swift / qwen3.8 */
+  family?: string;
   starter: string;
   config: string;
   context: number;
@@ -227,7 +229,7 @@ export function stopModel(id: string): Promise<StartStopResponse> {
 export interface UseSSEOptions {
   /** named SSE event to listen for (default: plain "message" events) */
   event?: string;
-  /** how many recent points to keep (default 900 = 15 min at 1 Hz) */
+  /** how many recent points to keep (default 1800 = 15 min at 2 Hz) */
   bufferSize?: number;
   /** base reconnect delay in ms, exponential backoff up to 10 s (default 1000) */
   reconnectMs?: number;
@@ -247,7 +249,7 @@ export interface UseSSEResult<T> {
  * the most recent parsed points. Reconnects automatically after a drop.
  */
 export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResult<T> {
-  const { event, bufferSize = 900, reconnectMs = 1000 } = options;
+  const { event, bufferSize = 1800, reconnectMs = 1000 } = options;
   const [points, setPoints] = useState<T[]>([]);
   const [connected, setConnected] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);

@@ -1,0 +1,190 @@
+// btop-style per-core CPU grid: one canvas, every logical core is a cell with
+// a scrolling history strip (newest at the right, 1 px per sample) coloured by
+// load. Redraws on every SSE tick (500 ms), on resize and on hover.
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
+import type { StateSnapshot } from "../api";
+
+const WINDOW_SEC = 60;      // history depth of one cell
+const CELL_W = 64;          // cell width incl. padding, css px
+const CELL_H = 36;          // cell height incl. padding, css px
+const GAP = 6;              // gap between cells
+const PAD = 4;              // inner padding
+const LABEL_H = 10;         // top row inside a cell (index / current value)
+
+const COLD = [91, 157, 255];   // #5b9dff — idle
+const MID = [251, 191, 36];    // #fbbf24 — busy
+const HOT = [248, 113, 113];   // #f87171 — hot
+
+/** load % -> colour: blue (calm) -> amber (70 %) -> red (100 %) */
+function heat(pct: number): string {
+  const p = Math.max(0, Math.min(100, pct));
+  const [a, b, t] = p < 70 ? [COLD, MID, p / 70] : [MID, HOT, (p - 70) / 30];
+  const r = Math.round(a[0] + (b[0] - a[0]) * t);
+  const g = Math.round(a[1] + (b[1] - a[1]) * t);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * t);
+  return `rgb(${r},${g},${bl})`;
+}
+
+function lastFinite(arr: number[]): number | null {
+  for (let i = arr.length - 1; i >= 0; i--) {
+    const v = arr[i];
+    if (!Number.isNaN(v)) return v;
+  }
+  return null;
+}
+
+function cellPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+  ctx.beginPath();
+  // roundRect is not in every TS lib version — feature-detect it
+  const rr = (ctx as unknown as { roundRect?: (...a: number[]) => void }).roundRect;
+  if (typeof rr === "function") rr.call(ctx, x, y, w, h, 5);
+  else ctx.rect(x, y, w, h);
+}
+
+interface Hist {
+  /** per core: values, oldest first (NaN = gap) */
+  cores: number[][];
+  nCores: number;
+}
+
+export function CpuCores({ points }: { points: StateSnapshot[] }) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [width, setWidth] = useState(0);
+  const [hover, setHover] = useState<number | null>(null);
+
+  // rolling WINDOW_SEC of per-core values, oldest first
+  const hist: Hist = useMemo(() => {
+    if (points.length === 0) return { cores: [], nCores: 0 };
+    const t0 = points[points.length - 1].ts - WINDOW_SEC;
+    let i = points.length - 1;
+    while (i >= 0 && points[i].ts >= t0) i--;
+    const win = points.slice(i + 1);
+    const nCores = win.length > 0 ? (win[win.length - 1].cpu?.cores_pct?.length ?? 0) : 0;
+    if (!nCores) return { cores: [], nCores: 0 };
+    const cores: number[][] = Array.from({ length: nCores }, () => []);
+    for (const p of win) {
+      const cp = p.cpu?.cores_pct;
+      const ok = cp !== undefined && cp.length === nCores;
+      for (let c = 0; c < nCores; c++) cores[c].push(ok ? cp[c] : NaN);
+    }
+    return { cores, nCores };
+  }, [points]);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    ro.observe(el);
+    setWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+
+  const cols = Math.max(1, Math.floor((width + GAP) / (CELL_W + GAP)));
+  const rows = hist.nCores > 0 ? Math.ceil(hist.nCores / cols) : 0;
+  const canvasH = rows > 0 ? rows * (CELL_H + GAP) - GAP : 0;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || width === 0 || hist.nCores === 0) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(canvasH * dpr);
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${canvasH}px`;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, canvasH);
+    ctx.font = "9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    ctx.textBaseline = "alphabetic";
+
+    const gw = CELL_W - 2 * PAD;              // history strip width (1 sample = 1 px)
+    const stripTop = PAD + LABEL_H;           // strip top inside a cell
+    const gh = CELL_H - PAD - stripTop;       // strip height
+
+    for (let i = 0; i < hist.nCores; i++) {
+      const cx = (i % cols) * (CELL_W + GAP);
+      const cy = Math.floor(i / cols) * (CELL_H + GAP);
+
+      // cell background + border (brighter on hover)
+      cellPath(ctx, cx + 0.5, cy + 0.5, CELL_W - 1, CELL_H - 1);
+      ctx.fillStyle = "#0d131f";
+      ctx.fill();
+      ctx.strokeStyle = hover === i ? "#3d4d6b" : "#1f2735";
+      ctx.stroke();
+
+      const arr = hist.cores[i];
+      const lastV = lastFinite(arr);
+      // core index (top-left), current value (top-right)
+      ctx.fillStyle = "#5d6879";
+      ctx.textAlign = "left";
+      ctx.fillText(String(i), cx + PAD + 1, cy + PAD + 8);
+      if (lastV !== null) {
+        ctx.fillStyle = heat(lastV);
+        ctx.textAlign = "right";
+        ctx.fillText(`${Math.round(lastV)}%`, cx + CELL_W - PAD - 1, cy + PAD + 8);
+      }
+
+      // history: newest at the right, 1 px per sample, coloured by load
+      const start = Math.max(0, arr.length - Math.floor(gw));
+      for (let j = start; j < arr.length; j++) {
+        const v = arr[j];
+        if (Number.isNaN(v)) continue;
+        const x = cx + PAD + (gw - (arr.length - j));
+        const hh = (Math.max(0, Math.min(100, v)) / 100) * gh;
+        ctx.fillStyle = heat(v);
+        ctx.fillRect(x, cy + CELL_H - PAD - hh, 1, hh);
+      }
+    }
+    ctx.textAlign = "left";
+  }, [hist, width, cols, canvasH, hover]);
+
+  const onMove = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const col = Math.floor(x / (CELL_W + GAP));
+    const row = Math.floor(y / (CELL_H + GAP));
+    const inCellX = x - col * (CELL_W + GAP) <= CELL_W;
+    const inCellY = y - row * (CELL_H + GAP) <= CELL_H;
+    const i = row * cols + col;
+    const next = inCellX && inCellY && i >= 0 && i < hist.nCores ? i : null;
+    if (next !== hover) setHover(next);
+  };
+
+  const hoverV = hover !== null ? lastFinite(hist.cores[hover]) : null;
+
+  // the wrapper (and its ResizeObserver) must exist from the first render —
+  // before the first SSE point arrives — otherwise width stays 0 and the
+  // canvas is never sized
+  return (
+    <div className="cpu-cores" ref={wrapRef}>
+      {hist.nCores === 0 ? (
+        <div className="cpu-cores-hint">нет данных о ядрах</div>
+      ) : (
+        <>
+          <div className="cpu-cores-hint">
+            загрузка каждого ядра, % · история 60 с · обновление 500 мс
+          </div>
+          <div className="cpu-cores-plot" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
+            <canvas ref={canvasRef} />
+            {hover !== null && hoverV !== null && (
+              <div
+                className="cpu-cores-tip"
+                style={{
+                  left: (hover % cols) * (CELL_W + GAP) + CELL_W / 2,
+                  top: Math.floor(hover / cols) * (CELL_H + GAP),
+                }}
+              >
+                ядро {hover} · {hoverV.toFixed(0)} %
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

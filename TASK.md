@@ -23,7 +23,7 @@
   `/home/ashirin/rig-web/.venv` (создаёт deploy-скрипт, там Python 3.14).
   Венв Strata (`/home/ashirin/Strata/terminal/.venv`) и его зависимости
   не трогать и не использовать.
-- **Realtime**: SSE `GET /api/events` (событие `snapshot` раз в 1 Гц;
+- **Realtime**: SSE `GET /api/events` (событие `snapshot` раз в 0.5 Гц — 500 мс;
   события `models`, `log`). WebSocket не нужен: метрики однонаправленны.
 - **Frontend**: Vite **5.x** + React 18 + TypeScript 5 + uPlot.
   На рабочей станции Node 18.13 — новые Vite (6/7, требуют Node 20+) не ставить.
@@ -108,6 +108,7 @@ Backend вызывает monitor.sh с `CONF=<конфиг запущенной 
 {"current": "qwen4-35b-a3b-ud-q4_k_xl-p16-256k",
  "items": [{"id": "qwen4-35b-a3b-ud-q4_k_xl-p16-256k",
             "name": "Qwen4-35B-A3B 256K, 16 slots",
+            "family": "qwen4",
             "starter": "run-qwen4-256k-p16.sh",
             "config": "strata-qwen4-256k-p16.json",
             "context": 262144, "parallel": 16, "running": true}]}
@@ -116,6 +117,8 @@ Backend вызывает monitor.sh с `CONF=<конфиг запущенной 
 Список строится по `run-*.sh` в `RIG_WEB_STRATA_DIR`: имя конфига брать из текста
 стартера (`--config ".../strata-*.json"`), из конфига — `model_name`, `parallel`,
 `--max-context` из args. `current`/`running` — сверка с `/v1/models` на 8080.
+`family` — первый токен id (qwen4/hy4/swift/qwen3.8); список отсортирован по
+семейству, внутри семейства — по убыванию контекста; UI группирует по `family`.
 
 `POST /api/models/{id}/start` → `202 {"ok": true}` (запуск стартера в фоне через
 `setsid nohup`; загрузка модели идёт 40–120 с, готовность UI видит по `/api/state`).
@@ -123,7 +126,7 @@ Backend вызывает monitor.sh с `CONF=<конфиг запущенной 
 Ошибки: `404` неизвестная модель, `409` уже запущена / не запущена.
 В fake-режиме start/stop отвечают `{ok: true, fake: true}` и ничего не выполняют.
 
-`GET /api/events` — SSE: `snapshot` (1 Гц), `models` (при изменении списка),
+`GET /api/events` — SSE: `snapshot` (2 Гц, 500 мс), `models` (при изменении списка),
 `log` (строки лога; v1 — хвост `strata-<model>.log` запущенной модели, можно позже).
 
 ## Переменные окружения

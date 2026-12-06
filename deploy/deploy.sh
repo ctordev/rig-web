@@ -28,7 +28,9 @@ echo "== рестарт"
 # Два отдельных ssh-вызова: в командной строке shell, который ЗАПУСКАЕТ процесс, есть литерал
 # server/app.py, поэтому pkill в том же вызове убил бы сам ssh-сеанс (Error 255). Класс-запись [s]
 # в паттерне не даёт pkill совпасть с самим собой и с bash -c этого вызова (там "[s]erver...", а не "server...").
-ssh "$RIG_HOST" "pkill -f '[s]erver/app\.py' 2>/dev/null || true; sleep 1"
+# Второй pkill -9 добивает экземпляры, зависшие на graceful shutdown из-за открытых SSE-соединений
+# (в app.py для этого есть timeout_graceful_shutdown=3 — здесь -9 работает как страховка).
+ssh "$RIG_HOST" "pkill -f '[s]erver/app\.py' 2>/dev/null || true; sleep 1; pkill -9 -f '[s]erver/app\.py' 2>/dev/null || true; sleep 1"
 ssh "$RIG_HOST" "cd $RIG_DIR && setsid nohup .venv/bin/python server/app.py > /tmp/rig-web.log 2>&1 < /dev/null & echo started"
 
 echo "== health-check /api/state (до 30 с)"
