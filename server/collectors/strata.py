@@ -1,20 +1,26 @@
-"""Strata engine collector: /v1/models poll + monitor.sh snapshot (cached 5 s).
+"""Strata engine collector: /v1/models poll + monitor.sh snapshot.
 
-Degrades gracefully: if the engine does not answer -> engine.up=false,
-monitor=null, no exception escapes.
+The monitor snapshot is refreshed by a background thread at 1 Hz (the script
+itself takes ~0.16 s), so slot/queue/rate data is never more than ~1 s stale
+while the SSE hub keeps its 2 Hz cadence. Degrades gracefully: if the engine
+does not answer -> engine.up=false, monitor=null, no exception escapes.
 """
 import json
 import math
 import os
 import subprocess
+import threading
 import time
 import urllib.request
 from pathlib import Path
 
 import config
 
-_MONITOR_CACHE_SEC = 5.0
+_MONITOR_REFRESH_SEC = 1.0   # background refresh period
+_MONITOR_STALE_SEC = 4.0     # ignore the cache older than this
 _MONITOR_CACHE = {"ts": 0.0, "data": None, "conf": None}
+_worker_lock = threading.Lock()
+_worker_started = False
 # the hub ticks at 2 Hz: one engine poll per second is plenty
 _ENGINE_CACHE_SEC = 1.0
 _ENGINE_CACHE = {"ts": 0.0, "data": None}
@@ -116,12 +122,8 @@ def _config_field(conf, key):
         return 0
 
 
-def _monitor_snapshot(conf):
-    """Run `<MONITOR> --once --json` with CONF=<conf>, cached for 5 s."""
-    now = time.monotonic()
-    if (_MONITOR_CACHE["data"] is not None and _MONITOR_CACHE["conf"] == conf
-            and now - _MONITOR_CACHE["ts"] < _MONITOR_CACHE_SEC):
-        return _MONITOR_CACHE["data"]
+def _run_monitor(conf):
+    """One `<MONITOR> --once --json` run (~0.16 s); None on any failure."""
     if not os.path.exists(config.MONITOR):
         return None
     env = dict(os.environ)
@@ -131,13 +133,50 @@ def _monitor_snapshot(conf):
         out = subprocess.run([config.MONITOR, "--once", "--json"],
                              capture_output=True, text=True, timeout=4, env=env)
         if out.returncode != 0:
-            data = None
-        else:
-            data = json.loads(out.stdout)
+            return None
+        return json.loads(out.stdout)
     except Exception:
-        data = None
-    _MONITOR_CACHE.update(ts=now, data=data, conf=conf)
-    return data
+        return None
+
+
+def _worker_loop():
+    """Refresh the monitor snapshot every second, off the hub thread."""
+    while True:
+        t0 = time.monotonic()
+        try:
+            engine = _poll_engine()
+            conf = _conf_for_model(engine["model_id"]) if engine["up"] else None
+            data = _run_monitor(conf) if engine["up"] else None
+            _MONITOR_CACHE.update(ts=time.monotonic(), data=data, conf=conf)
+        except Exception:
+            pass
+        time.sleep(max(0.05, _MONITOR_REFRESH_SEC - (time.monotonic() - t0)))
+
+
+def _ensure_worker():
+    global _worker_started
+    if not _worker_started:
+        with _worker_lock:
+            if not _worker_started:
+                _worker_started = True
+                threading.Thread(target=_worker_loop, daemon=True,
+                                 name="rig-web-monitor").start()
+
+
+def _monitor_snapshot(conf):
+    """Latest cached snapshot; the worker thread fills it at 1 Hz.
+
+    Cold start fetches once synchronously so the first paint is not empty.
+    """
+    _ensure_worker()
+    cache = _MONITOR_CACHE
+    if cache["ts"] == 0.0:
+        _MONITOR_CACHE.update(ts=time.monotonic(), data=_run_monitor(conf), conf=conf)
+        cache = _MONITOR_CACHE
+    if (cache["data"] is None or cache["conf"] != conf
+            or time.monotonic() - cache["ts"] > _MONITOR_STALE_SEC):
+        return None
+    return cache["data"]
 
 
 def collect() -> dict:

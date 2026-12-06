@@ -1010,6 +1010,12 @@ body {
   white-space: nowrap;
 }
 
+/* ---- strata view: slot group tag ---- */
+.slot-grp {
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
 /* ---- strata view: topology line ---- */
 .topo-line {
   margin-top: 8px;

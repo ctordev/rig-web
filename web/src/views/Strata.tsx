@@ -2,7 +2,7 @@
 // queue, rates (with live history), slot grid with conversation-cache
 // occupancy, engine-side GPUs, layer topology, recent requests and the
 // activity event log. Every number refreshes with the SSE stream; the
-// monitor snapshot itself is cached by the backend for 5 s.
+// monitor snapshot itself is refreshed by a background thread at 1 Hz.
 
 import { useMemo } from "react";
 import {
@@ -18,15 +18,13 @@ import { Chart, Sparkline, type SeriesSpec } from "../components/Chart";
 import { Badge, Card, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { C, FILL } from "../palette";
 
-const RATE_SPECS: SeriesSpec[] = [
-  { label: "answer, tok/s", color: C.green, fill: FILL.green },
-  { label: "prefill, tok/s", color: C.cyan },
-  { label: "активных слотов", color: C.amber, scale: "y2" },
-];
-
 const DECODE_SPEC: SeriesSpec[] = [{ label: "decode, tok/s", color: C.green, fill: FILL.green }];
 const PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const TTFT_SPEC: SeriesSpec[] = [{ label: "TTFT, с", color: C.amber }];
+
+const ANSWER_SPEC: SeriesSpec[] = [{ label: "answer, tok/s", color: C.green, fill: FILL.green }];
+const PREFILL_LIVE_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
+const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
 
 function slotStateClass(state: string | null | undefined): string {
   switch (state) {
@@ -114,7 +112,7 @@ export function Strata({
   }, [recentSrc]);
 
   // per-slot decode speed history (60 s) from the SSE points; the monitor
-  // cache behind it refreshes every 5 s, so the grid steps at that rate
+  // cache behind it refreshes every 1 s, so the grid steps at that rate
   const slotHist = useMemo(() => {
     if (points.length === 0) return { times: [] as number[], series: [] as (number | null)[][] };
     const t0 = points[points.length - 1].ts - 60;
@@ -207,6 +205,7 @@ export function Strata({
   const totals = monitor.totals ?? {};
   const activity = monitor.activity ?? null;
   const slots: MonitorSlot[] = work.slots ?? [];
+  const liveReqs = work.requests ?? [];
 
   const slotCount = work.slots_effective ?? engine.parallel ?? 16;
   const byIndex = new Map<number, MonitorSlot>();
@@ -218,6 +217,10 @@ export function Strata({
   for (let i = 0; i < slotCount; i++) cells.push(byIndex.get(i) ?? { slot: i, state: "idle" });
 
   const activeCount = cells.filter((c) => c.state && c.state !== "idle").length;
+  // a lone request runs on the engine's solo GEN path and holds no slot, so
+  // the slot grid stays empty while work.active counts it
+  const workActive = work.active ?? activeCount;
+  const soloCount = work.outside_slots ?? 0;
   const uptime = fmtUptime(inst.boot_time ?? null, snapshot.ts);
   // how old the monitor snapshot is, in seconds — ticks with every SSE frame
   const freshS = Math.max(0, snapshot.ts - (monitor.sampled_at ?? snapshot.ts));
@@ -269,7 +272,7 @@ export function Strata({
             items={[
               { label: "queued", value: num(work.queued) },
               { label: "waiting", value: num(work.waiting) },
-              { label: "active", value: num(work.active ?? activeCount) },
+              { label: "active", value: num(workActive) },
               { label: "занятых слотов", value: num(work.occupied_slots ?? activeCount) },
               { label: "вне слотов", value: num(work.outside_slots) },
               { label: "старейшее в очереди", value: work.oldest_queue_s != null ? `${num(work.oldest_queue_s, 1)} с` : "—" },
@@ -295,16 +298,21 @@ export function Strata({
               { label: "окно замера", value: rates.answer_window_s != null ? `${num(rates.answer_window_s, 1)} с` : "—" },
             ]}
           />
-          <Chart
-            times={hist.times}
-            values={[hist.ans, hist.pre, hist.act]}
-            specs={RATE_SPECS}
-            height={130}
-            windowSec={300}
-            yTickFmt={(v) => `${v}`}
-            fmt={(v) => num(v, 1)}
-          />
-          <div className="hint">история за 5 мин · шаг потока 500 мс, монитор кэшируется на 5 с</div>
+          <div className="speed-mini-grid">
+            <div className="speed-mini">
+              <div className="speed-mini-title">answer, tok/s</div>
+              <Chart times={hist.times} values={[hist.ans]} specs={ANSWER_SPEC} height={80} windowSec={300} fmt={(v) => num(v, 1)} />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">prefill, tok/s</div>
+              <Chart times={hist.times} values={[hist.pre]} specs={PREFILL_LIVE_SPEC} height={80} windowSec={300} fmt={(v) => num(v, 0)} />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">активных запросов</div>
+              <Chart times={hist.times} values={[hist.act]} specs={ACTIVE_SPEC} height={80} windowSec={300} fmt={(v) => num(v, 0)} />
+            </div>
+          </div>
+          <div className="hint">история за 5 мин · шаг потока 500 мс, монитор обновляется раз в 1 с</div>
         </Card>
 
         <Card
@@ -343,14 +351,20 @@ export function Strata({
               );
             })}
           </div>
-          <div className="hint">послестопная скорость, tok/s · история 60 с · монитор кэшируется на 5 с</div>
+          <div className="hint">
+            послестопная скорость, tok/s · история 60 с · монитор обновляется раз в 1 с
+            {soloCount > 0 && " · сейчас solo-запрос вне слотов — ячейки выше пустуют"}
+          </div>
         </Card>
 
         <Card
           wide
-          title={`Слоты (${activeCount} активных из ${slotCount})`}
+          title={`Слоты (занято ${activeCount} из ${slotCount})`}
           badge={
             <>
+              {soloCount > 0 && (
+                <Badge tone="info">solo: {num(soloCount)} вне слотов</Badge>
+              )}
               <span className="legend-chip">
                 <i style={{ background: "#7c8698" }} />idle
               </span>
@@ -375,6 +389,7 @@ export function Strata({
                 <div key={typeof c.slot === "number" ? c.slot : i} className={`slot-cell ${slotStateClass(state)}`}>
                   <div className="slot-head">
                     <span className="slot-num">#{typeof c.slot === "number" ? c.slot : i}</span>
+                    <span className="slot-grp">G{c.group ?? "–"}</span>
                     <span className="slot-state">{state}</span>
                   </div>
                   {active ? (
@@ -421,7 +436,70 @@ export function Strata({
               );
             })}
           </div>
-          <div className="hint">кэш — токены диалога, удержанные слотом между запросами (prompt cache)</div>
+          <div className="hint">
+            кэш — токены диалога, удержанные слотом между запросами (prompt cache);
+            одиночный запрос без параллельных движок ведёт solo-путём (GEN) и слот не занимает —
+            его скорость видна в карточках «Скорость»
+          </div>
+        </Card>
+
+        <Card
+          wide
+          title="Живые запросы"
+          badge={<Badge tone={liveReqs.length > 0 ? "ok" : "dim"}>{liveReqs.length} в работе</Badge>}
+        >
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>id</th>
+                  <th>state</th>
+                  <th>маршрут</th>
+                  <th className="num">prompt</th>
+                  <th className="num">out</th>
+                  <th className="num">t/s</th>
+                  <th className="num">1-й токен</th>
+                </tr>
+              </thead>
+              <tbody>
+                {liveReqs.length === 0 && (
+                  <tr><td colSpan={7} className="muted">нет активных запросов — движок простаивает</td></tr>
+                )}
+                {liveReqs.slice(0, 8).map((r) => {
+                  const route = r.replica != null || r.slot != null
+                    ? `${r.replica != null ? `R${r.replica}/` : ""}S${r.slot ?? "--"}`
+                    : "solo";
+                  const rate =
+                    r.slot != null
+                      ? slots.find((s) => s.request_id === r.id && s.slot === r.slot)?.tok_s ?? null
+                      : null;
+                  const promptLabel =
+                    r.state === "reading" && r.prompt_read != null
+                      ? `${num(r.prompt_read)}/${num(r.prompt_tokens)}`
+                      : fmtTok(r.prompt_tokens);
+                  return (
+                    <tr key={r.id ?? ""}>
+                      <td className="mono">{r.id}</td>
+                      <td className={`mono ${r.state === "decoding" ? "tone-ok" : r.state === "reading" ? "tone-warn" : ""}`}>
+                        {r.state}
+                      </td>
+                      <td className="mono">
+                        {route}
+                        {r.group != null ? ` · G${r.group}` : ""}
+                      </td>
+                      <td className="num">{promptLabel}</td>
+                      <td className="num">{fmtTok(r.generated)}</td>
+                      <td className="num">{rate != null ? num(rate, 1) : "—"}</td>
+                      <td className="num">{r.first_engine_token_s != null ? `${num(r.first_engine_token_s, 2)} с` : "—"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="hint">
+            live-запросы движка (панель REQUESTS монитора); solo-запрос идёт без слота — маршрут «solo»
+          </div>
         </Card>
 
         <Card
@@ -556,7 +634,7 @@ export function Strata({
         </Card>
       </div>
       <div className="hint">
-        источник: monitor.sh --once --json (снимок кэшируется backend-ом не чаще раза в 5 с); снимок от {fmtClock(monitor.sampled_at ?? null)}
+        источник: monitor.sh --once --json (снимок обновляется фоновым потоком раз в 1 с); снимок от {fmtClock(monitor.sampled_at ?? null)}
       </div>
     </div>
   );

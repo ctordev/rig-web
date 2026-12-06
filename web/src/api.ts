@@ -99,6 +99,23 @@ export interface MonitorWork {
   queue_timeouts?: number | null;
   client_disconnect_cancels?: number | null;
   slots?: MonitorSlot[];
+  /** live (queued/reading/decoding) requests, the TUI's REQUESTS panel */
+  requests?: MonitorRequest[];
+}
+
+export interface MonitorRequest {
+  id?: string | null;
+  /** "queued" | "reading" | "decoding" (defensively: any string) */
+  state?: string | null;
+  slot?: number | null;
+  group?: number | null;
+  replica?: number | null;
+  prompt_tokens?: number | null;
+  prompt_read?: number | null;
+  generated?: number | null;
+  first_engine_token_s?: number | null;
+  queued_at?: number | null;
+  admitted_at?: number | null;
 }
 
 export interface MonitorInstance {
