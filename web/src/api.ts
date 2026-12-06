@@ -123,6 +123,74 @@ export interface MonitorRates {
   output_tokens_server_counter?: number | null;
 }
 
+/** Engine-side per-GPU telemetry (from the engine, not nvidia-smi). */
+export interface MonitorDevice {
+  index?: number | null;
+  name?: string | null;
+  mem_used?: number | null;
+  mem_total?: number | null;
+  util?: number | null;
+  temp?: number | null;
+  power?: number | null;
+  power_limit?: number | null;
+  pcie_gen?: number | null;
+  pcie_gen_max?: number | null;
+  pcie_width?: number | null;
+  pcie_width_max?: number | null;
+}
+
+export interface MonitorTopologyStage {
+  stage?: number | null;
+  layer_start?: number | null;
+  layer_end?: number | null;
+  engine_ordinal?: number | null;
+  device_index?: number | null;
+}
+
+export interface MonitorTopology {
+  mode?: string | null;
+  configured_split?: string | null;
+  selected_devices?: number[] | null;
+  resolved?: boolean | null;
+  stages?: MonitorTopologyStage[] | null;
+  source?: string | null;
+}
+
+/** One finished request from the engine's recent-requests ring. */
+export interface MonitorRecentRequest {
+  id?: string | null;
+  time?: number | null;
+  duration_s?: number | null;
+  finish?: string | null;
+  prompt_tokens?: number | null;
+  reused?: number | null;
+  output_tokens?: number | null;
+  prompt_ms?: number | null;
+  decode_ms?: number | null;
+  first_engine_token_s?: number | null;
+}
+
+export interface MonitorTotals {
+  since?: number | null;
+  requests?: number | null;
+  prompt_tokens?: number | null;
+  output_tokens?: number | null;
+}
+
+export interface MonitorActivityEvent {
+  seq?: number | null;
+  at?: number | null;
+  request_id?: string | null;
+  event?: string | null;
+  outcome?: string | null;
+}
+
+export interface MonitorActivity {
+  available?: boolean | null;
+  last_seq?: number | null;
+  events?: MonitorActivityEvent[] | null;
+}
+
 export interface MonitorSnapshot {
   schema_version?: number;
   source?: string | null;
@@ -131,6 +199,12 @@ export interface MonitorSnapshot {
   model?: MonitorModel | null;
   work?: MonitorWork | null;
   rates?: MonitorRates | null;
+  topology?: MonitorTopology | null;
+  devices?: MonitorDevice[] | null;
+  ram?: { used?: number | null; total?: number | null } | null;
+  recent?: MonitorRecentRequest[] | null;
+  totals?: MonitorTotals | null;
+  activity?: MonitorActivity | null;
 }
 
 export interface StrataState {

@@ -991,6 +991,12 @@ body {
   white-space: nowrap;
 }
 
+/* ---- strata view: topology line ---- */
+.topo-line {
+  margin-top: 8px;
+  line-height: 1.5;
+}
+
 /* ---- models table: family group rows ---- */
 .group-row td {
   background: var(--bg-soft);

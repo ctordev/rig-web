@@ -121,7 +121,7 @@ export default function App() {
         <div className="view" key={tab}>
           {tab === "dashboard" && <Dashboard points={sse.points} />}
           {tab === "models" && <Models snapshot={latest} />}
-          {tab === "strata" && <Strata snapshot={latest} />}
+          {tab === "strata" && <Strata snapshot={latest} points={sse.points} />}
         </div>
       </main>
     </div>

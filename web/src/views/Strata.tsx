@@ -1,7 +1,10 @@
-// Strata: engine instance state, slot grid, queue — a read-only mirror of
-// what monitor.sh shows, built on the `strata.monitor` snapshot (null when
-// the engine does not answer).
+// Strata: a read-only mirror of monitor.sh telemetry — instance, model,
+// queue, rates (with live history), slot grid with conversation-cache
+// occupancy, engine-side GPUs, layer topology, recent requests and the
+// activity event log. Every number refreshes with the SSE stream; the
+// monitor snapshot itself is cached by the backend for 5 s.
 
+import { useMemo } from "react";
 import {
   fmtClock,
   fmtContext,
@@ -11,7 +14,15 @@ import {
   type MonitorWork,
   type StateSnapshot,
 } from "../api";
+import { Chart, type SeriesSpec } from "../components/Chart";
 import { Badge, Card, EmptyState, Stats, type BadgeTone } from "../components/ui";
+import { C, FILL } from "../palette";
+
+const RATE_SPECS: SeriesSpec[] = [
+  { label: "answer, tok/s", color: C.green, fill: FILL.green },
+  { label: "prefill, tok/s", color: C.cyan },
+  { label: "активных слотов", color: C.amber, scale: "y2" },
+];
 
 function slotStateClass(state: string | null | undefined): string {
   switch (state) {
@@ -36,7 +47,39 @@ function num(v: number | null | undefined, digits = 0): string {
   return fmtNum(v ?? null, digits);
 }
 
-export function Strata({ snapshot }: { snapshot: StateSnapshot | null }) {
+function fmtTok(v: number | null | undefined): string {
+  if (v === null || v === undefined) return "—";
+  return v.toLocaleString("ru-RU");
+}
+
+function gib(bytes: number | null | undefined, digits = 1): string {
+  if (bytes === null || bytes === undefined) return "—";
+  return (bytes / 2 ** 30).toFixed(digits);
+}
+
+export function Strata({
+  snapshot,
+  points,
+}: {
+  snapshot: StateSnapshot | null;
+  points: StateSnapshot[];
+}) {
+  // live history of rates / active slots for the chart (500 ms ticks)
+  const hist = useMemo(() => {
+    const times: number[] = [];
+    const ans: (number | null)[] = [];
+    const pre: (number | null)[] = [];
+    const act: (number | null)[] = [];
+    for (const p of points) {
+      times.push(p.ts);
+      const r = p.strata?.monitor?.rates ?? null;
+      ans.push(r?.answer_tok_s ?? null);
+      pre.push(r?.prefill_tok_s ?? null);
+      act.push(p.strata?.monitor?.work?.active ?? null);
+    }
+    return { times, ans, pre, act };
+  }, [points]);
+
   if (!snapshot) {
     return (
       <Card title="Strata">
@@ -99,6 +142,11 @@ export function Strata({ snapshot }: { snapshot: StateSnapshot | null }) {
   const model = monitor.model ?? {};
   const work: MonitorWork = monitor.work ?? {};
   const rates = monitor.rates ?? {};
+  const topo = monitor.topology ?? null;
+  const devices = monitor.devices ?? [];
+  const recent = monitor.recent ?? [];
+  const totals = monitor.totals ?? {};
+  const activity = monitor.activity ?? null;
   const slots: MonitorSlot[] = work.slots ?? [];
 
   const slotCount = work.slots_effective ?? engine.parallel ?? 16;
@@ -112,6 +160,10 @@ export function Strata({ snapshot }: { snapshot: StateSnapshot | null }) {
 
   const activeCount = cells.filter((c) => c.state && c.state !== "idle").length;
   const uptime = fmtUptime(inst.boot_time ?? null, snapshot.ts);
+  // how old the monitor snapshot is, in seconds — ticks with every SSE frame
+  const freshS = Math.max(0, snapshot.ts - (monitor.sampled_at ?? snapshot.ts));
+  const cacheTokens = slots.reduce((s, c) => s + (c.held_tokens ?? 0), 0);
+  const evRows = (activity?.events ?? []).slice(-12).reverse();
 
   return (
     <div className="strata">
@@ -126,16 +178,29 @@ export function Strata({ snapshot }: { snapshot: StateSnapshot | null }) {
               { label: "boot time", value: fmtClock(inst.boot_time ?? null) },
               { label: "аптайм", value: uptime },
               { label: "id", value: inst.id ?? "—" },
+              { label: "источник", value: monitor.source ?? "—" },
+              {
+                label: "свежесть монитора",
+                value: `${num(freshS, 1)} с назад`,
+                tone: freshS < 10 ? "ok" : "warn",
+              },
             ]}
           />
         </Card>
 
-        <Card title="Модель" badge={model.loaded === false ? <Badge tone="warn">не загружена</Badge> : <Badge tone="ok">загружена</Badge>}>
+        <Card
+          title="Модель"
+          badge={model.loaded === false ? <Badge tone="warn">не загружена</Badge> : <Badge tone="ok">загружена</Badge>}
+        >
           <Stats
             items={[
               { label: "id", value: model.id ?? engine.model_id ?? "—" },
               { label: "контекст", value: fmtContext(model.context ?? engine.context) },
               { label: "слоты", value: `${num(work.slots_effective ?? engine.parallel)} / ${num(work.slots_requested ?? engine.parallel)}` },
+              { label: "групп", value: num(work.groups) },
+              { label: "запросов с загрузки", value: fmtTok(totals.requests) },
+              { label: "prompt токенов", value: fmtTok(totals.prompt_tokens) },
+              { label: "output токенов", value: fmtTok(totals.output_tokens) },
             ]}
           />
         </Card>
@@ -145,25 +210,42 @@ export function Strata({ snapshot }: { snapshot: StateSnapshot | null }) {
             items={[
               { label: "queued", value: num(work.queued) },
               { label: "waiting", value: num(work.waiting) },
-              { label: "admission_rejected", value: num(work.admission_rejected) },
               { label: "active", value: num(work.active ?? activeCount) },
               { label: "занятых слотов", value: num(work.occupied_slots ?? activeCount) },
-              { label: "groups", value: num(work.groups) },
+              { label: "вне слотов", value: num(work.outside_slots) },
               { label: "старейшее в очереди", value: work.oldest_queue_s != null ? `${num(work.oldest_queue_s, 1)} с` : "—" },
-              { label: "admission limit", value: num(work.admission_limit) },
+              { label: "admission rejected", value: num(work.admission_rejected) },
+              { label: "queue timeouts", value: num(work.queue_timeouts) },
+              { label: "client disconnect cancels", value: num(work.client_disconnect_cancels) },
             ]}
           />
         </Card>
 
-        <Card title="Скорость">
+        <Card
+          title="Скорость"
+          badge={
+            <Badge tone={activeCount > 0 ? "ok" : "dim"}>
+              output всего: {fmtTok(rates.output_tokens_server_counter)}
+            </Badge>
+          }
+        >
           <Stats
             items={[
               { label: "answer, tok/s", value: num(rates.answer_tok_s, 1) },
               { label: "prefill, tok/s", value: num(rates.prefill_tok_s, 1) },
-              { label: "output всего", value: num(rates.output_tokens_server_counter) },
+              { label: "окно замера", value: rates.answer_window_s != null ? `${num(rates.answer_window_s, 1)} с` : "—" },
             ]}
           />
-          <div className="hint">токены/с на слот — в сетке слотов ниже</div>
+          <Chart
+            times={hist.times}
+            values={[hist.ans, hist.pre, hist.act]}
+            specs={RATE_SPECS}
+            height={130}
+            windowSec={300}
+            yTickFmt={(v) => `${v}`}
+            fmt={(v) => num(v, 1)}
+          />
+          <div className="hint">история за 5 мин · шаг потока 500 мс, монитор кэшируется на 5 с</div>
         </Card>
 
         <Card
@@ -180,6 +262,9 @@ export function Strata({ snapshot }: { snapshot: StateSnapshot | null }) {
               <span className="legend-chip">
                 <i style={{ background: "#34d399" }} />decoding
               </span>
+              <span className="legend-chip">
+                <i style={{ background: "#a78bfa" }} />кэш {fmtTok(cacheTokens)} tok
+              </span>
             </>
           }
         >
@@ -187,6 +272,7 @@ export function Strata({ snapshot }: { snapshot: StateSnapshot | null }) {
             {cells.map((c, i) => {
               const state = c.state ?? "idle";
               const active = state !== "idle";
+              const held = c.held_tokens ?? 0;
               return (
                 <div key={typeof c.slot === "number" ? c.slot : i} className={`slot-cell ${slotStateClass(state)}`}>
                   <div className="slot-head">
@@ -197,12 +283,30 @@ export function Strata({ snapshot }: { snapshot: StateSnapshot | null }) {
                     <div className="slot-body">
                       <div className="slot-line">
                         <span className="slot-k">held</span>
-                        <span className="slot-v mono">{num(c.held_tokens)} tok</span>
+                        <span className="slot-v mono">{fmtTok(held)} tok</span>
                       </div>
                       <div className="slot-line">
                         <span className="slot-k">tok/s</span>
                         <span className="slot-v mono">{c.tok_s != null ? num(c.tok_s, 1) : "—"}</span>
                       </div>
+                      {c.prompt_tokens != null && (
+                        <div className="slot-line">
+                          <span className="slot-k">prompt</span>
+                          <span className="slot-v mono">{fmtTok(c.prompt_tokens)} tok</span>
+                        </div>
+                      )}
+                      {c.generated != null && (
+                        <div className="slot-line">
+                          <span className="slot-k">gen</span>
+                          <span className="slot-v mono">{fmtTok(c.generated)} tok</span>
+                        </div>
+                      )}
+                      {c.elapsed_s != null && (
+                        <div className="slot-line">
+                          <span className="slot-k">время</span>
+                          <span className="slot-v mono">{num(c.elapsed_s, 1)} с</span>
+                        </div>
+                      )}
                       {c.request_id && (
                         <div className="slot-line">
                           <span className="slot-k">req</span>
@@ -211,11 +315,145 @@ export function Strata({ snapshot }: { snapshot: StateSnapshot | null }) {
                       )}
                     </div>
                   ) : (
-                    <div className="slot-body slot-body-idle">ожидание</div>
+                    <div className="slot-body slot-body-idle">
+                      {held > 0 ? <>кэш<br />{fmtTok(held)} tok</> : "ожидание"}
+                    </div>
                   )}
                 </div>
               );
             })}
+          </div>
+          <div className="hint">кэш — токены диалога, удержанные слотом между запросами (prompt cache)</div>
+        </Card>
+
+        <Card
+          wide
+          title="Устройства движка"
+          badge={topo ? <Badge tone="dim">{topo.mode ?? "—"}</Badge> : undefined}
+        >
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>GPU</th>
+                  <th>память</th>
+                  <th className="num">util</th>
+                  <th className="num">темп.</th>
+                  <th className="num">мощн.</th>
+                  <th>PCIe</th>
+                </tr>
+              </thead>
+              <tbody>
+                {devices.length === 0 && (
+                  <tr><td colSpan={6} className="muted">нет данных об устройствах</td></tr>
+                )}
+                {devices.map((d) => (
+                  <tr key={d.index}>
+                    <td className="mono">#{d.index} · {d.name}</td>
+                    <td className="mono">{gib(d.mem_used)} / {gib(d.mem_total, 0)} ГиБ</td>
+                    <td className="num">{num(d.util)} %</td>
+                    <td className="num">{num(d.temp)} °C</td>
+                    <td className="num">{num(d.power, 0)} / {num(d.power_limit, 0)} Вт</td>
+                    <td className="mono">
+                      gen{d.pcie_gen ?? "?"}×{d.pcie_width ?? "?"}
+                      {d.pcie_gen_max != null && (d.pcie_gen_max !== d.pcie_gen || d.pcie_width_max !== d.pcie_width)
+                        ? ` (макс gen${d.pcie_gen_max}×${d.pcie_width_max})`
+                        : ""}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {topo && (topo.stages ?? []).length > 0 && (
+            <div className="hint topo-line">
+              {(topo.stages ?? []).map((s) =>
+                `stage ${s.stage}: слои ${s.layer_start}–${s.layer_end} → GPU ${s.device_index}`,
+              ).join(" · ")}
+              {" · источник: "}{topo.source ?? "—"}
+            </div>
+          )}
+        </Card>
+
+        <Card wide title="Последние запросы" badge={<Badge tone="dim">{recent.length} в кольце</Badge>}>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>время</th>
+                  <th>id</th>
+                  <th className="num">длит.</th>
+                  <th>finish</th>
+                  <th className="num">prompt</th>
+                  <th className="num">кэш-повтор</th>
+                  <th className="num">output</th>
+                  <th className="num">prefill</th>
+                  <th className="num">decode</th>
+                  <th className="num">1-й токен</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recent.length === 0 && (
+                  <tr><td colSpan={10} className="muted">запросов ещё не было</td></tr>
+                )}
+                {recent.slice(0, 10).map((r) => {
+                  const reuse = r.prompt_tokens ? ((r.reused ?? 0) / r.prompt_tokens) * 100 : null;
+                  return (
+                    <tr key={r.id ?? r.time}>
+                      <td className="mono">{fmtClock(r.time ?? null)}</td>
+                      <td className="mono">{r.id}</td>
+                      <td className="num">{num(r.duration_s, 1)} с</td>
+                      <td className="mono">{r.finish ?? "—"}</td>
+                      <td className="num">{fmtTok(r.prompt_tokens)}</td>
+                      <td className="num">{reuse != null ? `${num(reuse, 0)} %` : "—"}</td>
+                      <td className="num">{fmtTok(r.output_tokens)}</td>
+                      <td className="num">{num(r.prompt_ms, 0)} мс</td>
+                      <td className="num">{num(r.decode_ms, 0)} мс</td>
+                      <td className="num">{num(r.first_engine_token_s, 2)} с</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="hint">кэш-повтор — доля prompt-токенов, переиспользованных из prompt cache</div>
+        </Card>
+
+        <Card
+          wide
+          title="События движка"
+          badge={
+            activity?.available === false
+              ? <Badge tone="warn">недоступны</Badge>
+              : <Badge tone="dim">seq {activity?.last_seq ?? "—"}</Badge>
+          }
+        >
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th className="num">seq</th>
+                  <th>время</th>
+                  <th>request</th>
+                  <th>событие</th>
+                  <th>outcome</th>
+                </tr>
+              </thead>
+              <tbody>
+                {evRows.length === 0 && (
+                  <tr><td colSpan={5} className="muted">событий нет</td></tr>
+                )}
+                {evRows.map((e) => (
+                  <tr key={e.seq}>
+                    <td className="num mono">{e.seq}</td>
+                    <td className="mono">{fmtClock(e.at ?? null)}</td>
+                    <td className="mono">{e.request_id ?? "—"}</td>
+                    <td className="mono">{e.event}</td>
+                    <td className="mono">{e.outcome ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </Card>
       </div>
