@@ -91,9 +91,11 @@ export function Strata({
     return { times, ans, pre, act };
   }, [points]);
 
-  // per-request speeds from the finished-requests ring (oldest first)
+  // per-request speeds from the finished-requests ring; the ring is in
+  // completion order, the charts need chronological order (a long request
+  // finishes after shorter ones that started later)
   const reqHist = useMemo(() => {
-    const rows = [...recentSrc].reverse();
+    const rows = [...recentSrc].sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
     const times: number[] = [];
     const dec: (number | null)[] = [];
     const pre: (number | null)[] = [];
