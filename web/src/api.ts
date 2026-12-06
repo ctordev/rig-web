@@ -1,0 +1,352 @@
+// Typed REST client + SSE hook for the rig-web backend.
+// Contract source of truth: TASK.md («Контракт API»).
+
+import { useEffect, useRef, useState } from "react";
+
+// ---------------------------------------------------------------------------
+// /api/state  (same body arrives in SSE event "snapshot", 1 Hz)
+// ---------------------------------------------------------------------------
+
+export interface CpuState {
+  load1: number;
+  load5: number;
+  load15: number;
+  /** per-core utilisation in %, one entry per logical core */
+  cores_pct: number[];
+}
+
+export interface GpuState {
+  idx: number;
+  name: string;
+  util_pct: number;
+  mem_used_mib: number;
+  mem_total_mib: number;
+  temp_c: number;
+  power_w: number;
+}
+
+export interface MemState {
+  total_gib: number;
+  used_gib: number;
+  avail_gib: number;
+  swap_used_gib: number;
+  hugepages_mib: number;
+}
+
+export interface DiskTopProc {
+  pid: number;
+  cmd: string;
+  read_mib_s: number;
+  write_mib_s: number;
+}
+
+export interface DiskState {
+  read_mib_s: number;
+  write_mib_s: number;
+  /** i/o busy percent */
+  io_pct: number;
+  /** top readers/writers — during model load this is the strata process */
+  top: DiskTopProc[];
+}
+
+export interface NetState {
+  rx_mib_s: number;
+  tx_mib_s: number;
+}
+
+export interface EngineState {
+  up: boolean;
+  /** model id currently served by the engine, null when nothing is loaded */
+  model_id: string | null;
+  state: string;
+  context: number | null;
+  parallel: number | null;
+}
+
+// monitor — snapshot of `monitor.sh --once --json` (sanitized telemetry v1),
+// or null when the engine does not answer. Typed defensively: every field
+// may be missing or null.
+export interface MonitorSlot {
+  slot?: number | null;
+  group?: number | null;
+  replica?: number | null;
+  request_id?: string | null;
+  /** "idle" | "reading" | "decoding" (defensively: any string) */
+  state?: string | null;
+  held_tokens?: number | null;
+  prompt_tokens?: number | null;
+  prompt_read?: number | null;
+  generated?: number | null;
+  elapsed_s?: number | null;
+  tok_s?: number | null;
+}
+
+export interface MonitorWork {
+  slots_requested?: number | null;
+  slots_effective?: number | null;
+  active?: number | null;
+  queued?: number | null;
+  waiting?: number | null;
+  outside_slots?: number | null;
+  groups?: number | null;
+  occupied_slots?: number | null;
+  max_queue?: number | null;
+  admission_limit?: number | null;
+  admission_reserved?: number | null;
+  admission_rejected?: number | null;
+  oldest_queue_s?: number | null;
+  queue_timeout_s?: number | null;
+  queue_timeouts?: number | null;
+  client_disconnect_cancels?: number | null;
+  slots?: MonitorSlot[];
+}
+
+export interface MonitorInstance {
+  id?: string | null;
+  /** epoch seconds */
+  boot_time?: number | null;
+  server?: string | null;
+  /** "ready" | "draining" | null */
+  state?: string | null;
+}
+
+export interface MonitorModel {
+  id?: string | null;
+  loaded?: boolean | null;
+  context?: number | null;
+}
+
+export interface MonitorRates {
+  answer_tok_s?: number | null;
+  answer_window_s?: number | null;
+  prefill_tok_s?: number | null;
+  output_tokens_server_counter?: number | null;
+}
+
+export interface MonitorSnapshot {
+  schema_version?: number;
+  source?: string | null;
+  sampled_at?: number | null;
+  instance?: MonitorInstance | null;
+  model?: MonitorModel | null;
+  work?: MonitorWork | null;
+  rates?: MonitorRates | null;
+}
+
+export interface StrataState {
+  engine: EngineState;
+  monitor: MonitorSnapshot | null;
+}
+
+export interface StateSnapshot {
+  /** epoch seconds */
+  ts: number;
+  cpu: CpuState;
+  gpus: GpuState[];
+  mem: MemState;
+  disk: DiskState;
+  net: NetState;
+  strata: StrataState;
+}
+
+// ---------------------------------------------------------------------------
+// /api/models
+// ---------------------------------------------------------------------------
+
+export interface ModelItem {
+  id: string;
+  name: string;
+  starter: string;
+  config: string;
+  context: number;
+  parallel: number;
+  running: boolean;
+}
+
+export interface ModelsResponse {
+  current: string | null;
+  items: ModelItem[];
+}
+
+export interface StartStopResponse {
+  ok: boolean;
+  fake?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// REST calls
+// ---------------------------------------------------------------------------
+
+async function jsonOrThrow<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const body = (await res.json()) as { detail?: string; message?: string; error?: string };
+      detail = body.detail ?? body.message ?? body.error ?? "";
+    } catch {
+      /* body is not JSON — ignore */
+    }
+    throw new ApiError(res.status, detail || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export function fetchState(): Promise<StateSnapshot> {
+  return fetch("/api/state").then((r) => jsonOrThrow<StateSnapshot>(r));
+}
+
+export function fetchModels(): Promise<ModelsResponse> {
+  return fetch("/api/models").then((r) => jsonOrThrow<ModelsResponse>(r));
+}
+
+export function startModel(id: string): Promise<StartStopResponse> {
+  return fetch(`/api/models/${encodeURIComponent(id)}/start`, { method: "POST" }).then((r) =>
+    jsonOrThrow<StartStopResponse>(r),
+  );
+}
+
+export function stopModel(id: string): Promise<StartStopResponse> {
+  return fetch(`/api/models/${encodeURIComponent(id)}/stop`, { method: "POST" }).then((r) =>
+    jsonOrThrow<StartStopResponse>(r),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// SSE hook
+// ---------------------------------------------------------------------------
+
+export interface UseSSEOptions {
+  /** named SSE event to listen for (default: plain "message" events) */
+  event?: string;
+  /** how many recent points to keep (default 900 = 15 min at 1 Hz) */
+  bufferSize?: number;
+  /** base reconnect delay in ms, exponential backoff up to 10 s (default 1000) */
+  reconnectMs?: number;
+}
+
+export interface UseSSEResult<T> {
+  /** recent points, oldest first */
+  points: T[];
+  /** most recent point, null before the first one arrives */
+  latest: T | null;
+  connected: boolean;
+  lastError: string | null;
+}
+
+/**
+ * EventSource with manual reconnect (exponential backoff) and a ring buffer of
+ * the most recent parsed points. Reconnects automatically after a drop.
+ */
+export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResult<T> {
+  const { event, bufferSize = 900, reconnectMs = 1000 } = options;
+  const [points, setPoints] = useState<T[]>([]);
+  const [connected, setConnected] = useState(false);
+  const [lastError, setLastError] = useState<string | null>(null);
+  const bufRef = useRef<T[]>([]);
+
+  useEffect(() => {
+    let es: EventSource | null = null;
+    let timer: number | undefined;
+    let retry = 0;
+    let disposed = false;
+
+    const connect = () => {
+      if (disposed) return;
+      es = new EventSource(url);
+
+      const handle = (e: MessageEvent<string>) => {
+        try {
+          const data = JSON.parse(e.data) as T;
+          const buf = bufRef.current.concat([data]);
+          if (buf.length > bufferSize) buf.splice(0, buf.length - bufferSize);
+          bufRef.current = buf;
+          setPoints(buf);
+        } catch {
+          /* malformed frame — skip */
+        }
+      };
+
+      if (event) es.addEventListener(event, handle as EventListener);
+      else es.onmessage = handle;
+
+      es.onopen = () => {
+        retry = 0;
+        setConnected(true);
+        setLastError(null);
+      };
+
+      es.onerror = () => {
+        setConnected(false);
+        es?.close();
+        es = null;
+        if (disposed) return;
+        const delay = Math.min(reconnectMs * 2 ** retry, 10_000);
+        retry += 1;
+        setLastError(`соединение потеряно, переподключение через ${Math.round(delay / 1000)} с`);
+        timer = window.setTimeout(connect, delay);
+      };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      es?.close();
+    };
+  }, [url, event, bufferSize, reconnectMs]);
+
+  return {
+    points,
+    latest: points.length > 0 ? points[points.length - 1] : null,
+    connected,
+    lastError,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// formatting helpers shared by the views
+// ---------------------------------------------------------------------------
+
+export function fmtNum(v: number | null | undefined, digits = 1): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  return v.toFixed(digits);
+}
+
+export function fmtBytesMib(mib: number | null | undefined): string {
+  if (mib === null || mib === undefined || Number.isNaN(mib)) return "—";
+  if (mib >= 1024) return `${(mib / 1024).toFixed(1)} GiB`;
+  return `${mib.toFixed(0)} MiB`;
+}
+
+export function fmtContext(ctx: number | null | undefined): string {
+  if (!ctx) return "—";
+  if (ctx >= 1_000_000) return `${(ctx / 1_000_000).toFixed(ctx % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (ctx >= 1000) return `${Math.round(ctx / 1000)}K`;
+  return String(ctx);
+}
+
+export function fmtUptime(bootTime: number | null | undefined, nowSec: number): string {
+  if (!bootTime) return "—";
+  const s = Math.max(0, Math.round(nowSec - bootTime));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d} д ${h} ч`;
+  if (h > 0) return `${h} ч ${m} мин`;
+  if (m > 0) return `${m} мин`;
+  return `${s} с`;
+}
+
+export function fmtClock(epochSec: number | null | undefined): string {
+  if (!epochSec) return "—";
+  return new Date(epochSec * 1000).toLocaleTimeString("ru-RU");
+}

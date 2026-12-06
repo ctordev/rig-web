@@ -1,0 +1,14 @@
+[Unit]
+Description=rig-web — Strata rig web UI (model launcher + monitor)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ashirin/rig-web
+ExecStart=/home/ashirin/rig-web/.venv/bin/python /home/ashirin/rig-web/server/app.py
+Environment=RIG_WEB_PORT=8090
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
