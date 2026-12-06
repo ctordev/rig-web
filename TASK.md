@@ -1,0 +1,167 @@
+# rig-web — веб-интерфейс запуска моделей Strata и мониторинга рига
+
+Задача от 2026-12-06. Исходники живут в этом репозитории (`~/work/rig-web`),
+деплой — на риг `192.168.1.6` (EPYC 7413, 2×V100-32GB PCIe, 125 ГиБ RAM, Astra Linux).
+
+## Требования пользователя
+
+1. Список моделей для запуска (все стартеры `run-*.sh` в `/home/ashirin/Strata/terminal`).
+2. Анализ загрузки сервера в реальном времени: ЦП, видеокарты, память,
+   операции с диском (в т.ч. скорость загрузки модели при старте движка).
+3. Красивый интерфейс (тёмная тема, графики, аккуратность).
+4. Архитектура, которую легко модернизировать: коллекторы — отдельный
+   модуль-плагин, API-слой отделён от UI.
+5. Анализ работы Страта — как в родном веб-интерфейсе
+   (`/home/ashirin/Strata/app/host`, React+Vite) или мониторе (`monitor.sh`):
+   слоты, очередь, tok/s, состояние инстанса, события.
+6. Репозиторий исходников храним здесь; на сервер делаем деплой (rsync + запуск).
+7. Задача ведётся в отдельном workspace OpenCode (этот каталог).
+
+## Стек (решения приняты, не пересматривать без причины)
+
+- **Backend**: Python 3 + FastAPI + uvicorn + psutil. Свой venv; на риге
+  `/home/ashirin/rig-web/.venv` (создаёт deploy-скрипт, там Python 3.14).
+  Венв Strata (`/home/ashirin/Strata/terminal/.venv`) и его зависимости
+  не трогать и не использовать.
+- **Realtime**: SSE `GET /api/events` (событие `snapshot` раз в 1 Гц;
+  события `models`, `log`). WebSocket не нужен: метрики однонаправленны.
+- **Frontend**: Vite **5.x** + React 18 + TypeScript 5 + uPlot.
+  На рабочей станции Node 18.13 — новые Vite (6/7, требуют Node 20+) не ставить.
+  Стили — чистый CSS с дизайн-токенами (CSS-переменные), тёмная тема.
+  Без Tailwind и UI-китов.
+- **Один порт**: backend раздаёт API и собранный фронтенд (`web/dist`) на **8090**.
+  Прод Strata — 8080, не трогать.
+- **Fake-режим**: `RIG_WEB_FAKE=1` → коллекторы отдают синтетические данные,
+  start/stop не запускают настоящие скрипты. Нужен для разработки на рабочей
+  станции без рига.
+
+## Структура репозитория
+
+```
+rig-web/
+├── server/
+│   ├── app.py            # вход FastAPI: маршруты + статика web/dist
+│   ├── config.py         # пути и порт из переменных окружения
+│   ├── collectors/       # плагины метрик: каждый — свой файл, collect() -> dict
+│   │   ├── cpu.py        # loadavg, psutil.cpu_percent(percore)
+│   │   ├── gpu.py        # nvidia-smi --query-gpu (util, mem, temp, power)
+│   │   ├── mem.py        # /proc/meminfo + AnonHugePages
+│   │   ├── diskio.py     # /proc/diskstats + скорость чтения процессов strata
+│   │   │                 #   (/proc/<pid>/io) — это «скорость загрузки модели»
+│   │   ├── net.py        # /proc/net/dev
+│   │   └── strata.py     # monitor.sh --once --json + /v1/models
+│   ├── strata.py         # управление: список стартеров, start/stop, состояние
+│   ├── events.py         # SSE-хаб, фоновый цикл сбора каждые 1 с
+│   ├── requirements.txt  # fastapi, uvicorn, psutil
+│   └── tests/            # smoke-тесты в fake-режиме
+├── web/
+│   ├── package.json      # vite@^5, react@^18, typescript@^5, uplot
+│   ├── vite.config.ts    # dev-прокси /api и /events -> 127.0.0.1:8090
+│   └── src/
+│       ├── api.ts        # типизированный клиент REST + хук SSE
+│       ├── views/        # Dashboard.tsx, Models.tsx, Strata.tsx
+│       ├── components/   # Chart (обёртка uPlot), карточки, таблицы
+│       └── styles.css    # дизайн-токены, тёмная тема
+├── deploy/
+│   ├── deploy.sh         # rsync -> риг, venv, pip install, рестарт на 8090
+│   ├── rig-web.service   # опциональная systemd user-unit
+│   └── README.md
+├── scripts/              # интеграционные проверки (make check)
+├── Makefile              # dev / build / test / check / deploy
+├── TASK.md               # этот файл
+├── AGENTS.md             # правила для агентов в репозитории
+└── README.md
+```
+
+## Контракт API (frontend и backend сверяются по нему)
+
+`GET /api/state` — и то же тело в SSE-событии `snapshot`:
+
+```json
+{
+  "ts": 1796582351.1,
+  "cpu": {"load1": 0.5, "load5": 1.2, "load15": 0.9, "cores_pct": [12.0, 8.0]},
+  "gpus": [{"idx": 0, "name": "V100-SXM2-32GB", "util_pct": 83.0,
+            "mem_used_mib": 21000, "mem_total_mib": 32768,
+            "temp_c": 74, "power_w": 210.0}],
+  "mem": {"total_gib": 125.0, "used_gib": 74.0, "avail_gib": 51.0,
+          "swap_used_gib": 0.0, "hugepages_mib": 47964},
+  "disk": {"read_mib_s": 120.5, "write_mib_s": 3.2, "io_pct": 45.0,
+           "top": [{"pid": 1234, "cmd": "strata", "read_mib_s": 118.0, "write_mib_s": 0.4}]},
+  "net": {"rx_mib_s": 1.2, "tx_mib_s": 0.3},
+  "strata": {
+    "engine": {"up": true, "model_id": "qwen4-35b-a3b-ud-q4_k_xl-p16-256k",
+               "state": "loaded", "context": 262144, "parallel": 16},
+    "monitor": null
+  }
+}
+```
+
+`monitor` — объект-снимок из `monitor.sh --once --json` (поля `instance`, `model`,
+`work`: слоты, очередь, tok/s на слот, admission) или `null`, если движок не отвечает.
+Backend вызывает monitor.sh с `CONF=<конфиг запущенной модели>`, чтобы монитор
+пристёгивался к правильному движку, и кэширует снимок (не чаще раза в 5 с).
+
+`GET /api/models`:
+
+```json
+{"current": "qwen4-35b-a3b-ud-q4_k_xl-p16-256k",
+ "items": [{"id": "qwen4-35b-a3b-ud-q4_k_xl-p16-256k",
+            "name": "Qwen4-35B-A3B 256K, 16 slots",
+            "starter": "run-qwen4-256k-p16.sh",
+            "config": "strata-qwen4-256k-p16.json",
+            "context": 262144, "parallel": 16, "running": true}]}
+```
+
+Список строится по `run-*.sh` в `RIG_WEB_STRATA_DIR`: имя конфига брать из текста
+стартера (`--config ".../strata-*.json"`), из конфига — `model_name`, `parallel`,
+`--max-context` из args. `current`/`running` — сверка с `/v1/models` на 8080.
+
+`POST /api/models/{id}/start` → `202 {"ok": true}` (запуск стартера в фоне через
+`setsid nohup`; загрузка модели идёт 40–120 с, готовность UI видит по `/api/state`).
+`POST /api/models/{id}/stop` → `200 {"ok": true}` (запуск `rig-stop.sh`).
+Ошибки: `404` неизвестная модель, `409` уже запущена / не запущена.
+В fake-режиме start/stop отвечают `{ok: true, fake: true}` и ничего не выполняют.
+
+`GET /api/events` — SSE: `snapshot` (1 Гц), `models` (при изменении списка),
+`log` (строки лога; v1 — хвост `strata-<model>.log` запущенной модели, можно позже).
+
+## Переменные окружения
+
+| Переменная | По умолчанию | Назначение |
+|---|---|---|
+| `RIG_WEB_HOST` | `0.0.0.0` | адрес бинда |
+| `RIG_WEB_PORT` | `8090` | порт |
+| `RIG_WEB_STRATA_DIR` | `/home/ashirin/Strata/terminal` | каталог Strata на риге |
+| `RIG_WEB_MONITOR` | `/home/ashirin/Strata/monitor.sh` | монитор |
+| `RIG_WEB_FAKE` | — | `1` — синтетические данные |
+
+## Ограничения (правила машины)
+
+- Агент никогда не делает `git push`; деплой — rsync по ssh.
+- Один прод-движок на 8080; переключение моделей только стартерами
+  (каждый стартер сам зовёт `rig-stop.sh`).
+- Никаких `api_key` (Strata работает с `--no-api-key`).
+- Файлы `/home/ashirin/Strata` из этого проекта не менять — только читать
+  (стартеры, конфиги, monitor.sh).
+- Backend обязан деградировать без движка: `strata.engine.up=false`,
+  страница мониторинга показывает «движок остановлен», без 500.
+
+## Definition of done v1
+
+- [ ] `server/`: коллекторы работают в обоих режимах, SSE жив, start/stop работают.
+- [ ] `web/`: три экрана (Dashboard, Models, Strata), `npm run build` без ошибок.
+- [ ] `deploy/`: `deploy.sh` копирует проект на риг, создаёт venv, поднимает на 8090.
+- [ ] `make check` на рабочей станции проходит (backend fake + curl + сборка фронта).
+- [ ] Деплой на риг и проверка на реальных данных — делает ведущий задачи.
+
+## Параллельная разработка (эта итерация)
+
+Работают три субагента параллельно; каждый меняет только свою зону:
+
+- **backend** — `server/` (включая `server/tests/`)
+- **frontend** — `web/`
+- **deploy** — `deploy/`, `Makefile`, `scripts/`
+
+Общие файлы (`TASK.md`, `README.md`, `AGENTS.md`) правит только ведущий задачи;
+`Makefile` пишет deploy-агент. Субагенты не делают git-коммитов.
