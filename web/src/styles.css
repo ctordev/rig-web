@@ -1022,12 +1022,27 @@ body {
   line-height: 1.5;
 }
 
+/* ---- dashboard: Strata speed stack (charts as tall as the CPU card) ---- */
+.dash-speed-stack {
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+}
+
 /* ---- strata view: per-slot speed cells ---- */
 .speed-mini-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  /* always three equal columns stretched to the card width (auto-fit
+     wrapped 2+1 on narrower cards, leaving the block misaligned) */
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-top: 4px;
+}
+
+@media (max-width: 900px) {
+  .speed-mini-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .speed-mini-title {

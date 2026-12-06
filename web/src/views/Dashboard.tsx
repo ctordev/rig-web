@@ -223,19 +223,10 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
               { label: "output всего", value: fmtNum(latest?.strata?.monitor?.rates?.output_tokens_server_counter) },
             ]}
           />
-          <div className="speed-mini-grid">
-            <div className="speed-mini">
-              <div className="speed-mini-title">answer, tok/s</div>
-              <Chart times={strataHist.times} values={[strataHist.ans]} specs={STRATA_ANSWER_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
-            </div>
-            <div className="speed-mini">
-              <div className="speed-mini-title">prefill, tok/s</div>
-              <Chart times={strataHist.times} values={[strataHist.pre]} specs={STRATA_PREFILL_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
-            </div>
-            <div className="speed-mini">
-              <div className="speed-mini-title">активных запросов</div>
-              <Chart times={strataHist.times} values={[strataHist.act]} specs={STRATA_ACTIVE_SPEC} height={80} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
-            </div>
+          <div className="dash-speed-stack">
+            <Chart times={strataHist.times} values={[strataHist.ans]} specs={STRATA_ANSWER_SPEC} height={62} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
+            <Chart times={strataHist.times} values={[strataHist.pre]} specs={STRATA_PREFILL_SPEC} height={62} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
+            <Chart times={strataHist.times} values={[strataHist.act]} specs={STRATA_ACTIVE_SPEC} height={62} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
           </div>
           <div className="hint">
             дубль карточки «Скорость» со вкладки Strata · монитор движка обновляется раз в 1 с
