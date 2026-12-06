@@ -4,17 +4,20 @@ Run:  RIG_WEB_FAKE=1 RIG_WEB_PORT=18090 python server/app.py
 """
 import asyncio
 import json
+import subprocess
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 import collectors
 import config
 import strata as models_ctl
+import term
 from events import hub, history_points
 
 SSE_HEADERS = {
@@ -72,6 +75,46 @@ def api_model_start(model_id: str):
 @app.post("/api/models/{model_id}/stop")
 def api_model_stop(model_id: str):
     return _action_response(models_ctl.stop_model(model_id), 200)
+
+
+# ------------------------------------------------------------------- power
+POWER_CMDS = {
+    "reboot": ["sudo", "-n", "/sbin/reboot"],
+    "shutdown": ["sudo", "-n", "/sbin/shutdown", "-h", "now"],
+}
+
+
+class PowerRequest(BaseModel):
+    action: str
+
+
+@app.post("/api/power")
+def api_power(req: PowerRequest):
+    cmd = POWER_CMDS.get(req.action)
+    if cmd is None:
+        return JSONResponse({"ok": False, "error": f"neizvestno deystvie: {req.action}"}, status_code=400)
+    if config.fake_flag():
+        return JSONResponse({"ok": True, "fake": True, "action": req.action})
+    # preflight: passwordless sudo must not prompt (the rig has NOPASSWD: ALL)
+    pre = subprocess.run(["sudo", "-n", "true"], capture_output=True, text=True)
+    if pre.returncode != 0:
+        err = (pre.stderr or "").strip().replace("\n", " ")[:200]
+        return JSONResponse({"ok": False, "error": f"sudo bez parolya nedostupen: {err}"}, status_code=502)
+    # detached with a 1 s delay: the HTTP response must reach the client
+    # before the network interface goes away
+    subprocess.Popen(
+        ["/bin/sh", "-c", f"sleep 1; {' '.join(cmd)}"],
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return JSONResponse({"ok": True, "action": req.action, "delay_s": 1})
+
+
+# ---------------------------------------------------------------- terminal
+@app.websocket("/ws/term")
+async def ws_term(ws: WebSocket):
+    await term.run_session(ws)
 
 
 # ------------------------------------------------------------------- SSE

@@ -1,12 +1,15 @@
 // App shell: sidebar navigation + topbar with live status, view switching.
 
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { useSSE, type StateSnapshot } from "./api";
 import { Dashboard } from "./views/Dashboard";
 import { Models } from "./views/Models";
 import { Strata } from "./views/Strata";
 
-type TabId = "dashboard" | "models" | "strata";
+// xterm is heavy; keep it out of the main bundle until the tab is opened
+const Server = lazy(() => import("./views/Server"));
+
+type TabId = "dashboard" | "models" | "strata" | "server";
 
 const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
   {
@@ -40,6 +43,16 @@ const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
       </svg>
     ),
   },
+  {
+    id: "server",
+    label: "Сервер",
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 3v8" />
+        <path d="M6.3 6.3a8 8 0 1 0 11.4 0" />
+      </svg>
+    ),
+  },
 ];
 
 function Clock() {
@@ -54,7 +67,7 @@ function Clock() {
 export default function App() {
   const [tab, setTab] = useState<TabId>(() => {
     const saved = localStorage.getItem("rigweb.tab");
-    return saved === "models" || saved === "strata" ? saved : "dashboard";
+    return saved === "models" || saved === "strata" || saved === "server" ? saved : "dashboard";
   });
   useEffect(() => {
     localStorage.setItem("rigweb.tab", tab);
@@ -122,6 +135,11 @@ export default function App() {
           {tab === "dashboard" && <Dashboard points={sse.points} />}
           {tab === "models" && <Models snapshot={latest} />}
           {tab === "strata" && <Strata snapshot={latest} points={sse.points} />}
+          {tab === "server" && (
+            <Suspense fallback={<div className="hint">загрузка терминала…</div>}>
+              <Server />
+            </Suspense>
+          )}
         </div>
       </main>
     </div>
