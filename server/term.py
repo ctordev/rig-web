@@ -155,7 +155,6 @@ async def run_session(ws: WebSocket) -> None:
         await ws.accept()
         await ws.send_text(json.dumps({"type": "error", "error": f"too many sessions (max {MAX_SESSIONS})"}))
         await ws.close(code=1013)
-        _release()
         return
     session: TermSession | None = None
     try:

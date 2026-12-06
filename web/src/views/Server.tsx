@@ -90,6 +90,15 @@ function TerminalCard({ wide = false }: { wide?: boolean }) {
     const onData = term.onData((d) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(d));
     });
+    // xterm only receives keys while its hidden textarea has focus; a click
+    // anywhere non-interactive (card title, hint, chart) used to strand the
+    // keystrokes, so reclaim focus for the terminal on every such click
+    const refocus = (ev: PointerEvent) => {
+      const t = ev.target as HTMLElement | null;
+      if (t && t.closest("button, a, input, select, textarea:not(.xterm-helper-textarea)")) return;
+      window.setTimeout(() => term.focus(), 0);
+    };
+    document.addEventListener("pointerdown", refocus);
     const onResize = term.onResize(({ cols, rows }) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "resize", cols, rows }));
     });
@@ -107,6 +116,7 @@ function TerminalCard({ wide = false }: { wide?: boolean }) {
     return () => {
       disposed = true;
       ro.disconnect();
+      document.removeEventListener("pointerdown", refocus);
       window.removeEventListener("resize", doFit);
       onData.dispose();
       onResize.dispose();
