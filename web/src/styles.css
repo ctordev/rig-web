@@ -1199,9 +1199,12 @@ body {
 }
 
 /* ---- dashboard: CPU card split (aggregate chart | per-core grid) ---- */
+/* 30/70: the per-core grid is the wide one — CpuCores sizes its cells off
+   the container width, so the cores column gets the extra space; the
+   aggregate chart stays readable at 30 % */
 .cpu-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 3fr) minmax(0, 7fr);
   gap: 12px;
   align-items: start;
   margin-top: 2px;
