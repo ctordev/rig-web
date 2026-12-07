@@ -269,6 +269,7 @@ export function Chart({
       const ys = chart.data[si];
       let pts: Array<[number, number]> = [];
       let vals: number[] = [];
+      const tsms: number[] = [];
       if (!xs || !ys) return { pts, vals };
       const xMin = chart.scales.x.min ?? -Infinity;
       const xMax = chart.scales.x.max ?? Infinity;
@@ -284,39 +285,67 @@ export function Chart({
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
         pts.push([x, y]);
         vals.push(v);
+        tsms.push(xs[i]);
       }
-      // wide windows carry hundreds of samples per pixel: a spline through
-      // points half a pixel apart is indistinguishable from a polyline and
-      // drowns the painter. Bucket size is proportional to the window —
-      // ~120 points per window (0.5 s cadence => windowSec/60 samples per
-      // bucket: 1 min keeps the native 0.5 s, 5 min averages 2.5 s, 15 min
-      // 7.5 s) — floored by a pixel cap so narrow charts stay cheap. The
-      // bucket mean of position and value keeps the spline smooth.
-      const px = Math.max(48, (el.clientWidth || 320) / 8);
-      // minimum 1 s buckets everywhere: discrete counters (active requests)
-      // draw as vertical jumps at the native 0.5 s cadence; the bucket mean
-      // turns a step into a ramp. The 60-point floor keeps sparse slices
-      // (cold history) from averaging into blobs.
-      let k = Math.max(2, pts.length > px ? Math.ceil(pts.length / px) : 1);
-      if (windowSec != null) k = Math.max(k, Math.max(1, Math.round(windowSec / 60)));
-      k = Math.min(k, Math.max(1, Math.ceil(pts.length / 30)));
-      if (k > 1) {
+      // Downsampling with TIME-ANCHORED buckets: boundaries sit on absolute
+      // multiples of b (epoch ms), not on slice indices. A finished bucket
+      // then holds exactly the same samples no matter how the viewport
+      // scrolls or how many points the slice has, so the curve is frame-
+      // stable. The previous index-anchored version slid every bucket with
+      // every tick (the slice start moves as samples leave the window) and
+      // flipped k when pts.length crossed a threshold — the eye read both
+      // as jumps, worst on the full 1/5/15 min windows.
+      //
+      // Bucket width b: proportional to the window (windowSec/120 s =>
+      // 1 min keeps 1 s buckets, 5 min 2.5 s, 15 min 7.5 s at the 0.5 s
+      // cadence), widened so drawn points stay within a max(48, width/8)
+      // budget, and clamped so a sparse (cold-history) slice still keeps
+      // ~30 points instead of averaging into blobs.
+      const spanSec = span / 1000;
+      if (pts.length > 1 && spanSec > 0) {
+        let b = windowSec != null ? Math.max(1, windowSec / 120) : 1;
+        b = Math.max(b, spanSec / Math.max(48, (el.clientWidth || 320) / 8));
+        // sparse-slice guard: while the slice covers less than ~30 buckets'
+        // worth of time, draw the raw samples — few enough that the spline
+        // is already smooth, and perfectly frame-stable. b never depends on
+        // the live data span (a data-span floor made the bucket grid drift
+        // while the history warmed up), so once bucketing starts the
+        // boundaries are fixed multiples of b and finished buckets stay
+        // frozen from frame to frame.
+        const dataSpanSec = (tsms[tsms.length - 1] - tsms[0]) / 1000;
+        if (dataSpanSec < 30 * b) return { pts, vals };
+        const bms = b * 1000;
         const mp: Array<[number, number]> = [];
         const mv: number[] = [];
-        for (let i = 0; i < pts.length; i += k) {
-          let sx = 0;
-          let sy = 0;
-          let sv = 0;
-          let c = 0;
-          for (let j = i; j < Math.min(pts.length, i + k); j++) {
-            sx += pts[j][0];
-            sy += pts[j][1];
-            sv += vals[j];
-            c++;
+        let cur = NaN;
+        let st = 0;
+        let sv = 0;
+        let sc = 0;
+        const flush = () => {
+          if (sc === 0) return;
+          const t = st / sc;
+          const v = sv / sc;
+          const x = chart.valToPos(t, "x") + ox;
+          const y = chart.valToPos(v, scale) + oy;
+          if (Number.isFinite(x) && Number.isFinite(y)) {
+            mp.push([x, y]);
+            mv.push(v);
           }
-          mp.push([sx / c, sy / c]);
-          mv.push(sv / c);
+        };
+        for (let i = 0; i < tsms.length; i++) {
+          const key = Math.floor(tsms[i] / bms);
+          if (key !== cur) {
+            flush();
+            cur = key;
+            st = 0;
+            sv = 0;
+            sc = 0;
+          }
+          st += tsms[i];
+          sv += vals[i];
+          sc++;
         }
+        flush();
         pts = mp;
         vals = mv;
       }
