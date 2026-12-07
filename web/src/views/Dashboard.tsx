@@ -64,7 +64,7 @@ function windowed(points: StateSnapshot[], windowSec: number): StateSnapshot[] {
 }
 
 export function Dashboard({ points }: { points: StateSnapshot[] }) {
-  const [windowSec, setWindowSec] = useState(300);
+  const [windowSec, setWindowSec] = useState(60); // default window: 1 min
   const win = useMemo(() => windowed(points, windowSec), [points, windowSec]);
   const latest = win.length > 0 ? win[win.length - 1] : null;
   const times = useMemo(() => win.map((p) => p.ts), [win]);
