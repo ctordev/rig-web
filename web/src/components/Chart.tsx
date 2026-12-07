@@ -287,12 +287,18 @@ export function Chart({
       }
       // wide windows carry hundreds of samples per pixel: a spline through
       // points half a pixel apart is indistinguishable from a polyline and
-      // drowns the painter. Average consecutive samples down to ~2 px per
-      // point (arithmetic mean of position and value) so the smoothing is
-      // both visible and cheap at the 5/15 min windows.
-      const maxPts = Math.max(64, (el.clientWidth || 320) / 2);
-      if (pts.length > maxPts) {
-        const k = Math.ceil(pts.length / maxPts);
+      // drowns the painter. Bucket size is proportional to the window —
+      // ~120 points per window (0.5 s cadence => windowSec/60 samples per
+      // bucket: 1 min keeps the native 0.5 s, 5 min averages 2.5 s, 15 min
+      // 7.5 s) — floored by a pixel cap so narrow charts stay cheap. The
+      // bucket mean of position and value keeps the spline smooth.
+      const px = Math.max(64, (el.clientWidth || 320) / 4);
+      let k = pts.length > px ? Math.ceil(pts.length / px) : 1;
+      if (windowSec != null) k = Math.max(k, Math.max(1, Math.round(windowSec / 60)));
+      // keep at least ~60 points after averaging: a sparse slice (cold
+      // history inside a wide window) must not be averaged into 6 blobs
+      k = Math.min(k, Math.max(1, Math.ceil(pts.length / 60)));
+      if (k > 1) {
         const mp: Array<[number, number]> = [];
         const mv: number[] = [];
         for (let i = 0; i < pts.length; i += k) {
