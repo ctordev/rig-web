@@ -11,7 +11,8 @@ Source lives here; the rig only receives deploys.
 
 - `server/`  FastAPI backend (runs on the rig; own venv, never Strata's)
 - `web/`     Vite 5 + React 18 + TS frontend, built to `web/dist`, served by the backend
-- `deploy/`  deploy.sh (rsync + venv + restart), optional systemd user unit
+- `deploy/`  deploy.sh (rsync + venv + systemd unit + restart), rig-web.service
+            (system unit: автозапуск при загрузке, User=ashirin, port 8090)
 - `scripts/` integration checks
 
 ## Rules

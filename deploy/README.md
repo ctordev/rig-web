@@ -17,26 +17,38 @@ make deploy        # = bash deploy/deploy.sh
 Переменные: `RIG_HOST` (192.168.1.6), `RIG_DIR` (/home/ashirin/rig-web),
 `RIG_WEB_PORT` (8090). Пример: `RIG_WEB_PORT=8091 make deploy`.
 
-## Автозапуск (systemd user-service, без root)
+## Автозапуск (systemd system-unit)
+
+Юнит `deploy/rig-web.service` ставится в `/etc/systemd/system/` и включается
+при загрузке автоматически — это делает `make deploy` (нужен `sudo -n` на риге;
+на нём есть NOPASSWD). Юнит системный, работает от `User=ashirin`, стартует на
+`multi-user.target` независимо от логина.
 
 ```sh
-# на риге:
-mkdir -p ~/.config/systemd/user
-cp /home/ashirin/rig-web/deploy/rig-web.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now rig-web
-loginctl enable-linger $USER   # чтобы юнит жил без активного логина
+# вручную (если когда-то юнит потерялся):
+ssh 192.168.1.6 'sudo -n install -m 0644 -o root -g root /dev/stdin \
+  /etc/systemd/system/rig-web.service && sudo -n systemctl daemon-reload \
+  && sudo -n systemctl enable --now rig-web' \
+  < /home/ashirin/rig-web/deploy/rig-web.service
 ```
 
-После этого `make deploy` лучше дополнить рестартом юнита:
-`ssh 192.168.1.6 'systemctl --user restart rig-web'`.
+Проверка и живые логи:
+
+```sh
+ssh 192.168.1.6 'systemctl status rig-web --no-pager'
+ssh 192.168.1.6 'journalctl -u rig-web -f'
+```
+
+Заметка про hardening: в юните намеренно нет `NoNewPrivileges`/`ProtectSystem` —
+вкладка «Питание» запускает `sudo -n reboot|shutdown` из этого процесса, а
+setuid-sudo требует повышения привилегий.
 
 ## Откат
 
 ```sh
-ssh 192.168.1.6 'pkill -f "rig-web/.venv/bin/python.*server/app.py"; \
-  rm -rf /home/ashirin/rig-web && mv /home/ashirin/rig-web.prev /home/ashirin/rig-web'
-# затем перезапуск (юнитом или вручную, как в deploy.sh)
+ssh 192.168.1.6 'sudo -n systemctl stop rig-web; \
+  rm -rf /home/ashirin/rig-web && mv /home/ashirin/rig-web.prev /home/ashirin/rig-web; \
+  sudo -n systemctl start rig-web'
 ```
 
 ## Порты и переменные

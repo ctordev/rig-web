@@ -16,6 +16,9 @@
    слоты, очередь, tok/s, состояние инстанса, события.
 6. Репозиторий исходников храним здесь; на сервер делаем деплой (rsync + запуск).
 7. Задача ведётся в отдельном workspace OpenCode (этот каталог).
+8. Веб-интерфейс стартует при загрузке системы: system unit `rig-web.service`
+   (User=ashirin, 8090); `deploy.sh` ставит и включает юнит, деплой перезапускает
+   его через `systemctl restart`.
 
 ## Стек (решения приняты, не пересматривать без причины)
 
@@ -64,7 +67,7 @@ rig-web/
 │       └── styles.css    # дизайн-токены, тёмная тема
 ├── deploy/
 │   ├── deploy.sh         # rsync -> риг, venv, pip install, рестарт на 8090
-│   ├── rig-web.service   # опциональная systemd user-unit
+│   ├── rig-web.service   # system unit: автозапуск при загрузке (User=ashirin)
 │   └── README.md
 ├── scripts/              # интеграционные проверки (make check)
 ├── Makefile              # dev / build / test / check / deploy

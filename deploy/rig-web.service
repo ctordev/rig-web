@@ -1,14 +1,23 @@
 [Unit]
 Description=rig-web — Strata rig web UI (model launcher + monitor)
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
+User=ashirin
+Group=ashirin
 WorkingDirectory=/home/ashirin/rig-web
-ExecStart=/home/ashirin/rig-web/.venv/bin/python /home/ashirin/rig-web/server/app.py
+Environment=HOME=/home/ashirin
 Environment=RIG_WEB_PORT=8090
+ExecStart=/home/ashirin/rig-web/.venv/bin/python server/app.py
+# on-failure: a crash or a stray exit must not leave the rig without its UI;
+# deliberate stops (systemctl stop / deploy restart) are not "failures"
 Restart=on-failure
 RestartSec=3
+# NOTE: no NoNewPrivileges/ProtectSystem hardening here on purpose — the
+# "Питание" tab runs `sudo -n reboot|shutdown` from this process, and
+# setuid-sudo needs privilege elevation to keep working.
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target
