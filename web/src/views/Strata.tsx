@@ -322,7 +322,7 @@ export function Strata({
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">активных запросов</div>
-              <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 0)} />
+              <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
             </div>
           </div>
           <div className="hint">история за 1 мин · шаг потока 500 мс, монитор обновляется раз в 1 с</div>

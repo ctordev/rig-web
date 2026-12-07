@@ -76,6 +76,11 @@ export interface ChartProps {
   /** pin the bottom edge at this value; the axis only grows below it if the
    *  data does — the temperature chart pins the floor at 20 °C */
   yLowerAt?: number | null;
+  /** hard-pin the axis bottom at this value regardless of the data or the
+   *  auto-range padding: uPlot pads a zero-based counter into negative
+   *  territory, so the active-requests chart pins the bottom at exactly 0
+   *  while the top keeps auto-ranging */
+  yMinFixed?: number | null;
   /** fixed right-axis range */
   y2Range?: [number, number] | null;
   /** format tick values on the left axis */
@@ -156,6 +161,7 @@ export function Chart({
   yRange = null,
   yMaxAtLeast = null,
   yLowerAt = null,
+  yMinFixed = null,
   y2Range = null,
   yTickFmt,
   fmt,
@@ -176,7 +182,7 @@ export function Chart({
   const windowSecRef = useRef(windowSec);
   windowSecRef.current = windowSec;
 
-  const yKey = yRange ? yRange.join(":") : `cap:${yMaxAtLeast ?? ""}|${yLowerAt ?? ""}`;
+  const yKey = yRange ? yRange.join(":") : `cap:${yMaxAtLeast ?? ""}|${yLowerAt ?? ""}|${yMinFixed ?? ""}`;
   const y2Key = y2Range ? y2Range.join(":") : "";
   const hasY2 = specs.some((s) => s.scale === "y2");
   const specsKey = specs.map((s) => `${s.label}|${s.scale ?? "y"}|${s.heat ? 1 : 0}`).join(",");
@@ -227,6 +233,29 @@ export function Chart({
     // compounds: uPlot re-invokes it with the already-ranged min/max, so the
     // span grew every draw and squeezed the line into a sliver
     if (yRange) scales.y = { range: [yRange[0] - 2, yRange[1] + 2] };
+    else if (yMinFixed != null)
+      // hard bottom: uPlot's default snapNumY pads a zero-based counter
+      // into negative territory, so pin the bottom exactly and let the
+      // top auto-range. Two guards, because a custom range REPLACES
+      // snapNumY's own fixes: uPlot hands null maxes while the series is
+      // empty and 0 for an all-zero one — [yMinFixed, null] or a zero
+      // span would NaN every position and kill the axis, so both fall
+      // back to a 1-unit top (uPlot's own default maps an all-zero
+      // counter to [0, 100]; 1 unit keeps the tick labels sane). The
+      // pass-through top is idempotent: re-invocation with the already
+      // ranged max returns it unchanged.
+      scales.y = {
+        range: (
+          _self: uPlot,
+          _initMin: number | null,
+          initMax: number | null,
+        ) => [
+          yMinFixed,
+          Number.isFinite(initMax as number) && (initMax as number) > yMinFixed
+            ? (initMax as number)
+            : yMinFixed + 1,
+        ],
+      };
     else if (yMaxAtLeast != null || yLowerAt != null)
       // idempotent on purpose: uPlot may re-invoke a range function with the
       // already-ranged min/max, and min/max clamps settle instead of growing
