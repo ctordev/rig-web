@@ -9,12 +9,17 @@ import { fmtNum } from "../api";
 
 // ------------------------------------------------------------- ticker
 // Data arrives every 500 ms, and pinning the x-window to the newest sample
-// makes every chart jump by a whole step twice a second. Between ticks a
-// shared rAF loop slides the window forward in time (extrapolating from the
-// last sample), so scrolling looks continuous. One loop for all charts; a
-// chart throttles itself to STEP_MS (0.4 px per step at a 60 s window).
+// makes every chart jump twice a second (the sample ts trails its arrival
+// by the poll + network latency, so "max = newest" steps BACK at each
+// tick). Instead the viewport advances purely on wall-clock time and data
+// is rendered with a deliberate delay: the freshest ~1.2 s of samples stay
+// out of frame (they are still in memory), so the newest point enters the
+// right edge smoothly and the window NEVER snaps to a sample timestamp.
+// A shared rAF loop drives all charts; each chart throttles itself to
+// STEP_MS (0.4 px per step at a 60 s window).
 const STEP_MS = 100;
-const LEAD_CAP_SEC = 2; // never run past the last sample further than this
+const VIEW_DELAY = 1.2;          // render delay, s (>= 2 tick intervals)
+const SNAP_AHEAD = 5;            // tab was hidden long: snap, not fast-forward
 const ticker = new Set<(now: number) => void>();
 let tickerRaf = 0;
 function tickAll(now: number) {
@@ -184,8 +189,9 @@ export function Chart({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<uPlot | null>(null);
   const heatPaintRef = useRef<(() => void) | null>(null);
-  // last data tick: newest sample time + when it arrived (for the slide)
-  const slideRef = useRef<{ t1: number; at: number }>({ t1: 0, at: 0 });
+  // viewport clock in data-time seconds: advances with wall clock only,
+  // corrected FORWARD and gradually (never snaps to a sample timestamp)
+  const slideRef = useRef({ edge: 0, target: 0, at: 0 });
   const dataRef = useRef({ times, values });
   dataRef.current = { times, values };
 
@@ -328,14 +334,18 @@ export function Chart({
     if (!chart || empty) return;
     chart.setData(toAligned(times, values));
     if (windowSec != null) {
-      const t1 = times[times.length - 1];
-      chart.setScale("x", { min: (t1 - windowSec) * 1000, max: t1 * 1000 });
-      slideRef.current = { t1, at: performance.now() };
+      const s = slideRef.current;
+      const target = times[times.length - 1] - VIEW_DELAY;
+      if (s.edge === 0 || target - s.edge > SNAP_AHEAD) {
+        s.edge = target; // first sync, or long data gap (hidden tab): snap
+      }
+      s.target = Math.max(s.target, target);
+      chart.setScale("x", { min: (s.edge - windowSec) * 1000, max: s.edge * 1000 });
     }
     heatPaintRef.current?.();
   }, [times, values, windowSec, empty]);
 
-  // slide the x-window between ticks so scrolling is smooth (see ticker)
+  // advance the x-window on wall clock between ticks (see ticker)
   useEffect(() => {
     if (windowSec == null) return;
     let lastStep = 0;
@@ -344,10 +354,16 @@ export function Chart({
       lastStep = now;
       const chart = chartRef.current;
       const s = slideRef.current;
-      if (!chart || !s.t1) return;
-      const lead = Math.min((now - s.at) / 1000, LEAD_CAP_SEC);
-      const max = (s.t1 + lead) * 1000;
-      chart.setScale("x", { min: max - windowSec * 1000, max });
+      if (!chart || s.edge === 0) return;
+      if (s.at === 0) s.at = now;
+      const dt = Math.min((now - s.at) / 1000, 0.5);
+      s.at = now;
+      // wall-clock advance capped at the data frontier (t1 - VIEW_DELAY):
+      // the edge never runs ahead of real data (no point is ever cut off at
+      // the right edge), and a stalled stream simply pauses it (invisible,
+      // one step is 0.4 px)
+      if (s.edge < s.target) s.edge = Math.min(s.edge + dt, s.target);
+      chart.setScale("x", { min: (s.edge - windowSec) * 1000, max: s.edge * 1000 });
       heatPaintRef.current?.();
     });
   }, [windowSec]);
