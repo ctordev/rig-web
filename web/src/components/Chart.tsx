@@ -318,15 +318,15 @@ export function Chart({
       if (pts.length > 1 && spanSec > 0) {
         let b = windowSec != null ? Math.max(1, windowSec / 120) : 1;
         b = Math.max(b, spanSec / Math.max(48, (el.clientWidth || 320) / 8));
-        // sparse-slice guard: while the slice covers less than ~30 buckets'
-        // worth of time, draw the raw samples — few enough that the spline
-        // is already smooth, and perfectly frame-stable. b never depends on
-        // the live data span (a data-span floor made the bucket grid drift
-        // while the history warmed up), so once bucketing starts the
-        // boundaries are fixed multiples of b and finished buckets stay
-        // frozen from frame to frame.
+        // sparse-slice clamp: keep ~12 buckets instead of skipping the
+        // downsampling (the old "draw raw below 30 buckets" guard left the
+        // 5 min window unsmoothed for its first two minutes of history) or
+        // melting a cold wide window into a couple of blobs. While the
+        // clamp binds, b tracks the data span proportionally, so the
+        // bucket grid stretches with the curve instead of jumping.
         const dataSpanSec = (tsms[tsms.length - 1] - tsms[0]) / 1000;
-        if (dataSpanSec < 30 * b) return { pts, vals };
+        if (dataSpanSec <= 0) return { pts, vals };
+        b = Math.min(b, dataSpanSec / 12);
         const bms = b * 1000;
         const mp: Array<[number, number]> = [];
         const mv: number[] = [];
