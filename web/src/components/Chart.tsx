@@ -7,6 +7,32 @@ import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { fmtNum } from "../api";
 
+// ------------------------------------------------------------- ticker
+// Data arrives every 500 ms, and pinning the x-window to the newest sample
+// makes every chart jump by a whole step twice a second. Between ticks a
+// shared rAF loop slides the window forward in time (extrapolating from the
+// last sample), so scrolling looks continuous. One loop for all charts; a
+// chart throttles itself to STEP_MS (0.4 px per step at a 60 s window).
+const STEP_MS = 100;
+const LEAD_CAP_SEC = 2; // never run past the last sample further than this
+const ticker = new Set<(now: number) => void>();
+let tickerRaf = 0;
+function tickAll(now: number) {
+  ticker.forEach((fn) => fn(now));
+  tickerRaf = ticker.size ? requestAnimationFrame(tickAll) : 0;
+}
+function subscribeTick(fn: (now: number) => void): () => void {
+  ticker.add(fn);
+  if (!tickerRaf) tickerRaf = requestAnimationFrame(tickAll);
+  return () => {
+    ticker.delete(fn);
+    if (ticker.size === 0 && tickerRaf !== 0) {
+      cancelAnimationFrame(tickerRaf);
+      tickerRaf = 0;
+    }
+  };
+}
+
 export interface SeriesSpec {
   label: string;
   color: string;
@@ -158,6 +184,8 @@ export function Chart({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<uPlot | null>(null);
   const heatPaintRef = useRef<(() => void) | null>(null);
+  // last data tick: newest sample time + when it arrived (for the slide)
+  const slideRef = useRef<{ t1: number; at: number }>({ t1: 0, at: 0 });
   const dataRef = useRef({ times, values });
   dataRef.current = { times, values };
 
@@ -302,9 +330,27 @@ export function Chart({
     if (windowSec != null) {
       const t1 = times[times.length - 1];
       chart.setScale("x", { min: (t1 - windowSec) * 1000, max: t1 * 1000 });
+      slideRef.current = { t1, at: performance.now() };
     }
     heatPaintRef.current?.();
   }, [times, values, windowSec, empty]);
+
+  // slide the x-window between ticks so scrolling is smooth (see ticker)
+  useEffect(() => {
+    if (windowSec == null) return;
+    let lastStep = 0;
+    return subscribeTick((now) => {
+      if (now - lastStep < STEP_MS) return;
+      lastStep = now;
+      const chart = chartRef.current;
+      const s = slideRef.current;
+      if (!chart || !s.t1) return;
+      const lead = Math.min((now - s.at) / 1000, LEAD_CAP_SEC);
+      const max = (s.t1 + lead) * 1000;
+      chart.setScale("x", { min: max - windowSec * 1000, max });
+      heatPaintRef.current?.();
+    });
+  }, [windowSec]);
 
   const legend = useMemo(() => {
     if (compact) return null;
