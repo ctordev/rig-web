@@ -16,23 +16,15 @@ const WINDOWS: { sec: number; label: string }[] = [
 ];
 
 const PCT_RANGE: [number, number] = [0, 100];
-const POWER_RANGE: [number, number] = [0, 350];
+
+// the util line is coloured by load (heat); trio charts use flat colors
+const HEAT_GRADIENT = "linear-gradient(90deg,#4ade80,#fbbf24,#f87171)";
 
 const CPU_SPECS: SeriesSpec[] = [
   { label: "загрузка, %", color: C.blue, fill: FILL.blue },
   { label: "load 1", color: C.cyan },
   { label: "load 5", color: C.violet, dash: [5, 3] },
   { label: "load 15", color: C.dim, dash: [2, 3] },
-];
-
-const GPU_WORK_SPECS: SeriesSpec[] = [
-  { label: "util, %", color: C.green, fill: FILL.green },
-  { label: "память, %", color: C.violet, fill: FILL.violet },
-];
-
-const GPU_TEMP_SPECS: SeriesSpec[] = [
-  { label: "темп., °C", color: C.amber },
-  { label: "мощн., Вт", color: C.pink, scale: "y2" },
 ];
 
 const MEM_SPECS: SeriesSpec[] = [
@@ -239,15 +231,40 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
             title={`GPU ${g.idx} · ${g.name}`}
             badge={<Badge tone={(g.util_pct ?? 0) > 50 ? "ok" : "dim"}>{fmtNum(g.util_pct, 0)} %</Badge>}
           >
-            <Stats
-              items={[
-                { label: "память", value: `${fmtNum(g.mem_used_mib, 0)} / ${fmtNum(g.mem_total_mib, 0)} МиБ` },
-                { label: "темп.", value: `${fmtNum(g.temp_c, 0)} °C` },
-                { label: "мощн.", value: `${fmtNum(g.power_w, 0)} Вт` },
-              ]}
+            {/* row 1: загрузка — цвет линии зависит от значения (зелёный->красный) */}
+            <Chart
+              times={times}
+              values={[d.gpuUtil[i] ?? []]}
+              specs={[{ label: "загрузка, %", color: HEAT_GRADIENT, heat: true }]}
+              height={130}
+              windowSec={windowSec}
+              yRange={PCT_RANGE}
             />
-            <Chart times={times} values={[d.gpuUtil[i] ?? [], d.gpuMem[i] ?? []]} specs={GPU_WORK_SPECS} height={100} windowSec={windowSec} yRange={PCT_RANGE} />
-            <Chart times={times} values={[d.gpuTemp[i] ?? [], d.gpuPower[i] ?? []]} specs={GPU_TEMP_SPECS} height={90} windowSec={windowSec} y2Range={POWER_RANGE} />
+            {/* row 2: температура | мощность | память */}
+            <div className="gpu-trio">
+              <Chart
+                times={times}
+                values={[d.gpuTemp[i] ?? []]}
+                specs={[{ label: "темп., °C", color: C.amber }]}
+                height={100}
+                windowSec={windowSec}
+              />
+              <Chart
+                times={times}
+                values={[d.gpuPower[i] ?? []]}
+                specs={[{ label: "мощн., Вт", color: C.pink }]}
+                height={100}
+                windowSec={windowSec}
+              />
+              <Chart
+                times={times}
+                values={[d.gpuMem[i] ?? []]}
+                specs={[{ label: "память, %", color: C.violet }]}
+                height={100}
+                windowSec={windowSec}
+                yRange={PCT_RANGE}
+              />
+            </div>
           </Card>
         ))}
         {gpus.length === 0 && (

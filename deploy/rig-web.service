@@ -15,6 +15,10 @@ ExecStart=/home/ashirin/rig-web/.venv/bin/python server/app.py
 # deliberate stops (systemctl stop / deploy restart) are not "failures"
 Restart=on-failure
 RestartSec=3
+# models started from this UI are children of the service process. The default
+# control-group mode would kill the running engine on every `systemctl restart
+# rig-web` (i.e. every deploy) — only the main process may be killed here.
+KillMode=process
 # NOTE: no NoNewPrivileges/ProtectSystem hardening here on purpose — the
 # "Питание" tab runs `sudo -n reboot|shutdown` from this process, and
 # setuid-sudo needs privilege elevation to keep working.

@@ -580,37 +580,216 @@ body {
 
 /* ---------------------------------------------------------------- models -- */
 
-.models-table .model-name {
+/* two-column layout: compact list left, engine log right */
+.models-split {
+  display: grid;
+  grid-template-columns: minmax(300px, 430px) minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+@media (max-width: 1100px) {
+  .models-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 62vh;
+  overflow: auto;
+}
+
+.model-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+}
+
+.model-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  font-weight: 600;
-  flex-wrap: wrap;
+  padding: 4px 8px;
+  min-height: 30px;
+  border-radius: 7px;
+  border: 1px solid transparent;
 }
 
-.models-table .model-sub {
-  color: var(--text-faint);
-  font-size: 11.5px;
-  margin-top: 2px;
+.model-row:hover {
+  background: var(--card-2);
 }
 
-.models-table tr.row-current {
-  background: rgba(91, 157, 255, 0.06);
-  box-shadow: inset 3px 0 0 var(--accent);
+.model-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3a4658;
 }
 
-.models-table tr.row-current:hover {
-  background: rgba(91, 157, 255, 0.1);
+.model-dot.ok {
+  background: var(--green);
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.5);
 }
 
-.actions-col {
-  text-align: right;
+.model-dot.warn {
+  background: var(--amber);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.model-id {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.load-progress {
-  margin-top: 8px;
-  max-width: 340px;
+.model-meta {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.model-row .load-text {
+  flex: none;
+  margin-top: 0;
+  font-size: 11px;
+}
+
+.model-progress {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 1px;
+  height: 3px;
+}
+
+/* engine log viewer */
+.log-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* temperature | power | memory row inside each GPU card */
+.gpu-trio {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 6px;
+}
+
+/* colored line painted by Chart above the uPlot canvas */
+.chart-heat-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+@media (max-width: 900px) {
+  .gpu-trio {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.gpu-badges {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.log-view {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.log-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.log-live {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3a4658;
+}
+
+.log-live.on {
+  background: var(--green);
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.5);
+}
+
+.log-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-body {
+  flex: 1 1 auto;
+  min-height: 420px;
+  height: 62vh;
+  position: relative;
+  overflow: hidden;
+  background: #0a0e16;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.log-term-host {
+  position: absolute;
+  inset: 6px 4px 4px 8px;
+}
+
+.log-term-host .xterm-viewport {
+  scrollbar-color: #2a3550 #0a0e16;
+}
+
+.log-mode-hint {
+  flex: none;
+  font-size: 11px;
+  color: var(--amber);
+  opacity: 0.85;
+}
+
+.log-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  font-size: 12px;
 }
 
 .progress {
@@ -653,6 +832,13 @@ body {
   font-weight: 600;
   cursor: pointer;
   transition: all 0.15s;
+}
+
+/* compact variant for row buttons and log toolbar */
+.btn-sm {
+  padding: 2px 9px;
+  font-size: 11.5px;
+  border-radius: 6px;
 }
 
 .btn:hover:not(:disabled) {
@@ -1085,13 +1271,6 @@ body {
 }
 
 /* ---- models table: family group rows ---- */
-.group-row td {
-  background: var(--bg-soft);
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border-soft);
-  padding: 7px 12px;
-}
-
 .group-title {
   font-weight: 600;
   font-size: 12.5px;

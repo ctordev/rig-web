@@ -266,6 +266,17 @@ export interface StartStopResponse {
   fake?: boolean;
 }
 
+/** GET /api/models/{id}/log — delta tail of the engine log */
+export interface ModelLogChunk {
+  /** resolved log file on the rig, null when no log exists yet */
+  path: string | null;
+  size: number;
+  /** pass back as `offset` to receive only the new bytes */
+  offset: number;
+  text: string;
+  running: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // REST calls
 // ---------------------------------------------------------------------------
@@ -310,6 +321,13 @@ export function startModel(id: string): Promise<StartStopResponse> {
 export function stopModel(id: string): Promise<StartStopResponse> {
   return fetch(`/api/models/${encodeURIComponent(id)}/stop`, { method: "POST" }).then((r) =>
     jsonOrThrow<StartStopResponse>(r),
+  );
+}
+
+/** offset=-1 asks for the last chunk; afterwards pass the previous `offset`. */
+export function fetchModelLog(id: string, offset: number): Promise<ModelLogChunk> {
+  return fetch(`/api/models/${encodeURIComponent(id)}/log?offset=${offset}`).then((r) =>
+    jsonOrThrow<ModelLogChunk>(r),
   );
 }
 

@@ -203,13 +203,20 @@ def start_model(model_id: str) -> dict:
     starter = Path(config.STRATA_DIR) / item["starter"]
     if not starter.is_file():
         return {"ok": False, "code": 404, "error": f"starter not found: {starter}"}
+    # stdout/stderr go to the log file; the UI streams that file to the client
+    # as terminal output (engine_stream -> /ws/log -> xterm). FORCE_COLOR keeps
+    # the terminal look (colours) even though stdout is not a tty. nohup plus
+    # setsid plus the unit's KillMode=process make the engine survive every
+    # rig-web restart — the UI must NEVER stop the running model (a pty here
+    # was tried and rejected: closing its master at restart SIGHUPs the engine).
     log_path = config.LOG_DIR / f"rig-web-{model_id}.log"
     log = open(log_path, "ab")
+    env = dict(os.environ, FORCE_COLOR="1", COLORTERM="truecolor")
     try:
         subprocess.Popen(
             ["setsid", "nohup", "bash", str(starter)],
             stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            start_new_session=True, cwd=str(starter.parent),
+            start_new_session=True, cwd=str(starter.parent), env=env,
         )
     finally:
         log.close()

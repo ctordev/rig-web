@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 import collectors
 import config
+import engine_stream
 import strata as models_ctl
 import term
 from events import hub, history_points
@@ -76,6 +77,113 @@ def api_model_start(model_id: str):
 @app.post("/api/models/{model_id}/stop")
 def api_model_stop(model_id: str):
     return _action_response(models_ctl.stop_model(model_id), 200)
+
+
+# -------------------------------------------------------------- engine log
+_LOG_MAX_BYTES = 262_144  # per poll: cap the delta so the UI never chokes
+
+
+# ------------------------------------------------- engine output stream (WS)
+def _resolve_engine_log(item: dict) -> Path | None:
+    """Where the live terminal output of this model goes: the UI-created file
+    or the terminal-dir tee of a by-hand launch; newest mtime wins. When
+    neither exists yet, prefer the UI path if the model is running now (the
+    file appears with the first output line)."""
+    candidates = [config.LOG_DIR / f"rig-web-{item['id']}.log"]
+    if item.get("config"):
+        stem = Path(item["config"]).stem  # strata-<name>.json -> strata-<name>.log
+        candidates.append(config.STRATA_DIR / f"{stem}.log")
+    existing = [p for p in candidates if p.is_file()]
+    if existing:
+        return max(existing, key=lambda p: p.stat().st_mtime)
+    return candidates[0] if item.get("running") else None
+
+
+@app.get("/api/models/{model_id}/log")
+def api_model_log(model_id: str, offset: int = -1, max_bytes: int = _LOG_MAX_BYTES):
+    """Tail of the engine log for one model (REST snapshot; live streaming
+    goes over /ws/log).
+
+    Delta protocol: first call passes offset=-1 and gets the last `max_bytes`;
+    then poll with the returned offset and append `text`.
+    """
+    item = models_ctl.find_model(model_id)
+    if item is None:
+        return JSONResponse({"error": "model not found"}, status_code=404)
+    running = bool(item.get("running"))
+    max_bytes = max(1024, min(int(max_bytes), _LOG_MAX_BYTES))
+    path = _resolve_engine_log(item)
+    if path is None or not path.is_file():
+        return {"path": None, "size": 0, "offset": 0, "text": "", "running": running}
+    try:
+        size = path.stat().st_size
+        # negative or stale offset (file replaced/truncated) -> jump to the tail
+        start = max(0, size - max_bytes) if (offset < 0 or offset > size) else offset
+        with path.open("rb") as fh:
+            fh.seek(start)
+            data = fh.read(max_bytes)
+    except OSError as exc:
+        return JSONResponse({"error": f"log unreadable: {exc}"}, status_code=500)
+    return {
+        "path": str(path),
+        "size": size,
+        "offset": start + len(data),
+        "text": data.decode("utf-8", "replace"),
+        "running": running,
+    }
+
+
+# -------------------------------------------------- engine output stream (WS)
+@app.websocket("/ws/log")
+async def ws_engine_log(ws: WebSocket):
+    """Terminal output of one model, streamed live from its output file.
+
+    Query: ?model=<id>. Protocol: first a text frame {"type":"meta","model",
+    "path"} (path=null when the file does not exist yet — the client may
+    reconnect later), then binary frames with raw output bytes for xterm.
+    """
+    model_id = (ws.query_params.get("model") or "").strip()
+    await ws.accept()
+    item = models_ctl.find_model(model_id)
+    if item is None:
+        await ws.send_text(json.dumps({"type": "meta", "model": model_id, "path": None,
+                                       "error": "model not found"}))
+        await ws.close()
+        return
+    path = _resolve_engine_log(item)
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=2048)
+
+    def offer(data: bytes) -> None:
+        # a slow client loses the oldest chunks; on reconnect it gets a fresh
+        # backlog anyway — the viewer must never block the tailer thread
+        if queue.full():
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        queue.put_nowait(data)
+
+    def on_chunk(data: bytes) -> None:
+        loop.call_soon_threadsafe(offer, data)
+
+    backlog, detach = engine_stream.stream.attach(model_id, path, on_chunk)
+    try:
+        await ws.send_text(json.dumps({"type": "meta", "model": model_id,
+                                       "path": str(path) if path else None}))
+        if backlog:
+            await ws.send_bytes(backlog)
+        while True:
+            data = await queue.get()
+            await ws.send_bytes(data)
+    except Exception:
+        pass
+    finally:
+        detach()
+        try:
+            await ws.close()
+        except Exception:
+            pass
 
 
 # ------------------------------------------------------------------- power

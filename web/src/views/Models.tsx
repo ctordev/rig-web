@@ -1,4 +1,6 @@
-// Models: list of run-*.sh starters with start/stop buttons. While a model
+// Models: compact starter list on the left; on the right the live engine log
+// (stdout of the Strata process) — always for the model the engine runs now
+// (or is currently loading), independent of clicks in the list. While a model
 // loads (40–120 s on the real rig) the row shows a time-based progress
 // indicator; readiness is detected by polling /api/state until
 // engine.model_id matches the started model.
@@ -17,6 +19,7 @@ import {
   type StateSnapshot,
 } from "../api";
 import { Badge, Card, EmptyState } from "../components/ui";
+import { LogView } from "../components/LogView";
 
 interface PendingStart {
   id: string;
@@ -140,6 +143,10 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const currentId = models?.current ?? snapshot?.strata?.engine?.model_id ?? null;
   const engineUp = snapshot?.strata?.engine?.up ?? false;
 
+  // the log always shows the engine's model — or the one being started, so
+  // the load progress is visible there too; clicks in the list do not move it
+  const logModelId = pending?.id ?? currentId ?? null;
+
   // family groups, keeping the backend order (family, then context desc)
   const groups = useMemo(() => {
     const map = new Map<string, ModelItem[]>();
@@ -162,40 +169,29 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
       )}
       {notice && <div className="alert alert-ok">{notice}</div>}
 
-      <Card
-        title="Модели"
-        badge={
-          engineUp ? (
-            <Badge tone="ok">движок: {snapshot?.strata?.engine?.model_id ?? currentId ?? "—"}</Badge>
-          ) : (
-            <Badge tone="warn">движок остановлен</Badge>
-          )
-        }
-      >
-        {!models && !listError && <div className="muted">загрузка списка…</div>}
-        {models && models.items.length === 0 && (
-          <EmptyState title="Список моделей пуст" hint="backend не нашёл стартеры run-*.sh" />
-        )}
-        {models && models.items.length > 0 && (
-          <div className="table-wrap">
-            <table className="table models-table">
-              <thead>
-                <tr>
-                  <th>модель</th>
-                  <th>контекст</th>
-                  <th>слоты</th>
-                  <th>статус</th>
-                  <th className="actions-col">действие</th>
-                </tr>
-              </thead>
+      <div className="models-split">
+        <Card
+          title="Модели"
+          badge={
+            engineUp ? (
+              <Badge tone="accent">{snapshot?.strata?.engine?.model_id ?? currentId ?? "—"}</Badge>
+            ) : (
+              <Badge tone="warn">движок остановлен</Badge>
+            )
+          }
+        >
+          {!models && !listError && <div className="muted">загрузка списка…</div>}
+          {models && models.items.length === 0 && (
+            <EmptyState title="Список моделей пуст" hint="backend не нашёл стартеры run-*.sh" />
+          )}
+          {models && models.items.length > 0 && (
+            <div className="model-list">
               {groups.map((g) => (
-                <tbody key={g.family}>
-                  <tr className="group-row">
-                    <td colSpan={5}>
-                      <span className="group-title">{groupLabel(g.family)}</span>
-                      <span className="group-count">{g.items.length}</span>
-                    </td>
-                  </tr>
+                <div key={g.family} className="model-group">
+                  <div className="group-head">
+                    <span className="group-title">{groupLabel(g.family)}</span>
+                    <span className="group-count">{g.items.length}</span>
+                  </div>
                   {g.items.map((m) => {
                     const isCurrent = currentId === m.id;
                     const isPending = pending?.id === m.id;
@@ -203,71 +199,66 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                     const pct = isPending ? Math.min(96, Math.round((elapsed / LOAD_ESTIMATE_SEC) * 100)) : 0;
                     const overloaded = elapsed > 240;
                     return (
-                      <tr key={m.id} className={isCurrent ? "row-current" : ""}>
-                        <td>
-                          <div className="model-name">
-                            {m.name}
-                            {isCurrent && <Badge tone="accent">текущая</Badge>}
+                      <div
+                        key={m.id}
+                        className="model-row"
+                        title={`${m.starter} · ${m.config}`}
+                      >
+                        <span className={`model-dot${isPending ? " warn" : isCurrent || m.running ? " ok" : ""}`} />
+                        <span className="model-id mono">{m.name}</span>
+                        {isPending ? (
+                          <span className={`load-text${overloaded ? " warn" : ""}`}>
+                            {elapsed} с{overloaded ? " (затянулось)" : ""}
+                          </span>
+                        ) : (
+                          <span className="model-meta mono">
+                            {fmtContext(m.context)} · {m.parallel} слот.
+                          </span>
+                        )}
+                        {isCurrent || m.running ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            disabled={pending !== null}
+                            onClick={() => void onStop(m)}
+                          >
+                            Стоп
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            disabled={pending !== null}
+                            onClick={() => void onStart(m)}
+                          >
+                            Пуск
+                          </button>
+                        )}
+                        {isPending && (
+                          <div className="progress model-progress">
+                            <i style={{ width: `${pct}%` }} />
                           </div>
-                          <div className="model-sub mono">
-                            {m.starter} · {m.config}
-                          </div>
-                          {isPending && (
-                            <div className="load-progress">
-                              <div className="progress">
-                                <i style={{ width: `${pct}%` }} />
-                              </div>
-                              <div className={`load-text${overloaded ? " warn" : ""}`}>
-                                загружается… {elapsed} с
-                                {overloaded ? " (затянулось — см. лог на риге)" : ""}
-                              </div>
-                            </div>
-                          )}
-                        </td>
-                        <td className="mono">{fmtContext(m.context)}</td>
-                        <td className="mono">{m.parallel}</td>
-                        <td>
-                          {isPending ? (
-                            <Badge tone="warn">загружается</Badge>
-                          ) : isCurrent || m.running ? (
-                            <Badge tone="ok">loaded</Badge>
-                          ) : (
-                            <Badge tone="dim">stopped</Badge>
-                          )}
-                        </td>
-                        <td className="actions-col">
-                          {isCurrent || m.running ? (
-                            <button
-                              type="button"
-                              className="btn btn-danger"
-                              disabled={pending !== null}
-                              onClick={() => onStop(m)}
-                            >
-                              Остановить
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn btn-primary"
-                              disabled={pending !== null}
-                              onClick={() => onStart(m)}
-                            >
-                              Запустить
-                            </button>
-                          )}
-                        </td>
-                      </tr>
+                        )}
+                      </div>
                     );
                   })}
-                </tbody>
+                </div>
               ))}
-            </table>
+            </div>
+          )}
+          <div className="hint">
+            на риге одновременно работает одна модель: запуск новой сам останавливает текущую
           </div>
-        )}
-        <div className="hint">
-          на риге одновременно работает одна модель: запуск новой модели сам останавливает текущую
-        </div>
-      </Card>
+        </Card>
+
+        <Card
+          title="Лог движка"
+          badge={logModelId ? <Badge tone="info">{logModelId}</Badge> : undefined}
+          className="log-card"
+        >
+          <LogView modelId={logModelId} running={pending !== null || (engineUp && currentId === logModelId)} />
+        </Card>
+      </div>
     </div>
   );
 }

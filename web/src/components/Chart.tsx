@@ -17,6 +17,8 @@ export interface SeriesSpec {
   /** scale key: "y" (default, left) or "y2" (right) */
   scale?: "y" | "y2";
   dash?: number[];
+  /** colour the line by value instead of a fixed color (0=green -> 100=red) */
+  heat?: boolean;
 }
 
 export interface ChartProps {
@@ -65,6 +67,74 @@ function lastNonNull(arr: (number | null)[] | undefined): number | null {
   return null;
 }
 
+// ---------------------------------------------------------------- heat line
+// per-segment line colour by value: 0 % green -> 55 % amber -> 100 % red
+const HEAT_STOPS: [number, [number, number, number]][] = [
+  [0, [74, 222, 128]],
+  [55, [251, 191, 36]],
+  [100, [248, 113, 113]],
+];
+
+function heatColor(v: number): string {
+  const p = Math.max(0, Math.min(100, v));
+  let a = HEAT_STOPS[0];
+  let b = HEAT_STOPS[HEAT_STOPS.length - 1];
+  for (let i = 0; i < HEAT_STOPS.length - 1; i++) {
+    if (p >= HEAT_STOPS[i][0] && p <= HEAT_STOPS[i + 1][0]) {
+      a = HEAT_STOPS[i];
+      b = HEAT_STOPS[i + 1];
+      break;
+    }
+  }
+  const t = b[0] === a[0] ? 0 : (p - a[0]) / (b[0] - a[0]);
+  const c = a[1].map((av, i) => Math.round(av + (b[1][i] - av) * t));
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+
+/** Paint one heat series onto ctx: strokes the line in load-dependent
+ *  colours (0 % green -> 55 % amber -> 100 % red). Used for the overlay
+ *  canvas above a uPlot chart whose own heat series is stroked transparent.
+ *  valToPos gives CSS-px coordinates, matching an overlay aligned with the
+ *  chart canvas; left/top/width/height exist at runtime but not in typings. */
+function heatStroke(ctx: CanvasRenderingContext2D, u: uPlot, si: number) {
+  const data = u.data[si];
+  const xs = u.data[0];
+  if (!data || !xs) return;
+  const s = u.series[si];
+  // u.bbox holds the plot rect in DEVICE pixels (uPlot has no left/top fields)
+  const bbox = (u as unknown as { bbox: { left: number; top: number; width: number; height: number } }).bbox;
+  const dpr = window.devicePixelRatio || 1;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(bbox.left / dpr, bbox.top / dpr, bbox.width / dpr, bbox.height / dpr);
+  ctx.clip();
+  ctx.lineWidth = s.width ?? 1.6;
+  ctx.lineJoin = "round";
+  let px: number | null = null;
+  let py = 0;
+  let pv = 0;
+  for (let i = 0; i < data.length; i++) {
+    const v = data[i] as number | null;
+    if (v == null || Number.isNaN(v)) {
+      px = null;
+      continue;
+    }
+    const x = u.valToPos(xs[i], "x");
+    const y = u.valToPos(v, (s.scale ?? "y") as string);
+    if (px !== null) {
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(x, y);
+      ctx.strokeStyle = heatColor((v + pv) / 2);
+      ctx.stroke();
+    }
+    px = x;
+    py = y;
+    pv = v;
+  }
+  ctx.restore();
+}
+
 export function Chart({
   times,
   values,
@@ -80,13 +150,14 @@ export function Chart({
 }: ChartProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<uPlot | null>(null);
+  const heatPaintRef = useRef<(() => void) | null>(null);
   const dataRef = useRef({ times, values });
   dataRef.current = { times, values };
 
   const yKey = yRange ? yRange.join(":") : "";
   const y2Key = y2Range ? y2Range.join(":") : "";
   const hasY2 = specs.some((s) => s.scale === "y2");
-  const specsKey = specs.map((s) => `${s.label}|${s.scale ?? "y"}`).join(",");
+  const specsKey = specs.map((s) => `${s.label}|${s.scale ?? "y"}|${s.heat ? 1 : 0}`).join(",");
   const empty = times.length === 0;
 
   // create / recreate the chart when its structure changes
@@ -136,6 +207,9 @@ export function Chart({
     if (yRange) scales.y = { range: yRange };
     if (y2Range) scales.y2 = { range: y2Range };
 
+    // series are 1-based in uPlot (0 = x); paint heat ones after the draw pass
+    const heatIdx = specs.map((s, i) => (s.heat ? i + 1 : 0)).filter((i) => i > 0);
+
     const opts: uPlot.Options = {
       width: el.clientWidth || 320,
       height,
@@ -148,7 +222,7 @@ export function Chart({
         {},
         ...specs.map((s) => ({
           label: s.label,
-          stroke: s.color,
+          stroke: s.heat ? "transparent" : s.color,
           fill: s.fill ?? undefined,
           width: s.width ?? 1.6,
           scale: s.scale ?? "y",
@@ -162,14 +236,51 @@ export function Chart({
     const chart = new uPlot(opts, toAligned(dataRef.current.times, dataRef.current.values), el);
     chartRef.current = chart;
 
+    // heat overlay: a transparent canvas over the plot painting the line in
+    // load-dependent colours (uPlot strokes heat series transparent and cannot
+    // vary stroke colour per segment)
+    let overlay: HTMLCanvasElement | null = null;
+    if (heatIdx.length) {
+      overlay = document.createElement("canvas");
+      overlay.className = "chart-heat-overlay";
+      el.appendChild(overlay);
+    }
+    const paintHeat = () => {
+      const c = overlay;
+      if (!c) return;
+      const w = el.clientWidth;
+      if (w === 0) return;
+      const dpr = window.devicePixelRatio || 1;
+      const pw = Math.round(w * dpr);
+      const ph = Math.round(height * dpr);
+      if (c.width !== pw || c.height !== ph) {
+        c.width = pw;
+        c.height = ph;
+        c.style.width = `${w}px`;
+        c.style.height = `${height}px`;
+      }
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, height);
+      for (const si of heatIdx) heatStroke(ctx, chart, si);
+    };
+    heatPaintRef.current = paintHeat;
+    requestAnimationFrame(paintHeat); // once laid out
+
     const ro = new ResizeObserver(() => {
       const w = wrapRef.current?.clientWidth ?? 0;
-      if (w > 0) chart.setSize({ width: w, height });
+      if (w > 0) {
+        chart.setSize({ width: w, height });
+        paintHeat();
+      }
     });
     ro.observe(el);
 
     return () => {
       ro.disconnect();
+      if (heatPaintRef.current === paintHeat) heatPaintRef.current = null;
+      overlay?.remove();
       chart.destroy();
       chartRef.current = null;
     };
@@ -185,6 +296,7 @@ export function Chart({
       const t1 = times[times.length - 1];
       chart.setScale("x", { min: (t1 - windowSec) * 1000, max: t1 * 1000 });
     }
+    heatPaintRef.current?.();
   }, [times, values, windowSec, empty]);
 
   const legend = useMemo(() => {
