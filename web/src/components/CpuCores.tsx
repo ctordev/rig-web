@@ -41,6 +41,16 @@ function heat(pct: number): string {
   return `rgb(${r},${g},${bl})`;
 }
 
+/** same heat ramp with alpha — for the area fill under the line */
+function heatRgba(pct: number, a: number): string {
+  const p = Math.max(0, Math.min(100, pct));
+  const [c1, c2, t] = p < 70 ? [COLD, MID, p / 70] : [MID, HOT, (p - 70) / 30];
+  const r = Math.round(c1[0] + (c2[0] - c1[0]) * t);
+  const g = Math.round(c1[1] + (c2[1] - c1[1]) * t);
+  const bl = Math.round(c1[2] + (c2[2] - c1[2]) * t);
+  return `rgba(${r},${g},${bl},${a})`;
+}
+
 function lastFinite(arr: number[]): number | null {
   for (let i = arr.length - 1; i >= 0; i--) {
     const v = arr[i];
@@ -212,6 +222,14 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
         ctx.clip();
         ctx.lineWidth = 1.3;
         ctx.lineJoin = "round";
+        // strata-style area: fill everything under the spline down to 0 %
+        const fillPath = new Path2D();
+        traceSmooth(fillPath, pts);
+        fillPath.lineTo(pts[pts.length - 1][0], cy + CELL_H - PAD);
+        fillPath.lineTo(pts[0][0], cy + CELL_H - PAD);
+        fillPath.closePath();
+        ctx.fillStyle = gradAlongX(ctx, pts, (i) => heatRgba(vals[i], 0.22));
+        ctx.fill(fillPath);
         // clip() leaves the rect subpath in the current path — without a
         // fresh beginPath() the stroke would paint the clip rect as a
         // coloured "frame" around the line
