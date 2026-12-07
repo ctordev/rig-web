@@ -27,14 +27,15 @@ const ROWS = 6;             // fixed row count: the canvas height must not
 const STEP_MS = 100;        // ticker step, matches Chart.tsx
 const SNAP_AHEAD = 5;       // long data gap (hidden tab): snap, not crawl
 
-const COLD = [91, 157, 255];   // #5b9dff — idle
-const MID = [251, 191, 36];    // #fbbf24 — busy
-const HOT = [248, 113, 113];   // #f87171 — hot
+const COLD = [74, 222, 128];   // #4ade80 — idle, 0 %
+const MID = [251, 191, 36];    // #fbbf24 — busy, 55 %
+const HOT = [248, 113, 113];   // #f87171 — hot, 100 %
 
-/** load % -> colour: blue (calm) -> amber (70 %) -> red (100 %) */
+/** load % -> colour: green (0 %) -> amber (55 %) -> red (100 %) — the same
+ *  house ramp as Chart.tsx's per-value heat line and the dashboard legend */
 function heat(pct: number): string {
   const p = Math.max(0, Math.min(100, pct));
-  const [a, b, t] = p < 70 ? [COLD, MID, p / 70] : [MID, HOT, (p - 70) / 30];
+  const [a, b, t] = p < 55 ? [COLD, MID, p / 55] : [MID, HOT, (p - 55) / 45];
   const r = Math.round(a[0] + (b[0] - a[0]) * t);
   const g = Math.round(a[1] + (b[1] - a[1]) * t);
   const bl = Math.round(a[2] + (b[2] - a[2]) * t);
@@ -44,7 +45,7 @@ function heat(pct: number): string {
 /** same heat ramp with alpha — for the area fill under the line */
 function heatRgba(pct: number, a: number): string {
   const p = Math.max(0, Math.min(100, pct));
-  const [c1, c2, t] = p < 70 ? [COLD, MID, p / 70] : [MID, HOT, (p - 70) / 30];
+  const [c1, c2, t] = p < 55 ? [COLD, MID, p / 55] : [MID, HOT, (p - 55) / 45];
   const r = Math.round(c1[0] + (c2[0] - c1[0]) * t);
   const g = Math.round(c1[1] + (c2[1] - c1[1]) * t);
   const bl = Math.round(c1[2] + (c2[2] - c1[2]) * t);
