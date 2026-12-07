@@ -119,7 +119,7 @@ export function Strata({
   // per-slot decode speed history (60 s) from the SSE points; the monitor
   // cache behind it refreshes every 1 s, so the grid steps at that rate
   const slotHist = useMemo(() => {
-    if (points.length === 0) return { times: [] as number[], series: [] as (number | null)[][] };
+    if (points.length === 0) return { times: [] as number[], series: [] as number[][] };
     const t0 = points[points.length - 1].ts - 60;
     let i = points.length - 1;
     while (i >= 0 && points[i].ts >= t0) i--;
@@ -130,14 +130,18 @@ export function Strata({
       last?.strata?.monitor?.work?.slots?.length ??
       last?.strata?.engine?.parallel ??
       0;
-    const series: (number | null)[][] = Array.from({ length: n }, () => []);
+    // zero-filled like the live rate charts: a tick where the monitor
+    // reported no rate for the slot (idle, between requests) plots 0, so
+    // the line rests at the bottom instead of leaving the right part of
+    // the 60 s window empty after the slot goes quiet
+    const series: number[][] = Array.from({ length: n }, () => []);
     for (const p of win) {
       const bySlot = new Map<number, number>();
       (p.strata?.monitor?.work?.slots ?? []).forEach((s, idx) => {
         const k = typeof s.slot === "number" ? s.slot : idx;
         if (s.tok_s != null) bySlot.set(k, s.tok_s);
       });
-      for (let c = 0; c < n; c++) series[c].push(bySlot.get(c) ?? null);
+      for (let c = 0; c < n; c++) series[c].push(bySlot.get(c) ?? 0);
     }
     return { times, series };
   }, [points]);
@@ -442,7 +446,7 @@ export function Strata({
           </div>
           <div className="hint">
             кривые в плашках — послестопная скорость слота, tok/s · история 60 с ·
-            монитор обновляется раз в 1 с
+            монитор обновляется раз в 1 с · простой слота рисуется нулём
             {soloCount > 0 && " · сейчас solo-запрос вне слотов — кривые пустуют"}
           </div>
         </Card>
