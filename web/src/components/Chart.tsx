@@ -308,20 +308,22 @@ export function Chart({
       // Two-stage smoothing, both stable against new arrivals:
       //
       // 1) causal moving average: value(t) = mean of the samples in
-      //    [t-W, t]. It depends only on PAST samples, so a point's smoothed
-      //    value is final the moment its last sample arrives and never
-      //    changes afterwards — the curve behind the tip is frozen by
-      //    construction in every phase of history. The old bucket grid that
-      //    followed the live data span re-partitioned on every tick while
-      //    the history was young: the "jumps when points start appearing"
-      //    on the 1 min window.
+      //    [t-W, t], W = max(1, windowSec/120) s — light by design: the
+      //    user asked for the smoothing to be less aggressive, so W only
+      //    takes the edge off the 1 Hz monitor steps. It depends only on
+      //    PAST samples, so a point's smoothed value is final the moment
+      //    its last sample arrives and never changes afterwards — the
+      //    curve behind the tip is frozen by construction in every phase
+      //    of history. The old bucket grid that followed the live data
+      //    span re-partitioned on every tick while the history was young:
+      //    the "jumps when points start appearing" on the 1 min window.
       // 2) decimation on an epoch grid (multiples of b): finished buckets
       //    hold fixed samples, so the warm curve stays frame-stable. While
-      //    the slice has <= 120 samples the raw smoothed points are drawn
+      //    the slice has <= 240 samples the raw smoothed points are drawn
       //    instead — few enough for the spline, and the grid never has to
       //    chase the growing data.
       const winSec = windowSecRef.current;
-      const wMs = (winSec != null ? Math.max(2, winSec / 60) : 2) * 1000;
+      const wMs = (winSec != null ? Math.max(1, winSec / 120) : 1) * 1000;
       const pre: number[] = new Array(vals.length + 1);
       pre[0] = 0;
       for (let i = 0; i < vals.length; i++) pre[i + 1] = pre[i] + vals[i];
@@ -332,8 +334,8 @@ export function Chart({
         pts[i][1] = chart.valToPos(vals[i], scale) + oy;
       }
       const spanSec = span / 1000;
-      if (pts.length > 120 && spanSec > 0) {
-        let b = winSec != null ? Math.max(1, winSec / 120) : 1;
+      if (pts.length > 240 && spanSec > 0) {
+        let b = winSec != null ? Math.max(0.5, winSec / 240) : 0.5;
         b = Math.max(b, spanSec / Math.max(48, (el.clientWidth || 320) / 8));
         const bms = b * 1000;
         const mp: Array<[number, number]> = [];
