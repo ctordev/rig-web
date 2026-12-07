@@ -259,12 +259,7 @@ export function Chart({
     const axes: uPlot.Axis[] = compact
       ? [{ show: false }, { show: false }]
       : [
-          {
-            stroke: axisColor,
-            font: AXIS_FONT,
-            size: 26,
-            grid: { show: true, stroke: gridColor, width: 1 },
-          },
+          { show: false }, // x: time labels eat a row of space and say little
           {
             stroke: axisColor,
             font: AXIS_FONT,
@@ -301,7 +296,9 @@ export function Chart({
       return [lo - pad, hi + pad];
     };
     if (yRange) scales.y = { range: padRange(yRange) };
+    else scales.y = { auto: false };
     if (y2Range) scales.y2 = { range: padRange(y2Range) };
+    else if (hasY2) scales.y2 = { auto: false };
 
     // series are 1-based in uPlot (0 = x); paint heat ones after the draw pass
     const heatIdx = specs.map((s, i) => (s.heat ? i + 1 : 0)).filter((i) => i > 0);
