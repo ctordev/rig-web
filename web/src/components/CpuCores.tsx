@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import type { StateSnapshot } from "../api";
 
-const WINDOW_SEC = 15;      // history depth of one cell
+const WINDOW_SEC = 10;      // history depth of one cell
 const CELL_H = 36;          // cell height incl. padding, css px
 const GAP = 6;              // gap between cells
 const PAD = 4;              // inner padding
@@ -155,8 +155,8 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       ctx.shadowBlur = 0;
 
       // history: newest at the right, fixed density WINDOW_SEC*2 samples
-      // across the cell (bars scale with cell width, so a 15 s window always
-      // fills the cell instead of a thin stub on the right)
+      // across the cell (bars scale with cell width, so the whole window
+      // always fills the cell instead of a thin stub on the right)
       const pxW = gw / (WINDOW_SEC * 2); // px per 500 ms sample
       for (let j = 0; j < arr.length; j++) {
         const v = arr[j];
@@ -196,7 +196,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       ) : (
         <>
           <div className="cpu-cores-hint">
-            загрузка каждого ядра, % · история 15 с · обновление 500 мс · рамка — средняя за 2 с
+            загрузка каждого ядра, % · история 10 с · обновление 500 мс · рамка — средняя за 2 с
           </div>
           <div className="cpu-cores-plot" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
             <canvas ref={canvasRef} />
