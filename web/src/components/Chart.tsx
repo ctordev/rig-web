@@ -292,12 +292,14 @@ export function Chart({
       // bucket: 1 min keeps the native 0.5 s, 5 min averages 2.5 s, 15 min
       // 7.5 s) — floored by a pixel cap so narrow charts stay cheap. The
       // bucket mean of position and value keeps the spline smooth.
-      const px = Math.max(64, (el.clientWidth || 320) / 4);
-      let k = pts.length > px ? Math.ceil(pts.length / px) : 1;
+      const px = Math.max(48, (el.clientWidth || 320) / 8);
+      // minimum 1 s buckets everywhere: discrete counters (active requests)
+      // draw as vertical jumps at the native 0.5 s cadence; the bucket mean
+      // turns a step into a ramp. The 60-point floor keeps sparse slices
+      // (cold history) from averaging into blobs.
+      let k = Math.max(2, pts.length > px ? Math.ceil(pts.length / px) : 1);
       if (windowSec != null) k = Math.max(k, Math.max(1, Math.round(windowSec / 60)));
-      // keep at least ~60 points after averaging: a sparse slice (cold
-      // history inside a wide window) must not be averaged into 6 blobs
-      k = Math.min(k, Math.max(1, Math.ceil(pts.length / 60)));
+      k = Math.min(k, Math.max(1, Math.ceil(pts.length / 30)));
       if (k > 1) {
         const mp: Array<[number, number]> = [];
         const mv: number[] = [];
