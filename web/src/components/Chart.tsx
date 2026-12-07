@@ -170,6 +170,11 @@ export function Chart({
   const slideRef = useRef({ edge: 0, target: 0, at: 0 });
   const dataRef = useRef({ times, values });
   dataRef.current = { times, values };
+  // collect() runs inside the chart-creation effect, which does not re-run
+  // on window changes; read windowSec through a ref so the smoothing
+  // follows the toolbar instead of freezing at the mount-time value
+  const windowSecRef = useRef(windowSec);
+  windowSecRef.current = windowSec;
 
   const yKey = yRange ? yRange.join(":") : `cap:${yMaxAtLeast ?? ""}|${yLowerAt ?? ""}`;
   const y2Key = y2Range ? y2Range.join(":") : "";
@@ -300,33 +305,36 @@ export function Chart({
         vals.push(v);
         tsms.push(xs[i]);
       }
-      // Downsampling with TIME-ANCHORED buckets: boundaries sit on absolute
-      // multiples of b (epoch ms), not on slice indices. A finished bucket
-      // then holds exactly the same samples no matter how the viewport
-      // scrolls or how many points the slice has, so the curve is frame-
-      // stable. The previous index-anchored version slid every bucket with
-      // every tick (the slice start moves as samples leave the window) and
-      // flipped k when pts.length crossed a threshold — the eye read both
-      // as jumps, worst on the full 1/5/15 min windows.
+      // Two-stage smoothing, both stable against new arrivals:
       //
-      // Bucket width b: proportional to the window (windowSec/120 s =>
-      // 1 min keeps 1 s buckets, 5 min 2.5 s, 15 min 7.5 s at the 0.5 s
-      // cadence), widened so drawn points stay within a max(48, width/8)
-      // budget, and clamped so a sparse (cold-history) slice still keeps
-      // ~30 points instead of averaging into blobs.
+      // 1) causal moving average: value(t) = mean of the samples in
+      //    [t-W, t]. It depends only on PAST samples, so a point's smoothed
+      //    value is final the moment its last sample arrives and never
+      //    changes afterwards — the curve behind the tip is frozen by
+      //    construction in every phase of history. The old bucket grid that
+      //    followed the live data span re-partitioned on every tick while
+      //    the history was young: the "jumps when points start appearing"
+      //    on the 1 min window.
+      // 2) decimation on an epoch grid (multiples of b): finished buckets
+      //    hold fixed samples, so the warm curve stays frame-stable. While
+      //    the slice has <= 120 samples the raw smoothed points are drawn
+      //    instead — few enough for the spline, and the grid never has to
+      //    chase the growing data.
+      const winSec = windowSecRef.current;
+      const wMs = (winSec != null ? Math.max(2, winSec / 60) : 2) * 1000;
+      const pre: number[] = new Array(vals.length + 1);
+      pre[0] = 0;
+      for (let i = 0; i < vals.length; i++) pre[i + 1] = pre[i] + vals[i];
+      let lo = 0;
+      for (let i = 0; i < vals.length; i++) {
+        while (tsms[i] - tsms[lo] > wMs) lo++;
+        vals[i] = (pre[i + 1] - pre[lo]) / (i + 1 - lo);
+        pts[i][1] = chart.valToPos(vals[i], scale) + oy;
+      }
       const spanSec = span / 1000;
-      if (pts.length > 1 && spanSec > 0) {
-        let b = windowSec != null ? Math.max(1, windowSec / 120) : 1;
+      if (pts.length > 120 && spanSec > 0) {
+        let b = winSec != null ? Math.max(1, winSec / 120) : 1;
         b = Math.max(b, spanSec / Math.max(48, (el.clientWidth || 320) / 8));
-        // sparse-slice clamp: keep ~12 buckets instead of skipping the
-        // downsampling (the old "draw raw below 30 buckets" guard left the
-        // 5 min window unsmoothed for its first two minutes of history) or
-        // melting a cold wide window into a couple of blobs. While the
-        // clamp binds, b tracks the data span proportionally, so the
-        // bucket grid stretches with the curve instead of jumping.
-        const dataSpanSec = (tsms[tsms.length - 1] - tsms[0]) / 1000;
-        if (dataSpanSec <= 0) return { pts, vals };
-        b = Math.min(b, dataSpanSec / 12);
         const bms = b * 1000;
         const mp: Array<[number, number]> = [];
         const mv: number[] = [];
