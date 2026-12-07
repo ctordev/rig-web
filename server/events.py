@@ -5,11 +5,15 @@ changes.
 import asyncio
 import collections
 import json
+import logging
 import threading
 import time
 
 import collectors
 import strata as models_ctl
+
+_log = logging.getLogger("rig-web.hub")
+_last_err_log = 0.0
 
 # server-side chart history: a compact projection of every snapshot, so a
 # freshly opened page draws full charts instead of waiting for the buffer to
@@ -144,6 +148,7 @@ class Hub:
         self._thread.start()
 
     def _run(self) -> None:
+        global _last_err_log
         tick = 0.5          # seconds between snapshots (2 Hz)
         models_every = 5.0  # seconds between model-list polls
         last_models_poll = 0.0
@@ -155,7 +160,14 @@ class Hub:
                 _HISTORY.append(_compact(snap))
                 self._broadcast("snapshot", snap)
             except Exception:
-                pass  # never kill the hub because of a bad collector
+                # never kill the hub because of a bad collector, but never
+                # swallow it silently either: a swallowed failure left the
+                # history empty for minutes after a restart and the charts
+                # opened with empty left halves
+                now = time.monotonic()
+                if now - _last_err_log > 10.0:
+                    _last_err_log = now
+                    _log.exception("snapshot collection failed")
             now = time.monotonic()
             if now - last_models_poll >= models_every:
                 last_models_poll = now
