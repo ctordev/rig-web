@@ -232,6 +232,8 @@ export function Chart({
   // viewport clock in data-time seconds: advances with wall clock only,
   // corrected FORWARD and gradually (never snaps to a sample timestamp)
   const slideRef = useRef({ edge: 0, target: 0, at: 0 });
+  // last applied padded y/y2 range, for the hysteresis below
+  const yRangeRef = useRef<Record<string, [number, number]>>({});
   const dataRef = useRef({ times, values });
   dataRef.current = { times, values };
 
@@ -245,6 +247,7 @@ export function Chart({
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
+    yRangeRef.current = {}; // new chart instance: ranges start from scratch
 
     const gridColor = cssVar("--chart-grid", "#1c2330");
     const axisColor = cssVar("--chart-axis", "#626c7d");
@@ -421,7 +424,19 @@ export function Chart({
     });
     for (const [key, [lo, hi]] of Object.entries(ext)) {
       const pad = (hi - lo) * 0.06 || 1;
-      chart.setScale(key, { min: lo - pad, max: hi + pad });
+      const nlo = lo - pad;
+      const nhi = hi + pad;
+      const cur = yRangeRef.current[key];
+      // hysteresis: recomputing the padded range every tick made the padding
+      // chase the data wiggle and the scale bounce twice a second. Expand on
+      // a new extreme right away; shrink only once the data sits inside with
+      // a comfortable margin, so the view stays put between extremes.
+      const expands = !cur || nlo < cur[0] || nhi > cur[1];
+      const shrinks = cur && (cur[0] - nlo > pad || cur[1] - nhi > pad);
+      if (expands || shrinks) {
+        yRangeRef.current[key] = [nlo, nhi];
+        chart.setScale(key, { min: nlo, max: nhi });
+      }
     }
     heatPaintRef.current?.();
   }, [times, values, windowSec, empty]);

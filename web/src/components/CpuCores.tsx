@@ -20,6 +20,7 @@ const CELL_H = 36;          // cell height incl. padding, css px
 const GAP = 6;              // gap between cells
 const PAD = 4;              // inner padding
 const LABEL_H = 10;         // top row inside a cell (index / current value)
+const TOP_PAD = 6;          // gap between the label row and the history strip
 const ROWS = 6;             // fixed row count: the canvas height must not
                             // depend on the container width, or every zoom
                             // step reflows the grid and the card jumps
@@ -144,7 +145,9 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     ctx.textBaseline = "alphabetic";
 
     const gw = cellW - 2 * PAD;              // history strip width
-    const stripTop = PAD + LABEL_H;           // strip top inside a cell
+    // the strip sits below the label row with a gap, so a 100 % line never
+    // touches the "%" glyphs above it
+    const stripTop = PAD + LABEL_H + TOP_PAD; // strip top inside a cell
     const gh = CELL_H - PAD - stripTop;       // strip height
 
     for (let i = 0; i < hist.nCores; i++) {
@@ -200,8 +203,12 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       }
       if (pts.length > 1) {
         ctx.save();
+        // clip to the STRIP rect, not the whole cell: the newest samples run
+        // slightly past the strip's right end (the edge clock caps at the
+        // newest sample), and clipping at the cell border made the line stick
+        // to it; clipping at the strip keeps a padding from every border
         ctx.beginPath();
-        ctx.rect(cx + 0.5, cy + 0.5, cellW - 1, CELL_H - 1);
+        ctx.rect(cx + PAD - 2, stripTop - 2, gw + 2, gh + 4);
         ctx.clip();
         ctx.lineWidth = 1.3;
         ctx.lineJoin = "round";
