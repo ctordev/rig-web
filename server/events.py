@@ -13,8 +13,10 @@ import strata as models_ctl
 
 # server-side chart history: a compact projection of every snapshot, so a
 # freshly opened page draws full charts instead of waiting for the buffer to
-# fill. 1800 points = 15 min at 2 Hz, ~1 MB of memory.
-_HISTORY_MAX = 1800
+# fill. 2400 points = 20 min at 2 Hz, ~1.4 MB of memory: the client's widest
+# window is 15 min plus a left-edge lead, so a 15-min buffer would leave the
+# 15-min charts short on the left after a reload.
+_HISTORY_MAX = 2400
 _HISTORY: collections.deque = collections.deque(maxlen=_HISTORY_MAX)
 
 

@@ -73,7 +73,7 @@ export default function App() {
     localStorage.setItem("rigweb.tab", tab);
   }, [tab]);
 
-  const sse = useSSE<StateSnapshot>("/api/events", { event: "snapshot", bufferSize: 1800, historyUrl: "/api/history" });
+  const sse = useSSE<StateSnapshot>("/api/events", { event: "snapshot", bufferSize: 2400, historyUrl: "/api/history" });
   const latest = sse.latest;
   const engine = latest?.strata?.engine;
   const engineUp = engine?.up ?? false;

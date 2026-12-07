@@ -55,9 +55,16 @@ function avg(arr: number[] | undefined): number | null {
   return s / arr.length;
 }
 
+// extra history kept to the LEFT of the window: the scrolling viewport edge
+// runs ahead of the newest sample (it is capped at t1 - VIEW_DELAY), so a
+// slice cut exactly at windowSec leaves a bare strip at the left edge whose
+// width stutters as the slice boundary steps with each sample — the line
+// looked torn off on the left
+const LEAD_SEC = 6;
+
 function windowed(points: StateSnapshot[], windowSec: number): StateSnapshot[] {
   if (points.length === 0) return points;
-  const t0 = points[points.length - 1].ts - windowSec;
+  const t0 = points[points.length - 1].ts - windowSec - LEAD_SEC;
   let i = points.length - 1;
   while (i >= 0 && points[i].ts >= t0) i--;
   return points.slice(i + 1);
