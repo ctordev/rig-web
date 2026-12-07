@@ -285,8 +285,16 @@ export function Chart({
         ];
 
     const scales: Record<string, uPlot.Scale> = { x: { time: true } };
-    if (yRange) scales.y = { range: yRange };
-    if (y2Range) scales.y2 = { range: y2Range };
+    // fixed ranges get a few % of headroom too: with the range exactly
+    // [0, 100] a 0 % or a clamped 100+ % reading sits ON the plot boundary,
+    // its half-clipped stroke hugs the edge and the chart grows a coloured
+    // "frame" out of those boundary segments
+    const padRange = ([lo, hi]: [number, number]): [number, number] => {
+      const pad = (hi - lo) * 0.04 || 1;
+      return [lo - pad, hi + pad];
+    };
+    if (yRange) scales.y = { range: padRange(yRange) };
+    if (y2Range) scales.y2 = { range: padRange(y2Range) };
 
     // series are 1-based in uPlot (0 = x); paint heat ones after the draw pass
     const heatIdx = specs.map((s, i) => (s.heat ? i + 1 : 0)).filter((i) => i > 0);
@@ -391,6 +399,29 @@ export function Chart({
       }
       s.target = Math.max(s.target, target);
       chart.setScale("x", { min: (s.edge - windowSec) * 1000, max: s.edge * 1000 });
+    }
+    // vertical headroom for auto-ranged scales: uPlot's auto-range is exactly
+    // [dataMin, dataMax], so an extreme sample sits ON the plot boundary and
+    // its stroke is half-clipped there — peaks looked cut off at the top.
+    // Fixed ranges (yRange / y2Range) keep their configured bounds.
+    const ext: Record<string, [number, number]> = {};
+    values.forEach((arr, i) => {
+      const key = specs[i]?.scale ?? "y";
+      if ((key === "y" && yRange) || (key === "y2" && y2Range)) return;
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const v of arr) {
+        if (v == null || Number.isNaN(v)) continue;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+      if (lo === Infinity) return;
+      const cur = ext[key];
+      ext[key] = cur ? [Math.min(cur[0], lo), Math.max(cur[1], hi)] : [lo, hi];
+    });
+    for (const [key, [lo, hi]] of Object.entries(ext)) {
+      const pad = (hi - lo) * 0.06 || 1;
+      chart.setScale(key, { min: lo - pad, max: hi + pad });
     }
     heatPaintRef.current?.();
   }, [times, values, windowSec, empty]);
