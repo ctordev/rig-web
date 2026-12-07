@@ -1206,8 +1206,18 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 7fr);
   gap: 12px;
-  align-items: start;
+  /* stretch: the columns share the card height so the aggregate chart can
+     fill its column instead of ending early with a dead band below */
+  align-items: stretch;
   margin-top: 2px;
+}
+
+/* the aggregate column is a flex column so its chart (fill mode, floor =
+   the 140 px design height) eats the leftover card height */
+.cpu-col-fill {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .cpu-split .stats {

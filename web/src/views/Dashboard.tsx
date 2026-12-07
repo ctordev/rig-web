@@ -222,7 +222,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
       <div className="dash-grid">
         <Card title="ЦП" badge={<Badge tone={cores ? "info" : "dim"}>{cores} ядер</Badge>}>
           <div className="cpu-split">
-            <div className="cpu-col">
+            <div className="cpu-col cpu-col-fill">
               <Stats
                 items={[
                   { label: "загрузка", value: `${fmtNum(cpuNow, 0)} %` },
@@ -231,7 +231,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                   { label: "load 15", value: fmtNum(latest?.cpu?.load15, 2) },
                 ]}
               />
-              <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={CPU_SPECS} height={140} windowSec={windowSec} yRange={PCT_RANGE} />
+              <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={CPU_SPECS} height={140} fill windowSec={windowSec} yRange={PCT_RANGE} />
             </div>
             <div className="cpu-col">
               <CpuCores points={points} />
