@@ -179,57 +179,6 @@ function heatStroke(ctx: CanvasRenderingContext2D, u: uPlot, si: number) {
   ctx.restore();
 }
 
-// scale range function: uPlot applies it to the auto-computed min/max on
-// every draw, so the headroom is part of the scale itself — no per-tick
-// setScale and nothing to fight the internal auto-range over. Asymmetric on
-// purpose: 6 % above the max so peaks are never cut by the clip, only 2 %
-// below the min so area charts stay anchored near the bottom border
-// instead of floating in the middle of the frame.
-const padRangeFn =
-  (_self: uPlot, initMin: number, initMax: number, _scaleKey: string): [number, number] => {
-    if (!Number.isFinite(initMin) || !Number.isFinite(initMax)) return [initMin, initMax];
-    const span = initMax - initMin || 1;
-    return [initMin - span * 0.02, initMax + span * 0.06];
-  };
-
-/** uPlot series path builder: splines instead of straight segments. uPlot has
- *  no native smoothing, but series.paths accepts a custom Path2D; we trace the
- *  same samples through traceSmooth() and hand back the stroke (plus the
- *  closed area when the series has a fill). Coordinates are plot-rect relative
- *  CSS px, exactly what the default builder uses; uPlot keeps clipping the
- *  series to the plot rect itself. */
-function splinePaths(self: uPlot, si: number, idx0: number, idx1: number): uPlot.Series.Paths | null {
-  const xs = self.data[0];
-  const ys = self.data[si];
-  if (!xs || !ys) return null;
-  const scale = (self.series[si].scale ?? "y") as string;
-  // a couple of samples of margin so the curve enters/leaves the frame
-  // smoothly instead of at a hard index boundary
-  const lo = Math.max(0, idx0 - 2);
-  const hi = Math.min(xs.length - 1, idx1 + 2);
-  const pts: Array<[number, number]> = [];
-  for (let i = lo; i <= hi; i++) {
-    const v = ys[i];
-    if (v == null || Number.isNaN(v)) continue; // spanGaps: skip, keep line
-    pts.push([self.valToPos(xs[i], "x"), self.valToPos(v, scale)]);
-  }
-  if (pts.length === 0) return null;
-  const stroke = new Path2D();
-  traceSmooth(stroke, pts);
-  const out: uPlot.Series.Paths = { stroke };
-  if (self.series[si].fill) {
-    const dpr = window.devicePixelRatio || 1;
-    const bottom = self.bbox.height / dpr; // plot-rect relative plot bottom
-    const fill = new Path2D();
-    traceSmooth(fill, pts);
-    fill.lineTo(pts[pts.length - 1][0], bottom);
-    fill.lineTo(pts[0][0], bottom);
-    fill.closePath();
-    out.fill = fill;
-  }
-  return out;
-}
-
 export function Chart({
   times,
   values,
@@ -297,18 +246,13 @@ export function Chart({
         ];
 
     const scales: Record<string, uPlot.Scale> = { x: { time: true } };
-    // fixed ranges get a few % of headroom too: with the range exactly
-    // [0, 100] a 0 % or a clamped 100+ % reading sits ON the plot boundary,
-    // its half-clipped stroke hugs the edge and the chart grows a coloured
-    // "frame" out of those boundary segments
-    const padRange = ([lo, hi]: [number, number]): [number, number] => {
-      const span = hi - lo || 1;
-      return [lo - span * 0.02, hi + span * 0.06];
-    };
-    if (yRange) scales.y = { range: padRange(yRange) };
-    else scales.y = { range: padRangeFn };
-    if (y2Range) scales.y2 = { range: padRange(y2Range) };
-    else if (hasY2) scales.y2 = { range: padRangeFn };
+    // fixed ranges keep a small absolute margin so 0 % / 100 % lines do not
+    // sit exactly on the plot border; dynamic scales use uPlot's native
+    // auto-range (which pads by 10 % itself) — a custom range FUNCTION here
+    // compounds: uPlot re-invokes it with the already-ranged min/max, so the
+    // span grew every draw and squeezed the line into a sliver
+    if (yRange) scales.y = { range: [yRange[0] - 2, yRange[1] + 2] };
+    if (y2Range) scales.y2 = { range: [y2Range[0] - 2, y2Range[1] + 2] };
 
     // series are 1-based in uPlot (0 = x); paint heat ones after the draw pass
     const heatIdx = specs.map((s, i) => (s.heat ? i + 1 : 0)).filter((i) => i > 0);
@@ -332,8 +276,6 @@ export function Chart({
           dash: s.dash,
           spanGaps: true,
           pxAlign: 0,
-          // splines instead of straight segments (uPlot has no native smoothing)
-          paths: s.heat ? undefined : splinePaths,
         })),
       ],
     };
