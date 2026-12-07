@@ -280,7 +280,8 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                 specs={[{ label: "темп., °C", color: C.amber, colorAt: tempColor }]}
                 height={100}
                 windowSec={windowSec}
-                yMaxAtLeast={85}
+                yMaxAtLeast={75}
+                yLowerAt={20}
               />
               <Chart
                 times={times}

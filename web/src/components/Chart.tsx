@@ -73,6 +73,9 @@ export interface ChartProps {
   /** keep the auto range at least this wide on top: the axis never shows
    *  less than `yMaxAtLeast` at the top, and follows the data above it */
   yMaxAtLeast?: number | null;
+  /** pin the bottom edge at this value; the axis only grows below it if the
+   *  data does — the temperature chart pins the floor at 20 °C */
+  yLowerAt?: number | null;
   /** fixed right-axis range */
   y2Range?: [number, number] | null;
   /** format tick values on the left axis */
@@ -152,6 +155,7 @@ export function Chart({
   windowSec = null,
   yRange = null,
   yMaxAtLeast = null,
+  yLowerAt = null,
   y2Range = null,
   yTickFmt,
   fmt,
@@ -167,7 +171,7 @@ export function Chart({
   const dataRef = useRef({ times, values });
   dataRef.current = { times, values };
 
-  const yKey = yRange ? yRange.join(":") : `cap:${yMaxAtLeast ?? ""}`;
+  const yKey = yRange ? yRange.join(":") : `cap:${yMaxAtLeast ?? ""}|${yLowerAt ?? ""}`;
   const y2Key = y2Range ? y2Range.join(":") : "";
   const hasY2 = specs.some((s) => s.scale === "y2");
   const specsKey = specs.map((s) => `${s.label}|${s.scale ?? "y"}|${s.heat ? 1 : 0}`).join(",");
@@ -218,13 +222,22 @@ export function Chart({
     // compounds: uPlot re-invokes it with the already-ranged min/max, so the
     // span grew every draw and squeezed the line into a sliver
     if (yRange) scales.y = { range: [yRange[0] - 2, yRange[1] + 2] };
-    else if (yMaxAtLeast != null)
+    else if (yMaxAtLeast != null || yLowerAt != null)
       // idempotent on purpose: uPlot may re-invoke a range function with the
-      // already-ranged min/max, and max(mx, cap) settles instead of growing
+      // already-ranged min/max, and min/max clamps settle instead of growing
+      // or shrinking on every call
       scales.y = {
         range: (_self: uPlot, initMin: number | null, initMax: number | null) => [
-          initMin,
-          Number.isFinite(initMax as number) ? Math.max(initMax as number, yMaxAtLeast) : initMax,
+          yLowerAt != null
+            ? Number.isFinite(initMin as number)
+              ? Math.min(yLowerAt, initMin as number)
+              : yLowerAt
+            : (initMin as number),
+          yMaxAtLeast != null
+            ? Number.isFinite(initMax as number)
+              ? Math.max(yMaxAtLeast, initMax as number)
+              : yMaxAtLeast
+            : (initMax as number),
         ],
       };
     if (y2Range) scales.y2 = { range: [y2Range[0] - 2, y2Range[1] + 2] };
