@@ -259,8 +259,8 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
               stay a bit shorter, and the grid row (align stretch) pads it to
               the CPU card instead of the CPU growing to it */}
           <div className="speed-mini-grid">
-            <Chart times={strataHist.times} values={[strataHist.ans0]} specs={STRATA_ANSWER_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
-            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
+            <Chart times={strataHist.times} values={[strataHist.ans0]} specs={STRATA_ANSWER_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
           </div>
           <div className="hint">
