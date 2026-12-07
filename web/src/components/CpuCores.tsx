@@ -1,6 +1,9 @@
 // btop-style per-core CPU grid: one canvas, every logical core is a cell with
-// a scrolling history strip (newest at the right, WINDOW_SEC across the cell)
-// coloured by load. Redraws on every SSE tick (500 ms), on resize and on hover.
+// a scrolling history LINE (newest at the right, WINDOW_SEC across the cell)
+// coloured by load. The line's x-position comes from a wall-clock edge clock
+// (same mechanism as Chart.tsx), so it scrolls smoothly between the 500 ms
+// data ticks instead of stepping one sample at a time. Redraws on every tick,
+// on resize, on hover and on the 100 ms ticker.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
@@ -14,6 +17,8 @@ const LABEL_H = 10;         // top row inside a cell (index / current value)
 const ROWS = 6;             // fixed row count: the canvas height must not
                             // depend on the container width, or every zoom
                             // step reflows the grid and the card jumps
+const STEP_MS = 100;        // ticker step, matches Chart.tsx
+const SNAP_AHEAD = 5;       // long data gap (hidden tab): snap, not crawl
 
 const COLD = [91, 157, 255];   // #5b9dff — idle
 const MID = [251, 191, 36];    // #fbbf24 — busy
@@ -62,6 +67,8 @@ function cellPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number
 interface Hist {
   /** per core: values, oldest first (NaN = gap) */
   cores: number[][];
+  /** sample timestamps, aligned with the cores arrays */
+  ts: number[];
   nCores: number;
 }
 
@@ -73,21 +80,31 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
 
   // rolling WINDOW_SEC of per-core values, oldest first
   const hist: Hist = useMemo(() => {
-    if (points.length === 0) return { cores: [], nCores: 0 };
+    if (points.length === 0) return { cores: [], ts: [], nCores: 0 };
     const t0 = points[points.length - 1].ts - WINDOW_SEC;
     let i = points.length - 1;
     while (i >= 0 && points[i].ts >= t0) i--;
     const win = points.slice(i + 1);
     const nCores = win.length > 0 ? (win[win.length - 1].cpu?.cores_pct?.length ?? 0) : 0;
-    if (!nCores) return { cores: [], nCores: 0 };
+    if (!nCores) return { cores: [], ts: [], nCores: 0 };
     const cores: number[][] = Array.from({ length: nCores }, () => []);
+    const ts: number[] = [];
     for (const p of win) {
       const cp = p.cpu?.cores_pct;
       const ok = cp !== undefined && cp.length === nCores;
       for (let c = 0; c < nCores; c++) cores[c].push(ok ? cp[c] : NaN);
+      ts.push(p.ts);
     }
-    return { cores, nCores };
+    return { cores, ts, nCores };
   }, [points]);
+
+  // viewport clock in data-time seconds: advances with wall clock only,
+  // capped at the newest sample (never runs ahead of real data, never steps
+  // backward) — the line scrolls smoothly between ticks
+  const edgeRef = useRef({ edge: 0, at: 0 });
+  const histRef = useRef(hist);
+  histRef.current = hist;
+  const drawRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -105,7 +122,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
   const rows = hist.nCores > 0 ? Math.ceil(hist.nCores / cols) : 0;
   const canvasH = rows > 0 ? rows * (CELL_H + GAP) - GAP : 0;
 
-  useEffect(() => {
+  const draw = () => {
     const canvas = canvasRef.current;
     if (!canvas || width === 0 || hist.nCores === 0) return;
     const dpr = window.devicePixelRatio || 1;
@@ -120,7 +137,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
     ctx.textBaseline = "alphabetic";
 
-    const gw = cellW - 2 * PAD;              // history strip width (1 sample = 1 px)
+    const gw = cellW - 2 * PAD;              // history strip width
     const stripTop = PAD + LABEL_H;           // strip top inside a cell
     const gh = CELL_H - PAD - stripTop;       // strip height
 
@@ -141,7 +158,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       ctx.lineWidth = hover === i ? 1.6 : 1;
       ctx.stroke();
       // core index (top-left), current value (top-right); dark shadow keeps
-      // the glyphs readable over the coloured load bars
+      // the glyphs readable over the coloured load line
       ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
       ctx.shadowBlur = 3;
       ctx.fillStyle = "#98a2b3";
@@ -154,21 +171,78 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       }
       ctx.shadowBlur = 0;
 
-      // history: newest at the right, fixed density WINDOW_SEC*2 samples
-      // across the cell (bars scale with cell width, so the whole window
-      // always fills the cell instead of a thin stub on the right)
-      const pxW = gw / (WINDOW_SEC * 2); // px per 500 ms sample
+      // history: a load-coloured line, newest at the right. x comes from the
+      // edge clock, so the line glides between ticks; points older than the
+      // window fall outside the clip and are cut at the cell edge
+      const right = cx + PAD + gw;
+      const pxSec = gw / WINDOW_SEC;
+      const edge = edgeRef.current.edge;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(cx + 0.5, cy + 0.5, cellW - 1, CELL_H - 1);
+      ctx.clip();
+      ctx.lineWidth = 1.3;
+      ctx.lineJoin = "round";
+      let px: number | null = null;
+      let py = 0;
+      let pv = 0;
       for (let j = 0; j < arr.length; j++) {
         const v = arr[j];
-        if (Number.isNaN(v)) continue;
-        const x = cx + PAD + gw - (arr.length - j) * pxW;
-        const hh = (Math.max(0, Math.min(100, v)) / 100) * gh;
-        ctx.fillStyle = heat(v);
-        ctx.fillRect(x, cy + CELL_H - PAD - hh, Math.max(1, pxW), hh);
+        if (Number.isNaN(v)) {
+          px = null;
+          continue;
+        }
+        const x = right - (edge - hist.ts[j]) * pxSec;
+        const y = cy + CELL_H - PAD - (Math.max(0, Math.min(100, v)) / 100) * gh;
+        if (px !== null) {
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(x, y);
+          ctx.strokeStyle = heat((v + pv) / 2);
+          ctx.stroke();
+        }
+        px = x;
+        py = y;
+        pv = v;
       }
+      ctx.restore();
     }
     ctx.textAlign = "left";
+  };
+  drawRef.current = draw;
+
+  // draw on data / size / hover changes…
+  useEffect(() => {
+    draw();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hist, width, cols, colStep, cellW, canvasH, hover]);
+
+  // …and on the 100 ms ticker, advancing the edge clock between ticks
+  useEffect(() => {
+    let raf = 0;
+    let lastStep = 0;
+    const loop = (now: number) => {
+      raf = requestAnimationFrame(loop);
+      if (now - lastStep < STEP_MS) return;
+      lastStep = now;
+      const h = histRef.current;
+      const s = edgeRef.current;
+      if (h.ts.length === 0) return;
+      const target = h.ts[h.ts.length - 1];
+      if (s.edge === 0 || target - s.edge > SNAP_AHEAD) {
+        s.edge = target; // first sync, or long data gap (hidden tab): snap
+        s.at = now;
+      } else {
+        if (s.at === 0) s.at = now;
+        const dt = Math.min((now - s.at) / 1000, 0.5);
+        s.at = now;
+        if (s.edge < target) s.edge = Math.min(s.edge + dt, target);
+      }
+      drawRef.current?.();
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
   const onMove = (e: ReactMouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
