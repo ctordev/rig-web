@@ -267,6 +267,7 @@ export function Strata({
         </Card>
 
         <Card
+          className="speed-card"
           title="Скорость"
           badge={
             <Badge tone={activeCount > 0 ? "ok" : "dim"}>
@@ -284,18 +285,17 @@ export function Strata({
           <div className="speed-mini-grid">
             <div className="speed-mini">
               <div className="speed-mini-title">answer, tok/s</div>
-              <Chart times={hist.times} values={[hist.ans0]} specs={ANSWER_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 1)} />
+              <Chart times={hist.times} values={[hist.ans0]} specs={ANSWER_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 1)} />
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">prefill, tok/s</div>
-              <Chart times={hist.times} values={[hist.pre0]} specs={PREFILL_LIVE_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 0)} />
+              <Chart times={hist.times} values={[hist.pre0]} specs={PREFILL_LIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} />
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">активных запросов</div>
-              <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
+              <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
             </div>
           </div>
-          <div className="hint">история за 1 мин · шаг потока 500 мс, монитор обновляется раз в 1 с</div>
         </Card>
 
         <Card

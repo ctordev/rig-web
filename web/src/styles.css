@@ -1285,6 +1285,36 @@ body {
   margin-bottom: 2px;
 }
 
+/* The «Скорость» card is stretched by the grid pin (it spans the three
+   left-column rows), so its charts eat the free height instead of leaving a
+   gap under them: card = flex column, chart grid = flex:1, each cell and its
+   chart a flex column with the wrap taking the rest (floored by the height
+   prop, so narrow single-column layouts keep the fixed 80 px). */
+.speed-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.speed-card > .speed-mini-grid {
+  flex: 1;
+}
+
+.speed-mini {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.chart-fill {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+}
+
+.chart-fill .chart-canvas-wrap {
+  flex: 1 1 0;
+}
+
 /* ---- models table: family group rows ---- */
 .group-title {
   font-weight: 600;

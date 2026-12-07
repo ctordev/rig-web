@@ -66,6 +66,11 @@ export interface ChartProps {
   specs: SeriesSpec[];
   /** canvas height in px (default 150) */
   height?: number;
+  /** stretch to the flex container instead of a fixed pixel height: the wrap
+   *  takes flex:1 (floored at `height` px) and the uPlot canvas plus overlay
+   *  follow the measured wrap height. For cards the grid stretches, where the
+   *  charts should eat the free height instead of leaving a gap below them */
+  fill?: boolean;
   /** rolling window in seconds; null = show everything passed in */
   windowSec?: number | null;
   /** fixed left-axis range, e.g. [0, 100] for percent charts */
@@ -157,6 +162,7 @@ export function Chart({
   values,
   specs,
   height = 150,
+  fill = false,
   windowSec = null,
   yRange = null,
   yMaxAtLeast = null,
@@ -442,20 +448,23 @@ export function Chart({
     const paintOverlay = () => {
       const c = overlay;
       const w = el.clientWidth;
-      if (!c || w === 0) return;
+      // fill mode: the wrap's height comes from the flex allocation, not the
+      // prop — measure it so the overlay canvas matches the uPlot canvas
+      const h = fill ? el.clientHeight : height;
+      if (!c || w === 0 || h === 0) return;
       const dpr = window.devicePixelRatio || 1;
       const pw = Math.round(w * dpr);
-      const ph = Math.round(height * dpr);
+      const ph = Math.round(h * dpr);
       if (c.width !== pw || c.height !== ph) {
         c.width = pw;
         c.height = ph;
         c.style.width = `${w}px`;
-        c.style.height = `${height}px`;
+        c.style.height = `${h}px`;
       }
       const ctx = c.getContext("2d");
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, height);
+      ctx.clearRect(0, 0, w, h);
       const bbox = (chart as unknown as { bbox: { left: number; top: number; width: number; height: number } }).bbox;
       ox = bbox.left / dpr;
       oy = bbox.top / dpr;
@@ -526,8 +535,9 @@ export function Chart({
 
     const ro = new ResizeObserver(() => {
       const w = wrapRef.current?.clientWidth ?? 0;
-      if (w > 0) {
-        chart.setSize({ width: w, height });
+      const h = fill ? (wrapRef.current?.clientHeight ?? 0) : height;
+      if (w > 0 && h > 0) {
+        chart.setSize({ width: w, height: h });
         safePaint();
       }
     });    ro.observe(el);
@@ -540,7 +550,7 @@ export function Chart({
       chartRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [compact, height, specsKey, yKey, y2Key]);
+  }, [compact, height, fill, specsKey, yKey, y2Key]);
 
   // push new data on every tick
   useEffect(() => {
@@ -601,9 +611,13 @@ export function Chart({
   }, [specs, values, fmt, compact]);
 
   return (
-    <div className={compact ? "chart chart-compact" : "chart"}>
+    <div className={compact ? "chart chart-compact" : fill ? "chart chart-fill" : "chart"}>
       {legend}
-      <div className="chart-canvas-wrap" ref={wrapRef}>
+      <div
+        className="chart-canvas-wrap"
+        ref={wrapRef}
+        style={fill ? { minHeight: height } : undefined}
+      >
         {empty && <div className="chart-empty">{emptyHint}</div>}
       </div>
     </div>
