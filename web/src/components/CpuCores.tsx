@@ -218,7 +218,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
         // newest sample), and clipping at the cell border made the line stick
         // to it; clipping at the strip keeps a padding from every border
         ctx.beginPath();
-        ctx.rect(cx + PAD - 2, cy + stripTop - 2, gw + 2, gh + 4);
+        ctx.rect(cx + PAD, cy + stripTop - 2, gw, gh + 4);
         ctx.clip();
         ctx.lineWidth = 1.3;
         ctx.lineJoin = "round";
