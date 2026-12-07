@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import type { StateSnapshot } from "../api";
 
-const WINDOW_SEC = 60;      // history depth of one cell
+const WINDOW_SEC = 30;      // history depth of one cell
 const CELL_H = 36;          // cell height incl. padding, css px
 const GAP = 6;              // gap between cells
 const PAD = 4;              // inner padding
@@ -176,7 +176,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       ) : (
         <>
           <div className="cpu-cores-hint">
-            загрузка каждого ядра, % · история 60 с · обновление 500 мс
+            загрузка каждого ядра, % · история 30 с · обновление 500 мс
           </div>
           <div className="cpu-cores-plot" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
             <canvas ref={canvasRef} />
