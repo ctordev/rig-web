@@ -18,9 +18,6 @@ import { Chart, Sparkline, type SeriesSpec } from "../components/Chart";
 import { Badge, Card, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { C, FILL } from "../palette";
 
-const DECODE_SPEC: SeriesSpec[] = [{ label: "decode, tok/s", color: C.green, fill: FILL.green }];
-const PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
-const TTFT_SPEC: SeriesSpec[] = [{ label: "TTFT, с", color: C.amber }];
 
 const ANSWER_SPEC: SeriesSpec[] = [{ label: "answer, tok/s", color: C.green, fill: FILL.green }];
 const PREFILL_LIVE_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
@@ -67,7 +64,6 @@ export function Strata({
   points: StateSnapshot[];
 }) {
   // live history of rates / active slots for the chart (500 ms ticks)
-  const recentSrc = snapshot?.strata?.monitor?.recent ?? [];
   const hist = useMemo(() => {
     const times: number[] = [];
     const ans: (number | null)[] = [];
@@ -93,28 +89,6 @@ export function Strata({
       act0: act.map((v) => v ?? 0),
     };
   }, [points]);
-
-  // per-request speeds from the finished-requests ring; the ring is in
-  // completion order, the charts need chronological order (a long request
-  // finishes after shorter ones that started later)
-  const reqHist = useMemo(() => {
-    const rows = [...recentSrc].sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
-    const times: number[] = [];
-    const dec: (number | null)[] = [];
-    const pre: (number | null)[] = [];
-    const ttft: (number | null)[] = [];
-    for (const r of rows) {
-      if (r.time == null) continue;
-      times.push(r.time);
-      dec.push(r.decode_ms ? ((r.output_tokens ?? 0) / r.decode_ms) * 1000 : null);
-      // prefill counts only the tokens the engine actually processed: the
-      // reused ones come from the prompt cache and were never re-read
-      const fresh = (r.prompt_tokens ?? 0) - (r.reused ?? 0);
-      pre.push(r.prompt_ms && fresh > 0 ? (fresh / r.prompt_ms) * 1000 : null);
-      ttft.push(r.first_engine_token_s ?? null);
-    }
-    return { times, dec, pre, ttft };
-  }, [recentSrc]);
 
   // per-slot decode speed history (60 s) from the SSE points; the monitor
   // cache behind it refreshes every 1 s, so the grid steps at that rate
@@ -322,30 +296,6 @@ export function Strata({
             </div>
           </div>
           <div className="hint">история за 1 мин · шаг потока 500 мс, монитор обновляется раз в 1 с</div>
-        </Card>
-
-        <Card
-          wide
-          title="Скорости по запросам"
-          badge={<Badge tone="dim">{recent.length} запросов в кольце</Badge>}
-        >
-          <div className="speed-mini-grid">
-            <div className="speed-mini">
-              <div className="speed-mini-title">decode, tok/s</div>
-              <Chart times={reqHist.times} values={[reqHist.dec]} specs={DECODE_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 1)} />
-            </div>
-            <div className="speed-mini">
-              <div className="speed-mini-title">prefill, tok/s (новые токены)</div>
-              <Chart times={reqHist.times} values={[reqHist.pre]} specs={PREFILL_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 0)} />
-            </div>
-            <div className="speed-mini">
-              <div className="speed-mini-title">TTFT, с</div>
-              <Chart times={reqHist.times} values={[reqHist.ttft]} specs={TTFT_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 2)} />
-            </div>
-          </div>
-          <div className="hint">
-            по завершённым запросам из кольца recent, окно 1 мин; prefill — только токены вне prompt cache
-          </div>
         </Card>
 
         <Card
