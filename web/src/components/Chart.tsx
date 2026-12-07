@@ -179,6 +179,19 @@ function heatStroke(ctx: CanvasRenderingContext2D, u: uPlot, si: number) {
   ctx.restore();
 }
 
+// scale range function: uPlot applies it to the auto-computed min/max on
+// every draw, so the headroom is part of the scale itself — no per-tick
+// setScale and nothing to fight the internal auto-range over. Asymmetric on
+// purpose: 6 % above the max so peaks are never cut by the clip, only 2 %
+// below the min so area charts stay anchored near the bottom border
+// instead of floating in the middle of the frame.
+const padRangeFn =
+  (_self: uPlot, initMin: number, initMax: number, _scaleKey: string): [number, number] => {
+    if (!Number.isFinite(initMin) || !Number.isFinite(initMax)) return [initMin, initMax];
+    const span = initMax - initMin || 1;
+    return [initMin - span * 0.02, initMax + span * 0.06];
+  };
+
 /** uPlot series path builder: splines instead of straight segments. uPlot has
  *  no native smoothing, but series.paths accepts a custom Path2D; we trace the
  *  same samples through traceSmooth() and hand back the stroke (plus the
@@ -236,8 +249,6 @@ export function Chart({
   // viewport clock in data-time seconds: advances with wall clock only,
   // corrected FORWARD and gradually (never snaps to a sample timestamp)
   const slideRef = useRef({ edge: 0, target: 0, at: 0 });
-  // last applied padded y/y2 range, for the hysteresis below
-  const yRangeRef = useRef<Record<string, [number, number]>>({});
   const dataRef = useRef({ times, values });
   dataRef.current = { times, values };
 
@@ -251,7 +262,6 @@ export function Chart({
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
-    yRangeRef.current = {}; // new chart instance: ranges start from scratch
 
     const gridColor = cssVar("--chart-grid", "#1c2330");
     const axisColor = cssVar("--chart-axis", "#626c7d");
@@ -292,13 +302,13 @@ export function Chart({
     // its half-clipped stroke hugs the edge and the chart grows a coloured
     // "frame" out of those boundary segments
     const padRange = ([lo, hi]: [number, number]): [number, number] => {
-      const pad = (hi - lo) * 0.04 || 1;
-      return [lo - pad, hi + pad];
+      const span = hi - lo || 1;
+      return [lo - span * 0.02, hi + span * 0.06];
     };
     if (yRange) scales.y = { range: padRange(yRange) };
-    else scales.y = { auto: false };
+    else scales.y = { range: padRangeFn };
     if (y2Range) scales.y2 = { range: padRange(y2Range) };
-    else if (hasY2) scales.y2 = { auto: false };
+    else if (hasY2) scales.y2 = { range: padRangeFn };
 
     // series are 1-based in uPlot (0 = x); paint heat ones after the draw pass
     const heatIdx = specs.map((s, i) => (s.heat ? i + 1 : 0)).filter((i) => i > 0);
@@ -403,41 +413,6 @@ export function Chart({
       }
       s.target = Math.max(s.target, target);
       chart.setScale("x", { min: (s.edge - windowSec) * 1000, max: s.edge * 1000 });
-    }
-    // vertical headroom for auto-ranged scales: uPlot's auto-range is exactly
-    // [dataMin, dataMax], so an extreme sample sits ON the plot boundary and
-    // its stroke is half-clipped there — peaks looked cut off at the top.
-    // Fixed ranges (yRange / y2Range) keep their configured bounds.
-    const ext: Record<string, [number, number]> = {};
-    values.forEach((arr, i) => {
-      const key = specs[i]?.scale ?? "y";
-      if ((key === "y" && yRange) || (key === "y2" && y2Range)) return;
-      let lo = Infinity;
-      let hi = -Infinity;
-      for (const v of arr) {
-        if (v == null || Number.isNaN(v)) continue;
-        if (v < lo) lo = v;
-        if (v > hi) hi = v;
-      }
-      if (lo === Infinity) return;
-      const cur = ext[key];
-      ext[key] = cur ? [Math.min(cur[0], lo), Math.max(cur[1], hi)] : [lo, hi];
-    });
-    for (const [key, [lo, hi]] of Object.entries(ext)) {
-      const pad = (hi - lo) * 0.06 || 1;
-      const nlo = lo - pad;
-      const nhi = hi + pad;
-      const cur = yRangeRef.current[key];
-      // hysteresis: recomputing the padded range every tick made the padding
-      // chase the data wiggle and the scale bounce twice a second. Expand on
-      // a new extreme right away; shrink only once the data sits inside with
-      // a comfortable margin, so the view stays put between extremes.
-      const expands = !cur || nlo < cur[0] || nhi > cur[1];
-      const shrinks = cur && (cur[0] - nlo > pad || cur[1] - nhi > pad);
-      if (expands || shrinks) {
-        yRangeRef.current[key] = [nlo, nhi];
-        chart.setScale(key, { min: nlo, max: nhi });
-      }
     }
     heatPaintRef.current?.();
   }, [times, values, windowSec, empty]);
