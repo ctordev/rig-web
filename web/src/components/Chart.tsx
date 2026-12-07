@@ -236,8 +236,8 @@ export function Chart({
     const collect = (si: number): { pts: Array<[number, number]>; vals: number[] } => {
       const xs = chart.data[0];
       const ys = chart.data[si];
-      const pts: Array<[number, number]> = [];
-      const vals: number[] = [];
+      let pts: Array<[number, number]> = [];
+      let vals: number[] = [];
       if (!xs || !ys) return { pts, vals };
       const xMin = chart.scales.x.min ?? -Infinity;
       const xMax = chart.scales.x.max ?? Infinity;
@@ -253,6 +253,33 @@ export function Chart({
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
         pts.push([x, y]);
         vals.push(v);
+      }
+      // wide windows carry hundreds of samples per pixel: a spline through
+      // points half a pixel apart is indistinguishable from a polyline and
+      // drowns the painter. Average consecutive samples down to ~2 px per
+      // point (arithmetic mean of position and value) so the smoothing is
+      // both visible and cheap at the 5/15 min windows.
+      const maxPts = Math.max(64, (el.clientWidth || 320) / 2);
+      if (pts.length > maxPts) {
+        const k = Math.ceil(pts.length / maxPts);
+        const mp: Array<[number, number]> = [];
+        const mv: number[] = [];
+        for (let i = 0; i < pts.length; i += k) {
+          let sx = 0;
+          let sy = 0;
+          let sv = 0;
+          let c = 0;
+          for (let j = i; j < Math.min(pts.length, i + k); j++) {
+            sx += pts[j][0];
+            sy += pts[j][1];
+            sv += vals[j];
+            c++;
+          }
+          mp.push([sx / c, sy / c]);
+          mv.push(sv / c);
+        }
+        pts = mp;
+        vals = mv;
       }
       return { pts, vals };
     };
