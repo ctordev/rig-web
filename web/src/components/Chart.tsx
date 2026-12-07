@@ -123,62 +123,6 @@ function heatColor(v: number): string {
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
-/** Paint one heat series onto ctx: one smooth spline stroked with a gradient
- *  that follows the load (0 % green -> 55 % amber -> 100 % red). Used for the
- *  overlay canvas above a uPlot chart whose own heat series is stroked
- *  transparent. valToPos gives CSS-px coordinates, matching an overlay aligned
- *  with the chart canvas; left/top/width/height exist at runtime but not in
- *  typings. */
-function heatStroke(ctx: CanvasRenderingContext2D, u: uPlot, si: number) {
-  const data = u.data[si];
-  const xs = u.data[0];
-  if (!data || !xs) return;
-  const s = u.series[si];
-  // u.bbox holds the plot rect in DEVICE pixels (uPlot has no left/top fields).
-  // uPlot 1.6 valToPos returns positions RELATIVE TO THE PLOT RECT, so the
-  // axis gutters (bbox offsets) must be added — without them the line sat
-  // ~17 px above and ~46 px left of the axes, and a 100 % value (y = 0)
-  // fell entirely outside the clip
-  const bbox = (u as unknown as { bbox: { left: number; top: number; width: number; height: number } }).bbox;
-  const dpr = window.devicePixelRatio || 1;
-  const ox = bbox.left / dpr;
-  const oy = bbox.top / dpr;
-  ctx.save();
-  ctx.beginPath();
-  // a few px of headroom around the plot rect for strokes at the very edge
-  ctx.rect(ox - 2, oy - 4, bbox.width / dpr + 4, bbox.height / dpr + 8);
-  ctx.clip();
-  ctx.lineWidth = s.width ?? 1.6;
-  ctx.lineJoin = "round";
-  const pts: Array<[number, number]> = [];
-  const vals: number[] = [];
-  for (let i = 0; i < data.length; i++) {
-    const v = data[i] as number | null;
-    if (v == null || Number.isNaN(v)) continue; // spanGaps: skip, keep line
-    const x = u.valToPos(xs[i], "x") + ox;
-    let y = u.valToPos(v, (s.scale ?? "y") as string) + oy;
-    // heat charts use a fixed 0-100 scale: a reading slightly above the top
-    // (e.g. nvidia util that ticked 101) would place the line outside the
-    // clip and make it vanish at 100 % — pin it to the plot edge instead
-    y = Math.max(oy, Math.min(oy + bbox.height / dpr, y));
-    // a degenerate scale right after a reload can hand out NaN positions;
-    // skip those samples instead of feeding them to the path/gradient
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    pts.push([x, y]);
-    vals.push(v);
-  }
-  if (pts.length > 1) {
-    // clip() leaves the rect subpath in the current path — start a fresh one,
-    // otherwise stroke() paints the clip rect too and the chart grows a
-    // coloured "frame" around the plot area
-    ctx.beginPath();
-    traceSmooth(ctx, pts);
-    ctx.strokeStyle = gradAlongX(ctx, pts, (i) => heatColor(vals[i]));
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
 export function Chart({
   times,
   values,
@@ -254,9 +198,6 @@ export function Chart({
     if (yRange) scales.y = { range: [yRange[0] - 2, yRange[1] + 2] };
     if (y2Range) scales.y2 = { range: [y2Range[0] - 2, y2Range[1] + 2] };
 
-    // series are 1-based in uPlot (0 = x); paint heat ones after the draw pass
-    const heatIdx = specs.map((s, i) => (s.heat ? i + 1 : 0)).filter((i) => i > 0);
-
     const opts: uPlot.Options = {
       width: el.clientWidth || 320,
       height,
@@ -267,13 +208,13 @@ export function Chart({
       axes,
       series: [
         {},
+        // uPlot keeps the series for scales/data/cursor but paints nothing:
+        // the overlay canvas draws every line and area as a smooth spline
         ...specs.map((s) => ({
           label: s.label,
-          stroke: s.heat ? "transparent" : s.color,
-          fill: s.fill ?? undefined,
+          stroke: "transparent",
           width: s.width ?? 1.6,
           scale: s.scale ?? "y",
-          dash: s.dash,
           spanGaps: true,
           pxAlign: 0,
         })),
@@ -283,20 +224,43 @@ export function Chart({
     const chart = new uPlot(opts, toAligned(dataRef.current.times, dataRef.current.values), el);
     chartRef.current = chart;
 
-    // heat overlay: a transparent canvas over the plot painting the line in
-    // load-dependent colours (uPlot strokes heat series transparent and cannot
-    // vary stroke colour per segment)
-    let overlay: HTMLCanvasElement | null = null;
-    if (heatIdx.length) {
-      overlay = document.createElement("canvas");
-      overlay.className = "chart-heat-overlay";
-      el.appendChild(overlay);
-    }
-    const paintHeat = () => {
+    // overlay canvas above uPlot: every line and area is hand-painted here as
+    // a smooth spline (the GPU-util look). uPlot keeps scales/data/cursor but
+    // strokes and fills nothing of its own.
+    const overlay = document.createElement("canvas");
+    overlay.className = "chart-heat-overlay";
+    el.appendChild(overlay);
+    let ox = 0;
+    let oy = 0;
+
+    const collect = (si: number): { pts: Array<[number, number]>; vals: number[] } => {
+      const xs = chart.data[0];
+      const ys = chart.data[si];
+      const pts: Array<[number, number]> = [];
+      const vals: number[] = [];
+      if (!xs || !ys) return { pts, vals };
+      const xMin = chart.scales.x.min ?? -Infinity;
+      const xMax = chart.scales.x.max ?? Infinity;
+      const span = Number.isFinite(xMin) && Number.isFinite(xMax) ? xMax - xMin : 0;
+      const m = span * 0.05;
+      const scale = (chart.series[si].scale ?? "y") as string;
+      for (let i = 0; i < xs.length; i++) {
+        const v = ys[i];
+        if (v == null || Number.isNaN(v)) continue; // spanGaps: skip, keep line
+        if (xs[i] < xMin - m || xs[i] > xMax + m) continue; // off-window margin
+        const x = chart.valToPos(xs[i], "x") + ox;
+        const y = chart.valToPos(v, scale) + oy;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        pts.push([x, y]);
+        vals.push(v);
+      }
+      return { pts, vals };
+    };
+
+    const paintOverlay = () => {
       const c = overlay;
-      if (!c) return;
       const w = el.clientWidth;
-      if (w === 0) return;
+      if (!c || w === 0) return;
       const dpr = window.devicePixelRatio || 1;
       const pw = Math.round(w * dpr);
       const ph = Math.round(height * dpr);
@@ -310,15 +274,57 @@ export function Chart({
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, height);
-      for (const si of heatIdx) heatStroke(ctx, chart, si);
+      const bbox = (chart as unknown as { bbox: { left: number; top: number; width: number; height: number } }).bbox;
+      ox = bbox.left / dpr;
+      oy = bbox.top / dpr;
+      ctx.save();
+      // clip() leaves the rect subpath in the current path — beginPath()
+      // before tracing, or stroke() paints the clip rect as a "frame"
+      ctx.beginPath();
+      ctx.rect(ox, oy, bbox.width / dpr, bbox.height / dpr);
+      ctx.clip();
+      const collected: { pts: Array<[number, number]>; vals: number[] }[] = [];
+      for (let si = 1; si < chart.series.length; si++) collected.push(collect(si));
+      const bottom = oy + bbox.height / dpr;
+      // pass 1: area fills under the splines
+      for (let k = 0; k < collected.length; k++) {
+        const spec = specs[k];
+        const { pts } = collected[k];
+        if (!spec?.fill || pts.length < 2) continue;
+        const fill = new Path2D();
+        traceSmooth(fill, pts);
+        fill.lineTo(pts[pts.length - 1][0], bottom);
+        fill.lineTo(pts[0][0], bottom);
+        fill.closePath();
+        ctx.fillStyle = spec.fill;
+        ctx.fill(fill);
+      }
+      // pass 2: the splines themselves; heat series get a load-coloured
+      // gradient stroke, the rest their solid colour
+      for (let k = 0; k < collected.length; k++) {
+        const spec = specs[k];
+        const { pts, vals } = collected[k];
+        if (!spec || pts.length < 2) continue;
+        const path = new Path2D();
+        traceSmooth(path, pts);
+        ctx.lineWidth = spec.width ?? 1.6;
+        ctx.lineJoin = "round";
+        ctx.setLineDash(spec.dash ?? []);
+        ctx.strokeStyle = spec.heat
+          ? gradAlongX(ctx, pts, (i) => heatColor(vals[i]))
+          : spec.color;
+        ctx.stroke(path);
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
     };
     // an exception inside an effect unmounts the whole React root, so a paint
     // failure must degrade to a console warning, not a blank dashboard
     const safePaint = () => {
       try {
-        paintHeat();
+        paintOverlay();
       } catch (e) {
-        console.warn("heat paint failed", e);
+        console.warn("chart paint failed", e);
       }
     };
     heatPaintRef.current = safePaint;
@@ -334,8 +340,8 @@ export function Chart({
 
     return () => {
       ro.disconnect();
-      if (heatPaintRef.current === paintHeat) heatPaintRef.current = null;
-      overlay?.remove();
+      if (heatPaintRef.current === safePaint) heatPaintRef.current = null;
+      overlay.remove();
       chart.destroy();
       chartRef.current = null;
     };
