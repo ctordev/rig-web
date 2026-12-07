@@ -240,6 +240,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
         </Card>
 
         <Card
+          className="speed-card dash-speed"
           title="Strata · скорость"
           badge={
             <Badge tone={strataAns != null ? "ok" : "dim"}>
@@ -255,13 +256,15 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
               { label: "output всего", value: fmtNum(latest?.strata?.monitor?.rates?.output_tokens_server_counter) },
             ]}
           />
-          {/* the CPU card is the height anchor: the speed block is sized to
-              stay a bit shorter, and the grid row (align stretch) pads it to
-              the CPU card instead of the CPU growing to it */}
+          {/* The CPU card anchors the row height. The speed block no longer
+              anchors it back: its charts are fill-mode with a low shrink
+              floor in the two-column row (.dash-speed), so the row stays at
+              the CPU's natural height and the charts stretch into it instead
+              of stretching the CPU */}
           <div className="speed-mini-grid">
-            <Chart times={strataHist.times} values={[strataHist.ans0]} specs={STRATA_ANSWER_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
-            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
-            <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.ans0]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
           </div>
         </Card>
 

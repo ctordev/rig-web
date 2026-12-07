@@ -2,7 +2,7 @@
 // compact sparklines. Data flows in as aligned arrays; the chart instance
 // is created once and updated with setData() on every tick.
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type CSSProperties } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { fmtNum } from "../api";
@@ -71,6 +71,12 @@ export interface ChartProps {
    *  follow the measured wrap height. For cards the grid stretches, where the
    *  charts should eat the free height instead of leaving a gap below them */
   fill?: boolean;
+  /** lower bound for the flex wrap in fill mode (defaults to `height`). The
+   *  floor is exposed as the --fill-min custom property so a stylesheet can
+   *  lower it per layout: the dashboard speed block shrinks its floor in the
+   *  two-column row (the CPU card must anchor the row height) and keeps the
+   *  design height in the single-column stack */
+  fillMin?: number;
   /** rolling window in seconds; null = show everything passed in */
   windowSec?: number | null;
   /** fixed left-axis range, e.g. [0, 100] for percent charts */
@@ -163,6 +169,7 @@ export function Chart({
   specs,
   height = 150,
   fill = false,
+  fillMin,
   windowSec = null,
   yRange = null,
   yMaxAtLeast = null,
@@ -616,7 +623,7 @@ export function Chart({
       <div
         className="chart-canvas-wrap"
         ref={wrapRef}
-        style={fill ? { minHeight: height } : undefined}
+        style={fill ? ({ "--fill-min": `${fillMin ?? height}px` } as CSSProperties) : undefined}
       >
         {empty && <div className="chart-empty">{emptyHint}</div>}
       </div>

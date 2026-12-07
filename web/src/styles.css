@@ -1316,6 +1316,19 @@ body {
 
 .chart-fill .chart-canvas-wrap {
   flex: 1 1 0;
+  /* floor from the component (--fill-min, defaults to the height prop):
+     the wrap may not shrink below it, but may grow into free card height */
+  min-height: var(--fill-min, 20px);
+}
+
+/* Dashboard speed block: in the two-column row the CPU card must anchor the
+   row height, so the charts get a low shrink floor and stretch into whatever
+   the row leaves; the single-column stack keeps the design height (the
+   --fill-min var, i.e. the height prop) untouched */
+@media (min-width: 1201px) {
+  .dash-speed .chart-fill .chart-canvas-wrap {
+    min-height: 120px;
+  }
 }
 
 /* ---- models table: family group rows ---- */
