@@ -323,10 +323,36 @@ export function Chart({
       const span = Number.isFinite(xMin) && Number.isFinite(xMax) ? xMax - xMin : 0;
       const m = span * 0.05;
       const scale = (chart.series[si].scale ?? "y") as string;
+      // Off-window samples are dropped to keep the slice small, but two of
+      // them must survive as anchors: the nearest point LEFT of the margin
+      // and the nearest RIGHT of it. Without the left anchor a sparse series
+      // (per-request charts: one point per completed request) starts mid-plot
+      // with a hard vertical edge, because the segment that enters the view
+      // from the left border loses its first vertex; dense 2 Hz series never
+      // showed it — a sample always sat inside the margin. The anchors are
+      // farther than m from any kept point, hence outside every moving-
+      // average window, so in-view values stay bit-identical.
+      const keep: number[] = [];
+      let anchorL = -1;
+      let anchorR = -1;
       for (let i = 0; i < xs.length; i++) {
         const v = ys[i];
         if (v == null || Number.isNaN(v)) continue; // spanGaps: skip, keep line
-        if (xs[i] < xMin - m || xs[i] > xMax + m) continue; // off-window margin
+        if (xs[i] < xMin - m) {
+          anchorL = i; // keep overwriting: xs is time-ordered, so the last
+          continue; // left-out point is the one closest to xMin
+        }
+        if (xs[i] > xMax + m) {
+          if (anchorR < 0) anchorR = i; // first right-out point is closest to xMax
+          continue;
+        }
+        keep.push(i);
+      }
+      if (anchorL >= 0) keep.unshift(anchorL);
+      if (anchorR >= 0) keep.push(anchorR);
+      for (const i of keep) {
+        const v = ys[i];
+        if (v == null || Number.isNaN(v)) continue;
         const x = chart.valToPos(xs[i], "x") + ox;
         const y = chart.valToPos(v, scale) + oy;
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
