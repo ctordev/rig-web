@@ -407,6 +407,20 @@ body {
   grid-column: 1 / -1;
 }
 
+/* RAM | Сеть | Диск: three cards on one full-width row */
+.dash-row3 {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1150px) {
+  .dash-row3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* ---------------------------------------------------------------- stats -- */
 
 .stats {

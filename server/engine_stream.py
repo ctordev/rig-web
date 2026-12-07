@@ -30,9 +30,9 @@ class _Tailer:
         self._thread: threading.Thread | None = None
 
     # ---------------------------------------------------------- subscribers
-    def attach(self, cb) -> bytes:
-        """Register cb(bytes); returns the current tail backlog atomically,
-        so live chunks continue exactly where the backlog ends."""
+    def attach(self, cb) -> tuple[bytes, callable]:
+        """Register cb(bytes); returns (backlog, detach) atomically, so live
+        chunks continue exactly where the backlog ends."""
         with self._lock:
             key = self._seq
             self._seq += 1
@@ -46,7 +46,7 @@ class _Tailer:
                 with self._lock:
                     self._subs.pop(key, None)
 
-            return backlog
+            return backlog, detach
 
     def _read_tail_locked(self) -> bytes:
         try:
@@ -68,11 +68,12 @@ class _Tailer:
             with self._lock:
                 data = self._read_new_locked()
                 subs = list(self._subs.values())
-            for cb in subs:
-                try:
-                    cb(data)
-                except Exception:
-                    pass
+            if data:  # _read_new_locked yields None while the file is idle
+                for cb in subs:
+                    try:
+                        cb(data)
+                    except Exception:
+                        pass
             self._stop.wait(POLL_SEC)
 
     def _read_new_locked(self) -> bytes | None:

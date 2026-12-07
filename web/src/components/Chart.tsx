@@ -101,14 +101,19 @@ function heatStroke(ctx: CanvasRenderingContext2D, u: uPlot, si: number) {
   const xs = u.data[0];
   if (!data || !xs) return;
   const s = u.series[si];
-  // u.bbox holds the plot rect in DEVICE pixels (uPlot has no left/top fields)
+  // u.bbox holds the plot rect in DEVICE pixels (uPlot has no left/top fields).
+  // uPlot 1.6 valToPos returns positions RELATIVE TO THE PLOT RECT, so the
+  // axis gutters (bbox offsets) must be added — without them the line sat
+  // ~17 px above and ~46 px left of the axes, and a 100 % value (y = 0)
+  // fell entirely outside the clip
   const bbox = (u as unknown as { bbox: { left: number; top: number; width: number; height: number } }).bbox;
   const dpr = window.devicePixelRatio || 1;
+  const ox = bbox.left / dpr;
+  const oy = bbox.top / dpr;
   ctx.save();
   ctx.beginPath();
-  // +4 px of headroom: a value at the very top/bottom of the scale would be
-  // clipped away entirely (the 100 % line on the GPU util chart vanished)
-  ctx.rect(bbox.left / dpr - 2, bbox.top / dpr - 4, bbox.width / dpr + 4, bbox.height / dpr + 8);
+  // a few px of headroom around the plot rect for strokes at the very edge
+  ctx.rect(ox - 2, oy - 4, bbox.width / dpr + 4, bbox.height / dpr + 8);
   ctx.clip();
   ctx.lineWidth = s.width ?? 1.6;
   ctx.lineJoin = "round";
@@ -121,8 +126,8 @@ function heatStroke(ctx: CanvasRenderingContext2D, u: uPlot, si: number) {
       px = null;
       continue;
     }
-    const x = u.valToPos(xs[i], "x");
-    const y = u.valToPos(v, (s.scale ?? "y") as string);
+    const x = u.valToPos(xs[i], "x") + ox;
+    const y = u.valToPos(v, (s.scale ?? "y") as string) + oy;
     if (px !== null) {
       ctx.beginPath();
       ctx.moveTo(px, py);

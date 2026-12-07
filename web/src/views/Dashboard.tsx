@@ -276,74 +276,76 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
           </Card>
         )}
 
-        <Card title="RAM">
-          <Stats
-            items={[
-              { label: "занято", value: `${fmtNum(latest?.mem?.used_gib, 1)} / ${fmtNum(latest?.mem?.total_gib, 0)} ГиБ` },
-              { label: "доступно", value: `${fmtNum(latest?.mem?.avail_gib, 1)} ГиБ` },
-              { label: "hugepages", value: `${fmtNum((latest?.mem?.hugepages_mib ?? 0) / 1024, 1)} ГиБ` },
-              { label: "swap", value: `${fmtNum(latest?.mem?.swap_used_gib, 1)} ГиБ` },
-            ]}
-          />
-          <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={120} windowSec={windowSec} />
-        </Card>
+        {/* RAM | Сеть | Диск share one row to save vertical space */}
+        <div className="dash-row3">
+          <Card title="RAM">
+            <Stats
+              items={[
+                { label: "занято", value: `${fmtNum(latest?.mem?.used_gib, 1)} / ${fmtNum(latest?.mem?.total_gib, 0)} ГиБ` },
+                { label: "доступно", value: `${fmtNum(latest?.mem?.avail_gib, 1)} ГиБ` },
+                { label: "hugepages", value: `${fmtNum((latest?.mem?.hugepages_mib ?? 0) / 1024, 1)} ГиБ` },
+                { label: "swap", value: `${fmtNum(latest?.mem?.swap_used_gib, 1)} ГиБ` },
+              ]}
+            />
+            <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={110} windowSec={windowSec} />
+          </Card>
 
-        <Card title="Сеть">
-          <Stats
-            items={[
-              { label: "rx", value: `${fmtNum(latest?.net?.rx_mib_s, 2)} МиБ/с` },
-              { label: "tx", value: `${fmtNum(latest?.net?.tx_mib_s, 2)} МиБ/с` },
-            ]}
-          />
-          <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={120} windowSec={windowSec} />
-        </Card>
+          <Card title="Сеть">
+            <Stats
+              items={[
+                { label: "rx", value: `${fmtNum(latest?.net?.rx_mib_s, 2)} МиБ/с` },
+                { label: "tx", value: `${fmtNum(latest?.net?.tx_mib_s, 2)} МиБ/с` },
+              ]}
+            />
+            <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={110} windowSec={windowSec} />
+          </Card>
 
-        <Card
-          wide
-          title="Диск"
-          badge={
-            <Badge tone={(latest?.disk?.read_mib_s ?? 0) > 50 ? "warn" : "dim"}>
-              чтение {fmtNum(latest?.disk?.read_mib_s, 1)} · запись {fmtNum(latest?.disk?.write_mib_s, 1)} МиБ/с
-            </Badge>
-          }
-        >
-          <Stats
-            items={[
-              { label: "чтение", value: `${fmtNum(latest?.disk?.read_mib_s, 1)} МиБ/с` },
-              { label: "запись", value: `${fmtNum(latest?.disk?.write_mib_s, 1)} МиБ/с` },
-              { label: "%io", value: `${fmtNum(latest?.disk?.io_pct, 0)} %` },
-            ]}
-          />
-          <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={DISK_SPECS} height={120} windowSec={windowSec} y2Range={PCT_RANGE} />
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>PID</th>
-                  <th>процесс</th>
-                  <th className="num">чтение, МиБ/с</th>
-                  <th className="num">запись, МиБ/с</th>
-                </tr>
-              </thead>
-              <tbody>
-                {topProcs.length === 0 && (
+          <Card
+            title="Диск"
+            badge={
+              <Badge tone={(latest?.disk?.read_mib_s ?? 0) > 50 ? "warn" : "dim"}>
+                чтение {fmtNum(latest?.disk?.read_mib_s, 1)} · запись {fmtNum(latest?.disk?.write_mib_s, 1)} МиБ/с
+              </Badge>
+            }
+          >
+            <Stats
+              items={[
+                { label: "чтение", value: `${fmtNum(latest?.disk?.read_mib_s, 1)} МиБ/с` },
+                { label: "запись", value: `${fmtNum(latest?.disk?.write_mib_s, 1)} МиБ/с` },
+                { label: "%io", value: `${fmtNum(latest?.disk?.io_pct, 0)} %` },
+              ]}
+            />
+            <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={DISK_SPECS} height={110} windowSec={windowSec} y2Range={PCT_RANGE} />
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
                   <tr>
-                    <td colSpan={4} className="muted">нет активных читателей/писателей</td>
+                    <th>PID</th>
+                    <th>процесс</th>
+                    <th className="num">чтение, МиБ/с</th>
+                    <th className="num">запись, МиБ/с</th>
                   </tr>
-                )}
-                {topProcs.map((p) => (
-                  <tr key={p.pid} className={p.cmd.toLowerCase().includes("strata") ? "hot" : ""}>
-                    <td className="mono">{p.pid}</td>
-                    <td className="mono cmd" title={p.cmd}>{p.cmd}</td>
-                    <td className="num">{fmtNum(p.read_mib_s, 1)}</td>
-                    <td className="num">{fmtNum(p.write_mib_s, 1)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="hint">скорость чтения процессов strata — это скорость загрузки модели</div>
-        </Card>
+                </thead>
+                <tbody>
+                  {topProcs.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="muted">нет активных читателей/писателей</td>
+                    </tr>
+                  )}
+                  {topProcs.map((p) => (
+                    <tr key={p.pid} className={p.cmd.toLowerCase().includes("strata") ? "hot" : ""}>
+                      <td className="mono">{p.pid}</td>
+                      <td className="mono cmd" title={p.cmd}>{p.cmd}</td>
+                      <td className="num">{fmtNum(p.read_mib_s, 1)}</td>
+                      <td className="num">{fmtNum(p.write_mib_s, 1)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="hint">скорость чтения процессов strata — это скорость загрузки модели</div>
+          </Card>
+        </div>
       </div>
     </div>
   );
