@@ -263,9 +263,6 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
             <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
           </div>
-          <div className="hint">
-            дубль карточки «Скорость» со вкладки Strata · монитор движка обновляется раз в 1 с
-          </div>
         </Card>
 
         {gpus.map((g, i) => (
