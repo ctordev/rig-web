@@ -59,14 +59,6 @@ function gib(bytes: number | null | undefined, digits = 1): string {
   return (bytes / 2 ** 30).toFixed(digits);
 }
 
-function lastFinite(arr: (number | null)[]): number | null {
-  for (let i = arr.length - 1; i >= 0; i--) {
-    const v = arr[i];
-    if (v !== null && v !== undefined && !Number.isNaN(v)) return v;
-  }
-  return null;
-}
-
 export function Strata({
   snapshot,
   points,
@@ -330,7 +322,7 @@ export function Strata({
 
         <Card
           wide
-          title="Скорости по запросам и слотам"
+          title="Скорости по запросам"
           badge={<Badge tone="dim">{recent.length} запросов в кольце</Badge>}
         >
           <div className="speed-mini-grid">
@@ -349,24 +341,6 @@ export function Strata({
           </div>
           <div className="hint">
             по завершённым запросам из кольца recent, окно 1 мин; prefill — только токены вне prompt cache
-          </div>
-          <div className="speeds-grid">
-            {Array.from({ length: slotCount }, (_, c) => {
-              const cur = lastFinite(slotHist.series[c] ?? []);
-              return (
-                <div key={c} className={`speed-cell${cur == null ? " speed-cell-idle" : ""}`}>
-                  <div className="speed-head">
-                    <span className="mono">#{c}</span>
-                    <span className="mono speed-val">{cur != null ? num(cur, 1) : "—"}</span>
-                  </div>
-                  <Sparkline times={slotHist.times} values={[slotHist.series[c] ?? []]} color={C.green} fill={FILL.green} height={26} windowSec={60} />
-                </div>
-              );
-            })}
-          </div>
-          <div className="hint">
-            послестопная скорость, tok/s · история 60 с · монитор обновляется раз в 1 с
-            {soloCount > 0 && " · сейчас solo-запрос вне слотов — ячейки выше пустуют"}
           </div>
         </Card>
 
@@ -398,8 +372,9 @@ export function Strata({
               const state = c.state ?? "idle";
               const active = state !== "idle";
               const held = c.held_tokens ?? 0;
+              const slotNum = typeof c.slot === "number" ? c.slot : i;
               return (
-                <div key={typeof c.slot === "number" ? c.slot : i} className={`slot-cell ${slotStateClass(state)}`}>
+                <div key={slotNum} className={`slot-cell ${slotStateClass(state)}`}>
                   <div className="slot-head">
                     <span className="slot-num">#{typeof c.slot === "number" ? c.slot : i}</span>
                     <span className="slot-grp">G{c.group ?? "–"}</span>
@@ -445,6 +420,17 @@ export function Strata({
                       {held > 0 ? <>кэш<br />{fmtTok(held)} tok</> : "ожидание"}
                     </div>
                   )}
+                  {/* per-slot speed history lives inside the slot's plate now */}
+                  <div className="slot-spark">
+                    <Sparkline
+                      times={slotHist.times}
+                      values={[slotHist.series[slotNum] ?? []]}
+                      color={C.green}
+                      fill={FILL.green}
+                      height={26}
+                      windowSec={60}
+                    />
+                  </div>
                 </div>
               );
             })}
@@ -453,6 +439,11 @@ export function Strata({
             кэш — токены диалога, удержанные слотом между запросами (prompt cache);
             одиночный запрос без параллельных движок ведёт solo-путём (GEN) и слот не занимает —
             его скорость видна в карточках «Скорость»
+          </div>
+          <div className="hint">
+            кривые в плашках — послестопная скорость слота, tok/s · история 60 с ·
+            монитор обновляется раз в 1 с
+            {soloCount > 0 && " · сейчас solo-запрос вне слотов — кривые пустуют"}
           </div>
         </Card>
 

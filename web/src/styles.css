@@ -972,6 +972,11 @@ body {
   min-height: 86px;
 }
 
+/* per-slot speed sparkline at the bottom of the slot plate */
+.slot-spark {
+  margin-top: 8px;
+}
+
 .slot-head {
   display: flex;
   align-items: baseline;
@@ -1252,36 +1257,6 @@ body {
   font-size: 11px;
   color: var(--text-dim);
   margin-bottom: 2px;
-}
-
-.speeds-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.speed-cell {
-  background: var(--bg-soft);
-  border: 1px solid var(--border-soft);
-  border-radius: 8px;
-  padding: 6px 8px 4px;
-}
-
-.speed-cell-idle {
-  opacity: 0.55;
-}
-
-.speed-head {
-  display: flex;
-  justify-content: space-between;
-  font-size: 11px;
-  color: var(--text-dim);
-  margin-bottom: 2px;
-}
-
-.speed-val {
-  color: var(--text);
 }
 
 /* ---- models table: family group rows ---- */
