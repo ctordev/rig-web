@@ -529,12 +529,16 @@ export function Sparkline({
   color,
   fill,
   height = 36,
+  windowSec = null,
 }: {
   times: number[];
   values: (number | null)[][];
   color: string;
   fill?: string;
   height?: number;
+  /** pin the viewport like a full chart: without it the x-scale re-snaps to
+   *  the newest sample on every tick and the whole sparkline jitters */
+  windowSec?: number | null;
 }) {
   const specs = useMemo<SeriesSpec[]>(() => [{ label: "", color, fill: fill ?? null }], [color, fill]);
   return (
@@ -544,6 +548,7 @@ export function Sparkline({
       values={values}
       specs={specs}
       height={height}
+      windowSec={windowSec}
       emptyHint=""
     />
   );

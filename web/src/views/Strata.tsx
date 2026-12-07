@@ -348,7 +348,7 @@ export function Strata({
                     <span className="mono">#{c}</span>
                     <span className="mono speed-val">{cur != null ? num(cur, 1) : "—"}</span>
                   </div>
-                  <Sparkline times={slotHist.times} values={[slotHist.series[c] ?? []]} color={C.green} fill={FILL.green} height={26} />
+                  <Sparkline times={slotHist.times} values={[slotHist.series[c] ?? []]} color={C.green} fill={FILL.green} height={26} windowSec={60} />
                 </div>
               );
             })}
