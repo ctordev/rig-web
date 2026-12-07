@@ -168,6 +168,10 @@ function heatStroke(ctx: CanvasRenderingContext2D, u: uPlot, si: number) {
     vals.push(v);
   }
   if (pts.length > 1) {
+    // clip() leaves the rect subpath in the current path — start a fresh one,
+    // otherwise stroke() paints the clip rect too and the chart grows a
+    // coloured "frame" around the plot area
+    ctx.beginPath();
     traceSmooth(ctx, pts);
     ctx.strokeStyle = gradAlongX(ctx, pts, (i) => heatColor(vals[i]));
     ctx.stroke();

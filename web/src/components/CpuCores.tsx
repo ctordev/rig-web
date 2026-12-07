@@ -208,10 +208,14 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
         // newest sample), and clipping at the cell border made the line stick
         // to it; clipping at the strip keeps a padding from every border
         ctx.beginPath();
-        ctx.rect(cx + PAD - 2, stripTop - 2, gw + 2, gh + 4);
+        ctx.rect(cx + PAD - 2, cy + stripTop - 2, gw + 2, gh + 4);
         ctx.clip();
         ctx.lineWidth = 1.3;
         ctx.lineJoin = "round";
+        // clip() leaves the rect subpath in the current path — without a
+        // fresh beginPath() the stroke would paint the clip rect as a
+        // coloured "frame" around the line
+        ctx.beginPath();
         traceSmooth(ctx, pts);
         ctx.strokeStyle = gradAlongX(ctx, pts, (i) => heat(vals[i]));
         ctx.stroke();
