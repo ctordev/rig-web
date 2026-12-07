@@ -158,7 +158,11 @@ function heatStroke(ctx: CanvasRenderingContext2D, u: uPlot, si: number) {
       continue;
     }
     const x = u.valToPos(xs[i], "x") + ox;
-    const y = u.valToPos(v, (s.scale ?? "y") as string) + oy;
+    let y = u.valToPos(v, (s.scale ?? "y") as string) + oy;
+    // heat charts use a fixed 0-100 scale: a reading slightly above the top
+    // (e.g. nvidia util that ticked 101) would place the line outside the
+    // clip and make it vanish at 100 % — pin it to the plot edge instead
+    y = Math.max(oy, Math.min(oy + bbox.height / dpr, y));
     if (px !== null) {
       ctx.beginPath();
       ctx.moveTo(px, py);
