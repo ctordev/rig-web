@@ -106,7 +106,9 @@ function heatStroke(ctx: CanvasRenderingContext2D, u: uPlot, si: number) {
   const dpr = window.devicePixelRatio || 1;
   ctx.save();
   ctx.beginPath();
-  ctx.rect(bbox.left / dpr, bbox.top / dpr, bbox.width / dpr, bbox.height / dpr);
+  // +4 px of headroom: a value at the very top/bottom of the scale would be
+  // clipped away entirely (the 100 % line on the GPU util chart vanished)
+  ctx.rect(bbox.left / dpr - 2, bbox.top / dpr - 4, bbox.width / dpr + 4, bbox.height / dpr + 8);
   ctx.clip();
   ctx.lineWidth = s.width ?? 1.6;
   ctx.lineJoin = "round";

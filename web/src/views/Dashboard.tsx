@@ -215,10 +215,13 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
               { label: "output всего", value: fmtNum(latest?.strata?.monitor?.rates?.output_tokens_server_counter) },
             ]}
           />
+          {/* the CPU card is the height anchor: the speed block is sized to
+              stay a bit shorter, and the grid row (align stretch) pads it to
+              the CPU card instead of the CPU growing to it */}
           <div className="speed-mini-grid">
-            <Chart times={strataHist.times} values={[strataHist.ans]} specs={STRATA_ANSWER_SPEC} height={269} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
-            <Chart times={strataHist.times} values={[strataHist.pre]} specs={STRATA_PREFILL_SPEC} height={269} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
-            <Chart times={strataHist.times} values={[strataHist.act]} specs={STRATA_ACTIVE_SPEC} height={269} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
+            <Chart times={strataHist.times} values={[strataHist.ans]} specs={STRATA_ANSWER_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
+            <Chart times={strataHist.times} values={[strataHist.pre]} specs={STRATA_PREFILL_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
+            <Chart times={strataHist.times} values={[strataHist.act]} specs={STRATA_ACTIVE_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
           </div>
           <div className="hint">
             дубль карточки «Скорость» со вкладки Strata · монитор движка обновляется раз в 1 с
