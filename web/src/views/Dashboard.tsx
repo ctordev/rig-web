@@ -180,7 +180,18 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
       pre.push(r?.prefill_tok_s ?? null);
       act.push(p.strata?.monitor?.work?.active ?? null);
     }
-    return { times, ans, pre, act };
+    return {
+      times,
+      ans,
+      pre,
+      act,
+      // charts plot 0 where the monitor has no rate, so an idle period reads
+      // as a line at the bottom instead of an empty graph; stats/badge keep
+      // the nulls ("движок простаивает")
+      ans0: ans.map((v) => v ?? 0),
+      pre0: pre.map((v) => v ?? 0),
+      act0: act.map((v) => v ?? 0),
+    };
   }, [points]);
   const lastFinite = (arr: (number | null)[]): number | null => {
     for (let i = arr.length - 1; i >= 0; i--) {
@@ -248,9 +259,9 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
               stay a bit shorter, and the grid row (align stretch) pads it to
               the CPU card instead of the CPU growing to it */}
           <div className="speed-mini-grid">
-            <Chart times={strataHist.times} values={[strataHist.ans]} specs={STRATA_ANSWER_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
-            <Chart times={strataHist.times} values={[strataHist.pre]} specs={STRATA_PREFILL_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
-            <Chart times={strataHist.times} values={[strataHist.act]} specs={STRATA_ACTIVE_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
+            <Chart times={strataHist.times} values={[strataHist.ans0]} specs={STRATA_ANSWER_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
+            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
+            <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} />
           </div>
           <div className="hint">
             дубль карточки «Скорость» со вкладки Strata · монитор движка обновляется раз в 1 с

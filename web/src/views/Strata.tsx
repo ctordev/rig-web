@@ -88,7 +88,18 @@ export function Strata({
       pre.push(r?.prefill_tok_s ?? null);
       act.push(p.strata?.monitor?.work?.active ?? null);
     }
-    return { times, ans, pre, act };
+    return {
+      times,
+      ans,
+      pre,
+      act,
+      // charts plot 0 where the monitor has no rate, so an idle period reads
+      // as a line at the bottom instead of an empty graph; stats/badge keep
+      // the nulls ("движок простаивает")
+      ans0: ans.map((v) => v ?? 0),
+      pre0: pre.map((v) => v ?? 0),
+      act0: act.map((v) => v ?? 0),
+    };
   }, [points]);
 
   // per-request speeds from the finished-requests ring; the ring is in
@@ -303,15 +314,15 @@ export function Strata({
           <div className="speed-mini-grid">
             <div className="speed-mini">
               <div className="speed-mini-title">answer, tok/s</div>
-              <Chart times={hist.times} values={[hist.ans]} specs={ANSWER_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 1)} />
+              <Chart times={hist.times} values={[hist.ans0]} specs={ANSWER_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 1)} />
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">prefill, tok/s</div>
-              <Chart times={hist.times} values={[hist.pre]} specs={PREFILL_LIVE_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 0)} />
+              <Chart times={hist.times} values={[hist.pre0]} specs={PREFILL_LIVE_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 0)} />
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">активных запросов</div>
-              <Chart times={hist.times} values={[hist.act]} specs={ACTIVE_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 0)} />
+              <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} windowSec={60} fmt={(v) => num(v, 0)} />
             </div>
           </div>
           <div className="hint">история за 1 мин · шаг потока 500 мс, монитор обновляется раз в 1 с</div>
