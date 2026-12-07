@@ -53,6 +53,9 @@ export interface SeriesSpec {
   heat?: boolean;
   /** per-value stroke colour (gradient along the line); e.g. temperature */
   colorAt?: (v: number) => string;
+  /** ask for the standard area fill (line colour at 22 % alpha) even when
+   *  the series has no explicit fill — GPU power / memory use it */
+  fillAuto?: boolean;
 }
 
 export interface ChartProps {
@@ -126,6 +129,19 @@ function heatColor(v: number): string {
   const t = b[0] === a[0] ? 0 : (p - a[0]) / (b[0] - a[0]);
   const c = a[1].map((av, i) => Math.round(av + (b[1][i] - av) * t));
   return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+
+/** "rgb(...)" / "#rrggbb" -> "rgba(...,a)": the area fills reuse the line
+ *  colours at 22 % alpha, same rule as the core cells */
+function withAlpha(color: string, a: number): string {
+  if (color.startsWith("rgba")) return color;
+  if (color.startsWith("rgb(")) return color.replace("rgb(", "rgba(").replace(")", `,${a})`);
+  const m = /^#([0-9a-f]{6})$/i.exec(color);
+  if (m) {
+    const n = parseInt(m[1], 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+  return color;
 }
 
 export function Chart({
@@ -328,17 +344,27 @@ export function Chart({
       const collected: { pts: Array<[number, number]>; vals: number[] }[] = [];
       for (let si = 1; si < chart.series.length; si++) collected.push(collect(si));
       const bottom = oy + bbox.height / dpr;
-      // pass 1: area fills under the splines
+      // pass 1: area fills under the splines — every series gets one, by the
+      // same rule as the core cells: the line colour at 22 % alpha, as a
+      // gradient where the line colour varies along x; explicit spec.fill wins
       for (let k = 0; k < collected.length; k++) {
         const spec = specs[k];
-        const { pts } = collected[k];
-        if (!spec?.fill || pts.length < 2) continue;
+        const { pts, vals } = collected[k];
+        if (!spec || pts.length < 2) continue;
+        const wants = spec.fill || spec.heat || spec.colorAt || spec.fillAuto;
+        if (!wants) continue;
+        const plain = spec.fill && !spec.heat && !spec.colorAt;
+        const colorAt = (i: number): string => {
+          if (spec.heat) return withAlpha(heatColor(vals[i]), 0.22);
+          if (spec.colorAt) return withAlpha(spec.colorAt(vals[i]), 0.22);
+          return withAlpha(spec.color, 0.22);
+        };
         const fill = new Path2D();
         traceSmooth(fill, pts);
         fill.lineTo(pts[pts.length - 1][0], bottom);
         fill.lineTo(pts[0][0], bottom);
         fill.closePath();
-        ctx.fillStyle = spec.fill;
+        ctx.fillStyle = plain ? (spec.fill as string) : gradAlongX(ctx, pts, colorAt);
         ctx.fill(fill);
       }
       // pass 2: the splines themselves; heat series get a load-coloured

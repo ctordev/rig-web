@@ -285,7 +285,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
               <Chart
                 times={times}
                 values={[d.gpuPower[i] ?? []]}
-                specs={[{ label: "мощн., Вт", color: C.pink }]}
+                specs={[{ label: "мощн., Вт", color: C.pink, fillAuto: true }]}
                 height={100}
                 windowSec={windowSec}
                 yRange={g.power_limit > 0 ? [0, g.power_limit] : null}
@@ -293,7 +293,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
               <Chart
                 times={times}
                 values={[d.gpuMem[i] ?? []]}
-                specs={[{ label: "память, %", color: C.violet }]}
+                specs={[{ label: "память, %", color: C.violet, fillAuto: true }]}
                 height={100}
                 windowSec={windowSec}
                 yRange={PCT_RANGE}
