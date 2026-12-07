@@ -236,43 +236,52 @@ export function Chart({
     else if (yMinFixed != null)
       // hard bottom: uPlot's default snapNumY pads a zero-based counter
       // into negative territory, so pin the bottom exactly and let the
-      // top auto-range. Two guards, because a custom range REPLACES
-      // snapNumY's own fixes: uPlot hands null maxes while the series is
-      // empty and 0 for an all-zero one — [yMinFixed, null] or a zero
-      // span would NaN every position and kill the axis, so both fall
-      // back to a 1-unit top (uPlot's own default maps an all-zero
-      // counter to [0, 100]; 1 unit keeps the tick labels sane). The
-      // pass-through top is idempotent: re-invocation with the already
-      // ranged max returns it unchanged.
+      // top auto-range. A custom range REPLACES snapNumY, headroom and all:
+      // uPlot hands raw (unpadded) data min/max to the function, so the ~10 %
+      // top headroom has to be added here — without it a plateau at the data
+      // max sits exactly on the plot border and the stroke reads as "cut off
+      // at the top". Guards: uPlot hands null maxes while the series is
+      // empty and 0 for an all-zero one — [yMinFixed, null] or a zero span
+      // would NaN every position and kill the axis, so both fall back to a
+      // 1-unit top (uPlot's own default maps an all-zero counter to
+      // [0, 100]; 1 unit keeps the tick labels sane).
       scales.y = {
         range: (
           _self: uPlot,
           _initMin: number | null,
           initMax: number | null,
-        ) => [
-          yMinFixed,
-          Number.isFinite(initMax as number) && (initMax as number) > yMinFixed
-            ? (initMax as number)
-            : yMinFixed + 1,
-        ],
+        ) => {
+          if (!Number.isFinite(initMax as number) || (initMax as number) <= yMinFixed)
+            return [yMinFixed, yMinFixed + 1];
+          const m = initMax as number;
+          return [yMinFixed, m + (m - yMinFixed) * 0.1];
+        },
       };
     else if (yMaxAtLeast != null || yLowerAt != null)
-      // idempotent on purpose: uPlot may re-invoke a range function with the
-      // already-ranged min/max, and min/max clamps settle instead of growing
-      // or shrinking on every call
+      // clamps, idempotent on purpose: uPlot may re-invoke a range function
+      // with the already-ranged min/max, and clamps settle instead of growing
+      // or shrinking on every call. The caps alone leave no headroom when
+      // the data crosses them (a 80 °C series in a 75 °C-capped axis would
+      // touch the border), so the data side gets the same ~10 % headroom
+      // snapNumY would have padded.
       scales.y = {
-        range: (_self: uPlot, initMin: number | null, initMax: number | null) => [
-          yLowerAt != null
-            ? Number.isFinite(initMin as number)
-              ? Math.min(yLowerAt, initMin as number)
-              : yLowerAt
-            : (initMin as number),
-          yMaxAtLeast != null
-            ? Number.isFinite(initMax as number)
-              ? Math.max(yMaxAtLeast, initMax as number)
-              : yMaxAtLeast
-            : (initMax as number),
-        ],
+        range: (_self: uPlot, initMin: number | null, initMax: number | null) => {
+          const lo = Number.isFinite(initMin as number) ? (initMin as number) : null;
+          const hi = Number.isFinite(initMax as number) ? (initMax as number) : null;
+          const delta = lo != null && hi != null ? hi - lo : 0;
+          return [
+            yLowerAt != null
+              ? lo != null
+                ? Math.min(yLowerAt, lo - delta * 0.1)
+                : yLowerAt
+              : (lo as number),
+            yMaxAtLeast != null
+              ? hi != null
+                ? Math.max(yMaxAtLeast, hi + delta * 0.1)
+                : yMaxAtLeast
+              : (hi as number),
+          ];
+        },
       };
     if (y2Range) scales.y2 = { range: [y2Range[0] - 2, y2Range[1] + 2] };
 
