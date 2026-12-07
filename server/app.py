@@ -167,10 +167,16 @@ async def ws_engine_log(ws: WebSocket):
     def on_chunk(data: bytes) -> None:
         loop.call_soon_threadsafe(offer, data)
 
-    backlog, detach = engine_stream.stream.attach(model_id, path, on_chunk)
+    # meta BEFORE subscribing: even if attach raises, the client receives a
+    # frame and its reconnect loop (not a silent stuck socket) handles it
+    await ws.send_text(json.dumps({"type": "meta", "model": model_id,
+                                   "path": str(path) if path else None}))
     try:
-        await ws.send_text(json.dumps({"type": "meta", "model": model_id,
-                                       "path": str(path) if path else None}))
+        backlog, detach = engine_stream.stream.attach(model_id, path, on_chunk)
+    except Exception:
+        await ws.close()
+        return
+    try:
         if backlog:
             await ws.send_bytes(backlog)
         while True:

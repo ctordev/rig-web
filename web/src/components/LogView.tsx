@@ -10,10 +10,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Terminal as XTerm } from "@xterm/xterm";
+import { fetchModelLog } from "../api";
 import "@xterm/xterm/css/xterm.css"; // styles are small; the JS stays lazy
 
 const RECONNECT_MS = 2000;
 const RETRY_NOFILE_MS = 3000; // output file missing: poke again soon
+const META_WAIT_MS = 5000;    // connected but silent: treat the socket as stuck
 
 const TERM_THEME = {
   background: "#0a0e16",
@@ -41,27 +43,54 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     let term: XTerm | null = null;
     let ws: WebSocket | null = null;
     let reconnect: number | null = null;
+    let metaTimer: number | null = null;
     let firstOpen = true;
+
+    // Fallback for stuck sockets/silent servers (the backend may accept the
+    // upgrade and die before sending any frame, leaving the client OPEN
+    // forever with no onclose and therefore no reconnect): fill the screen
+    // from the REST snapshot and force a reconnect.
+    const snapshot = () => {
+      fetchModelLog(modelId, -1)
+        .then((chunk) => {
+          if (disposed) return;
+          setNotFound(false);
+          if (chunk.path) setPath(chunk.path);
+          if (chunk.text) term?.write(chunk.text);
+        })
+        .catch(() => {
+          /* the reconnect loop keeps trying anyway */
+        });
+    };
 
     const connect = () => {
       if (disposed) return;
+      if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       const sock = new WebSocket(
         `${proto}//${location.host}/ws/log?model=${encodeURIComponent(modelId)}`,
       );
       sock.binaryType = "arraybuffer";
       ws = sock;
+      let gotMeta = false;
       sock.onopen = () => {
         // each (re)connect replays the backlog from scratch — clear the
         // screen first so nothing renders twice
         if (!firstOpen) term?.reset();
         firstOpen = false;
+        metaTimer = window.setTimeout(() => {
+          if (gotMeta || disposed) return;
+          snapshot(); // open but silent: the terminal should not stay empty
+          sock.close(); // this fires onclose -> the normal reconnect loop
+        }, META_WAIT_MS);
       };
       sock.onmessage = (e: MessageEvent) => {
         if (typeof e.data === "string") {
           try {
             const ctl = JSON.parse(e.data) as { type?: string; path?: string | null; error?: string };
             if (ctl.type === "meta") {
+              gotMeta = true;
+              if (metaTimer !== null) window.clearTimeout(metaTimer);
               setNotFound(!!ctl.error);
               setPath(ctl.path ?? null);
               if (!ctl.error && !ctl.path) {
@@ -77,10 +106,23 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
         }
       };
       sock.onclose = () => {
+        if (metaTimer !== null) window.clearTimeout(metaTimer);
         if (disposed) return;
         reconnect = window.setTimeout(connect, RECONNECT_MS);
       };
     };
+
+    // Chrome throttles/freezes timers in background tabs, so a page left open
+    // across a restart may sit on a dead socket for minutes — reconnect the
+    // moment the user looks at it again
+    const onVisible = () => {
+      if (document.visibilityState !== "visible" || disposed) return;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        if (reconnect !== null) window.clearTimeout(reconnect);
+        connect();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
 
     void (async () => {
       const [{ Terminal }, { FitAddon }] = await Promise.all([
@@ -125,7 +167,9 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
 
     return () => {
       disposed = true;
+      document.removeEventListener("visibilitychange", onVisible);
       if (reconnect !== null) window.clearTimeout(reconnect);
+      if (metaTimer !== null) window.clearTimeout(metaTimer);
       if (ws) {
         ws.onopen = ws.onmessage = ws.onclose = null;
         try {
