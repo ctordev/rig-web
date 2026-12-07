@@ -51,6 +51,8 @@ export interface SeriesSpec {
   dash?: number[];
   /** colour the line by value instead of a fixed color (0=green -> 100=red) */
   heat?: boolean;
+  /** per-value stroke colour (gradient along the line); e.g. temperature */
+  colorAt?: (v: number) => string;
 }
 
 export interface ChartProps {
@@ -352,7 +354,9 @@ export function Chart({
         ctx.setLineDash(spec.dash ?? []);
         ctx.strokeStyle = spec.heat
           ? gradAlongX(ctx, pts, (i) => heatColor(vals[i]))
-          : spec.color;
+          : spec.colorAt
+            ? gradAlongX(ctx, pts, (i) => spec.colorAt!(vals[i]))
+            : spec.color;
         ctx.stroke(path);
         ctx.setLineDash([]);
       }
@@ -436,7 +440,7 @@ export function Chart({
           const v = lastNonNull(values[i]);
           return (
             <span className="legend-chip" key={s.label}>
-              <i style={{ background: s.color }} />
+              <i style={{ background: s.colorAt && v != null ? s.colorAt(v) : s.color }} />
               {s.label}
               <b>{fmt ? fmt(v) : fmtNum(v, 1)}</b>
             </span>
