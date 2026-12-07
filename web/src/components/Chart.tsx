@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { fmtNum } from "../api";
+import { gradAlongX, traceSmooth } from "./spline";
 
 // ------------------------------------------------------------- ticker
 // Data arrives every 500 ms, and pinning the x-window to the newest sample
@@ -122,11 +123,12 @@ function heatColor(v: number): string {
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
-/** Paint one heat series onto ctx: strokes the line in load-dependent
- *  colours (0 % green -> 55 % amber -> 100 % red). Used for the overlay
- *  canvas above a uPlot chart whose own heat series is stroked transparent.
- *  valToPos gives CSS-px coordinates, matching an overlay aligned with the
- *  chart canvas; left/top/width/height exist at runtime but not in typings. */
+/** Paint one heat series onto ctx: one smooth spline stroked with a gradient
+ *  that follows the load (0 % green -> 55 % amber -> 100 % red). Used for the
+ *  overlay canvas above a uPlot chart whose own heat series is stroked
+ *  transparent. valToPos gives CSS-px coordinates, matching an overlay aligned
+ *  with the chart canvas; left/top/width/height exist at runtime but not in
+ *  typings. */
 function heatStroke(ctx: CanvasRenderingContext2D, u: uPlot, si: number) {
   const data = u.data[si];
   const xs = u.data[0];
@@ -148,33 +150,67 @@ function heatStroke(ctx: CanvasRenderingContext2D, u: uPlot, si: number) {
   ctx.clip();
   ctx.lineWidth = s.width ?? 1.6;
   ctx.lineJoin = "round";
-  let px: number | null = null;
-  let py = 0;
-  let pv = 0;
+  const pts: Array<[number, number]> = [];
+  const vals: number[] = [];
   for (let i = 0; i < data.length; i++) {
     const v = data[i] as number | null;
-    if (v == null || Number.isNaN(v)) {
-      px = null;
-      continue;
-    }
+    if (v == null || Number.isNaN(v)) continue; // spanGaps: skip, keep line
     const x = u.valToPos(xs[i], "x") + ox;
     let y = u.valToPos(v, (s.scale ?? "y") as string) + oy;
     // heat charts use a fixed 0-100 scale: a reading slightly above the top
     // (e.g. nvidia util that ticked 101) would place the line outside the
     // clip and make it vanish at 100 % — pin it to the plot edge instead
     y = Math.max(oy, Math.min(oy + bbox.height / dpr, y));
-    if (px !== null) {
-      ctx.beginPath();
-      ctx.moveTo(px, py);
-      ctx.lineTo(x, y);
-      ctx.strokeStyle = heatColor((v + pv) / 2);
-      ctx.stroke();
-    }
-    px = x;
-    py = y;
-    pv = v;
+    // a degenerate scale right after a reload can hand out NaN positions;
+    // skip those samples instead of feeding them to the path/gradient
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    pts.push([x, y]);
+    vals.push(v);
+  }
+  if (pts.length > 1) {
+    traceSmooth(ctx, pts);
+    ctx.strokeStyle = gradAlongX(ctx, pts, (i) => heatColor(vals[i]));
+    ctx.stroke();
   }
   ctx.restore();
+}
+
+/** uPlot series path builder: splines instead of straight segments. uPlot has
+ *  no native smoothing, but series.paths accepts a custom Path2D; we trace the
+ *  same samples through traceSmooth() and hand back the stroke (plus the
+ *  closed area when the series has a fill). Coordinates are plot-rect relative
+ *  CSS px, exactly what the default builder uses; uPlot keeps clipping the
+ *  series to the plot rect itself. */
+function splinePaths(self: uPlot, si: number, idx0: number, idx1: number): uPlot.Series.Paths | null {
+  const xs = self.data[0];
+  const ys = self.data[si];
+  if (!xs || !ys) return null;
+  const scale = (self.series[si].scale ?? "y") as string;
+  // a couple of samples of margin so the curve enters/leaves the frame
+  // smoothly instead of at a hard index boundary
+  const lo = Math.max(0, idx0 - 2);
+  const hi = Math.min(xs.length - 1, idx1 + 2);
+  const pts: Array<[number, number]> = [];
+  for (let i = lo; i <= hi; i++) {
+    const v = ys[i];
+    if (v == null || Number.isNaN(v)) continue; // spanGaps: skip, keep line
+    pts.push([self.valToPos(xs[i], "x"), self.valToPos(v, scale)]);
+  }
+  if (pts.length === 0) return null;
+  const stroke = new Path2D();
+  traceSmooth(stroke, pts);
+  const out: uPlot.Series.Paths = { stroke };
+  if (self.series[si].fill) {
+    const dpr = window.devicePixelRatio || 1;
+    const bottom = self.bbox.height / dpr; // plot-rect relative plot bottom
+    const fill = new Path2D();
+    traceSmooth(fill, pts);
+    fill.lineTo(pts[pts.length - 1][0], bottom);
+    fill.lineTo(pts[0][0], bottom);
+    fill.closePath();
+    out.fill = fill;
+  }
+  return out;
 }
 
 export function Chart({
@@ -274,6 +310,8 @@ export function Chart({
           dash: s.dash,
           spanGaps: true,
           pxAlign: 0,
+          // splines instead of straight segments (uPlot has no native smoothing)
+          paths: s.heat ? undefined : splinePaths,
         })),
       ],
     };
@@ -310,17 +348,25 @@ export function Chart({
       ctx.clearRect(0, 0, w, height);
       for (const si of heatIdx) heatStroke(ctx, chart, si);
     };
-    heatPaintRef.current = paintHeat;
-    requestAnimationFrame(paintHeat); // once laid out
+    // an exception inside an effect unmounts the whole React root, so a paint
+    // failure must degrade to a console warning, not a blank dashboard
+    const safePaint = () => {
+      try {
+        paintHeat();
+      } catch (e) {
+        console.warn("heat paint failed", e);
+      }
+    };
+    heatPaintRef.current = safePaint;
+    requestAnimationFrame(safePaint); // once laid out
 
     const ro = new ResizeObserver(() => {
       const w = wrapRef.current?.clientWidth ?? 0;
       if (w > 0) {
         chart.setSize({ width: w, height });
-        paintHeat();
+        safePaint();
       }
-    });
-    ro.observe(el);
+    });    ro.observe(el);
 
     return () => {
       ro.disconnect();

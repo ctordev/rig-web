@@ -8,8 +8,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import type { StateSnapshot } from "../api";
+import { gradAlongX, traceSmooth } from "./spline";
 
 const WINDOW_SEC = 10;      // history depth of one cell
+// extra history kept LEFT of the window: the slice boundary steps with each
+// 500 ms sample, and when the oldest sample drops out the leftmost segment
+// changes abruptly — the line's left end jumped. A lead keeps samples older
+// than the window (clipped by the cell) so the curve stays continuous
+const LEAD_SEC = 3;
 const CELL_H = 36;          // cell height incl. padding, css px
 const GAP = 6;              // gap between cells
 const PAD = 4;              // inner padding
@@ -81,7 +87,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
   // rolling WINDOW_SEC of per-core values, oldest first
   const hist: Hist = useMemo(() => {
     if (points.length === 0) return { cores: [], ts: [], nCores: 0 };
-    const t0 = points[points.length - 1].ts - WINDOW_SEC;
+    const t0 = points[points.length - 1].ts - WINDOW_SEC - LEAD_SEC;
     let i = points.length - 1;
     while (i >= 0 && points[i].ts >= t0) i--;
     const win = points.slice(i + 1);
@@ -171,41 +177,39 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       }
       ctx.shadowBlur = 0;
 
-      // history: a load-coloured line, newest at the right. x comes from the
-      // edge clock, so the line glides between ticks; points older than the
-      // window fall outside the clip and are cut at the cell edge
+      // history: a load-coloured spline, newest at the right. x comes from
+      // the edge clock, so the line glides between ticks; points older than
+      // the window fall outside the clip and are cut at the cell edge
       const right = cx + PAD + gw;
       const pxSec = gw / WINDOW_SEC;
-      const edge = edgeRef.current.edge;
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(cx + 0.5, cy + 0.5, cellW - 1, CELL_H - 1);
-      ctx.clip();
-      ctx.lineWidth = 1.3;
-      ctx.lineJoin = "round";
-      let px: number | null = null;
-      let py = 0;
-      let pv = 0;
+      // lazy init: if the rAF ticker never ran (hidden/throttled tab), start
+      // from the newest sample instead of 0 — otherwise every x lands ~1e10
+      // px away and the clip hides the whole line
+      let edge = edgeRef.current.edge;
+      if (edge === 0) edge = edgeRef.current.edge = hist.ts[hist.ts.length - 1];
+      const pts: Array<[number, number]> = [];
+      const vals: number[] = [];
       for (let j = 0; j < arr.length; j++) {
         const v = arr[j];
-        if (Number.isNaN(v)) {
-          px = null;
-          continue;
-        }
+        if (Number.isNaN(v)) continue; // spanGaps: skip, keep the line
         const x = right - (edge - hist.ts[j]) * pxSec;
         const y = cy + CELL_H - PAD - (Math.max(0, Math.min(100, v)) / 100) * gh;
-        if (px !== null) {
-          ctx.beginPath();
-          ctx.moveTo(px, py);
-          ctx.lineTo(x, y);
-          ctx.strokeStyle = heat((v + pv) / 2);
-          ctx.stroke();
-        }
-        px = x;
-        py = y;
-        pv = v;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        pts.push([x, y]);
+        vals.push(v);
       }
-      ctx.restore();
+      if (pts.length > 1) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(cx + 0.5, cy + 0.5, cellW - 1, CELL_H - 1);
+        ctx.clip();
+        ctx.lineWidth = 1.3;
+        ctx.lineJoin = "round";
+        traceSmooth(ctx, pts);
+        ctx.strokeStyle = gradAlongX(ctx, pts, (i) => heat(vals[i]));
+        ctx.stroke();
+        ctx.restore();
+      }
     }
     ctx.textAlign = "left";
   };
@@ -213,7 +217,11 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
 
   // draw on data / size / hover changes…
   useEffect(() => {
-    draw();
+    try {
+      draw();
+    } catch (e) {
+      console.warn("cpu cores draw failed", e);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hist, width, cols, colStep, cellW, canvasH, hover]);
 
@@ -238,7 +246,11 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
         s.at = now;
         if (s.edge < target) s.edge = Math.min(s.edge + dt, target);
       }
-      drawRef.current?.();
+      try {
+        drawRef.current?.();
+      } catch (e) {
+        console.warn("cpu cores draw failed", e);
+      }
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
