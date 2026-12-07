@@ -37,6 +37,20 @@ function lastFinite(arr: number[]): number | null {
   return null;
 }
 
+/** mean of the last k samples (NaN gaps skipped); 4 samples = 2 s at 500 ms */
+function avgTail(arr: number[], k: number): number | null {
+  let sum = 0;
+  let cnt = 0;
+  for (let i = arr.length - 1; i >= 0 && cnt < k; i--) {
+    const v = arr[i];
+    if (!Number.isNaN(v)) {
+      sum += v;
+      cnt += 1;
+    }
+  }
+  return cnt > 0 ? sum / cnt : null;
+}
+
 function cellPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
   ctx.beginPath();
   // roundRect is not in every TS lib version — feature-detect it
@@ -114,15 +128,18 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       const cx = (i % cols) * colStep;
       const cy = Math.floor(i / cols) * (CELL_H + GAP);
 
-      // cell background + border (brighter on hover)
+      const arr = hist.cores[i];
+      const lastV = lastFinite(arr);
+
+      // cell background + border; the border glows in the core's load colour
+      // averaged over the last 2 s, so busy cores stand out at a glance
       cellPath(ctx, cx + 0.5, cy + 0.5, cellW - 1, CELL_H - 1);
       ctx.fillStyle = "#0d131f";
       ctx.fill();
-      ctx.strokeStyle = hover === i ? "#3d4d6b" : "#1f2735";
+      const avg2s = avgTail(arr, 4);
+      ctx.strokeStyle = avg2s !== null ? heat(avg2s) : hover === i ? "#3d4d6b" : "#1f2735";
+      ctx.lineWidth = hover === i ? 1.6 : 1;
       ctx.stroke();
-
-      const arr = hist.cores[i];
-      const lastV = lastFinite(arr);
       // core index (top-left), current value (top-right); dark shadow keeps
       // the glyphs readable over the coloured load bars
       ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
@@ -165,6 +182,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
   };
 
   const hoverV = hover !== null ? lastFinite(hist.cores[hover]) : null;
+  const hoverAvg = hover !== null ? avgTail(hist.cores[hover], 4) : null;
 
   // the wrapper (and its ResizeObserver) must exist from the first render —
   // before the first SSE point arrives — otherwise width stays 0 and the
@@ -176,7 +194,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       ) : (
         <>
           <div className="cpu-cores-hint">
-            загрузка каждого ядра, % · история 30 с · обновление 500 мс
+            загрузка каждого ядра, % · история 30 с · обновление 500 мс · рамка — средняя за 2 с
           </div>
           <div className="cpu-cores-plot" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
             <canvas ref={canvasRef} />
@@ -188,7 +206,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
                   top: Math.floor(hover / cols) * (CELL_H + GAP),
                 }}
               >
-                ядро {hover} · {hoverV.toFixed(0)} %
+                ядро {hover} · {hoverV.toFixed(0)} % · 2 с: {hoverAvg?.toFixed(0) ?? "—"} %
               </div>
             )}
           </div>
