@@ -390,7 +390,17 @@ body {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  align-items: start;
+  /* paired cards stretch to the row height, so e.g. ЦП and Strata · скорость
+     always end at the same line regardless of their inner content */
+  align-items: stretch;
+}
+
+/* narrow viewports: one column of cards, stacked — side-by-side height
+   matching is moot when each card owns the full width */
+@media (max-width: 1200px) {
+  .dash-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .card-wide {
@@ -970,7 +980,7 @@ body {
   margin-bottom: 8px;
 }
 
-@media (max-width: 1200px) {
+@media (max-width: 700px) {
   .cpu-split {
     grid-template-columns: minmax(0, 1fr);
   }

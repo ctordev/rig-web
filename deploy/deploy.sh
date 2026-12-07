@@ -25,8 +25,10 @@ echo "== venv и зависимости на риге"
 ssh "$RIG_HOST" "cd $RIG_DIR && { [ -x .venv/bin/python ] || python3 -m venv .venv; } && .venv/bin/pip install -q -r server/requirements.txt"
 
 echo "== systemd unit: автозапуск при загрузке"
-# ставим юнит из репозитория (system unit, User=ashirin), включаем при загрузке
-ssh "$RIG_HOST" "sudo -n install -m 0644 -o root -g root /dev/stdin /etc/systemd/system/rig-web.service && sudo -n systemctl daemon-reload && sudo -n systemctl enable rig-web.service" < "$HERE/deploy/rig-web.service"
+# ставим юнит из уже засинхроненной на риг копии репозитория (rsync выше),
+# включаем при загрузке; /dev/stdin-трюк с pipe-stdin срабатывает через раз,
+# поэтому берём путь на риге
+ssh "$RIG_HOST" "sudo -n install -m 0644 -o root -g root $RIG_DIR/deploy/rig-web.service /etc/systemd/system/rig-web.service && sudo -n systemctl daemon-reload && sudo -n systemctl enable rig-web.service"
 
 echo "== рестарт через systemd"
 if ! ssh "$RIG_HOST" "sudo -n systemctl restart rig-web.service"; then

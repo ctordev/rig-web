@@ -25,11 +25,12 @@ make deploy        # = bash deploy/deploy.sh
 `multi-user.target` независимо от логина.
 
 ```sh
-# вручную (если когда-то юнит потерялся):
-ssh 192.168.1.6 'sudo -n install -m 0644 -o root -g root /dev/stdin \
+# вручную (если когда-то юнит потерялся; файл юнита уже лежит на риге
+# в /home/ashirin/rig-web/deploy/ после любого деплоя):
+ssh 192.168.1.6 'sudo -n install -m 0644 -o root -g root /home/ashirin/rig-web/deploy/rig-web.service \
   /etc/systemd/system/rig-web.service && sudo -n systemctl daemon-reload \
-  && sudo -n systemctl enable --now rig-web' \
-  < /home/ashirin/rig-web/deploy/rig-web.service
+  && sudo -n systemctl enable --now rig-web'
+# для самого первого раза, до первого деплоя: scp юнита на риг заранее
 ```
 
 Проверка и живые логи:

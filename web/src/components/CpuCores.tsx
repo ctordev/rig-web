@@ -7,11 +7,13 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 import type { StateSnapshot } from "../api";
 
 const WINDOW_SEC = 60;      // history depth of one cell
-const CELL_W = 64;          // cell width incl. padding, css px
 const CELL_H = 36;          // cell height incl. padding, css px
 const GAP = 6;              // gap between cells
 const PAD = 4;              // inner padding
 const LABEL_H = 10;         // top row inside a cell (index / current value)
+const ROWS = 6;             // fixed row count: the canvas height must not
+                            // depend on the container width, or every zoom
+                            // step reflows the grid and the card jumps
 
 const COLD = [91, 157, 255];   // #5b9dff — idle
 const MID = [251, 191, 36];    // #fbbf24 — busy
@@ -82,7 +84,10 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     return () => ro.disconnect();
   }, []);
 
-  const cols = Math.max(1, Math.floor((width + GAP) / (CELL_W + GAP)));
+  // fixed rows, variable cell width: height stays constant across widths
+  const cols = hist.nCores > 0 ? Math.max(1, Math.ceil(hist.nCores / ROWS)) : 1;
+  const colStep = width / cols;
+  const cellW = Math.max(24, colStep - GAP);
   const rows = hist.nCores > 0 ? Math.ceil(hist.nCores / cols) : 0;
   const canvasH = rows > 0 ? rows * (CELL_H + GAP) - GAP : 0;
 
@@ -101,16 +106,16 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
     ctx.textBaseline = "alphabetic";
 
-    const gw = CELL_W - 2 * PAD;              // history strip width (1 sample = 1 px)
+    const gw = cellW - 2 * PAD;              // history strip width (1 sample = 1 px)
     const stripTop = PAD + LABEL_H;           // strip top inside a cell
     const gh = CELL_H - PAD - stripTop;       // strip height
 
     for (let i = 0; i < hist.nCores; i++) {
-      const cx = (i % cols) * (CELL_W + GAP);
+      const cx = (i % cols) * colStep;
       const cy = Math.floor(i / cols) * (CELL_H + GAP);
 
       // cell background + border (brighter on hover)
-      cellPath(ctx, cx + 0.5, cy + 0.5, CELL_W - 1, CELL_H - 1);
+      cellPath(ctx, cx + 0.5, cy + 0.5, cellW - 1, CELL_H - 1);
       ctx.fillStyle = "#0d131f";
       ctx.fill();
       ctx.strokeStyle = hover === i ? "#3d4d6b" : "#1f2735";
@@ -128,7 +133,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       if (lastV !== null) {
         ctx.fillStyle = heat(lastV);
         ctx.textAlign = "right";
-        ctx.fillText(`${Math.round(lastV)}%`, cx + CELL_W - PAD - 1, cy + PAD + 9);
+        ctx.fillText(`${Math.round(lastV)}%`, cx + cellW - PAD - 1, cy + PAD + 9);
       }
       ctx.shadowBlur = 0;
 
@@ -144,15 +149,15 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       }
     }
     ctx.textAlign = "left";
-  }, [hist, width, cols, canvasH, hover]);
+  }, [hist, width, cols, colStep, cellW, canvasH, hover]);
 
   const onMove = (e: ReactMouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    const col = Math.floor(x / (CELL_W + GAP));
+    const col = Math.floor(x / colStep);
     const row = Math.floor(y / (CELL_H + GAP));
-    const inCellX = x - col * (CELL_W + GAP) <= CELL_W;
+    const inCellX = x - col * colStep <= cellW;
     const inCellY = y - row * (CELL_H + GAP) <= CELL_H;
     const i = row * cols + col;
     const next = inCellX && inCellY && i >= 0 && i < hist.nCores ? i : null;
@@ -179,7 +184,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
               <div
                 className="cpu-cores-tip"
                 style={{
-                  left: (hover % cols) * (CELL_W + GAP) + CELL_W / 2,
+                  left: (hover % cols) * colStep + cellW / 2,
                   top: Math.floor(hover / cols) * (CELL_H + GAP),
                 }}
               >
