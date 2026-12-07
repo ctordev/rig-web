@@ -50,6 +50,7 @@ def _compact(snap: dict) -> dict:
                 "mem_total_mib": g.get("mem_total_mib") or 0,
                 "temp_c": g.get("temp_c") or 0,
                 "power_w": g.get("power_w") or 0,
+                "power_limit": g.get("power_limit") or 0,
             }
             for g in (snap.get("gpus") or [])
         ],

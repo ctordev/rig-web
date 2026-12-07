@@ -258,6 +258,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                 specs={[{ label: "темп., °C", color: C.amber }]}
                 height={100}
                 windowSec={windowSec}
+                yMaxAtLeast={85}
               />
               <Chart
                 times={times}
@@ -265,6 +266,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                 specs={[{ label: "мощн., Вт", color: C.pink }]}
                 height={100}
                 windowSec={windowSec}
+                yRange={g.power_limit > 0 ? [0, g.power_limit] : null}
               />
               <Chart
                 times={times}

@@ -23,6 +23,7 @@ export interface GpuState {
   mem_total_mib: number;
   temp_c: number;
   power_w: number;
+  power_limit: number;
 }
 
 export interface MemState {

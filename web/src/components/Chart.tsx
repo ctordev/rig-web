@@ -65,6 +65,9 @@ export interface ChartProps {
   windowSec?: number | null;
   /** fixed left-axis range, e.g. [0, 100] for percent charts */
   yRange?: [number, number] | null;
+  /** keep the auto range at least this wide on top: the axis never shows
+   *  less than `yMaxAtLeast` at the top, and follows the data above it */
+  yMaxAtLeast?: number | null;
   /** fixed right-axis range */
   y2Range?: [number, number] | null;
   /** format tick values on the left axis */
@@ -130,6 +133,7 @@ export function Chart({
   height = 150,
   windowSec = null,
   yRange = null,
+  yMaxAtLeast = null,
   y2Range = null,
   yTickFmt,
   fmt,
@@ -145,7 +149,7 @@ export function Chart({
   const dataRef = useRef({ times, values });
   dataRef.current = { times, values };
 
-  const yKey = yRange ? yRange.join(":") : "";
+  const yKey = yRange ? yRange.join(":") : `cap:${yMaxAtLeast ?? ""}`;
   const y2Key = y2Range ? y2Range.join(":") : "";
   const hasY2 = specs.some((s) => s.scale === "y2");
   const specsKey = specs.map((s) => `${s.label}|${s.scale ?? "y"}|${s.heat ? 1 : 0}`).join(",");
@@ -196,6 +200,15 @@ export function Chart({
     // compounds: uPlot re-invokes it with the already-ranged min/max, so the
     // span grew every draw and squeezed the line into a sliver
     if (yRange) scales.y = { range: [yRange[0] - 2, yRange[1] + 2] };
+    else if (yMaxAtLeast != null)
+      // idempotent on purpose: uPlot may re-invoke a range function with the
+      // already-ranged min/max, and max(mx, cap) settles instead of growing
+      scales.y = {
+        range: (_self: uPlot, initMin: number | null, initMax: number | null) => [
+          initMin,
+          Number.isFinite(initMax as number) ? Math.max(initMax as number, yMaxAtLeast) : initMax,
+        ],
+      };
     if (y2Range) scales.y2 = { range: [y2Range[0] - 2, y2Range[1] + 2] };
 
     const opts: uPlot.Options = {

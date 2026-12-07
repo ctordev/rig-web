@@ -24,6 +24,7 @@ def _fake():
             "mem_total_mib": 32768,
             "temp_c": int(65 + 12 * math.sin(t / 37.0 + i)),
             "power_w": round(180.0 + 90.0 * (0.5 + 0.5 * math.sin(t / 13.0 + i)), 1),
+            "power_limit": 300,
         })
     return {"gpus": gpus}
 
@@ -35,7 +36,7 @@ def collect() -> dict:
         out = subprocess.run(
             [_NVIDIA_SMI,
              "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,"
-             "temperature.gpu,power.draw",
+             "temperature.gpu,power.draw,power.limit",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=5,
         )
@@ -59,6 +60,7 @@ def collect() -> dict:
                 "mem_total_mib": num(parts[4], int),
                 "temp_c": num(parts[5], int),
                 "power_w": num(parts[6]),
+                "power_limit": num(parts[7]) if len(parts) > 7 else 0,
             })
         return {"gpus": gpus}
     except Exception:
