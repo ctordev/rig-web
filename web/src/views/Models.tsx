@@ -55,7 +55,7 @@ const SPEED_GREEN = 120;
 
 function speedColor(tps: number): string {
   const t = Math.min(1, Math.max(0, (tps - SPEED_RED) / (SPEED_GREEN - SPEED_RED)));
-  return `hsl(${Math.round(t * 140)}, 80%, 62%)`;
+  return `hsl(${Math.round(t * 120)}, 80%, 62%)`;
 }
 
 function errText(e: unknown): string {
@@ -281,19 +281,31 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {fmtContext(m.context)} · {m.parallel} слот.
                               </span>
                             )}
-                            {!isPending && u && u.requests > 0 && u.tps > 0 && (
-                              <span
-                                className="model-usage mono"
-                                title={`окно последних ${u.requests} использований · суммарная скорость всех потоков${
-                                  u.tps_stream > 0 && u.tps / u.tps_stream > 1.5
-                                    ? ` · соло ${u.tps_stream.toFixed(0)} ток/с`
-                                    : ""
-                                }`}
-                                style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
-                              >
-                                {u.tps.toFixed(0)} ток/с
-                                {u.tps_stream > 0 && u.tps / u.tps_stream > 1.5 && ` · ${u.tps_stream.toFixed(0)}/поток`}
-                              </span>
+                            {!isPending && u && (u.tps > 0 || u.tps_stream > 0) && (
+                              <>
+                                <span
+                                  className="model-usage mono"
+                                  title={`соло · путь GEN: запросы без перекрыва · окно последних ${u.requests} использований`}
+                                  style={
+                                    u.tps_stream > 0
+                                      ? { color: speedColor(u.tps_stream), borderColor: speedColor(u.tps_stream) }
+                                      : { color: "var(--text-dim)", borderColor: "var(--border)" }
+                                  }
+                                >
+                                  соло {u.tps_stream > 0 ? u.tps_stream.toFixed(0) : "—"}
+                                </span>
+                                <span
+                                  className="model-usage mono"
+                                  title={`мульти · путь слотов: суммарная скорость перекрывающихся потоков · окно последних ${u.requests} использований`}
+                                  style={
+                                    u.tps > 0
+                                      ? { color: speedColor(u.tps), borderColor: speedColor(u.tps) }
+                                      : { color: "var(--text-dim)", borderColor: "var(--border)" }
+                                  }
+                                >
+                                  мульти {u.tps > 0 ? u.tps.toFixed(0) : "—"}
+                                </span>
+                              </>
                             )}
                           </div>
                         </div>

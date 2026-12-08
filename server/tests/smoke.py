@@ -241,10 +241,12 @@ def check_usage_ledger():
            any(b["reused"] == 800 and b["fresh"] == 200 for b in bs)
            and any(b["reused"] == 0 and b["fresh"] >= 2000 for b in bs), f"bs={bs}")
     sp = {x["model"]: x for x in d.get("speeds", [])}
-    report("usage ledger: total speed over the union, solo over the sum",
+    report("usage ledger: GEN-path solo speed and slot-path total speed",
            sp.get("m-test", {}).get("requests") == 3
-           and abs(sp.get("m-test", {}).get("tps", 0) - 800 / 19) < 0.3
-           and abs(sp.get("m-test", {}).get("tps_stream", 0) - 800 / 24) < 0.3,
+           and sp.get("m-test", {}).get("solo_requests") == 1
+           and sp.get("m-test", {}).get("multi_requests") == 2
+           and abs(sp.get("m-test", {}).get("tps_stream", 0) - 20) < 0.3
+           and abs(sp.get("m-test", {}).get("tps", 0) - 50) < 0.3,
            f"speeds={d.get('speeds')}")
     # the hour rollups must mirror the raw journal (they are what get_stats reads)
     with usage._db_lock, usage._db() as con:

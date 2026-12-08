@@ -83,11 +83,14 @@ CREATE TABLE IF NOT EXISTS agg_model(
 -- whenever new requests land, so the speed figures slide with time instead of
 -- being diluted by the whole history
 CREATE TABLE IF NOT EXISTS agg_speed(
-  model         TEXT PRIMARY KEY,
-  requests      INTEGER NOT NULL DEFAULT 0,
-  output        INTEGER NOT NULL DEFAULT 0,
-  decode_ms     REAL NOT NULL DEFAULT 0,   -- union of decode intervals
-  sum_decode_ms REAL NOT NULL DEFAULT 0    -- plain sum, the solo speed base
+  model          TEXT PRIMARY KEY,
+  requests       INTEGER NOT NULL DEFAULT 0,   -- window size (last 1000 uses)
+  solo_requests  INTEGER NOT NULL DEFAULT 0,   -- runs with no overlap (GEN path)
+  solo_output    INTEGER NOT NULL DEFAULT 0,
+  solo_ms        REAL NOT NULL DEFAULT 0,      -- their decode wall time
+  multi_requests INTEGER NOT NULL DEFAULT 0,   -- runs overlapping others (slot path)
+  multi_output   INTEGER NOT NULL DEFAULT 0,
+  multi_union_ms REAL NOT NULL DEFAULT 0       -- union of their decode intervals
 );
 CREATE INDEX IF NOT EXISTS requests_model_ts ON requests(model, ts);
 """
@@ -138,10 +141,6 @@ def _connect() -> sqlite3.Connection:
             con.execute(f"ALTER TABLE energy ADD COLUMN {col} REAL NOT NULL DEFAULT 0")
         except sqlite3.OperationalError:
             pass
-    try:  # the speed window gained the solo (per-stream) base
-        con.execute("ALTER TABLE agg_speed ADD COLUMN sum_decode_ms REAL NOT NULL DEFAULT 0")
-    except sqlite3.OperationalError:
-        pass
     # legacy rows carry Wh but no measured seconds — the service sampled the
     # whole hour, so assume full coverage once (after this, Wh and seconds
     # always grow together and the condition never matches again)
@@ -150,13 +149,14 @@ def _connect() -> sqlite3.Connection:
     # one-time: seed the hour rollups from the journals that predate them
     if not con.execute("SELECT 1 FROM meta WHERE key='agg_v1'").fetchone():
         _rebuild_agg(con)
-    # one-time: seed the rolling speed windows (the agg_v1 journal predates them;
-    # speed_v2 re-seeds the v1 windows, which lacked the solo base)
-    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v2'").fetchone():
-        con.execute("DELETE FROM agg_speed")
+    # one-time: the speed window is rebuilt per execution path (GEN vs slots);
+    # older shapes are dropped and recreated from the current schema
+    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v3'").fetchone():
+        con.execute("DROP TABLE IF EXISTS agg_speed")
+        con.executescript(_SCHEMA)
         for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
             _refresh_speed(con, mo)
-        con.execute("INSERT INTO meta(key, value) VALUES('speed_v2', '1') "
+        con.execute("INSERT INTO meta(key, value) VALUES('speed_v3', '1') "
                     "ON CONFLICT(key) DO UPDATE SET value='1'")
     return con
 
@@ -195,50 +195,64 @@ def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
 
 
 def _refresh_speed(con, model: str) -> None:
-    """Recompute one model's rolling speed window: the last 1000 uses.
+    """Recompute one model's rolling speed window: the last 1000 uses, split
+    by execution path.
 
-    Two numbers per model. `decode_ms` is the UNION of the requests' decode
-    intervals — overlapping parallel streams count once there, so output over
-    it is the engine's TOTAL throughput while it was generating (8 slots
-    decoding together deliver ~8× one stream). `sum_decode_ms` is the plain
-    sum of per-request decode wall times — output over it is a single
-    stream's speed, i.e. what the model delivers in solo. Cheap (index on
-    model+ts) and idempotent — the worker calls it for every model that got
-    new requests this tick."""
+    The engine decodes a lone request on the GEN path and batches overlapping
+    ones through slots — two different routes with different per-stream
+    speeds, so one blended number lies about both. The journal has no path
+    flag, but the paths are separable by time: requests whose decode intervals
+    overlap another request's went through the slot path, requests that
+    decoded alone went through GEN. Merging the intervals into components
+    gives exactly that split:
+      solo  = singleton components: output / their decode wall time;
+      multi = components of 2+ overlapping runs: output / union of their
+              intervals (overlaps counted once — the engine's total
+              throughput while it batched)."""
     rows = con.execute(
         "SELECT ts, output_tokens, decode_ms FROM requests"
         " WHERE model=? ORDER BY ts DESC LIMIT 1000", (model,)).fetchall()
     if not rows:
         con.execute("DELETE FROM agg_speed WHERE model=?", (model,))
         return
-    out_sum = 0
-    sum_s = 0.0
     spans = []
     for ts, out, dec in rows:
         dec_s = (dec or 0.0) / 1000.0
         if dec_s <= 0:
             continue
-        out_sum += out or 0
-        sum_s += dec_s
-        spans.append((ts - dec_s, ts))
-    union_s = 0.0
-    cur_start: float | None = None
-    cur_end: float | None = None
-    for s, e in sorted(spans):
-        if cur_end is None or s > cur_end:
-            if cur_end is not None:
-                union_s += cur_end - cur_start
-            cur_start, cur_end = s, e
-        elif e > cur_end:
-            cur_end = e
-    if cur_end is not None:
-        union_s += cur_end - cur_start
+        spans.append((ts - dec_s, ts, out or 0))
+    spans.sort()
+    comps: list = []  # [start, end, [(end, output), …]]
+    for s, e, o in spans:
+        if comps and s <= comps[-1][1]:
+            comps[-1][1] = max(comps[-1][1], e)
+            comps[-1][2].append((e, o))
+        else:
+            comps.append([s, e, [(e, o)]])
+    solo_n = solo_out = 0
+    solo_ms = 0.0
+    multi_n = multi_out = 0
+    multi_ms = 0.0
+    for cs, ce, members in comps:
+        if len(members) == 1:
+            solo_n += 1
+            solo_out += members[0][1]
+            solo_ms += ce - cs
+        else:
+            multi_n += len(members)
+            multi_out += sum(o for _e, o in members)
+            multi_ms += ce - cs
     con.execute(
-        "INSERT INTO agg_speed(model, requests, output, decode_ms, sum_decode_ms)"
-        " VALUES(?,?,?,?,?) ON CONFLICT(model) DO UPDATE SET"
-        " requests=excluded.requests, output=excluded.output,"
-        " decode_ms=excluded.decode_ms, sum_decode_ms=excluded.sum_decode_ms",
-        (model, len(rows), out_sum, union_s * 1000, sum_s * 1000))
+        "INSERT INTO agg_speed(model, requests, solo_requests, solo_output,"
+        " solo_ms, multi_requests, multi_output, multi_union_ms)"
+        " VALUES(?,?,?,?,?,?,?,?)"
+        " ON CONFLICT(model) DO UPDATE SET"
+        " requests=excluded.requests, solo_requests=excluded.solo_requests,"
+        " solo_output=excluded.solo_output, solo_ms=excluded.solo_ms,"
+        " multi_requests=excluded.multi_requests,"
+        " multi_output=excluded.multi_output, multi_union_ms=excluded.multi_union_ms",
+        (model, len(rows), solo_n, solo_out, solo_ms * 1000,
+         multi_n, multi_out, multi_ms * 1000))
 
 
 def _rebuild_agg(con) -> None:
@@ -599,9 +613,11 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             " WHERE hour>=? AND hour<? GROUP BY model"
             " ORDER BY SUM(prompt)+SUM(output) DESC LIMIT 12",
             (start, stop)).fetchall()
-        # rolling speed windows are window-independent: the last 1000 uses
+        # rolling speed windows are window-independent: the last 1000 uses,
+        # split by execution path (GEN vs slots)
         speeds = con.execute(
-            "SELECT model, requests, output, decode_ms, sum_decode_ms FROM agg_speed"
+            "SELECT model, requests, solo_requests, solo_output, solo_ms,"
+            " multi_requests, multi_output, multi_union_ms FROM agg_speed"
         ).fetchall()
 
     # r rows are (bucket index, count, prompt, reused, output): drop the join
@@ -661,10 +677,12 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             {
                 "model": s[0],
                 "requests": s[1],
-                # total throughput over the union of decode intervals…
-                "tps": round(s[2] / (s[3] / 1000), 1) if s[3] > 0 else 0.0,
-                # …and a single stream's speed (solo) over the plain sum
-                "tps_stream": round(s[2] / (s[4] / 1000), 1) if s[4] > 0 else 0.0,
+                "solo_requests": s[2],
+                # GEN path: requests that decoded without overlapping another
+                "tps_stream": round(s[3] / (s[4] / 1000), 1) if s[4] > 0 else 0.0,
+                "multi_requests": s[5],
+                # slot path: total throughput of the overlapping runs
+                "tps": round(s[6] / (s[7] / 1000), 1) if s[7] > 0 else 0.0,
             }
             for s in speeds
         ],
