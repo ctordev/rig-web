@@ -997,16 +997,22 @@ a.btn {
   min-height: 320px;
 }
 
-/* live-task rows fill two columns, adding cells as the queue grows */
+/* live-task rows: one column by default, two once the card itself is wide
+   enough for the texts to fit without wrapping (container query — the card
+   lives in half of the grid, its width is what matters, not the window's) */
 .task-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 0 18px;
 }
 
-@media (max-width: 1150px) {
+.progress-card {
+  container-type: inline-size;
+}
+
+@container (min-width: 950px) {
   .task-list {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

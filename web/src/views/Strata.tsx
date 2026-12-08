@@ -374,6 +374,7 @@ export function Strata({
 
         <Card
           wide
+          className="progress-card"
           title="Прогресс текущей задачи"
           badge={<Badge tone={liveReqs.length > 0 ? "ok" : "dim"}>{liveReqs.length > 0 ? `${liveReqs.length} в работе` : "простой"}</Badge>}
         >

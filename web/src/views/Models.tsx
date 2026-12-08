@@ -289,7 +289,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                     title={`соло · путь GEN: запросы без перекрыва · окно последних ${u.requests} использований`}
                                     style={{ color: speedColor(u.tps_stream), borderColor: speedColor(u.tps_stream) }}
                                   >
-                                    соло {u.tps_stream.toFixed(0)}
+                                    соло {u.tps_stream.toFixed(0)} ток/с
                                   </span>
                                 )}
                                 {u.tps > 0 && (
@@ -298,7 +298,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                     title={`мульти · путь слотов: суммарная скорость перекрывающихся потоков · окно последних ${u.requests} использований`}
                                     style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
                                   >
-                                    мульти {u.tps.toFixed(0)}
+                                    мульти {u.tps.toFixed(0)} ток/с
                                   </span>
                                 )}
                               </>

@@ -753,10 +753,10 @@ export function Stats() {
                       <td className="num">{compact.format(m.output)}</td>
                       <td className="num">{fmtHours(m.decode_ms)}</td>
                       <td className="num">
-                        {sp && sp.tps_stream > 0 ? `${sp.tps_stream.toFixed(0)}` : "—"}
+                        {sp && sp.tps_stream > 0 ? `${sp.tps_stream.toFixed(0)} ток/с` : "—"}
                       </td>
                       <td className="num">
-                        {sp && sp.tps > 0 ? `${sp.tps.toFixed(0)}` : "—"}
+                        {sp && sp.tps > 0 ? `${sp.tps.toFixed(0)} ток/с` : "—"}
                       </td>
                       <td className="num">{fmtUsd(costUsd(m.fresh, m.reused, m.output))}</td>
                       {reusedOn && <td className="num tone-ok">{prices ? fmtRub(m.saved_usd * prices.usd_rub) : "—"}</td>}
