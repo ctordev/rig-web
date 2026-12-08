@@ -290,7 +290,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                     title={`1T · путь GEN: один поток · окно последних ${u.requests} использований`}
                                     style={{ color: speedColor(u.tps_stream), borderColor: speedColor(u.tps_stream) }}
                                   >
-                                    1T: {u.tps_stream.toFixed(0)}
+                                    1T: {u.tps_stream.toFixed(0)} t/s
                                   </span>
                                 )}
                                 {u.tps > 0 && (
@@ -299,7 +299,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                     title={`MT · путь слотов: много потоков, суммарная скорость · окно последних ${u.requests} использований`}
                                     style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
                                   >
-                                    MT: {u.tps.toFixed(0)}
+                                    MT: {u.tps.toFixed(0)} t/s
                                   </span>
                                 )}
                               </>
