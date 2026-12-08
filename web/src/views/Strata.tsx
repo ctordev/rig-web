@@ -283,22 +283,36 @@ export function Strata({
     <div className="strata">
       <div className="strata-grid">
         <div className="strata-col">
+        {/* one card of general facts: what is running (the model) and the
+            instance that runs it — the two were the same block of information */}
         <Card
-          title="Инстанс"
-          badge={<Badge tone={stateTone(inst.state)}>{inst.state ?? "—"}</Badge>}
+          title="Инстанс · модель"
+          badge={
+            <>
+              <Badge tone={stateTone(inst.state)}>{inst.state ?? "—"}</Badge>
+              {model.loaded === false ? <Badge tone="warn">модель не загружена</Badge> : <Badge tone="ok">загружена</Badge>}
+            </>
+          }
         >
           <Stats
             items={[
+              { label: "id модели", value: model.id ?? engine.model_id ?? "—" },
+              { label: "контекст", value: fmtContext(model.context ?? engine.context) },
+              { label: "слоты", value: `${num(work.slots_effective ?? engine.parallel)} / ${num(work.slots_requested ?? engine.parallel)}` },
+              { label: "групп", value: num(work.groups) },
+              { label: "запросов с загрузки", value: fmtTok(totals.requests) },
+              { label: "prompt токенов", value: fmtTok(totals.prompt_tokens) },
+              { label: "output токенов", value: fmtTok(totals.output_tokens) },
               { label: "server", value: inst.server ?? "—" },
               { label: "boot time", value: fmtClock(inst.boot_time ?? null) },
               { label: "аптайм", value: uptime },
-              { label: "id", value: inst.id ?? "—" },
               { label: "источник", value: monitor.source ?? "—" },
               {
                 label: "свежесть монитора",
                 value: `${num(freshS, 1)} с назад`,
                 tone: freshS < 10 ? "ok" : "warn",
               },
+              { label: "id инстанса", value: inst.id ?? "—" },
             ]}
           />
           <div className="instance-actions">
@@ -306,23 +320,6 @@ export function Strata({
               Стандартный монитор ↗
             </a>
           </div>
-        </Card>
-
-        <Card
-          title="Модель"
-          badge={model.loaded === false ? <Badge tone="warn">не загружена</Badge> : <Badge tone="ok">загружена</Badge>}
-        >
-          <Stats
-            items={[
-              { label: "id", value: model.id ?? engine.model_id ?? "—" },
-              { label: "контекст", value: fmtContext(model.context ?? engine.context) },
-              { label: "слоты", value: `${num(work.slots_effective ?? engine.parallel)} / ${num(work.slots_requested ?? engine.parallel)}` },
-              { label: "групп", value: num(work.groups) },
-              { label: "запросов с загрузки", value: fmtTok(totals.requests) },
-              { label: "prompt токенов", value: fmtTok(totals.prompt_tokens) },
-              { label: "output токенов", value: fmtTok(totals.output_tokens) },
-            ]}
-          />
         </Card>
 
         <Card title="Очередь" badge={<Badge tone={(work.queued ?? 0) > 0 ? "warn" : "dim"}>{num(work.queued ?? 0)} в очереди</Badge>}>
