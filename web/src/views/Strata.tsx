@@ -246,6 +246,10 @@ export function Strata({
   const liveReqs = work.requests ?? [];
 
   const slotCount = work.slots_effective ?? engine.parallel ?? 16;
+  // A model that declares no slots runs one request at a time and holds no slot
+  // grid, so the «Слоты» card is an empty frame and «Живые запросы» repeats the
+  // progress card line for line; both are dropped there
+  const soloEngine = (engine.parallel ?? 0) <= 1;
   const byIndex = new Map<number, MonitorSlot>();
   slots.forEach((s, i) => {
     const key = typeof s.slot === "number" ? s.slot : i;
@@ -470,13 +474,19 @@ export function Strata({
                     : state === "reading" || state === "admitted"
                       ? elapsedSince(r.admitted_at, snapshot.ts)
                       : null;
+                // the time to the first token: the row carries it here, because
+                // the solo view has no «Живые запросы» table to put it in
+                const ttft =
+                  r.slot == null && r.first_engine_token_s != null
+                    ? ` · 1-й токен ${num(r.first_engine_token_s, 2)} с`
+                    : "";
                 const nums =
                   state === "reading" && total > 0
                     ? `${fmtTok(read)} / ${fmtTok(total)} токенов · ${readPct} %`
                     : gen > 0
-                      ? `${fmtTok(gen)} токенов${max ? ` / ${fmtTok(max)}` : ""}${rate != null ? ` · ${num(rate, 1)} t/s` : ""}`
+                      ? `${fmtTok(gen)} токенов${max ? ` / ${fmtTok(max)}` : ""}${rate != null ? ` · ${num(rate, 1)} t/s` : ""}${ttft}`
                       : total > 0 || waited != null
-                        ? `${total > 0 ? `${fmtTok(total)} prompt` : "ожидание"}${waited != null ? ` · ${num(waited, 1)} с` : ""}`
+                        ? `${total > 0 ? `${fmtTok(total)} prompt` : "ожидание"}${waited != null ? ` · ${num(waited, 1)} с` : ""}${ttft}`
                         : null;
                 const bar =
                   state === "reading" && total > 0
@@ -498,7 +508,15 @@ export function Strata({
                         </div>
                       )}
                     </div>
-                    {r.slot != null && <span className="mono task-route">S{r.slot}</span>}
+                    {r.slot != null ? (
+                      <span className="mono task-route">S{r.slot}</span>
+                    ) : (
+                      r.id && (
+                        <span className="mono task-id" title={`id запроса: ${r.id}`}>
+                          {r.id.slice(0, 8)}
+                        </span>
+                      )
+                    )}
                   </div>
                 );
               })}
@@ -507,6 +525,9 @@ export function Strata({
         </Card>
         </div>
 
+        {/* a slot-less model has no grid to show, and its single request already
+            fills the progress card, so both cards draw only for a slotted engine */}
+        {!soloEngine && (
         <Card
           wide
           title={`Слоты (занято ${activeCount} из ${slotCount})`}
@@ -609,7 +630,9 @@ export function Strata({
             {soloCount > 0 && " · сейчас solo-запрос вне слотов — кривые пустуют"}
           </div>
         </Card>
+        )}
 
+        {!soloEngine && (
         <Card
           wide
           title="Живые запросы"
@@ -675,6 +698,7 @@ export function Strata({
             из `/metrics live`, где движок ведёт эти счётчики
           </div>
         </Card>
+        )}
 
         <Card wide title="Последние запросы" badge={<Badge tone="dim">{recent.length} в кольце</Badge>}>
           <div className="table-wrap">

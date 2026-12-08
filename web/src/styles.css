@@ -1567,6 +1567,13 @@ a.btn {
   color: var(--text-faint);
 }
 
+/* the request id on a solo progress row — the solo view has no request table */
+.task-id {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
 /* ------------------------------------------------------------ statistics -- */
 .stats-grid {
   display: grid;
