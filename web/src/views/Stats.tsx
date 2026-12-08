@@ -67,6 +67,12 @@ function fmtHours(ms: number | undefined): string {
   return m >= 1 ? `${m.toFixed(0)} мин` : `${Math.round(ms / 1000)} с`;
 }
 
+// average generation speed over the model's decode time
+function fmtTokS(out: number, decodeMs: number): string {
+  const v = decodeMs > 0 ? (out * 1000) / decodeMs : 0;
+  return v > 0 ? `${v.toFixed(0)} ток/с` : "—";
+}
+
 function bucketLabel(t: number, bucketSec: number): string {
   const d = new Date(t * 1000);
   return bucketSec >= 86400
@@ -735,6 +741,7 @@ export function Stats() {
                     {reusedOn && <th className="num">prompt reused</th>}
                     <th className="num">вывод</th>
                     <th className="num">генерация</th>
+                    <th className="num">скорость</th>
                     <th className="num">API</th>
                     {reusedOn && <th className="num">экономия</th>}
                     <th className="num">последний</th>
@@ -750,6 +757,7 @@ export function Stats() {
                       {reusedOn && <td className="num">{compact.format(m.reused)}</td>}
                       <td className="num">{compact.format(m.output)}</td>
                       <td className="num">{fmtHours(m.decode_ms)}</td>
+                      <td className="num">{fmtTokS(m.output, m.decode_ms)}</td>
                       <td className="num">{fmtUsd(costUsd(m.fresh, m.reused, m.output))}</td>
                       {reusedOn && <td className="num tone-ok">{prices ? fmtRub(m.saved_usd * prices.usd_rub) : "—"}</td>}
                       <td className="num mono">{fmtClock(m.last_ts)}</td>

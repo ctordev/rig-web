@@ -1429,6 +1429,13 @@ a.btn {
   }
 }
 
+/* roomier rows in the per-model list */
+.stats-wide .table th,
+.stats-wide .table td {
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
 /* stacked bucket columns (SVG, stretched to the card) */
 .bars {
   margin-top: 10px;
