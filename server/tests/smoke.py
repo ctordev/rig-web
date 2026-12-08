@@ -236,6 +236,21 @@ def check_usage_ledger():
     report("usage ledger: fresh/reused split per bucket",
            any(b["reused"] == 800 and b["fresh"] == 200 for b in bs)
            and any(b["reused"] == 0 and b["fresh"] == 2000 for b in bs), f"bs={bs}")
+    # the hour rollups must mirror the raw journal (they are what get_stats reads)
+    with usage._db_lock, usage._db() as con:
+        raw = con.execute("SELECT COUNT(*), SUM(output_tokens), SUM(prompt_tokens)"
+                          " FROM requests").fetchone()
+        agg = con.execute("SELECT SUM(requests), SUM(output), SUM(prompt)"
+                          " FROM agg_hour").fetchone()
+        agg_m = con.execute("SELECT SUM(requests), SUM(output) FROM agg_model").fetchone()
+    report("usage ledger: hour rollups mirror the raw journal",
+           tuple(agg) == raw and tuple(agg_m) == raw[0:1] + raw[1:2],
+           f"raw={raw} agg_hour={agg} agg_model={agg_m}")
+    usage.reset("m-test")  # per-model reset rebuilds the rollups
+    d2 = usage.get_stats("all")
+    report("usage ledger: per-model reset clears the rollups",
+           d2["totals"]["requests"] == 0 and d2["by_model"] == [],
+           f"totals={d2['totals']['requests']} models={len(d2['by_model'])}")
 
 
 def main():

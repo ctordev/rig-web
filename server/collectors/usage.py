@@ -56,6 +56,29 @@ CREATE TABLE IF NOT EXISTS energy(
   cpu_meas_s REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- hour rollups: the read path (get_stats, polled constantly by the UI) sums
+-- these ~24-rows-a-day tables instead of re-scanning the raw request journal;
+-- the ingest adds only the deltas of newly inserted rows (see _record_requests)
+CREATE TABLE IF NOT EXISTS agg_hour(
+  hour        INTEGER PRIMARY KEY,   -- local-time hour start (epoch s)
+  requests    INTEGER NOT NULL DEFAULT 0,
+  prompt      INTEGER NOT NULL DEFAULT 0,
+  reused      INTEGER NOT NULL DEFAULT 0,
+  output      INTEGER NOT NULL DEFAULT 0,
+  prompt_ms   REAL NOT NULL DEFAULT 0,
+  decode_ms   REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS agg_model(
+  model     TEXT NOT NULL,
+  hour      INTEGER NOT NULL,
+  requests  INTEGER NOT NULL DEFAULT 0,
+  prompt    INTEGER NOT NULL DEFAULT 0,
+  reused    INTEGER NOT NULL DEFAULT 0,
+  output    INTEGER NOT NULL DEFAULT 0,
+  decode_ms REAL NOT NULL DEFAULT 0,
+  last_ts   REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY(model, hour)
+);
 """
 
 # $ per 1M tokens + money conversions — editable via the UI, applied
@@ -109,6 +132,9 @@ def _connect() -> sqlite3.Connection:
     # always grow together and the condition never matches again)
     con.execute("UPDATE energy SET gpu_meas_s=3600 WHERE gpu_meas_s=0 AND gpu_wh>0")
     con.execute("UPDATE energy SET cpu_meas_s=3600 WHERE cpu_meas_s=0 AND cpu_wh>0")
+    # one-time: seed the hour rollups from the journals that predate them
+    if not con.execute("SELECT 1 FROM meta WHERE key='agg_v1'").fetchone():
+        _rebuild_agg(con)
     return con
 
 
@@ -145,8 +171,48 @@ def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
         )
 
 
+def _rebuild_agg(con) -> None:
+    """Recompute the hour rollups from the raw journal. Runs on the one-time
+    migration and after a reset only — neither the read path nor the 5 s
+    ingest ever needs it."""
+    con.execute("DELETE FROM agg_hour")
+    con.execute("DELETE FROM agg_model")
+    hours: dict = {}
+    models: dict = {}
+    for ts, mo, p, ru, out, pms, dms in con.execute(
+            "SELECT ts, model, prompt_tokens, reused, output_tokens,"
+            " prompt_ms, decode_ms FROM requests"):
+        h = _hour_start(ts)
+        a = hours.setdefault(h, [0, 0, 0, 0, 0.0, 0.0])
+        a[0] += 1
+        a[1] += p
+        a[2] += ru
+        a[3] += out
+        a[4] += pms
+        a[5] += dms
+        m = models.setdefault((mo, h), [0, 0, 0, 0, 0.0, 0.0])
+        m[0] += 1
+        m[1] += p
+        m[2] += ru
+        m[3] += out
+        m[4] += dms
+        m[5] = max(m[5], ts)
+    con.executemany(
+        "INSERT INTO agg_hour(hour, requests, prompt, reused, output,"
+        " prompt_ms, decode_ms) VALUES(?,?,?,?,?,?,?)",
+        [(h, *v) for h, v in hours.items()])
+    con.executemany(
+        "INSERT INTO agg_model(model, hour, requests, prompt, reused, output,"
+        " decode_ms, last_ts) VALUES(?,?,?,?,?,?,?,?)",
+        [(mo, h, *v) for (mo, h), v in models.items()])
+    con.execute("INSERT INTO meta(key, value) VALUES('agg_v1', '1') "
+                "ON CONFLICT(key) DO UPDATE SET value='1'")
+
+
 def _record_requests(model: str, reqs: list) -> int:
-    """INSERT OR IGNORE every finished request; ids dedup across polls."""
+    """INSERT OR IGNORE every finished request; ids dedup across polls.
+    Rows that actually landed are added to the hour rollups as deltas in the
+    same transaction, so reads sum the rollups instead of the journal."""
     if not reqs:
         return 0
     rows = []
@@ -169,12 +235,50 @@ def _record_requests(model: str, reqs: list) -> int:
     if not rows:
         return 0
     with _db_lock, _db() as con:
+        hour_d: dict = {}
+        model_d: dict = {}
+        for row in rows:
+            if con.execute(
+                    "INSERT OR IGNORE INTO requests(id, ts, model,"
+                    " prompt_tokens, reused, output_tokens, prompt_ms,"
+                    " decode_ms, finish) VALUES(?,?,?,?,?,?,?,?,?)",
+                    row).rowcount != 1:
+                continue
+            _rid, ts, mo, p, ru, out, pms, dms, _fin = row
+            h = _hour_start(ts)
+            a = hour_d.setdefault(h, [0, 0, 0, 0, 0.0, 0.0])
+            a[0] += 1
+            a[1] += p
+            a[2] += ru
+            a[3] += out
+            a[4] += pms
+            a[5] += dms
+            m = model_d.setdefault((mo, h), [0, 0, 0, 0, 0.0, 0.0])
+            m[0] += 1
+            m[1] += p
+            m[2] += ru
+            m[3] += out
+            m[4] += dms
+            m[5] = max(m[5], ts)
         con.executemany(
-            "INSERT OR IGNORE INTO requests(id, ts, model, prompt_tokens, reused,"
-            " output_tokens, prompt_ms, decode_ms, finish) VALUES(?,?,?,?,?,?,?,?,?)",
-            rows,
-        )
-    return len(rows)
+            "INSERT INTO agg_hour(hour, requests, prompt, reused, output,"
+            " prompt_ms, decode_ms) VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(hour) DO UPDATE SET requests=requests+excluded.requests,"
+            " prompt=prompt+excluded.prompt, reused=reused+excluded.reused,"
+            " output=output+excluded.output,"
+            " prompt_ms=prompt_ms+excluded.prompt_ms,"
+            " decode_ms=decode_ms+excluded.decode_ms",
+            [(h, *v) for h, v in hour_d.items()])
+        con.executemany(
+            "INSERT INTO agg_model(model, hour, requests, prompt, reused,"
+            " output, decode_ms, last_ts) VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(model, hour) DO UPDATE SET"
+            " requests=requests+excluded.requests, prompt=prompt+excluded.prompt,"
+            " reused=reused+excluded.reused, output=output+excluded.output,"
+            " decode_ms=decode_ms+excluded.decode_ms,"
+            " last_ts=MAX(last_ts, excluded.last_ts)",
+            [(mo, h, *v) for (mo, h), v in model_d.items()])
+        return sum(a[0] for a in hour_d.values())
 
 
 # ------------------------------------------------------------------ sampling
@@ -369,8 +473,11 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
         window = "week"
 
     with _db_lock, _db() as con:
+        # the read path sums the hour rollups, never the raw journal: ~24 rows
+        # a day no matter how many requests piled up, and the window aligns to
+        # the same hour boundaries the buckets use
         first_ts = con.execute(
-            "SELECT MIN(t) FROM (SELECT MIN(ts) t FROM requests UNION ALL "
+            "SELECT MIN(t) FROM (SELECT MIN(hour) t FROM agg_hour UNION ALL "
             "SELECT MIN(hour) t FROM energy)").fetchone()[0]
         if window == "custom":
             frm, stop_ts = custom
@@ -389,10 +496,10 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
         else:
             stop = now - ((now + time.localtime(now).tm_gmtoff) % bucket) + bucket
         sums = con.execute(
-            "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(reused),0),"
-            " COALESCE(SUM(output_tokens),0), COALESCE(SUM(prompt_ms),0),"
-            " COALESCE(SUM(decode_ms),0)"
-            " FROM requests WHERE ts>=? AND ts<?", (frm, stop)).fetchone()
+            "SELECT COALESCE(SUM(requests),0), COALESCE(SUM(prompt),0),"
+            " COALESCE(SUM(reused),0), COALESCE(SUM(output),0),"
+            " COALESCE(SUM(prompt_ms),0), COALESCE(SUM(decode_ms),0)"
+            " FROM agg_hour WHERE hour>=? AND hour<?", (start, stop)).fetchone()
         tok = {
             "requests": sums[0], "prompt_tokens": sums[1], "reused": sums[2],
             "output_tokens": sums[3], "prompt_ms": sums[4], "decode_ms": sums[5],
@@ -402,19 +509,20 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             " COALESCE(SUM(gpu_meas_s),0), COALESCE(SUM(cpu_meas_s),0) FROM energy"
             " WHERE hour>=? AND hour<?", (start, stop)).fetchone()
         rows = con.execute(
-            "SELECT CAST((ts - ?) / ? AS INT) b, COUNT(*), SUM(prompt_tokens),"
-            " SUM(reused), SUM(output_tokens) FROM requests WHERE ts>=? AND ts<?"
-            " GROUP BY b", (start, bucket, frm, stop)).fetchall()
+            "SELECT CAST((hour - ?) / ? AS INT) b, requests, prompt, reused,"
+            " output FROM agg_hour WHERE hour>=? AND hour<?",
+            (start, bucket, start, stop)).fetchall()
         erows = con.execute(
             "SELECT CAST((hour - ?) / ? AS INT) b, SUM(gpu_wh), SUM(cpu_wh),"
             " SUM(gpu_meas_s), SUM(cpu_meas_s)"
             " FROM energy WHERE hour>=? AND hour<? GROUP BY b",
             (start, bucket, start, stop)).fetchall()
         models = con.execute(
-            "SELECT model, COUNT(*), SUM(prompt_tokens), SUM(reused),"
-            " SUM(output_tokens), SUM(decode_ms), MAX(ts) FROM requests"
-            " WHERE ts>=? AND ts<? GROUP BY model ORDER BY SUM(prompt_tokens)+"
-            " SUM(output_tokens) DESC LIMIT 12", (frm, stop)).fetchall()
+            "SELECT model, SUM(requests), SUM(prompt), SUM(reused),"
+            " SUM(output), SUM(decode_ms), MAX(last_ts) FROM agg_model"
+            " WHERE hour>=? AND hour<? GROUP BY model"
+            " ORDER BY SUM(prompt)+SUM(output) DESC LIMIT 12",
+            (start, stop)).fetchall()
 
     # r rows are (bucket index, count, prompt, reused, output): drop the join
     # key from the value so the loop below reads count/prompt/reused/output
@@ -489,16 +597,21 @@ def reset(model: str | None = None) -> dict:
 
     Without a model: everything (requests + energy). With one: only that
     model's request rows — energy is a whole-rig measurement and cannot be
-    attributed to a model, so it stays untouched."""
+    attributed to a model, so it stays untouched. The hour rollups are
+    rebuilt from what is left (resets are rare; reads never rebuild)."""
     with _db_lock, _db() as con:
         if model:
             rq = con.execute("DELETE FROM requests WHERE model=?",
                              (model,)).rowcount
-            return {"ok": True, "model": model,
-                    "deleted": {"requests": rq or 0, "energy_rows": 0}}
-        rq = con.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
-        en = con.execute("SELECT COUNT(*) FROM energy").fetchone()[0]
-        con.execute("DELETE FROM requests")
-        con.execute("DELETE FROM energy")
-    return {"ok": True, "model": None,
-            "deleted": {"requests": rq, "energy_rows": en}}
+            _rebuild_agg(con)
+            out = {"ok": True, "model": model,
+                   "deleted": {"requests": rq or 0, "energy_rows": 0}}
+        else:
+            rq = con.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+            en = con.execute("SELECT COUNT(*) FROM energy").fetchone()[0]
+            con.execute("DELETE FROM requests")
+            con.execute("DELETE FROM energy")
+            _rebuild_agg(con)
+            out = {"ok": True, "model": None,
+                   "deleted": {"requests": rq, "energy_rows": en}}
+    return out
