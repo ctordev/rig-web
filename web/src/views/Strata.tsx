@@ -274,8 +274,6 @@ export function Strata({
   const errRecent = recent.filter((r) => r.finish === "error" && snapshot.ts - (r.time ?? 0) < 120).length;
   const idleNow = !opActive && liveReqs.length === 0 && (work.queued ?? 0) === 0;
   const uptime = fmtUptime(inst.boot_time ?? null, snapshot.ts);
-  // how old the monitor snapshot is, in seconds — ticks with every SSE frame
-  const freshS = Math.max(0, snapshot.ts - (monitor.sampled_at ?? snapshot.ts));
   const cacheTokens = slots.reduce((s, c) => s + (c.held_tokens ?? 0), 0);
   const evRows = (activity?.events ?? []).slice(-12).reverse();
 
@@ -294,25 +292,25 @@ export function Strata({
             </>
           }
         >
+          {/* two rows: what runs, and what it has done — one row of 13 fields
+              read as a wall of numbers */}
           <Stats
             items={[
               { label: "id модели", value: model.id ?? engine.model_id ?? "—" },
               { label: "контекст", value: fmtContext(model.context ?? engine.context) },
               { label: "слоты", value: `${num(work.slots_effective ?? engine.parallel)} / ${num(work.slots_requested ?? engine.parallel)}` },
               { label: "групп", value: num(work.groups) },
+              { label: "server", value: inst.server ?? "—" },
+              { label: "аптайм", value: uptime },
+            ]}
+          />
+          <Stats
+            items={[
               { label: "запросов с загрузки", value: fmtTok(totals.requests) },
               { label: "prompt токенов", value: fmtTok(totals.prompt_tokens) },
               { label: "output токенов", value: fmtTok(totals.output_tokens) },
-              { label: "server", value: inst.server ?? "—" },
               { label: "boot time", value: fmtClock(inst.boot_time ?? null) },
-              { label: "аптайм", value: uptime },
               { label: "источник", value: monitor.source ?? "—" },
-              {
-                label: "свежесть монитора",
-                value: `${num(freshS, 1)} с назад`,
-                tone: freshS < 10 ? "ok" : "warn",
-              },
-              { label: "id инстанса", value: inst.id ?? "—" },
             ]}
           />
           <div className="instance-actions">
