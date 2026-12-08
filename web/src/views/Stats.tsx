@@ -742,7 +742,10 @@ export function Stats() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.by_model.map((m) => (
+                  {data.by_model.map((m) => {
+                    const sp = speedBy.get(m.model);
+                    const par = !!sp && sp.tps > 0 && sp.tps_stream > 0 && sp.tps / sp.tps_stream > 1.5;
+                    return (
                     <tr key={m.model}>
                       <td className="cmd">{m.model}</td>
                       <td className="num">{plain.format(m.requests)}</td>
@@ -750,11 +753,21 @@ export function Stats() {
                       {reusedOn && <td className="num">{compact.format(m.reused)}</td>}
                       <td className="num">{compact.format(m.output)}</td>
                       <td className="num">{fmtHours(m.decode_ms)}</td>
-                      <td className="num" title="окно последних 1000 использований">
-                        {(() => {
-                          const sp = speedBy.get(m.model);
-                          return sp && sp.tps > 0 ? `${sp.tps.toFixed(0)} ток/с` : fmtTokS(m.output, m.decode_ms);
-                        })()}
+                      <td
+                        className="num"
+                        title={
+                          sp && sp.tps > 0
+                            ? `окно последних 1000 использований · суммарно по всем потокам${
+                                par ? ` · соло ${sp.tps_stream.toFixed(0)} ток/с` : ""
+                              }`
+                            : undefined
+                        }
+                      >
+                        {sp && sp.tps > 0
+                          ? par
+                            ? `${sp.tps.toFixed(0)} ток/с · ${sp.tps_stream.toFixed(0)} на поток`
+                            : `${sp.tps.toFixed(0)} ток/с`
+                          : fmtTokS(m.output, m.decode_ms)}
                       </td>
                       <td className="num">{fmtUsd(costUsd(m.fresh, m.reused, m.output))}</td>
                       {reusedOn && <td className="num tone-ok">{prices ? fmtRub(m.saved_usd * prices.usd_rub) : "—"}</td>}
@@ -772,7 +785,8 @@ export function Stats() {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

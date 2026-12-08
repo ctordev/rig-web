@@ -392,8 +392,10 @@ export interface StatsModel {
 
 export interface StatsSpeed {
   model: string;
-  /** average generation speed over the rolling window of last 1000 uses */
+  /** total throughput over the rolling window of last 1000 uses (all streams) */
   tps: number;
+  /** a single stream's speed over the same window — the solo figure */
+  tps_stream: number;
   /** requests inside that window */
   requests: number;
 }

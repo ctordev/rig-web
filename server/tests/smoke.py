@@ -223,11 +223,15 @@ def check_usage_ledger():
          "output_tokens": 100, "decode_ms": 5000},
         {"id": "b", "time": now - 60, "prompt_tokens": 2000, "reused": 0,
          "output_tokens": 200, "decode_ms": 9000},
+        # c overlaps b on purpose: the union counts the overlap once, so the
+        # total speed (800/19) must exceed the per-stream one (800/24)
+        {"id": "c", "time": now - 55, "prompt_tokens": 500, "reused": 0,
+         "output_tokens": 500, "decode_ms": 10000},
     ])
     d = usage.get_stats("day")
     bs = [b for b in d["buckets"] if b["requests"]]
-    report("usage ledger: 2 synthetic requests -> 2 hourly buckets",
-           len(bs) == 2 and all(b["requests"] == 1 for b in bs), f"bs={bs}")
+    report("usage ledger: 3 synthetic requests land in hourly buckets",
+           len(bs) >= 1 and sum(b["requests"] for b in bs) == 3, f"bs={bs}")
     report("usage ledger: bucket sums match totals (no field shift)",
            sum(b["requests"] for b in bs) == d["totals"]["requests"]
            and sum(b["prompt"] for b in bs) == d["totals"]["prompt_tokens"]
@@ -235,11 +239,12 @@ def check_usage_ledger():
            f"buckets={[b['requests'] for b in bs]}, {[b['output'] for b in bs]}")
     report("usage ledger: fresh/reused split per bucket",
            any(b["reused"] == 800 and b["fresh"] == 200 for b in bs)
-           and any(b["reused"] == 0 and b["fresh"] == 2000 for b in bs), f"bs={bs}")
+           and any(b["reused"] == 0 and b["fresh"] >= 2000 for b in bs), f"bs={bs}")
     sp = {x["model"]: x for x in d.get("speeds", [])}
-    report("usage ledger: rolling speed over the last 1000 uses",
-           sp.get("m-test", {}).get("requests") == 2
-           and abs(sp.get("m-test", {}).get("tps", 0) - 300 / 14) < 0.2,
+    report("usage ledger: total speed over the union, solo over the sum",
+           sp.get("m-test", {}).get("requests") == 3
+           and abs(sp.get("m-test", {}).get("tps", 0) - 800 / 19) < 0.3
+           and abs(sp.get("m-test", {}).get("tps_stream", 0) - 800 / 24) < 0.3,
            f"speeds={d.get('speeds')}")
     # the hour rollups must mirror the raw journal (they are what get_stats reads)
     with usage._db_lock, usage._db() as con:

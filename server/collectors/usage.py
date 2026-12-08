@@ -83,10 +83,11 @@ CREATE TABLE IF NOT EXISTS agg_model(
 -- whenever new requests land, so the speed figures slide with time instead of
 -- being diluted by the whole history
 CREATE TABLE IF NOT EXISTS agg_speed(
-  model     TEXT PRIMARY KEY,
-  requests  INTEGER NOT NULL DEFAULT 0,
-  output    INTEGER NOT NULL DEFAULT 0,
-  decode_ms REAL NOT NULL DEFAULT 0
+  model         TEXT PRIMARY KEY,
+  requests      INTEGER NOT NULL DEFAULT 0,
+  output        INTEGER NOT NULL DEFAULT 0,
+  decode_ms     REAL NOT NULL DEFAULT 0,   -- union of decode intervals
+  sum_decode_ms REAL NOT NULL DEFAULT 0    -- plain sum, the solo speed base
 );
 CREATE INDEX IF NOT EXISTS requests_model_ts ON requests(model, ts);
 """
@@ -137,6 +138,10 @@ def _connect() -> sqlite3.Connection:
             con.execute(f"ALTER TABLE energy ADD COLUMN {col} REAL NOT NULL DEFAULT 0")
         except sqlite3.OperationalError:
             pass
+    try:  # the speed window gained the solo (per-stream) base
+        con.execute("ALTER TABLE agg_speed ADD COLUMN sum_decode_ms REAL NOT NULL DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
     # legacy rows carry Wh but no measured seconds — the service sampled the
     # whole hour, so assume full coverage once (after this, Wh and seconds
     # always grow together and the condition never matches again)
@@ -145,11 +150,13 @@ def _connect() -> sqlite3.Connection:
     # one-time: seed the hour rollups from the journals that predate them
     if not con.execute("SELECT 1 FROM meta WHERE key='agg_v1'").fetchone():
         _rebuild_agg(con)
-    # one-time: seed the rolling speed windows (the agg_v1 journal predates them)
-    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v1'").fetchone():
+    # one-time: seed the rolling speed windows (the agg_v1 journal predates them;
+    # speed_v2 re-seeds the v1 windows, which lacked the solo base)
+    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v2'").fetchone():
+        con.execute("DELETE FROM agg_speed")
         for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
             _refresh_speed(con, mo)
-        con.execute("INSERT INTO meta(key, value) VALUES('speed_v1', '1') "
+        con.execute("INSERT INTO meta(key, value) VALUES('speed_v2', '1') "
                     "ON CONFLICT(key) DO UPDATE SET value='1'")
     return con
 
@@ -189,20 +196,49 @@ def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
 
 def _refresh_speed(con, model: str) -> None:
     """Recompute one model's rolling speed window: the last 1000 uses.
-    Cheap (index on model+ts) and idempotent — the worker calls it for every
-    model that got new requests this tick."""
+
+    Two numbers per model. `decode_ms` is the UNION of the requests' decode
+    intervals — overlapping parallel streams count once there, so output over
+    it is the engine's TOTAL throughput while it was generating (8 slots
+    decoding together deliver ~8× one stream). `sum_decode_ms` is the plain
+    sum of per-request decode wall times — output over it is a single
+    stream's speed, i.e. what the model delivers in solo. Cheap (index on
+    model+ts) and idempotent — the worker calls it for every model that got
+    new requests this tick."""
     rows = con.execute(
-        "SELECT output_tokens, decode_ms FROM requests"
+        "SELECT ts, output_tokens, decode_ms FROM requests"
         " WHERE model=? ORDER BY ts DESC LIMIT 1000", (model,)).fetchall()
     if not rows:
         con.execute("DELETE FROM agg_speed WHERE model=?", (model,))
         return
+    out_sum = 0
+    sum_s = 0.0
+    spans = []
+    for ts, out, dec in rows:
+        dec_s = (dec or 0.0) / 1000.0
+        if dec_s <= 0:
+            continue
+        out_sum += out or 0
+        sum_s += dec_s
+        spans.append((ts - dec_s, ts))
+    union_s = 0.0
+    cur_start: float | None = None
+    cur_end: float | None = None
+    for s, e in sorted(spans):
+        if cur_end is None or s > cur_end:
+            if cur_end is not None:
+                union_s += cur_end - cur_start
+            cur_start, cur_end = s, e
+        elif e > cur_end:
+            cur_end = e
+    if cur_end is not None:
+        union_s += cur_end - cur_start
     con.execute(
-        "INSERT INTO agg_speed(model, requests, output, decode_ms)"
-        " VALUES(?,?,?,?) ON CONFLICT(model) DO UPDATE SET"
+        "INSERT INTO agg_speed(model, requests, output, decode_ms, sum_decode_ms)"
+        " VALUES(?,?,?,?,?) ON CONFLICT(model) DO UPDATE SET"
         " requests=excluded.requests, output=excluded.output,"
-        " decode_ms=excluded.decode_ms",
-        (model, len(rows), sum(r[0] for r in rows), sum(r[1] for r in rows)))
+        " decode_ms=excluded.decode_ms, sum_decode_ms=excluded.sum_decode_ms",
+        (model, len(rows), out_sum, union_s * 1000, sum_s * 1000))
 
 
 def _rebuild_agg(con) -> None:
@@ -565,7 +601,7 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             (start, stop)).fetchall()
         # rolling speed windows are window-independent: the last 1000 uses
         speeds = con.execute(
-            "SELECT model, requests, output, decode_ms FROM agg_speed"
+            "SELECT model, requests, output, decode_ms, sum_decode_ms FROM agg_speed"
         ).fetchall()
 
     # r rows are (bucket index, count, prompt, reused, output): drop the join
@@ -625,7 +661,10 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             {
                 "model": s[0],
                 "requests": s[1],
+                # total throughput over the union of decode intervals…
                 "tps": round(s[2] / (s[3] / 1000), 1) if s[3] > 0 else 0.0,
+                # …and a single stream's speed (solo) over the plain sum
+                "tps_stream": round(s[2] / (s[4] / 1000), 1) if s[4] > 0 else 0.0,
             }
             for s in speeds
         ],
