@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import type { StateSnapshot } from "../api";
-import { gradAlongX, traceSmooth } from "./spline";
+import { gradAlongX, traceThrough } from "./spline";
 
 const WINDOW_SEC = 10;      // history depth of one cell
 // extra history kept LEFT of the window: the slice boundary steps with each
@@ -191,7 +191,8 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       }
       ctx.shadowBlur = 0;
 
-      // history: a load-coloured spline, newest at the right. x comes from
+      // history: a load-coloured Catmull-Rom curve through EVERY sample
+      // (spikes keep their height), newest at the right. x comes from
       // the edge clock, so the line glides between ticks; points older than
       // the window fall outside the clip and are cut at the cell edge
       const right = cx + PAD + gw;
@@ -225,7 +226,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
         ctx.lineJoin = "round";
         // strata-style area: fill everything under the spline down to 0 %
         const fillPath = new Path2D();
-        traceSmooth(fillPath, pts);
+        traceThrough(fillPath, pts);
         fillPath.lineTo(pts[pts.length - 1][0], cy + CELL_H - PAD);
         fillPath.lineTo(pts[0][0], cy + CELL_H - PAD);
         fillPath.closePath();
@@ -235,7 +236,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
         // fresh beginPath() the stroke would paint the clip rect as a
         // coloured "frame" around the line
         ctx.beginPath();
-        traceSmooth(ctx, pts);
+        traceThrough(ctx, pts);
         ctx.strokeStyle = gradAlongX(ctx, pts, (i) => heat(vals[i]));
         ctx.stroke();
         ctx.restore();

@@ -7,6 +7,7 @@
 export interface PathLike {
   moveTo(x: number, y: number): void;
   quadraticCurveTo(cx: number, cy: number, x: number, y: number): void;
+  bezierCurveTo(cx1: number, cy1: number, cx2: number, cy2: number, x: number, y: number): void;
   lineTo(x: number, y: number): void;
 }
 
@@ -26,6 +27,37 @@ export function traceSmooth(p: PathLike, pts: Array<[number, number]>): void {
     p.quadraticCurveTo(cx, cy, (cx + nx) / 2, (cy + ny) / 2);
   }
   p.lineTo(pts[n - 1][0], pts[n - 1][1]);
+}
+
+/**
+ * A faithful smooth curve: a uniform Catmull-Rom spline converted to cubic
+ * Béziers. Unlike traceSmooth — which runs through segment MIDPOINTS and
+ * keeps the samples only as control points, so a one-sample spike renders at
+ * about half its height — this curve passes through EVERY sample: 500 ms load
+ * spikes keep their height and only the transitions between samples are
+ * rounded. Tangent scale 1/6 is the standard Catmull-Rom value; smaller is
+ * crisper (0 degenerates to a polyline).
+ */
+export function traceThrough(p: PathLike, pts: Array<[number, number]>): void {
+  const n = pts.length;
+  if (n === 0) return;
+  p.moveTo(pts[0][0], pts[0][1]);
+  if (n <= 2) {
+    for (let i = 1; i < n; i++) p.lineTo(pts[i][0], pts[i][1]);
+    return;
+  }
+  const S = 1 / 6;
+  for (let i = 0; i < n - 1; i++) {
+    const [x0, y0] = pts[Math.max(0, i - 1)];
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[i + 1];
+    const [x3, y3] = pts[Math.min(n - 1, i + 2)];
+    p.bezierCurveTo(
+      x1 + S * (x2 - x0), y1 + S * (y2 - y0),
+      x2 - S * (x3 - x1), y2 - S * (y3 - y1),
+      x2, y2,
+    );
+  }
 }
 
 /**
