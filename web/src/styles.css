@@ -1512,6 +1512,16 @@ a.btn {
 }
 .state-chip.reading.on i { background: var(--accent); }
 
+/* thinking gets its own cyan marker: the engine's reasoning phase has no
+   tokens or bar yet, so the chip is the only thing that says the request is
+   alive; cyan matches the badge tone the row uses for it */
+.state-chip.thinking.on {
+  color: var(--cyan);
+  border-color: rgba(34, 211, 238, 0.5);
+  background: rgba(34, 211, 238, 0.08);
+}
+.state-chip.thinking.on i { background: var(--cyan); }
+
 .state-chip.generating.on {
   color: var(--green);
   border-color: rgba(52, 211, 153, 0.5);

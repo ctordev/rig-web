@@ -27,37 +27,6 @@ const PREFILL_LIVE_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cya
 const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
 
 /**
- * Operation phase → a Russian phrase. The phase itself is the engine's, taken
- * from `/metrics` `live.state` — the same source Strata's own dashboard uses
- * (app/host/server/monitor-dashboard.mjs: phase = live.state, and the bar
- * numerators live.prompt_read / live.generated).
- */
-const STATE_LABEL: Record<string, string> = {
-  queued: "Ждёт слот",
-  reading: "Чтение prompt",
-  thinking: "Размышление",
-  generating: "Генерация",
-  idle: "Простой",
-  unloaded: "Модель не загружена",
-};
-
-/**
- * The phase of the operation a live request belongs to: the engine's own state.
- * The slot path names it per request (`work.requests[].state`); the slot-less
- * (parallel=0) path names it once for the whole engine, in `live.state`.
- */
-function phaseLabel(state: string | null | undefined, live: MonitorLive | null): string {
-  const key = state && state !== "admitted" ? state : live?.state ?? state;
-  if (key === "decoding") return "Генерация";
-  return STATE_LABEL[key ?? ""] ?? live?.phase ?? key ?? "—";
-}
-
-/** The engine's current operation, in words — for a card with no request rows. */
-function liveLabel(live: MonitorLive | null): string {
-  return STATE_LABEL[live?.state ?? ""] ?? live?.phase ?? live?.state ?? "—";
-}
-
-/**
  * Seconds a live request has been running, from the engine's own admission stamp
  * (epoch seconds) against the snapshot clock — the timing of a request the
  * engine has not started counting tokens for yet.
@@ -287,6 +256,7 @@ export function Strata({
   const liveOp: MonitorLive | null = monitor.live ?? null;
   const opActive = liveActive(liveOp);
   const readingReqs = liveReqs.filter((r) => r.state === "reading" || (r.slot == null && liveOp?.state === "reading"));
+  const thinkingReqs = liveReqs.filter((r) => r.state === "thinking" || (r.slot == null && liveOp?.state === "thinking"));
   const decodingReqs = liveReqs.filter((r) => r.state === "decoding" || (r.slot == null && liveOp?.state === "generating"));
   const errRecent = recent.filter((r) => r.finish === "error" && snapshot.ts - (r.time ?? 0) < 120).length;
   const idleNow = !opActive && liveReqs.length === 0 && (work.queued ?? 0) === 0;
@@ -459,6 +429,9 @@ export function Strata({
             <span className={`state-chip reading${readingReqs.length > 0 ? " on" : ""}`}>
               <i />Reading{readingReqs.length > 1 ? ` ×${readingReqs.length}` : ""}
             </span>
+            <span className={`state-chip thinking${thinkingReqs.length > 0 ? " on" : ""}`}>
+              <i />Thinking{thinkingReqs.length > 1 ? ` ×${thinkingReqs.length}` : ""}
+            </span>
             <span className={`state-chip generating${decodingReqs.length > 0 ? " on" : ""}`}>
               <i />Generating{decodingReqs.length > 1 ? ` ×${decodingReqs.length}` : ""}
             </span>
@@ -474,10 +447,10 @@ export function Strata({
               <div className="task-row task-row-idle">
                 <Badge tone="dim">idle</Badge>
                 <div className="task-body">
-                  <div className="task-line">
-                    <span>{opActive ? liveLabel(liveOp) : "Движок простаивает"}</span>
-                    <span className="mono task-nums">нет активных задач</span>
-                  </div>
+                  {/* no text: the dim badge and the Idle chip already carry the
+                      state, and Russian words next to the English badges were
+                      the language mix the user saw */}
+                  <div className="task-line" />
                   <div className="progress task-progress">
                     <i style={{ width: "0%" }} />
                   </div>
@@ -516,7 +489,7 @@ export function Strata({
                     : gen > 0
                       ? `${fmtTok(gen)} токенов${max ? ` / ${fmtTok(max)}` : ""}${rate != null ? ` · ${num(rate, 1)} t/s` : ""}`
                       : total > 0 || waited != null
-                        ? `${total > 0 ? `${fmtTok(total)} prompt` : "ожидание"}${waited != null ? ` · ${num(waited, 1)} с` : ""}`
+                        ? `${total > 0 ? `${fmtTok(total)} prompt${waited != null ? " · " : ""}` : ""}${waited != null ? `${num(waited, 1)} с` : ""}`
                         : null;
                 const bar =
                   state === "reading" && total > 0
@@ -533,7 +506,9 @@ export function Strata({
                     <Badge tone={state === "generating" || state === "decoding" ? "ok" : "info"}>{state}</Badge>
                     <div className="task-body">
                       <div className="task-line">
-                        <span>{phaseLabel(r.state, lv)}</span>
+                        {/* the coloured badge is the status; a Russian phrase
+                            next to it was the same information in a second
+                            language and flickered between the two */}
                         {nums !== null && <span className="mono task-nums">{nums}</span>}
                       </div>
                       {/* the track is always there: a row whose bar appears
