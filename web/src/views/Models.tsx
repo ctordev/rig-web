@@ -299,7 +299,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                     title={`MT · путь слотов: много потоков, суммарная скорость · окно последних ${u.requests} использований`}
                                     style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
                                   >
-                                    MT: {u.tps.toFixed(0)} t/s
+                                    {u.tps.toFixed(0)} t/s
                                   </span>
                                 )}
                               </>
