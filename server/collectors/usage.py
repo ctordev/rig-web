@@ -49,7 +49,11 @@ CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts);
 CREATE TABLE IF NOT EXISTS energy(
   hour   INTEGER PRIMARY KEY,       -- local-time hour start (epoch s)
   gpu_wh REAL NOT NULL DEFAULT 0,
-  cpu_wh REAL NOT NULL DEFAULT 0
+  cpu_wh REAL NOT NULL DEFAULT 0,
+  -- seconds actually measured inside this hour: average power must divide Wh
+  -- by measurement time, not by the wall-clock window the row falls into
+  gpu_meas_s REAL NOT NULL DEFAULT 0,
+  cpu_meas_s REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
@@ -95,6 +99,16 @@ def _connect() -> sqlite3.Connection:
     con = sqlite3.connect(config.USAGE_DB, timeout=5.0)
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(_SCHEMA)   # idempotent CREATE IF NOT EXISTS
+    for col in ("gpu_meas_s", "cpu_meas_s"):
+        try:  # pre-measured-time journals get the columns in place
+            con.execute(f"ALTER TABLE energy ADD COLUMN {col} REAL NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
+    # legacy rows carry Wh but no measured seconds — the service sampled the
+    # whole hour, so assume full coverage once (after this, Wh and seconds
+    # always grow together and the condition never matches again)
+    con.execute("UPDATE energy SET gpu_meas_s=3600 WHERE gpu_meas_s=0 AND gpu_wh>0")
+    con.execute("UPDATE energy SET cpu_meas_s=3600 WHERE cpu_meas_s=0 AND cpu_wh>0")
     return con
 
 
@@ -117,13 +131,17 @@ def _hour_start(ts: float) -> int:
     return int(ts - ((ts + off) % 3600))
 
 
-def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0) -> None:
+def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
+                gpu_s: float = 0.0, cpu_s: float = 0.0) -> None:
     with _db_lock, _db() as con:
         con.execute(
-            "INSERT INTO energy(hour, gpu_wh, cpu_wh) VALUES(?,?,?) "
+            "INSERT INTO energy(hour, gpu_wh, cpu_wh, gpu_meas_s, cpu_meas_s) "
+            "VALUES(?,?,?,?,?) "
             "ON CONFLICT(hour) DO UPDATE SET "
-            "gpu_wh = gpu_wh + excluded.gpu_wh, cpu_wh = cpu_wh + excluded.cpu_wh",
-            (hour_ts, gpu_wh, cpu_wh),
+            "gpu_wh = gpu_wh + excluded.gpu_wh, cpu_wh = cpu_wh + excluded.cpu_wh, "
+            "gpu_meas_s = gpu_meas_s + excluded.gpu_meas_s, "
+            "cpu_meas_s = cpu_meas_s + excluded.cpu_meas_s",
+            (hour_ts, gpu_wh, cpu_wh, gpu_s, cpu_s),
         )
 
 
@@ -240,7 +258,8 @@ def _worker_loop():
             # 2. GPU energy — every tick, whatever the engine state
             power = sum(g.get("power_w") or 0.0 for g in gpu.collect()["gpus"])
             if last_gpu is not None and 0 < now - last_gpu < 4 * _TICK_SEC:
-                _add_energy(_hour_start(now), gpu_wh=power * (now - last_gpu) / 3600.0)
+                _add_energy(_hour_start(now), gpu_wh=power * (now - last_gpu) / 3600.0,
+                            gpu_s=now - last_gpu)
             last_gpu = now
             # 3. CPU energy — every second tick; hold the last reading briefly
             # across a failed sample so a single hiccup does not punch a hole
@@ -250,7 +269,8 @@ def _worker_loop():
                         and now - last_cpu <= _CPU_HOLD_SEC:
                     w = last_cpu_w
                 if w is not None and last_cpu is not None and 0 < now - last_cpu < 8 * _TICK_SEC * _CPU_EVERY:
-                    _add_energy(_hour_start(now), cpu_wh=w * (now - last_cpu) / 3600.0)
+                    _add_energy(_hour_start(now), cpu_wh=w * (now - last_cpu) / 3600.0,
+                                cpu_s=now - last_cpu)
                 if w is not None:
                     last_cpu_w = w
                 last_cpu = now
@@ -378,14 +398,16 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             "output_tokens": sums[3], "prompt_ms": sums[4], "decode_ms": sums[5],
         }
         e_sums = con.execute(
-            "SELECT COALESCE(SUM(gpu_wh),0), COALESCE(SUM(cpu_wh),0) FROM energy"
+            "SELECT COALESCE(SUM(gpu_wh),0), COALESCE(SUM(cpu_wh),0),"
+            " COALESCE(SUM(gpu_meas_s),0), COALESCE(SUM(cpu_meas_s),0) FROM energy"
             " WHERE hour>=? AND hour<?", (start, stop)).fetchone()
         rows = con.execute(
             "SELECT CAST((ts - ?) / ? AS INT) b, COUNT(*), SUM(prompt_tokens),"
             " SUM(reused), SUM(output_tokens) FROM requests WHERE ts>=? AND ts<?"
             " GROUP BY b", (start, bucket, frm, stop)).fetchall()
         erows = con.execute(
-            "SELECT CAST((hour - ?) / ? AS INT) b, SUM(gpu_wh), SUM(cpu_wh)"
+            "SELECT CAST((hour - ?) / ? AS INT) b, SUM(gpu_wh), SUM(cpu_wh),"
+            " SUM(gpu_meas_s), SUM(cpu_meas_s)"
             " FROM energy WHERE hour>=? AND hour<? GROUP BY b",
             (start, bucket, start, stop)).fetchall()
         models = con.execute(
@@ -417,6 +439,7 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             "output": out,
             "gpu_wh": round(e[1], 2) if e else 0.0,
             "cpu_wh": round(e[2], 2) if e else 0.0,
+            "measured_sec": round(max(e[3] or 0, e[4] or 0), 1) if e else 0.0,
             "api_cost_usd": round(_usd_for(prompt, reused, out, prices), 6),
             "saved_usd": round(_saved_usd_for(reused, prices), 6),
         })
@@ -424,6 +447,10 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
     reused_total = min(tok["reused"], tok["prompt_tokens"])
     api_usd = _usd_for(tok["prompt_tokens"], reused_total, tok["output_tokens"], prices)
     energy_wh = {"gpu": round(e_sums[0], 1), "cpu": round(e_sums[1], 1)}
+    # seconds the collectors actually measured in the range — GPU ticks every
+    # 5 s and CPU every second tick, so the larger is the covered time; the UI
+    # divides Wh by it for «average power» (the window itself can be far longer)
+    measured_sec = round(max(e_sums[2], e_sums[3]), 1)
     return {
         "window": window,
         "bucket_sec": bucket,
@@ -438,6 +465,7 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             "api_cost_rub": round(api_usd * prices["usd_rub"], 4),
             "cache_saved_usd": round(_saved_usd_for(reused_total, prices), 6),
             "energy_wh": energy_wh,
+            "measured_sec": measured_sec,
             "energy_rub": round((e_sums[0] + e_sums[1]) / 1000.0 * prices["tariff_rub_kwh"], 4),
         },
         "buckets": buckets,

@@ -1434,38 +1434,147 @@ a.btn {
   margin-top: 10px;
 }
 
-.bars-head {
-  font-size: 10.5px;
+/* column chart: label gutter + plot, hover tooltip, gridlines */
+.bars-plot {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 2px;
+  align-items: stretch;
+}
+
+.bars-grid {
+  position: relative;
+}
+
+.bars-grid span {
+  position: absolute;
+  right: 6px;
+  transform: translateY(50%);
+  font-size: 10px;
+  line-height: 1;
   color: var(--text-faint);
-  margin-bottom: 2px;
-  min-height: 13px;
+  white-space: nowrap;
+}
+
+.bars-canvas {
+  position: relative;
+  height: 150px;
 }
 
 .bars-svg {
   display: block;
   width: 100%;
-  height: 150px;
+  height: 100%;
 }
 
 .bars-topline {
   stroke: var(--border-soft);
 }
 
-.bars-hit {
+.bars-gridline {
+  stroke: var(--border-soft);
+  opacity: 0.7;
+}
+
+.bars-hover {
+  fill: var(--text);
+  opacity: 0.05;
+}
+
+.bars-avg {
+  stroke: var(--text-faint);
+  stroke-dasharray: 4 4;
+  opacity: 0.8;
+}
+
+.bars-line {
+  fill: none;
+  stroke-width: 1.6px;
+}
+
+.bars-hit-act {
   cursor: pointer;
 }
 
-.chart-caption {
-  margin: 14px 0 2px;
+/* value above the column when there are few columns */
+.bars-val {
+  position: absolute;
+  transform: translateX(-50%);
+  font-size: 9.5px;
+  line-height: 1;
+  color: var(--text-dim);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.bars-tip {
+  position: absolute;
+  top: 4px;
+  z-index: 6;
+  pointer-events: none;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  min-width: 128px;
+  font-size: 11.5px;
+  color: var(--text);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.bars-tip-title {
   font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-faint);
+  color: var(--text);
+  margin-bottom: 4px;
+  white-space: nowrap;
+}
+
+.bars-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.bars-tip-row i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  flex: none;
+}
+
+.bars-tip-row span {
+  flex: 1;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.bars-tip-row b {
+  font-weight: 600;
+}
+
+.bars-tip-line {
+  width: 12px !important;
+  height: 2px !important;
+  border-radius: 0;
+}
+
+.bars-tip-sum {
+  border-top: 1px solid var(--border-soft);
+  margin-top: 5px;
+  padding-top: 4px;
+}
+
+.bars-tip-extra {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--text-dim);
 }
 
 .bars-x {
   display: flex;
   margin-top: 4px;
+  margin-left: 46px;
 }
 
 .bars-xi {
@@ -1492,6 +1601,12 @@ a.btn {
   height: 9px;
   border-radius: 3px;
   margin-right: 6px;
+}
+
+.bars-legend i.bars-legend-line {
+  width: 12px;
+  height: 2px;
+  border-radius: 0;
 }
 
 /* price & tariff editor */

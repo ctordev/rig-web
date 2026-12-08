@@ -370,6 +370,8 @@ export interface StatsBucket {
   output: number;
   gpu_wh: number;
   cpu_wh: number;
+  /** seconds the collectors actually measured in this bucket (0 = no data) */
+  measured_sec: number;
   api_cost_usd: number;
   /** what the cache hits saved in this bucket */
   saved_usd: number;
@@ -419,6 +421,8 @@ export interface StatsResponse {
     api_cost_rub: number;
     cache_saved_usd: number;
     energy_wh: { gpu: number; cpu: number };
+    /** seconds the collectors actually measured in the window */
+    measured_sec: number;
     energy_rub: number;
   };
   buckets: StatsBucket[];

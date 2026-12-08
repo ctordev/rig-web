@@ -161,7 +161,7 @@ def check_stats():
     report("stats: day buckets are hourly", body.get("bucket_sec") == 3600)
     totals = body.get("totals", {})
     report("stats totals has cost/energy fields",
-           all(k in totals for k in ("api_cost_usd", "api_cost_rub", "energy_wh", "energy_rub")))
+           all(k in totals for k in ("api_cost_usd", "api_cost_rub", "energy_wh", "energy_rub", "measured_sec")))
     report("stats totals splits fresh/reused + saved",
            all(k in totals for k in ("fresh", "reused", "cache_saved_usd")))
     status, body = http("GET", "/api/stats?window=bogus")

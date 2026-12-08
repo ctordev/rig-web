@@ -92,11 +92,26 @@ interface Series {
   label: string;
   color: string;
   values: number[];
+  /** bars stack; lines overlay the same scale (e.g. savings next to costs) */
+  kind?: "bar" | "line";
+}
+
+/** ~4 gridlines at round steps (1/2/5 × 10^n) with the top rounded up */
+function niceScale(max: number): { top: number; step: number } {
+  if (!(max > 0)) return { top: 1, step: 0.25 };
+  const pow = 10 ** Math.floor(Math.log10(max / 4));
+  const m = max / 4 / pow;
+  const step = (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * pow;
+  return { top: Math.ceil(max / step) * step, step };
 }
 
 /**
- * Stacked SVG columns; the native <title> tooltip carries the exact values.
- * With onBarClick every column becomes clickable (day drill-down).
+ * Column chart with a real Y scale: round gridlines with labels, a dashed
+ * average line over buckets that have data, value labels above the columns
+ * when there are few of them, a hover crosshair + tooltip listing every
+ * series (the native <title> could not compete), and an optional click
+ * action per column (day drill-down). Small series stay visible thanks to a
+ * minimum bar height — the exact value is in the tooltip.
  */
 function Bars({
   series,
@@ -104,59 +119,142 @@ function Bars({
   fmt,
   onBarClick,
   clickHint,
+  extra,
+  showAvg = true,
 }: {
   series: Series[];
   labels: string[];
   fmt: (v: number) => string;
   onBarClick?: (i: number) => void;
   clickHint?: string;
+  /** extra tooltip lines for bucket i */
+  extra?: (i: number) => string[];
+  showAvg?: boolean;
 }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const bars = series.filter((s) => s.kind !== "line");
+  const lines = series.filter((s) => s.kind === "line");
+  const totals = labels.map((_, i) => bars.reduce((s, x) => s + (x.values[i] ?? 0), 0));
+  const max = Math.max(0, ...totals, ...lines.flatMap((s) => s.values));
+  const { top, step } = niceScale(max);
+  const ticks: number[] = [];
+  for (let v = step; v <= top + step / 2; v += step) ticks.push(v);
   const n = Math.max(labels.length, 1);
-  const totals = labels.map((_, i) => series.reduce((s, x) => s + (x.values[i] ?? 0), 0));
-  const max = Math.max(...totals, 0);
   const bw = 100 / n;
   const pad = Math.min(bw * 0.15, 0.9);
   const every = Math.max(1, Math.ceil(n / 8));
+  // average of the bucket sums over buckets that actually have data
+  const activeN = totals.filter((t) => t > 0).length;
+  const avg = showAvg && activeN > 0 ? totals.reduce((s, t) => s + t, 0) / activeN : 0;
+  const y = (v: number) => 100 - (Math.min(v, top) / top) * 100;
+  const tipLeft = hover === null ? 0 : (hover + 0.5) * bw;
+  const tipShift = tipLeft < 34 ? "0" : tipLeft > 66 ? "-100%" : "-50%";
   return (
     <div className="bars">
-      <div className="bars-head mono">{max > 0 ? fmt(max) : ""}</div>
-      <svg className="bars-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
-        <line x1="0" y1="0.5" x2="100" y2="0.5" className="bars-topline" vectorEffect="non-scaling-stroke" />
-        {labels.map((lab, i) => {
-          let acc = 0;
-          return (
-            <g key={i}>
-              {series.map((s) => {
-                const v = s.values[i] ?? 0;
-                if (v <= 0) return null;
-                const h = (v / max) * 100;
-                const y = 100 - acc - h;
-                acc += h;
-                return (
-                  <rect key={s.label} x={i * bw + pad} y={y} width={Math.max(bw - pad * 2, 0.4)} height={h} fill={s.color}>
-                    <title>{`${lab} · ${s.label}: ${fmt(v)}`}</title>
-                  </rect>
-                );
-              })}
-            </g>
-          );
-        })}
-        {onBarClick &&
-          labels.map((lab, i) => (
-            <rect
-              key={`hit${i}`}
-              className="bars-hit"
-              x={i * bw}
-              y={0}
-              width={bw}
-              height={100}
-              fill="transparent"
-              onClick={() => onBarClick(i)}
-            >
-              <title>{clickHint ? `${lab} — ${clickHint}` : lab}</title>
-            </rect>
+      <div className="bars-plot">
+        <div className="bars-grid mono">
+          {ticks.map((v) => (
+            <span key={v} style={{ bottom: `${(v / top) * 100}%` }}>
+              {fmt(v)}
+            </span>
           ))}
-      </svg>
+        </div>
+        <div className="bars-canvas" onMouseLeave={() => setHover(null)}>
+          <svg className="bars-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
+            {ticks.map((v) => (
+              <line key={v} x1="0" y1={y(v)} x2="100" y2={y(v)} className="bars-gridline" vectorEffect="non-scaling-stroke" />
+            ))}
+            <line x1="0" y1="0.5" x2="100" y2="0.5" className="bars-topline" vectorEffect="non-scaling-stroke" />
+            {hover !== null && <rect x={hover * bw} y="0" width={bw} height="100" className="bars-hover" />}
+            {labels.map((_, i) => (
+              <g key={i}>
+                {(() => {
+                  let acc = 0;
+                  return bars.map((s) => {
+                    const v = s.values[i] ?? 0;
+                    if (v <= 0) return null;
+                    const h = Math.min(Math.max((v / top) * 100, 1.6), 100 - acc);
+                    acc += h;
+                    return (
+                      <rect key={s.label} x={i * bw + pad} y={100 - acc} width={Math.max(bw - pad * 2, 0.4)} height={h} fill={s.color} />
+                    );
+                  });
+                })()}
+              </g>
+            ))}
+            {avg > 0 && (
+              <line x1="0" y1={y(avg)} x2="100" y2={y(avg)} className="bars-avg" vectorEffect="non-scaling-stroke" />
+            )}
+            {lines.map((s) => {
+              // skip the dead zero stretch at the edges: a ledger that starts
+              // mid-period would otherwise draw a flat line along the axis
+              const nz = s.values.map((v, i) => (v > 0 ? i : -1)).filter((i) => i >= 0);
+              if (nz.length === 0) return null;
+              const pts: string[] = [];
+              for (let i = nz[0]; i <= nz[nz.length - 1]; i++) {
+                pts.push(`${(i + 0.5) * bw},${y(s.values[i] ?? 0)}`);
+              }
+              return (
+                <polyline key={s.label} points={pts.join(" ")} className="bars-line" stroke={s.color} vectorEffect="non-scaling-stroke" />
+              );
+            })}
+            {labels.map((_, i) => (
+              <rect
+                key={`hit${i}`}
+                className={`bars-hit${onBarClick ? " bars-hit-act" : ""}`}
+                x={i * bw}
+                y={0}
+                width={bw}
+                height={100}
+                fill="transparent"
+                onMouseEnter={() => setHover(i)}
+                onClick={() => onBarClick?.(i)}
+              />
+            ))}
+          </svg>
+          {n <= 14 &&
+            totals.map((t, i) =>
+              t > 0 ? (
+                <span key={i} className="bars-val mono" style={{ left: `${(i + 0.5) * bw}%`, bottom: `calc(${(t / top) * 100}% + 3px)` }}>
+                  {fmt(t)}
+                </span>
+              ) : null
+            )}
+          {hover !== null && hover < labels.length && (
+            <div className="bars-tip" style={{ left: `${tipLeft}%`, transform: `translateX(${tipShift})` }}>
+              <div className="bars-tip-title">
+                {labels[hover]}
+                {onBarClick && clickHint ? ` — ${clickHint}` : ""}
+              </div>
+              {bars.map((s) => (
+                <div key={s.label} className="bars-tip-row">
+                  <i style={{ background: s.color }} />
+                  <span>{s.label}</span>
+                  <b className="mono">{fmt(s.values[hover] ?? 0)}</b>
+                </div>
+              ))}
+              {lines.map((s) => (
+                <div key={s.label} className="bars-tip-row">
+                  <i className="bars-tip-line" style={{ background: s.color }} />
+                  <span>{s.label}</span>
+                  <b className="mono">{fmt(s.values[hover] ?? 0)}</b>
+                </div>
+              ))}
+              {bars.length > 1 && (
+                <div className="bars-tip-row bars-tip-sum">
+                  <span>итого</span>
+                  <b className="mono">{fmt(totals[hover] ?? 0)}</b>
+                </div>
+              )}
+              {extra?.(hover).map((row, k) => (
+                <div key={k} className="bars-tip-extra">
+                  {row}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
       <div className="bars-x mono">
         {labels.map((lab, i) => (
           <span key={i} className="bars-xi">{i % every === 0 ? lab : ""}</span>
@@ -165,10 +263,16 @@ function Bars({
       <div className="bars-legend">
         {series.map((s) => (
           <span key={s.label}>
-            <i style={{ background: s.color }} />
+            <i className={s.kind === "line" ? "bars-legend-line" : ""} style={{ background: s.color }} />
             {s.label}
           </span>
         ))}
+        {avg > 0 && (
+          <span>
+            <i className="bars-legend-line" style={{ background: "var(--text-faint)" }} />
+            в среднем {fmt(avg)}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -222,6 +326,18 @@ export function Stats() {
   useEffect(() => {
     localStorage.setItem("rigweb.statsWindow", win);
   }, [win]);
+  // cumulative charts: each bucket shows the running total over the period
+  const [cum, setCum] = useState(() => localStorage.getItem("rigweb.statsCum") === "1");
+  useEffect(() => {
+    localStorage.setItem("rigweb.statsCum", cum ? "1" : "0");
+  }, [cum]);
+  // when off, reused (cache-hit) tokens drop out of the charts, the cost and
+  // the table: fresh + output only. Display mode — the journal and the price
+  // list stay untouched.
+  const [reusedOn, setReusedOn] = useState(() => localStorage.getItem("rigweb.statsReused") !== "0");
+  useEffect(() => {
+    localStorage.setItem("rigweb.statsReused", reusedOn ? "1" : "0");
+  }, [reusedOn]);
 
   // the <input type="date"> pair — kept in sync with the applied range
   const [draftFrom, setDraftFrom] = useState(() => (range ? ymd(range.from) : ymd(Date.now() / 1000 - 6 * 86400)));
@@ -381,22 +497,31 @@ export function Stats() {
   const labels = buckets ? buckets.buckets.map((b) => bucketLabel(b.t, bucketSec)) : [];
   const cachePct = totals && totals.prompt_tokens > 0 ? Math.round((totals.reused / totals.prompt_tokens) * 100) : 0;
   const prices = data?.prices;
-  // average power over the time that actually has energy samples: the ledger
-  // started somewhere inside the window, and the newest bucket counts only
-  // the time elapsed in it
   const nowSec = Date.now() / 1000;
-  let measuredH = 0;
-  for (const b of buckets?.buckets ?? []) {
-    if (b.gpu_wh + b.cpu_wh <= 0) continue;
-    const width = Math.min(b.t + bucketSec, nowSec) - b.t;
-    if (width > 0) measuredH += width / 3600;
-  }
+  // average power over the time the collectors actually measured (measured_sec
+  // from the ledger): the journal starts somewhere inside the window, so the
+  // wall-clock width of the window would understate the power
+  const measuredH = (totals?.measured_sec ?? 0) / 3600;
   const avgW = totals && measuredH > 0 ? (totals.energy_wh.gpu + totals.energy_wh.cpu) / measuredH : 0;
   const noData = data !== null && data.first_ts === null;
   // day columns of daily charts open that day hour by hour
   const canDrill = bucketSec >= 86400;
   const onDayClick = canDrill ? (i: number) => drillDay(buckets!.buckets[i].t) : undefined;
   const today = ymd(nowSec);
+  // «Накопительно»: running totals instead of per-bucket values
+  const maybeCum = (a: number[]): number[] => {
+    if (!cum) return a;
+    let acc = 0;
+    return a.map((v) => (acc += v));
+  };
+  // cost recomputed client-side so the «reused» toggle can drop cached
+  // tokens: mirrors _usd_for on the server (fresh·in + reused·cached +
+  // output·out), so with the toggle on the numbers match the API's
+  const costUsd = (fresh: number, reused: number, out: number) =>
+    (fresh * (prices?.price_in_usd ?? 0) +
+      (reusedOn ? reused * (prices?.price_cached_usd ?? 0) : 0) +
+      out * (prices?.price_out_usd ?? 0)) /
+      1e6;
 
   return (
     <div className="stats-view">
@@ -451,6 +576,20 @@ export function Stats() {
             )}
           </span>
         )}
+        <button
+          type="button"
+          className={`chip${cum ? " chip-active" : ""}`}
+          onClick={() => setCum((c) => !c)}
+        >
+          Накопительно
+        </button>
+        <button
+          type="button"
+          className={`chip${reusedOn ? " chip-active" : ""}`}
+          onClick={() => setReusedOn((v) => !v)}
+        >
+          reused в учёте
+        </button>
       </div>
 
       <div className="stats-grid">
@@ -459,7 +598,9 @@ export function Stats() {
             items={[
               { label: "запросы", value: totals ? plain.format(totals.requests) : "—" },
               { label: "prompt fresh", value: totals ? compact.format(totals.fresh) : "—", tone: "accent" },
-              { label: "prompt reused", value: totals ? `${compact.format(totals.reused)} · ${cachePct} %` : "—" },
+              ...(reusedOn
+                ? [{ label: "prompt reused", value: totals ? `${compact.format(totals.reused)} · ${cachePct} %` : "—" }]
+                : []),
               { label: "токены вывода", value: totals ? compact.format(totals.output_tokens) : "—" },
               { label: "генерация", value: fmtHours(totals?.decode_ms) },
             ]}
@@ -472,10 +613,18 @@ export function Stats() {
               fmt={(v) => compact.format(v)}
               onBarClick={onDayClick}
               clickHint="открыть по часам"
+              showAvg={!cum}
+              extra={(i) => {
+                const b = buckets?.buckets[i];
+                if (!b) return [];
+                return [`запросы: ${plain.format(b.requests)}`];
+              }}
               series={[
-                { label: "reused (кэш)", color: "#3f4b63", values: buckets?.buckets.map((b) => b.reused) ?? [] },
-                { label: "prompt fresh", color: "var(--accent)", values: buckets?.buckets.map((b) => b.fresh) ?? [] },
-                { label: "вывод", color: "var(--green)", values: buckets?.buckets.map((b) => b.output) ?? [] },
+                ...(reusedOn
+                  ? [{ label: "reused (кэш)", color: "#3f4b63", values: maybeCum(buckets?.buckets.map((b) => b.reused) ?? []) }]
+                  : []),
+                { label: "prompt fresh", color: "var(--accent)", values: maybeCum(buckets?.buckets.map((b) => b.fresh) ?? []) },
+                { label: "вывод", color: "var(--green)", values: maybeCum(buckets?.buckets.map((b) => b.output) ?? []) },
               ]}
             />
           )}
@@ -484,47 +633,55 @@ export function Stats() {
         <Card title="Стоимость">
           <StatRow
             items={[
-              { label: "эквивалент API", value: fmtUsd(totals?.api_cost_usd), tone: "accent" },
-              { label: "в рублях", value: fmtRub(totals?.api_cost_rub) },
-              { label: "экономия на кэше", value: fmtRub(totals && prices ? totals.cache_saved_usd * prices.usd_rub : undefined), tone: "ok" },
+              { label: "эквивалент API", value: totals ? fmtUsd(costUsd(totals.fresh, totals.reused, totals.output_tokens)) : "—", tone: "accent" },
+              {
+                label: "в рублях",
+                value: totals && prices ? fmtRub(costUsd(totals.fresh, totals.reused, totals.output_tokens) * prices.usd_rub) : "—",
+              },
+              ...(reusedOn
+                ? [
+                    {
+                      label: "экономия на кэше",
+                      value: fmtRub(totals && prices ? totals.cache_saved_usd * prices.usd_rub : undefined),
+                      tone: "ok" as const,
+                    },
+                  ]
+                : []),
               { label: "электричество", value: fmtRub(totals?.energy_rub), tone: "warn" },
             ]}
           />
           {noData ? (
             <div className="hint">нет данных — журнал пуст</div>
           ) : (
-            <>
-              <Bars
-                labels={labels}
-                fmt={fmtRub}
-                onBarClick={onDayClick}
-                clickHint="открыть по часам"
-                series={[
-                  {
-                    label: "API ₽",
-                    color: "var(--violet)",
-                    values: buckets?.buckets.map((b) => b.api_cost_usd * (prices?.usd_rub ?? 0)) ?? [],
-                  },
-                  {
-                    label: "свет ₽",
-                    color: "var(--amber)",
-                    values: buckets?.buckets.map((b) => ((b.gpu_wh + b.cpu_wh) / 1000) * (prices?.tariff_rub_kwh ?? 0)) ?? [],
-                  },
-                ]}
-              />
-              <div className="chart-caption">экономия на reused-токенах, ₽</div>
-              <Bars
-                labels={labels}
-                fmt={fmtRub}
-                series={[
-                  {
-                    label: "reused дешевле fresh",
-                    color: "var(--green)",
-                    values: buckets?.buckets.map((b) => b.saved_usd * (prices?.usd_rub ?? 0)) ?? [],
-                  },
-                ]}
-              />
-            </>
+            <Bars
+              labels={labels}
+              fmt={fmtRub}
+              onBarClick={onDayClick}
+              clickHint="открыть по часам"
+              showAvg={!cum}
+              series={[
+                {
+                  label: "API ₽",
+                  color: "var(--violet)",
+                  values: maybeCum(buckets?.buckets.map((b) => costUsd(b.fresh, b.reused, b.output) * (prices?.usd_rub ?? 0)) ?? []),
+                },
+                {
+                  label: "свет ₽",
+                  color: "var(--amber)",
+                  values: maybeCum(buckets?.buckets.map((b) => ((b.gpu_wh + b.cpu_wh) / 1000) * (prices?.tariff_rub_kwh ?? 0)) ?? []),
+                },
+                ...(reusedOn
+                  ? [
+                      {
+                        label: "экономия на кэше ₽",
+                        color: "var(--green)",
+                        kind: "line" as const,
+                        values: maybeCum(buckets?.buckets.map((b) => b.saved_usd * (prices?.usd_rub ?? 0)) ?? []),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
           )}
         </Card>
 
@@ -544,9 +701,18 @@ export function Stats() {
               fmt={(v) => fmtWh(v)}
               onBarClick={onDayClick}
               clickHint="открыть по часам"
+              showAvg={!cum}
+              extra={(i) => {
+                const b = buckets?.buckets[i];
+                if (!b) return [];
+                const wh = b.gpu_wh + b.cpu_wh;
+                return wh > 0 && b.measured_sec > 0
+                  ? [`средняя мощность: ${(wh / (b.measured_sec / 3600)).toFixed(0)} Вт · ${((b.gpu_wh / wh) * 100).toFixed(0)} % GPU`]
+                  : [];
+              }}
               series={[
-                { label: "GPU", color: "var(--violet)", values: buckets?.buckets.map((b) => b.gpu_wh) ?? [] },
-                { label: "CPU", color: "var(--accent)", values: buckets?.buckets.map((b) => b.cpu_wh) ?? [] },
+                { label: "GPU", color: "var(--violet)", values: maybeCum(buckets?.buckets.map((b) => b.gpu_wh) ?? []) },
+                { label: "CPU", color: "var(--accent)", values: maybeCum(buckets?.buckets.map((b) => b.cpu_wh) ?? []) },
               ]}
             />
           )}
@@ -561,11 +727,11 @@ export function Stats() {
                     <th>модель</th>
                     <th className="num">запросы</th>
                     <th className="num">prompt fresh</th>
-                    <th className="num">prompt reused</th>
+                    {reusedOn && <th className="num">prompt reused</th>}
                     <th className="num">вывод</th>
                     <th className="num">генерация</th>
                     <th className="num">API</th>
-                    <th className="num">экономия</th>
+                    {reusedOn && <th className="num">экономия</th>}
                     <th className="num">последний</th>
                     <th></th>
                   </tr>
@@ -576,11 +742,11 @@ export function Stats() {
                       <td className="cmd">{m.model}</td>
                       <td className="num">{plain.format(m.requests)}</td>
                       <td className="num">{compact.format(m.fresh)}</td>
-                      <td className="num">{compact.format(m.reused)}</td>
+                      {reusedOn && <td className="num">{compact.format(m.reused)}</td>}
                       <td className="num">{compact.format(m.output)}</td>
                       <td className="num">{fmtHours(m.decode_ms)}</td>
-                      <td className="num">{fmtUsd(m.api_cost_usd)}</td>
-                      <td className="num tone-ok">{prices ? fmtRub(m.saved_usd * prices.usd_rub) : "—"}</td>
+                      <td className="num">{fmtUsd(costUsd(m.fresh, m.reused, m.output))}</td>
+                      {reusedOn && <td className="num tone-ok">{prices ? fmtRub(m.saved_usd * prices.usd_rub) : "—"}</td>}
                       <td className="num mono">{fmtClock(m.last_ts)}</td>
                       <td className="num">
                         <button
