@@ -286,19 +286,19 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {u.tps_stream > 0 && (
                                   <span
                                     className="model-usage mono"
-                                    title={`соло · путь GEN: запросы без перекрыва · окно последних ${u.requests} использований`}
+                                    title={`1T · путь GEN: один поток · окно последних ${u.requests} использований`}
                                     style={{ color: speedColor(u.tps_stream), borderColor: speedColor(u.tps_stream) }}
                                   >
-                                    соло {u.tps_stream.toFixed(0)} ток/с
+                                    1T: {u.tps_stream.toFixed(0)}
                                   </span>
                                 )}
                                 {u.tps > 0 && (
                                   <span
                                     className="model-usage mono"
-                                    title={`мульти · путь слотов: суммарная скорость перекрывающихся потоков · окно последних ${u.requests} использований`}
+                                    title={`MT · путь слотов: много потоков, суммарная скорость · окно последних ${u.requests} использований`}
                                     style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
                                   >
-                                    мульти {u.tps.toFixed(0)} ток/с
+                                    MT: {u.tps.toFixed(0)}
                                   </span>
                                 )}
                               </>

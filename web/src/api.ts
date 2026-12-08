@@ -640,5 +640,5 @@ export function fmtUsd(v: number | undefined): string {
 /** average generation speed: output tokens over decode seconds */
 export function fmtTokS(out: number, decodeMs: number): string {
   const v = decodeMs > 0 ? (out * 1000) / decodeMs : 0;
-  return v > 0 ? `${v.toFixed(0)} ток/с` : "—";
+  return v > 0 ? `${v.toFixed(0)} t/s` : "—";
 }
