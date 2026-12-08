@@ -20,6 +20,7 @@ import config
 import engine_stream
 import strata as models_ctl
 import term
+from collectors import usage
 from events import hub, history_points
 
 SSE_HEADERS = {
@@ -32,6 +33,7 @@ SSE_HEADERS = {
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     hub.start(asyncio.get_running_loop())
+    usage.start_worker()   # request journal + energy integration
     yield
 
 
@@ -53,6 +55,53 @@ def api_state():
 def api_history():
     """Chart history kept server-side: a fresh page opens with filled charts."""
     return {"points": history_points()}
+
+
+# ---------------------------------------------------------------- statistics
+@app.get("/api/stats")
+def api_stats(window: str = "week"):
+    """Usage & cost journal (collectors/usage.py): totals, time buckets and
+    a per-model breakdown. window: day|week|month|all."""
+    try:
+        return JSONResponse(usage.get_stats(window))
+    except Exception as exc:  # a broken db is a real server error, say so
+        return JSONResponse({"error": f"stats unavailable: {exc}"}, status_code=500)
+
+
+class PricesPatch(BaseModel):
+    label: str | None = None
+    price_in_usd: float | None = None
+    price_out_usd: float | None = None
+    cached_factor: float | None = None
+    usd_rub: float | None = None
+    tariff_rub_kwh: float | None = None
+
+
+@app.get("/api/stats/prices")
+def api_stats_prices():
+    return JSONResponse(usage.get_prices())
+
+
+@app.put("/api/stats/prices")
+def api_stats_prices_put(req: PricesPatch):
+    try:
+        return JSONResponse(usage.set_prices(req.model_dump(exclude_none=True)))
+    except Exception as exc:
+        return JSONResponse({"error": f"не удалось сохранить цены: {exc}"}, status_code=400)
+
+
+class ResetRequest(BaseModel):
+    model: str | None = None
+
+
+@app.post("/api/stats/reset")
+def api_stats_reset(req: ResetRequest | None = None):
+    """Wipe the journal; the price settings stay. With {"model": "..."} only
+    that model's requests are deleted (energy is whole-rig and stays)."""
+    try:
+        return JSONResponse(usage.reset(req.model if req else None))
+    except Exception as exc:
+        return JSONResponse({"error": f"сброс не удался: {exc}"}, status_code=500)
 
 
 # ------------------------------------------------------------------ models

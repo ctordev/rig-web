@@ -347,6 +347,99 @@ export function fetchModelLog(id: string, offset: number): Promise<ModelLogChunk
 }
 
 // ---------------------------------------------------------------------------
+// /api/stats  (usage & cost journal, server/collectors/usage.py)
+// ---------------------------------------------------------------------------
+
+export type StatsWindow = "day" | "week" | "month" | "all";
+
+/** one time bucket (hour for «day», day for the longer windows) */
+export interface StatsBucket {
+  /** bucket start, epoch seconds (local-time aligned) */
+  t: number;
+  requests: number;
+  prompt: number;
+  reused: number;
+  output: number;
+  gpu_wh: number;
+  cpu_wh: number;
+  api_cost_usd: number;
+}
+
+export interface StatsModel {
+  model: string;
+  requests: number;
+  prompt: number;
+  reused: number;
+  output: number;
+  decode_ms: number;
+  last_ts: number;
+  api_cost_usd: number;
+}
+
+export interface Prices {
+  label: string;
+  /** $ per 1M fresh prompt tokens */
+  price_in_usd: number;
+  /** $ per 1M output tokens */
+  price_out_usd: number;
+  /** a cached prompt token costs this fraction of a fresh one */
+  cached_factor: number;
+  usd_rub: number;
+  /** ₽ per kWh */
+  tariff_rub_kwh: number;
+}
+
+export interface StatsResponse {
+  window: StatsWindow;
+  bucket_sec: number;
+  from: number;
+  to: number;
+  first_ts: number | null;
+  totals: {
+    requests: number;
+    prompt_tokens: number;
+    reused: number;
+    output_tokens: number;
+    prompt_ms: number;
+    decode_ms: number;
+    api_cost_usd: number;
+    api_cost_rub: number;
+    cache_saved_usd: number;
+    energy_wh: { gpu: number; cpu: number };
+    energy_rub: number;
+  };
+  buckets: StatsBucket[];
+  by_model: StatsModel[];
+  prices: Prices;
+}
+
+export function fetchStats(window: StatsWindow): Promise<StatsResponse> {
+  return fetch(`/api/stats?window=${window}`).then((r) => jsonOrThrow<StatsResponse>(r));
+}
+
+export function savePrices(patch: Partial<Prices>): Promise<Prices> {
+  return fetch("/api/stats/prices", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  }).then((r) => jsonOrThrow<Prices>(r));
+}
+
+export function resetStats(model?: string): Promise<{
+  ok: boolean;
+  model: string | null;
+  deleted: { requests: number; energy_rows: number };
+}> {
+  return fetch("/api/stats/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(model ? { model } : {}),
+  }).then((r) =>
+    jsonOrThrow<{ ok: boolean; model: string | null; deleted: { requests: number; energy_rows: number } }>(r),
+  );
+}
+
+// ---------------------------------------------------------------------------
 // SSE hook
 // ---------------------------------------------------------------------------
 

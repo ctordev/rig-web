@@ -6,11 +6,12 @@ import { useSSE, type StateSnapshot } from "./api";
 import { Dashboard } from "./views/Dashboard";
 import { Models } from "./views/Models";
 import { Strata } from "./views/Strata";
+import { Stats } from "./views/Stats";
 
 // xterm is heavy; keep it out of the main bundle until the tab is opened
 const Server = lazy(() => import("./views/Server"));
 
-type TabId = "dashboard" | "models" | "strata" | "server";
+type TabId = "dashboard" | "models" | "strata" | "stats" | "server";
 
 const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
   {
@@ -45,6 +46,18 @@ const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
     ),
   },
   {
+    id: "stats",
+    label: "Статистика",
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 20V10" />
+        <path d="M10 20V4" />
+        <path d="M16 20v-8" />
+        <path d="M22 20H2" />
+      </svg>
+    ),
+  },
+  {
     id: "server",
     label: "Сервер",
     icon: (
@@ -68,7 +81,9 @@ function Clock() {
 export default function App() {
   const [tab, setTab] = useState<TabId>(() => {
     const saved = localStorage.getItem("rigweb.tab");
-    return saved === "models" || saved === "strata" || saved === "server" ? saved : "dashboard";
+    return saved === "models" || saved === "strata" || saved === "stats" || saved === "server"
+      ? saved
+      : "dashboard";
   });
   useEffect(() => {
     localStorage.setItem("rigweb.tab", tab);
@@ -133,6 +148,7 @@ export default function App() {
           {tab === "dashboard" && <Dashboard points={sse.points} />}
           {tab === "models" && <Models snapshot={latest} />}
           {tab === "strata" && <Strata snapshot={latest} points={sse.points} />}
+          {tab === "stats" && <Stats />}
           {tab === "server" && (
             <Suspense fallback={<div className="hint">загрузка терминала…</div>}>
               <Server />

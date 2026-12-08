@@ -10,7 +10,8 @@ make deploy        # = bash deploy/deploy.sh
 
 1. Собирает фронтенд, если нет `web/dist` (`npm ci && npm run build`).
 2. Бэкапит прежнюю версию на риге в `/home/ashirin/rig-web.prev`.
-3. rsync проекта (исключая `.git`, `node_modules`, `.venv`, `__pycache__`, логи).
+3. rsync проекта (исключая `.git`, `node_modules`, `.venv`, `__pycache__`, логи
+   и `data` — журнал статистики на шаге «Журнал статистики»).
 4. Создаёт `.venv` на риге и ставит `server/requirements.txt`.
 5. Перезапускает процесс и ждёт `/api/state` до 30 секунд.
 
@@ -51,6 +52,21 @@ ssh 192.168.1.6 'sudo -n systemctl stop rig-web; \
   rm -rf /home/ashirin/rig-web && mv /home/ashirin/rig-web.prev /home/ashirin/rig-web; \
   sudo -n systemctl start rig-web'
 ```
+
+## Журнал статистики
+
+Вкладка «Статистика» копит постоянный журнал (запросы движка + энергия GPU/CPU) в
+SQLite `data/usage.db` на риге. Каталог исключён из rsync — журнал переживает
+деплои; сбросить его можно кнопкой «Сбросить метрики» на самой вкладке
+(`POST /api/stats/reset`).
+
+- Энергия CPU читается как `sudo -n turbostat -q -n 1 -i 1 -s PkgWatt`
+  (RAPL-домены на ядре рига выключены — `enabled=0`, включить нельзя;
+  `amd_energy` в ядре нет; IPMI DCMI показывает 0 Вт). Нужны пакет `turbostat`
+  и passwordless sudo — оба на риге есть. Без них `cpu_wh` просто остаётся 0.
+- Цены для «эквивалента API» редактируются в UI и лежат в таблице `meta` той же
+  базы; применяются ретроспективно при чтении.
+- Каталог можно перенести: `RIG_WEB_DATA_DIR` в юните.
 
 ## Порты и переменные
 

@@ -27,6 +27,15 @@ STRATA_API = f"http://127.0.0.1:{ENGINE_PORT}/v1/models"
 # replaces the ~0.16 s shell+python subprocess per sample.
 STRATA_TELEMETRY = f"http://127.0.0.1:{ENGINE_PORT}/v1/telemetry"
 
+# Full engine metrics: totals, kept finished requests, hardware — the usage
+# ledger (collectors/usage.py) samples the request list from here.
+STRATA_METRICS = f"http://127.0.0.1:{ENGINE_PORT}/metrics"
+
+# Usage & cost journal (SQLite) + editable price settings. The rsync in
+# deploy.sh excludes this directory, so the ledger survives every deploy.
+DATA_DIR = Path(os.environ.get("RIG_WEB_DATA_DIR", REPO_ROOT / "data"))
+USAGE_DB = DATA_DIR / "usage.db"
+
 # Log file for a started model: /tmp/rig-web-<id>.log
 LOG_DIR = Path("/tmp")
 

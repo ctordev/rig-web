@@ -19,6 +19,7 @@ echo "== rsync -> $RIG_HOST:$RIG_DIR"
 ssh "$RIG_HOST" "mkdir -p $RIG_DIR"
 rsync -a --delete \
   --exclude .git --exclude node_modules --exclude .venv --exclude __pycache__ --exclude '*.log' \
+  --exclude data \
   "$HERE/" "$RIG_HOST:$RIG_DIR/"
 
 echo "== venv и зависимости на риге"

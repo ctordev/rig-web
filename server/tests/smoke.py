@@ -151,6 +151,35 @@ def check_sse():
         report("GET /api/events", False, repr(exc))
 
 
+def check_stats():
+    status, body = http("GET", "/api/stats?window=day")
+    report("GET /api/stats?window=day -> 200", status == 200, f"status={status}")
+    if status != 200 or not isinstance(body, dict):
+        return
+    for key in ("window", "bucket_sec", "totals", "buckets", "by_model", "prices"):
+        report(f"stats has '{key}'", key in body)
+    report("stats: day buckets are hourly", body.get("bucket_sec") == 3600)
+    totals = body.get("totals", {})
+    report("stats totals has cost/energy fields",
+           all(k in totals for k in ("api_cost_usd", "api_cost_rub", "energy_wh", "energy_rub")))
+    status, body = http("GET", "/api/stats?window=bogus")
+    report("stats: unknown window falls back to week",
+           status == 200 and isinstance(body, dict) and body.get("window") == "week")
+    orig = http("GET", "/api/stats/prices")[1]
+    status, body = http("PUT", "/api/stats/prices", {"price_in_usd": 0.42, "cached_factor": 2})
+    report("PUT prices applies + clamps to 1.0",
+           status == 200 and abs(body.get("price_in_usd", 0) - 0.42) < 1e-9
+           and body.get("cached_factor") == 1.0, f"body={body}")
+    http("PUT", "/api/stats/prices", orig)  # restore what the check read
+    status, body = http("POST", "/api/stats/reset", {"model": "нет-такой-модели"})
+    report("POST reset(model) -> ok, deletes only that model",
+           status == 200 and body.get("ok") is True and body.get("model") == "нет-такой-модели"
+           and body.get("deleted", {}).get("requests") == 0, f"body={body}")
+    status, body = http("POST", "/api/stats/reset")
+    report("POST /api/stats/reset -> ok+deleted",
+           status == 200 and body.get("ok") is True and "deleted" in body, f"body={body}")
+
+
 def check_root():
     try:
         with urllib.request.urlopen(BASE + "/", timeout=5) as resp:
@@ -177,6 +206,7 @@ def main():
         check_state()
         check_models()
         check_start_stop()
+        check_stats()
         check_sse()
         check_root()
     except Exception as exc:

@@ -1410,3 +1410,128 @@ a.btn {
   font-size: 13px;
   color: #8b98a8;
 }
+
+/* ------------------------------------------------------------ statistics -- */
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.stats-grid .stats-wide {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 1100px) {
+  .stats-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* stacked bucket columns (SVG, stretched to the card) */
+.bars {
+  margin-top: 10px;
+}
+
+.bars-head {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  margin-bottom: 2px;
+  min-height: 13px;
+}
+
+.bars-svg {
+  display: block;
+  width: 100%;
+  height: 150px;
+}
+
+.bars-topline {
+  stroke: var(--border-soft);
+}
+
+.bars-x {
+  display: flex;
+  margin-top: 4px;
+}
+
+.bars-xi {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.bars-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.bars-legend i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  margin-right: 6px;
+}
+
+/* price & tariff editor */
+.price-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: flex-end;
+}
+
+.field-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.field {
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font: inherit;
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 6px 9px;
+  width: 96px;
+}
+
+.field:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+select.field {
+  width: auto;
+  min-width: 150px;
+}
+
+.price-reset {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.price-msg {
+  font-size: 12px;
+  color: var(--text-dim);
+}
