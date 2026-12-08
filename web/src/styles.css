@@ -1500,6 +1500,14 @@ a.btn {
 }
 .state-chip.reading.on i { background: var(--accent); }
 
+/* the admission phase: the engine holds the request before tokens flow */
+.state-chip.admitted.on {
+  color: var(--cyan);
+  border-color: rgba(34, 211, 238, 0.5);
+  background: rgba(34, 211, 238, 0.08);
+}
+.state-chip.admitted.on i { background: var(--cyan); }
+
 .state-chip.generating.on {
   color: var(--green);
   border-color: rgba(52, 211, 153, 0.5);
