@@ -439,12 +439,15 @@ export function Strata({
             </span>
             <span className={`state-chip error${errRecent > 0 ? " on" : ""}`}><i />Error</span>
           </div>
+          {/* one row (a slot-less model has exactly one live request) stays on a
+              single line; the second column only earns its width once there are
+              several requests to fill it, and only when the card is wide */}
           {liveReqs.length === 0 ? (
             <div className="hint">
               {opActive ? `движок: ${liveLabel(liveOp)}` : "нет активных задач — движок простаивает"}
             </div>
           ) : (
-            <div className="task-list">
+            <div className={`task-list${liveReqs.length > 1 ? " task-list-multi" : ""}`}>
               {liveReqs.slice(0, 8).map((r) => {
                 // a request on a slot carries its own counters; a slot-less
                 // (parallel=0) request has none in telemetry, and the engine
