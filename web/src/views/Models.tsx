@@ -39,11 +39,6 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function moneyRub(v: number): string {
-  if (!Number.isFinite(v) || v <= 0) return "—";
-  return v >= 100 ? `${Math.round(v).toLocaleString("ru-RU")} ₽` : `${v.toFixed(2)} ₽`;
-}
-
 function groupLabel(family: string): string {
   return family.charAt(0).toUpperCase() + family.slice(1);
 }
@@ -68,17 +63,16 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   }, []);
 
   // rough journal-derived figures per model (whole history): average
-  // generation speed and the API-equivalent cost of what it generated here
-  const [usage, setUsage] = useState<Record<string, { out: number; decode_ms: number; rub: number; requests: number }>>({});
+  // generation speed; the cost lives in the Stats tab, here only speed
+  const [usage, setUsage] = useState<Record<string, { out: number; decode_ms: number; requests: number }>>({});
   useEffect(() => {
     let stop = false;
     const load = () =>
       fetchStats("all")
         .then((s) => {
           if (stop) return;
-          const rub = s.prices.usd_rub;
-          const next: Record<string, { out: number; decode_ms: number; rub: number; requests: number }> = {};
-          for (const b of s.by_model) next[b.model] = { out: b.output, decode_ms: b.decode_ms, rub: b.api_cost_usd * rub, requests: b.requests };
+          const next: Record<string, { out: number; decode_ms: number; requests: number }> = {};
+          for (const b of s.by_model) next[b.model] = { out: b.output, decode_ms: b.decode_ms, requests: b.requests };
           setUsage(next);
         })
         .catch(() => undefined);
@@ -242,25 +236,28 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                         title={`${m.starter} · ${m.config}`}
                       >
                         <span className={`model-dot${isPending ? " warn" : isCurrent || m.running ? " ok" : ""}`} />
-                        <span className="model-id mono">{m.name}</span>
-                        {isPending ? (
-                          <span className={`load-text${overloaded ? " warn" : ""}`}>
-                            {elapsed} с{overloaded ? " (затянулось)" : ""}
-                          </span>
-                        ) : (
-                          <span className="model-meta mono">
-                            {fmtContext(m.context)} · {m.parallel} слот.
-                          </span>
-                        )}
-                        {!isPending && u && u.requests > 0 && (
-                          <span
-                            className="model-usage mono"
-                            title={`${u.requests} запросов по журналу · эквивалент API за всё время`}
-                          >
-                            {fmtTokS(u.out, u.decode_ms)}
-                            {u.rub > 0 && ` · ≈${moneyRub(u.rub)}`}
-                          </span>
-                        )}
+                        <div className="model-main">
+                          <span className="model-id mono">{m.name}</span>
+                          <div className="model-sub">
+                            {isPending ? (
+                              <span className={`load-text${overloaded ? " warn" : ""}`}>
+                                {elapsed} с{overloaded ? " (затянулось)" : ""}
+                              </span>
+                            ) : (
+                              <span className="model-meta mono">
+                                {fmtContext(m.context)} · {m.parallel} слот.
+                              </span>
+                            )}
+                            {!isPending && u && u.requests > 0 && (
+                              <span
+                                className="model-usage mono"
+                                title={`${u.requests} запросов по журналу · средняя скорость генерации`}
+                              >
+                                {fmtTokS(u.out, u.decode_ms)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                         {isCurrent || m.running ? (
                           <button
                             type="button"
