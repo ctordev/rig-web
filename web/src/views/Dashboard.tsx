@@ -203,6 +203,17 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
   const strataAns = lastFinite(strataHist.ans);
   const strataAct = lastFinite(strataHist.act) ?? 0;
 
+  // engine state chips, duplicated from the Strata tab's progress card
+  const mon = latest?.strata?.monitor ?? null;
+  const dashLive = mon?.work?.requests ?? [];
+  const dashReading = dashLive.filter((r) => r.state === "reading").length;
+  const dashGenerating = dashLive.filter((r) => r.state === "decoding").length;
+  const dashQueued = mon?.work?.queued ?? 0;
+  const dashErr = (mon?.recent ?? []).filter(
+    (r) => r.finish === "error" && (latest?.ts ?? 0) - (r.time ?? 0) < 120,
+  ).length;
+  const dashIdle = dashLive.length === 0 && dashQueued === 0;
+
   return (
     <div className="dash">
       <div className="dash-toolbar">
@@ -248,6 +259,19 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
             </Badge>
           }
         >
+          <div className="task-chips">
+            <span className={`state-chip idle${dashIdle ? " on" : ""}`}><i />Idle</span>
+            <span className={`state-chip reading${dashReading > 0 ? " on" : ""}`}>
+              <i />Reading{dashReading > 1 ? ` ×${dashReading}` : ""}
+            </span>
+            <span className={`state-chip generating${dashGenerating > 0 ? " on" : ""}`}>
+              <i />Generating{dashGenerating > 1 ? ` ×${dashGenerating}` : ""}
+            </span>
+            <span className={`state-chip queued${dashQueued > 0 ? " on" : ""}`}>
+              <i />Queued{dashQueued > 0 ? ` ×${dashQueued}` : ""}
+            </span>
+            <span className={`state-chip error${dashErr > 0 ? " on" : ""}`}><i />Error</span>
+          </div>
           <Stats
             items={[
               { label: "answer, tok/s", value: fmtNum(strataAns, 1) },

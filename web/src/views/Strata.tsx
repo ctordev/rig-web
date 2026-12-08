@@ -290,6 +290,87 @@ export function Strata({
 
         <Card
           wide
+          title="Устройства движка"
+          badge={topo ? <Badge tone="dim">{topo.mode ?? "—"}</Badge> : undefined}
+        >
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>GPU</th>
+                  <th>память</th>
+                  <th className="num">util</th>
+                  <th className="num">темп.</th>
+                  <th className="num">мощн.</th>
+                  <th>PCIe</th>
+                </tr>
+              </thead>
+              <tbody>
+                {devices.length === 0 && (
+                  <tr><td colSpan={6} className="muted">нет данных об устройствах</td></tr>
+                )}
+                {devices.map((d) => (
+                  <tr key={d.index}>
+                    <td className="mono">#{d.index} · {d.name}</td>
+                    <td className="mono">{gib(d.mem_used)} / {gib(d.mem_total, 0)} ГиБ</td>
+                    <td className="num">{num(d.util)} %</td>
+                    <td className="num">{num(d.temp)} °C</td>
+                    <td className="num">{num(d.power, 0)} / {num(d.power_limit, 0)} Вт</td>
+                    <td className="mono">
+                      gen{d.pcie_gen ?? "?"}×{d.pcie_width ?? "?"}
+                      {d.pcie_gen_max != null && (d.pcie_gen_max !== d.pcie_gen || d.pcie_width_max !== d.pcie_width)
+                        ? ` (макс gen${d.pcie_gen_max}×${d.pcie_width_max})`
+                        : ""}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {topo && (topo.stages ?? []).length > 0 && (
+            <div className="hint topo-line">
+              {(topo.stages ?? []).map((s) =>
+                `stage ${s.stage}: слои ${s.layer_start}–${s.layer_end} → GPU ${s.device_index}`,
+              ).join(" · ")}
+              {" · источник: "}{topo.source ?? "—"}
+            </div>
+          )}
+        </Card>
+
+        <Card
+          className="speed-card"
+          title="Скорость"
+          badge={
+            <Badge tone={activeCount > 0 ? "ok" : "dim"}>
+              output всего: {fmtTok(rates.output_tokens_server_counter)}
+            </Badge>
+          }
+        >
+          <Stats
+            items={[
+              { label: "answer, tok/s", value: num(rates.answer_tok_s, 1) },
+              { label: "prefill, tok/s", value: num(rates.prefill_tok_s, 1) },
+              { label: "окно замера", value: rates.answer_window_s != null ? `${num(rates.answer_window_s, 1)} с` : "—" },
+            ]}
+          />
+          <div className="speed-mini-grid">
+            <div className="speed-mini">
+              <div className="speed-mini-title">answer, tok/s</div>
+              <Chart times={hist.times} values={[hist.ans0]} specs={ANSWER_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 1)} yMinFixed={0} />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">prefill, tok/s</div>
+              <Chart times={hist.times} values={[hist.pre0]} specs={PREFILL_LIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">активных запросов</div>
+              <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
+            </div>
+          </div>
+        </Card>
+
+        <Card
+          wide
           title="Прогресс текущей задачи"
           badge={<Badge tone={liveReqs.length > 0 ? "ok" : "dim"}>{liveReqs.length > 0 ? `${liveReqs.length} в работе` : "простой"}</Badge>}
         >
@@ -338,38 +419,6 @@ export function Strata({
               );
             })
           )}
-        </Card>
-
-        <Card
-          className="speed-card"
-          title="Скорость"
-          badge={
-            <Badge tone={activeCount > 0 ? "ok" : "dim"}>
-              output всего: {fmtTok(rates.output_tokens_server_counter)}
-            </Badge>
-          }
-        >
-          <Stats
-            items={[
-              { label: "answer, tok/s", value: num(rates.answer_tok_s, 1) },
-              { label: "prefill, tok/s", value: num(rates.prefill_tok_s, 1) },
-              { label: "окно замера", value: rates.answer_window_s != null ? `${num(rates.answer_window_s, 1)} с` : "—" },
-            ]}
-          />
-          <div className="speed-mini-grid">
-            <div className="speed-mini">
-              <div className="speed-mini-title">answer, tok/s</div>
-              <Chart times={hist.times} values={[hist.ans0]} specs={ANSWER_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 1)} yMinFixed={0} />
-            </div>
-            <div className="speed-mini">
-              <div className="speed-mini-title">prefill, tok/s</div>
-              <Chart times={hist.times} values={[hist.pre0]} specs={PREFILL_LIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
-            </div>
-            <div className="speed-mini">
-              <div className="speed-mini-title">активных запросов</div>
-              <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
-            </div>
-          </div>
         </Card>
 
         <Card
@@ -532,55 +581,6 @@ export function Strata({
           <div className="hint">
             live-запросы движка (панель REQUESTS монитора); solo-запрос идёт без слота — маршрут «solo»
           </div>
-        </Card>
-
-        <Card
-          wide
-          title="Устройства движка"
-          badge={topo ? <Badge tone="dim">{topo.mode ?? "—"}</Badge> : undefined}
-        >
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>GPU</th>
-                  <th>память</th>
-                  <th className="num">util</th>
-                  <th className="num">темп.</th>
-                  <th className="num">мощн.</th>
-                  <th>PCIe</th>
-                </tr>
-              </thead>
-              <tbody>
-                {devices.length === 0 && (
-                  <tr><td colSpan={6} className="muted">нет данных об устройствах</td></tr>
-                )}
-                {devices.map((d) => (
-                  <tr key={d.index}>
-                    <td className="mono">#{d.index} · {d.name}</td>
-                    <td className="mono">{gib(d.mem_used)} / {gib(d.mem_total, 0)} ГиБ</td>
-                    <td className="num">{num(d.util)} %</td>
-                    <td className="num">{num(d.temp)} °C</td>
-                    <td className="num">{num(d.power, 0)} / {num(d.power_limit, 0)} Вт</td>
-                    <td className="mono">
-                      gen{d.pcie_gen ?? "?"}×{d.pcie_width ?? "?"}
-                      {d.pcie_gen_max != null && (d.pcie_gen_max !== d.pcie_gen || d.pcie_width_max !== d.pcie_width)
-                        ? ` (макс gen${d.pcie_gen_max}×${d.pcie_width_max})`
-                        : ""}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {topo && (topo.stages ?? []).length > 0 && (
-            <div className="hint topo-line">
-              {(topo.stages ?? []).map((s) =>
-                `stage ${s.stage}: слои ${s.layer_start}–${s.layer_end} → GPU ${s.device_index}`,
-              ).join(" · ")}
-              {" · источник: "}{topo.source ?? "—"}
-            </div>
-          )}
         </Card>
 
         <Card wide title="Последние запросы" badge={<Badge tone="dim">{recent.length} в кольце</Badge>}>
