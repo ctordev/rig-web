@@ -671,8 +671,12 @@ body {
 .model-sub {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
   min-width: 0;
+  /* narrow cards wrap the chips under the meta instead of clipping the
+     start/stop button off the row edge */
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
 
 .model-meta {

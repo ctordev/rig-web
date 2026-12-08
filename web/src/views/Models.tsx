@@ -287,10 +287,10 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {u.tps_stream > 0 && (
                                   <span
                                     className="model-usage mono"
-                                    title={`1T · путь GEN: один поток · окно последних ${u.requests} использований`}
+                                    title={`путь GEN: один поток · окно последних ${u.requests} использований`}
                                     style={{ color: speedColor(u.tps_stream), borderColor: speedColor(u.tps_stream) }}
                                   >
-                                    1T: {u.tps_stream.toFixed(0)} t/s
+                                    {u.tps_stream.toFixed(0)} t/s
                                   </span>
                                 )}
                                 {u.tps > 0 && (
