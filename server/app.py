@@ -257,22 +257,26 @@ async def api_events(request: Request):
 
 
 # --------------------------------------------------------------- frontend
-class NoCacheHTMLStaticFiles(StaticFiles):
-    """index.html is what binds the hashed asset bundle together: when the
-    browser caches it heuristically, users keep running an outdated bundle
-    forever (this hid chart fixes that were verified live). Revalidating a
-    few KB per navigation is cheap; hashed assets keep caching as before."""
+class NoCacheStaticFiles(StaticFiles):
+    """Everything the mount serves revalidates on every navigation.
+
+    index.html is what binds the hashed asset bundle together, and the hashed
+    assets are what it points at. When either is cached heuristically without
+    revalidation, a stale or corrupted file sticks for good: once a zero-byte
+    asset (a power-event truncation) served a black screen while curl saw the
+    full file, because the browser kept the truncated body under the unchanged
+    hash name. Revalidating a handful of small files per navigation is nothing
+    on a LAN app; a conditional GET that comes back 304 costs one round trip.
+    """
 
     async def get_response(self, path: str, scope):  # type: ignore[override]
         resp = await super().get_response(path, scope)
-        ctype = resp.headers.get("content-type", "")
-        if path.endswith(".html") or ctype.startswith("text/html"):
-            resp.headers["Cache-Control"] = "no-cache"
+        resp.headers["Cache-Control"] = "no-cache"
         return resp
 
 
 if config.WEB_DIST.is_dir():
-    app.mount("/", NoCacheHTMLStaticFiles(directory=str(config.WEB_DIST), html=True),
+    app.mount("/", NoCacheStaticFiles(directory=str(config.WEB_DIST), html=True),
               name="web")
 else:
     @app.get("/")
