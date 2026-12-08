@@ -230,6 +230,7 @@ export function Strata({
   return (
     <div className="strata">
       <div className="strata-grid">
+        <div className="strata-col">
         <Card
           title="Инстанс"
           badge={<Badge tone={stateTone(inst.state)}>{inst.state ?? "—"}</Badge>}
@@ -337,6 +338,8 @@ export function Strata({
           )}
         </Card>
 
+        </div>
+        <div className="strata-col strata-col-right">
         <Card
           className="speed-card"
           title="Скорость"
@@ -420,6 +423,7 @@ export function Strata({
             })
           )}
         </Card>
+        </div>
 
         <Card
           wide
