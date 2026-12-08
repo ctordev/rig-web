@@ -162,14 +162,30 @@ def check_stats():
     totals = body.get("totals", {})
     report("stats totals has cost/energy fields",
            all(k in totals for k in ("api_cost_usd", "api_cost_rub", "energy_wh", "energy_rub")))
+    report("stats totals splits fresh/reused + saved",
+           all(k in totals for k in ("fresh", "reused", "cache_saved_usd")))
     status, body = http("GET", "/api/stats?window=bogus")
     report("stats: unknown window falls back to week",
            status == 200 and isinstance(body, dict) and body.get("window") == "week")
+    now = time.time()
+    status, body = http("GET", "/api/stats?window=custom")
+    report("stats: custom without range falls back to week",
+           status == 200 and isinstance(body, dict) and body.get("window") == "week")
+    status, body = http("GET", f"/api/stats?window=custom&from={now - 5 * 3600:.0f}&to={now:.0f}")
+    report("stats: custom 5 h -> hourly buckets",
+           status == 200 and body.get("window") == "custom" and body.get("bucket_sec") == 3600,
+           f"bucket={body.get('bucket_sec') if isinstance(body, dict) else body}")
+    status, body = http("GET", f"/api/stats?window=custom&from={now - 10 * 86400:.0f}&to={now:.0f}")
+    report("stats: custom 10 d -> daily buckets",
+           status == 200 and body.get("bucket_sec") == 86400 and len(body.get("buckets", [])) >= 10)
     orig = http("GET", "/api/stats/prices")[1]
-    status, body = http("PUT", "/api/stats/prices", {"price_in_usd": 0.42, "cached_factor": 2})
-    report("PUT prices applies + clamps to 1.0",
+    status, body = http("PUT", "/api/stats/prices", {"price_in_usd": 0.42, "price_cached_usd": 5000})
+    report("PUT prices applies + clamps cached price",
            status == 200 and abs(body.get("price_in_usd", 0) - 0.42) < 1e-9
-           and body.get("cached_factor") == 1.0, f"body={body}")
+           and body.get("price_cached_usd") == 1000.0, f"body={body}")
+    status, body = http("PUT", "/api/stats/prices", {"cached_factor": 0.5})
+    report("PUT prices: legacy cached_factor rewrites the cached price",
+           status == 200 and abs(body.get("price_cached_usd", 0) - 0.21) < 1e-9, f"body={body}")
     http("PUT", "/api/stats/prices", orig)  # restore what the check read
     status, body = http("POST", "/api/stats/reset", {"model": "нет-такой-модели"})
     report("POST reset(model) -> ok, deletes only that model",
@@ -190,6 +206,38 @@ def check_root():
         report("GET /", False, repr(exc))
 
 
+def check_usage_ledger():
+    """In-process unit check of the journal aggregation (collectors/usage.py)
+    against a throwaway db: synthetic requests must land in the right buckets
+    with the right fields — a regression guard for the bucket tuple once
+    shifted by the join key (requests showed the bucket index, costs the
+    neighbouring column)."""
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="rigweb-smoke-")
+    os.environ["RIG_WEB_DATA_DIR"] = tmp
+    sys.path.insert(0, str(SERVER_DIR))
+    from collectors import usage
+    now = time.time()
+    usage._record_requests("m-test", [
+        {"id": "a", "time": now - 7000, "prompt_tokens": 1000, "reused": 800,
+         "output_tokens": 100, "decode_ms": 5000},
+        {"id": "b", "time": now - 60, "prompt_tokens": 2000, "reused": 0,
+         "output_tokens": 200, "decode_ms": 9000},
+    ])
+    d = usage.get_stats("day")
+    bs = [b for b in d["buckets"] if b["requests"]]
+    report("usage ledger: 2 synthetic requests -> 2 hourly buckets",
+           len(bs) == 2 and all(b["requests"] == 1 for b in bs), f"bs={bs}")
+    report("usage ledger: bucket sums match totals (no field shift)",
+           sum(b["requests"] for b in bs) == d["totals"]["requests"]
+           and sum(b["prompt"] for b in bs) == d["totals"]["prompt_tokens"]
+           and sum(b["output"] for b in bs) == d["totals"]["output_tokens"],
+           f"buckets={[b['requests'] for b in bs]}, {[b['output'] for b in bs]}")
+    report("usage ledger: fresh/reused split per bucket",
+           any(b["reused"] == 800 and b["fresh"] == 200 for b in bs)
+           and any(b["reused"] == 0 and b["fresh"] == 2000 for b in bs), f"bs={bs}")
+
+
 def main():
     env = dict(os.environ)
     env.update({"RIG_WEB_FAKE": "1", "RIG_WEB_PORT": str(PORT),
@@ -207,6 +255,7 @@ def main():
         check_models()
         check_start_stop()
         check_stats()
+        check_usage_ledger()
         check_sse()
         check_root()
     except Exception as exc:

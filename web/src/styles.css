@@ -1451,6 +1451,18 @@ a.btn {
   stroke: var(--border-soft);
 }
 
+.bars-hit {
+  cursor: pointer;
+}
+
+.chart-caption {
+  margin: 14px 0 2px;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
 .bars-x {
   display: flex;
   margin-top: 4px;
@@ -1520,6 +1532,21 @@ a.btn {
 select.field {
   width: auto;
   min-width: 150px;
+}
+
+/* date pair of the custom period */
+.range-edit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.field-date {
+  width: auto;
+}
+
+.range-arrow {
+  color: var(--text-faint);
 }
 
 .price-reset {

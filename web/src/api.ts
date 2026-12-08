@@ -350,40 +350,52 @@ export function fetchModelLog(id: string, offset: number): Promise<ModelLogChunk
 // /api/stats  (usage & cost journal, server/collectors/usage.py)
 // ---------------------------------------------------------------------------
 
-export type StatsWindow = "day" | "week" | "month" | "all";
+export type StatsWindow = "day" | "week" | "month" | "all" | "custom";
 
-/** one time bucket (hour for «day», day for the longer windows) */
+/** explicit period for window=custom, epoch seconds, [from, to) */
+export interface StatsRange {
+  from: number;
+  to: number;
+}
+
+/** one time bucket (hour for «day»/custom<=2 d, day for the longer windows) */
 export interface StatsBucket {
   /** bucket start, epoch seconds (local-time aligned) */
   t: number;
   requests: number;
   prompt: number;
+  /** prompt tokens not served from the cache: prompt − reused */
+  fresh: number;
   reused: number;
   output: number;
   gpu_wh: number;
   cpu_wh: number;
   api_cost_usd: number;
+  /** what the cache hits saved in this bucket */
+  saved_usd: number;
 }
 
 export interface StatsModel {
   model: string;
   requests: number;
   prompt: number;
+  fresh: number;
   reused: number;
   output: number;
   decode_ms: number;
   last_ts: number;
   api_cost_usd: number;
+  saved_usd: number;
 }
 
 export interface Prices {
   label: string;
   /** $ per 1M fresh prompt tokens */
   price_in_usd: number;
+  /** $ per 1M reused (cache-hit) prompt tokens */
+  price_cached_usd: number;
   /** $ per 1M output tokens */
   price_out_usd: number;
-  /** a cached prompt token costs this fraction of a fresh one */
-  cached_factor: number;
   usd_rub: number;
   /** ₽ per kWh */
   tariff_rub_kwh: number;
@@ -398,6 +410,7 @@ export interface StatsResponse {
   totals: {
     requests: number;
     prompt_tokens: number;
+    fresh: number;
     reused: number;
     output_tokens: number;
     prompt_ms: number;
@@ -413,8 +426,12 @@ export interface StatsResponse {
   prices: Prices;
 }
 
-export function fetchStats(window: StatsWindow): Promise<StatsResponse> {
-  return fetch(`/api/stats?window=${window}`).then((r) => jsonOrThrow<StatsResponse>(r));
+export function fetchStats(window: StatsWindow, range?: StatsRange | null): Promise<StatsResponse> {
+  const url =
+    window === "custom" && range
+      ? `/api/stats?window=custom&from=${Math.round(range.from)}&to=${Math.round(range.to)}`
+      : `/api/stats?window=${window}`;
+  return fetch(url).then((r) => jsonOrThrow<StatsResponse>(r));
 }
 
 export function savePrices(patch: Partial<Prices>): Promise<Prices> {

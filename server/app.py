@@ -10,7 +10,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request, WebSocket
+from fastapi import FastAPI, Query, Request, WebSocket
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -59,11 +59,15 @@ def api_history():
 
 # ---------------------------------------------------------------- statistics
 @app.get("/api/stats")
-def api_stats(window: str = "week"):
+def api_stats(window: str = "week",
+              from_ts: float | None = Query(None, alias="from"),
+              to_ts: float | None = Query(None, alias="to")):
     """Usage & cost journal (collectors/usage.py): totals, time buckets and
-    a per-model breakdown. window: day|week|month|all."""
+    a per-model breakdown. window: day|week|month|all|custom; for custom the
+    range comes from `from`/`to` (epoch seconds), the bucket follows the
+    span (hours up to 2 days, days beyond)."""
     try:
-        return JSONResponse(usage.get_stats(window))
+        return JSONResponse(usage.get_stats(window, from_ts, to_ts))
     except Exception as exc:  # a broken db is a real server error, say so
         return JSONResponse({"error": f"stats unavailable: {exc}"}, status_code=500)
 
@@ -71,8 +75,9 @@ def api_stats(window: str = "week"):
 class PricesPatch(BaseModel):
     label: str | None = None
     price_in_usd: float | None = None
+    price_cached_usd: float | None = None
     price_out_usd: float | None = None
-    cached_factor: float | None = None
+    cached_factor: float | None = None   # legacy: rewrites price_cached_usd
     usd_rub: float | None = None
     tariff_rub_kwh: float | None = None
 

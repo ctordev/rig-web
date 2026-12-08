@@ -54,20 +54,23 @@ CREATE TABLE IF NOT EXISTS energy(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
-# $ per 1M tokens + cache discount + money conversions — editable via the UI,
-# applied retroactively on read
+# $ per 1M tokens + money conversions — editable via the UI, applied
+# retroactively on read. Reused (cache-hit) tokens carry their own price:
+# hosted APIs bill cached input separately, so «кэш ×» became an explicit
+# $/M field; older stored settings carried a cached_factor multiplier and are
+# migrated on read.
 DEFAULT_PRICES = {
     "label": "deepseek-v3",
     "price_in_usd": 0.27,
+    "price_cached_usd": 0.07,
     "price_out_usd": 1.10,
-    "cached_factor": 0.26,   # a cached prompt token costs this fraction of a fresh one
     "usd_rub": 90.0,
     "tariff_rub_kwh": 6.0,   # ₽ per kWh
 }
 _PRICE_LIMITS = {
     "price_in_usd": (0.0, 1000.0),
+    "price_cached_usd": (0.0, 1000.0),
     "price_out_usd": (0.0, 1000.0),
-    "cached_factor": (0.0, 1.0),
     "usd_rub": (1.0, 10000.0),
     "tariff_rub_kwh": (0.0, 1000.0),
 }
@@ -268,6 +271,17 @@ def start_worker() -> None:
 
 
 # -------------------------------------------------------------------- prices
+def _migrate_prices(prices: dict) -> dict:
+    """cached_factor (legacy) -> explicit price_cached_usd; the multiplier key
+    disappears so the UI and the stored JSON have exactly one cached price.
+    Without a stored factor nothing is invented: the default fills in later."""
+    factor = prices.pop("cached_factor", None)
+    if "price_cached_usd" not in prices and factor is not None:
+        prices["price_cached_usd"] = round(float(factor)
+                                           * prices.get("price_in_usd", DEFAULT_PRICES["price_in_usd"]), 6)
+    return prices
+
+
 def get_prices() -> dict:
     prices = dict(DEFAULT_PRICES)
     try:
@@ -276,7 +290,9 @@ def get_prices() -> dict:
         if row:
             stored = json.loads(row[0])
             if isinstance(stored, dict):
-                prices.update(stored)
+                # migrate the stored dict first: a legacy cached_factor must
+                # win over the default cached price, not be shadowed by it
+                prices.update(_migrate_prices(stored))
     except Exception:
         pass
     return prices
@@ -287,6 +303,10 @@ def set_prices(patch: dict) -> dict:
     for key, (lo, hi) in _PRICE_LIMITS.items():
         if key in patch and patch[key] is not None:
             prices[key] = min(hi, max(lo, float(patch[key])))
+    # legacy API shape: a cached_factor PUT rewrites the explicit cached price
+    if patch.get("cached_factor") is not None:
+        factor = min(1.0, max(0.0, float(patch["cached_factor"])))
+        prices["price_cached_usd"] = round(prices["price_in_usd"] * factor, 6)
     if "label" in patch and patch["label"] is not None:
         prices["label"] = str(patch["label"])[:48]
     with _db_lock, _db() as con:
@@ -298,27 +318,56 @@ def set_prices(patch: dict) -> dict:
 
 # --------------------------------------------------------------------- stats
 def _usd_for(prompt_sum: float, reused_sum: float, out_sum: float, p: dict) -> float:
+    """Fresh prompt at the full input price, reused tokens at the cached price."""
     fresh = max(prompt_sum - reused_sum, 0.0)
-    return (fresh * p["price_in_usd"] + reused_sum * p["price_in_usd"] * p["cached_factor"]
+    return (fresh * p["price_in_usd"] + reused_sum * p["price_cached_usd"]
             + out_sum * p["price_out_usd"]) / 1e6
 
 
-def get_stats(window: str = "week") -> dict:
-    if window not in _WINDOWS:
-        window = "week"
-    span, bucket = _WINDOWS[window]
+def _saved_usd_for(reused_sum: float, p: dict) -> float:
+    """What the cache hits saved: reused tokens billed at the cached price
+    instead of the fresh one."""
+    return reused_sum * max(p["price_in_usd"] - p["price_cached_usd"], 0.0) / 1e6
+
+
+def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
     prices = get_prices()
     now = time.time()
+
+    # custom range: explicit [from, to) in epoch seconds; the bucket follows
+    # the span (hours up to 2 days, days beyond), the range is capped so the
+    # response never exceeds the ~366 daily buckets
+    custom = None
+    if window == "custom":
+        try:
+            f, t = float(from_ts), float(to_ts)
+            assert 0 < f < t
+            custom = (max(f, t - 366 * 86400), min(t, now + 3600))
+        except (TypeError, ValueError, AssertionError):
+            window = "week"   # garbage parameters -> the default window
+    if window not in _WINDOWS and window != "custom":
+        window = "week"
+
     with _db_lock, _db() as con:
         first_ts = con.execute(
             "SELECT MIN(t) FROM (SELECT MIN(ts) t FROM requests UNION ALL "
             "SELECT MIN(hour) t FROM energy)").fetchone()[0]
-        frm = first_ts if span is None and first_ts else (now - span if span else now - 30 * 86400)
-        frm = min(frm, now)
+        if window == "custom":
+            frm, stop_ts = custom
+            bucket = 3600 if stop_ts - frm <= 48 * 3600 else 86400
+        else:
+            span, bucket = _WINDOWS[window]
+            frm = first_ts if span is None and first_ts else (now - span if span else now - 30 * 86400)
+            frm = min(frm, now)
+            stop_ts = None
         # local-time alignment: buckets start at local midnight / full hours
         off = time.localtime(frm).tm_gmtoff
         start = frm - ((frm + off) % bucket)
-        stop = now - ((now + time.localtime(now).tm_gmtoff) % bucket) + bucket
+        if stop_ts is not None:
+            # the bucket holding the last requested second, exclusive end
+            stop = (stop_ts - 1) - ((stop_ts - 1 + time.localtime(stop_ts).tm_gmtoff) % bucket) + bucket
+        else:
+            stop = now - ((now + time.localtime(now).tm_gmtoff) % bucket) + bucket
         sums = con.execute(
             "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(reused),0),"
             " COALESCE(SUM(output_tokens),0), COALESCE(SUM(prompt_ms),0),"
@@ -345,7 +394,10 @@ def get_stats(window: str = "week") -> dict:
             " WHERE ts>=? AND ts<? GROUP BY model ORDER BY SUM(prompt_tokens)+"
             " SUM(output_tokens) DESC LIMIT 12", (frm, stop)).fetchall()
 
-    by_b = {r[0]: r for r in rows}
+    # r rows are (bucket index, count, prompt, reused, output): drop the join
+    # key from the value so the loop below reads count/prompt/reused/output
+    # from r[0..3] — keeping it there silently shifted every field by one
+    by_b = {r[0]: r[1:] for r in rows}
     eby_b = {r[0]: r for r in erows}
     buckets = []
     n = int(max(1, min(400, (stop - start) / bucket)))
@@ -360,17 +412,17 @@ def get_stats(window: str = "week") -> dict:
             "t": b,
             "requests": r[0] if r else 0,
             "prompt": prompt,
+            "fresh": max(prompt - reused, 0),
             "reused": reused,
             "output": out,
             "gpu_wh": round(e[1], 2) if e else 0.0,
             "cpu_wh": round(e[2], 2) if e else 0.0,
             "api_cost_usd": round(_usd_for(prompt, reused, out, prices), 6),
+            "saved_usd": round(_saved_usd_for(reused, prices), 6),
         })
 
     reused_total = min(tok["reused"], tok["prompt_tokens"])
     api_usd = _usd_for(tok["prompt_tokens"], reused_total, tok["output_tokens"], prices)
-    # what the cache hits saved at the fresh-token price
-    cache_saved_usd = reused_total * prices["price_in_usd"] * (1 - prices["cached_factor"]) / 1e6
     energy_wh = {"gpu": round(e_sums[0], 1), "cpu": round(e_sums[1], 1)}
     return {
         "window": window,
@@ -381,9 +433,10 @@ def get_stats(window: str = "week") -> dict:
         "totals": {
             **tok,
             "reused": reused_total,
+            "fresh": max(tok["prompt_tokens"] - reused_total, 0),
             "api_cost_usd": round(api_usd, 6),
             "api_cost_rub": round(api_usd * prices["usd_rub"], 4),
-            "cache_saved_usd": round(cache_saved_usd, 6),
+            "cache_saved_usd": round(_saved_usd_for(reused_total, prices), 6),
             "energy_wh": energy_wh,
             "energy_rub": round((e_sums[0] + e_sums[1]) / 1000.0 * prices["tariff_rub_kwh"], 4),
         },
@@ -392,8 +445,10 @@ def get_stats(window: str = "week") -> dict:
             {
                 "model": mrow[0] or "—",
                 "requests": mrow[1], "prompt": mrow[2], "reused": min(mrow[3], mrow[2]),
+                "fresh": max(mrow[2] - min(mrow[3], mrow[2]), 0),
                 "output": mrow[4], "decode_ms": mrow[5], "last_ts": mrow[6],
                 "api_cost_usd": round(_usd_for(mrow[2], min(mrow[3], mrow[2]), mrow[4], prices), 6),
+                "saved_usd": round(_saved_usd_for(min(mrow[3], mrow[2]), prices), 6),
             }
             for mrow in models
         ],

@@ -163,24 +163,35 @@ UI требует второго нажатия в течение 5 с (защи
 `GET /metrics` движка (дедуп по `id`), интегрирует в Вт·ч потребление GPU (nvidia-smi)
 и CPU (`sudo -n turbostat -s PkgWatt` — RAPL-домены на этом ядре EPYC dead, турбостат
 их читает через MSR); стоимость считается на чтении из редактируемых цен, поэтому
-смена прайса пересчитывает всю историю ретроспективно.
+смена прайса пересчитывает всю историю ретроспективно. reused-токены (кэш-хиты)
+имеют собственную цену `price_cached_usd` (раньше был множитель `cached_factor` —
+старые сохранённые настройки мигрируют при чтении); fresh и reused токены —
+отдельные числа в плитках, таблице, корзинах и графиках, экономия от кэша
+(reused × (prompt − cached)) показана отдельным графиком. Клик по дневному
+столбцу любого графика открывает этот день по часам (drill-down = custom-диапазон
+на сутки), кнопка «← Назад» возвращает к прежнему периоду.
 
-`GET /api/stats?window=day|week|month|all` →
+`GET /api/stats?window=day|week|month|all|custom&from=<epoch>&to=<epoch>` →
+(для `custom` обязателен диапазон `from`/`to`, секунды эпохи; корзина
+подбирается по длине: час для ≤48 ч, иначе сутки; диапазон ограничен 366
+сутками; битые параметры → fallback `week`)
 
 ```json
 {"window": "week", "bucket_sec": 86400, "from": 1796000000.0, "to": 1796700000.0,
  "first_ts": 1796000000.0,
- "totals": {"requests": 21, "prompt_tokens": 1200000, "reused": 900000,
+ "totals": {"requests": 21, "prompt_tokens": 1200000, "fresh": 300000, "reused": 900000,
             "output_tokens": 20000, "prompt_ms": 135000.0, "decode_ms": 238000.0,
             "api_cost_usd": 0.42, "api_cost_rub": 37.8, "cache_saved_usd": 1.1,
             "energy_wh": {"gpu": 5400.0, "cpu": 2100.0}, "energy_rub": 45.0},
- "buckets": [{"t": 1796600000, "requests": 4, "prompt": 90000, "reused": 80000,
-              "output": 1200, "gpu_wh": 210.5, "cpu_wh": 90.1, "api_cost_usd": 0.03}],
+ "buckets": [{"t": 1796600000, "requests": 4, "prompt": 90000, "fresh": 10000,
+              "reused": 80000, "output": 1200, "gpu_wh": 210.5, "cpu_wh": 90.1,
+              "api_cost_usd": 0.03, "saved_usd": 0.016}],
  "by_model": [{"model": "qwen3.8-flash-next-unsloth-ud-q4_k_xl", "requests": 21,
-               "prompt": 1200000, "reused": 900000, "output": 20000,
-               "decode_ms": 238000.0, "last_ts": 1796700000.0, "api_cost_usd": 0.42}],
- "prices": {"label": "deepseek-v3", "price_in_usd": 0.27, "price_out_usd": 1.1,
-            "cached_factor": 0.26, "usd_rub": 90.0, "tariff_rub_kwh": 6.0}}
+               "prompt": 1200000, "fresh": 300000, "reused": 900000,
+               "output": 20000, "decode_ms": 238000.0, "last_ts": 1796700000.0,
+               "api_cost_usd": 0.42, "saved_usd": 0.18}],
+ "prices": {"label": "deepseek-v3", "price_in_usd": 0.27, "price_cached_usd": 0.07,
+            "price_out_usd": 1.1, "usd_rub": 90.0, "tariff_rub_kwh": 6.0}}
 ```
 
 Неизвестный `window` → fallback `week`. Корзины: час для `day`, сутки для остальных,
