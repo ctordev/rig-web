@@ -450,7 +450,9 @@ export function Strata({
             </div>
           ) : (
             <div className={`task-list${liveReqs.length > 1 ? " task-list-multi" : ""}`}>
-              {liveReqs.slice(0, 8).map((r) => {
+              {/* every live request gets a row — the badge counts them all, so
+                  the list must too (a cap once showed 8 of 17) */}
+              {liveReqs.map((r) => {
                 // a request on a slot carries its own counters; a slot-less
                 // (parallel=0) request has none in telemetry, and the engine
                 // reports its progress in the /metrics `live` block instead
