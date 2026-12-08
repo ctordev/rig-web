@@ -82,75 +82,79 @@ body {
 /* ---------------------------------------------------------------- layout -- */
 
 .app {
-  display: grid;
-  grid-template-columns: 230px minmax(0, 1fr);
   min-height: 100vh;
 }
 
-.sidebar {
+/* one compact sticky header: brand, horizontal tabs, live status */
+.topbar {
   position: sticky;
   top: 0;
-  height: 100vh;
+  z-index: 10;
   display: flex;
-  flex-direction: column;
-  gap: 18px;
-  padding: 18px 14px;
+  align-items: center;
+  gap: 16px;
+  padding: 7px 18px;
   background: var(--bg-soft);
-  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 4px 8px;
+  gap: 9px;
+  flex: none;
 }
 
 .brand-logo {
-  width: 38px;
-  height: 38px;
+  width: 30px;
+  height: 30px;
   display: grid;
   place-items: center;
-  border-radius: 11px;
+  border-radius: 9px;
   color: #0b0e14;
   background: linear-gradient(135deg, var(--accent), var(--violet));
-  box-shadow: 0 4px 14px rgba(91, 157, 255, 0.35);
+  box-shadow: 0 3px 10px rgba(91, 157, 255, 0.35);
 }
 
 .brand-logo svg {
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
 }
 
 .brand-title {
   font-weight: 700;
-  font-size: 15px;
+  font-size: 13.5px;
   letter-spacing: 0.01em;
 }
 
 .brand-sub {
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: 10.5px;
   font-family: var(--mono);
 }
 
 .nav {
   display: flex;
-  flex-direction: column;
+  flex: 1;
+  min-width: 0;
   gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
+  gap: 8px;
+  padding: 6px 12px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-dim);
   font: inherit;
+  font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
   text-align: left;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
@@ -169,28 +173,23 @@ body {
 }
 
 .nav-icon {
-  width: 19px;
-  height: 19px;
+  width: 16px;
+  height: 16px;
   display: grid;
   place-items: center;
   flex: none;
 }
 
 .nav-icon svg {
-  width: 19px;
-  height: 19px;
-}
-
-.sidebar-foot {
-  margin-top: auto;
-  padding: 10px 8px;
-  border-top: 1px solid var(--border-soft);
+  width: 16px;
+  height: 16px;
 }
 
 .conn {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: none;
   color: var(--text-faint);
   font-size: 12px;
 }
@@ -222,29 +221,11 @@ body {
   padding: 0 18px 24px;
 }
 
-.topbar {
-  position: sticky;
-  top: 0;
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 0 8px;
-  background: linear-gradient(var(--bg) 75%, transparent);
-}
-
-.topbar-title {
-  margin: 0;
-  font-size: 19px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-}
-
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
+  flex: none;
 }
 
 .clock {
@@ -262,7 +243,7 @@ body {
   background: var(--card);
   font-size: 12.5px;
   color: var(--text-dim);
-  max-width: 46vw;
+  max-width: 26vw;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -288,6 +269,7 @@ body {
 }
 
 .view {
+  padding-top: 14px;
   animation: fade-in 0.18s ease-out;
 }
 
@@ -1138,47 +1120,13 @@ a.btn {
 }
 
 @media (max-width: 880px) {
-  .app {
-    grid-template-columns: minmax(0, 1fr);
+  .topbar {
+    gap: 12px;
+    padding: 7px 14px;
   }
 
-  .sidebar {
-    position: static;
-    height: auto;
-    flex-direction: row;
-    align-items: center;
-    gap: 14px;
-    padding: 10px 14px;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .brand {
-    padding: 0;
-  }
-
-  .brand-sub {
-    display: none;
-  }
-
-  .nav {
-    flex-direction: row;
-    flex: 1;
-    overflow-x: auto;
-  }
-
-  .nav-item {
-    padding: 7px 12px;
-    white-space: nowrap;
-  }
-
-  .sidebar-foot {
-    margin-top: 0;
-    padding: 0;
-    border-top: none;
-  }
-
-  .conn span:not(.dot) {
+  /* the tabs are what matters on a narrow screen: the brand shrinks to logo */
+  .brand-text {
     display: none;
   }
 
@@ -1187,7 +1135,7 @@ a.btn {
   }
 
   .engine-pill {
-    max-width: 40vw;
+    max-width: 30vw;
   }
 }
 
@@ -1374,8 +1322,9 @@ a.btn {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  /* topbar (~47 px) + main bottom padding (24) + a little slack */
-  height: calc(100vh - 78px);
+  /* header (~45 px) + view padding-top (14) + main bottom padding (24)
+     + a little slack */
+  height: calc(100vh - 86px);
   min-height: 420px;
 }
 

@@ -1,4 +1,5 @@
-// App shell: sidebar navigation + topbar with live status, view switching.
+// App shell: one compact horizontal topbar (brand + tab navigation + live
+// status), view switching below it.
 
 import { Suspense, lazy, useEffect, useState } from "react";
 import { useSSE, type StateSnapshot } from "./api";
@@ -78,11 +79,9 @@ export default function App() {
   const engine = latest?.strata?.engine;
   const engineUp = engine?.up ?? false;
 
-  const currentTab = TABS.find((t) => t.id === tab) ?? TABS[0];
-
   return (
     <div className="app">
-      <aside className="sidebar">
+      <header className="topbar">
         <div className="brand">
           <div className="brand-logo" aria-hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
@@ -111,26 +110,25 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="sidebar-foot">
-          <div className={`conn${sse.connected ? " conn-on" : " conn-off"}`}>
+        <div className="topbar-right">
+          {/* the dot alone says "flowing" when connected; text appears only
+              on trouble and in the tooltip */}
+          <span
+            className={`conn${sse.connected ? " conn-on" : " conn-off"}`}
+            title={sse.connected ? "поток данных" : sse.lastError ?? "подключение…"}
+          >
             <span className="dot" />
-            {sse.connected ? "поток данных" : sse.lastError ?? "подключение…"}
-          </div>
+            {!sse.connected && (sse.lastError ?? "подключение…")}
+          </span>
+          <span className={`engine-pill${engineUp ? " engine-on" : " engine-off"}`}>
+            <span className="dot" />
+            {engineUp ? `движок: ${engine?.model_id ?? "—"}` : "движок остановлен"}
+          </span>
+          <Clock />
         </div>
-      </aside>
+      </header>
 
       <main className="main">
-        <header className="topbar">
-          <h1 className="topbar-title">{currentTab.label}</h1>
-          <div className="topbar-right">
-            <span className={`engine-pill${engineUp ? " engine-on" : " engine-off"}`}>
-              <span className="dot" />
-              {engineUp ? `движок: ${engine?.model_id ?? "—"}` : "движок остановлен"}
-            </span>
-            <Clock />
-          </div>
-        </header>
-
         <div className="view" key={tab}>
           {tab === "dashboard" && <Dashboard points={sse.points} />}
           {tab === "models" && <Models snapshot={latest} />}
