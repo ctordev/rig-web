@@ -236,6 +236,11 @@ def check_usage_ledger():
     report("usage ledger: fresh/reused split per bucket",
            any(b["reused"] == 800 and b["fresh"] == 200 for b in bs)
            and any(b["reused"] == 0 and b["fresh"] == 2000 for b in bs), f"bs={bs}")
+    sp = {x["model"]: x for x in d.get("speeds", [])}
+    report("usage ledger: rolling speed over the last 1000 uses",
+           sp.get("m-test", {}).get("requests") == 2
+           and abs(sp.get("m-test", {}).get("tps", 0) - 300 / 14) < 0.2,
+           f"speeds={d.get('speeds')}")
     # the hour rollups must mirror the raw journal (they are what get_stats reads)
     with usage._db_lock, usage._db() as con:
         raw = con.execute("SELECT COUNT(*), SUM(output_tokens), SUM(prompt_tokens)"
@@ -249,7 +254,8 @@ def check_usage_ledger():
     usage.reset("m-test")  # per-model reset rebuilds the rollups
     d2 = usage.get_stats("all")
     report("usage ledger: per-model reset clears the rollups",
-           d2["totals"]["requests"] == 0 and d2["by_model"] == [],
+           d2["totals"]["requests"] == 0 and d2["by_model"] == []
+           and not any(x["model"] == "m-test" for x in d2.get("speeds", [])),
            f"totals={d2['totals']['requests']} models={len(d2['by_model'])}")
 
 

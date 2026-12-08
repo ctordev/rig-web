@@ -390,6 +390,14 @@ export interface StatsModel {
   saved_usd: number;
 }
 
+export interface StatsSpeed {
+  model: string;
+  /** average generation speed over the rolling window of last 1000 uses */
+  tps: number;
+  /** requests inside that window */
+  requests: number;
+}
+
 export interface Prices {
   label: string;
   /** $ per 1M fresh prompt tokens */
@@ -427,6 +435,8 @@ export interface StatsResponse {
   };
   buckets: StatsBucket[];
   by_model: StatsModel[];
+  /** rolling speed windows (last 1000 uses per model), window-independent */
+  speeds?: StatsSpeed[];
   prices: Prices;
 }
 

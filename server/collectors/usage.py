@@ -79,6 +79,16 @@ CREATE TABLE IF NOT EXISTS agg_model(
   last_ts   REAL NOT NULL DEFAULT 0,
   PRIMARY KEY(model, hour)
 );
+-- rolling speed window per model: the last 1000 uses, refreshed by the worker
+-- whenever new requests land, so the speed figures slide with time instead of
+-- being diluted by the whole history
+CREATE TABLE IF NOT EXISTS agg_speed(
+  model     TEXT PRIMARY KEY,
+  requests  INTEGER NOT NULL DEFAULT 0,
+  output    INTEGER NOT NULL DEFAULT 0,
+  decode_ms REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS requests_model_ts ON requests(model, ts);
 """
 
 # $ per 1M tokens + money conversions — editable via the UI, applied
@@ -135,6 +145,12 @@ def _connect() -> sqlite3.Connection:
     # one-time: seed the hour rollups from the journals that predate them
     if not con.execute("SELECT 1 FROM meta WHERE key='agg_v1'").fetchone():
         _rebuild_agg(con)
+    # one-time: seed the rolling speed windows (the agg_v1 journal predates them)
+    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v1'").fetchone():
+        for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
+            _refresh_speed(con, mo)
+        con.execute("INSERT INTO meta(key, value) VALUES('speed_v1', '1') "
+                    "ON CONFLICT(key) DO UPDATE SET value='1'")
     return con
 
 
@@ -171,12 +187,31 @@ def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
         )
 
 
+def _refresh_speed(con, model: str) -> None:
+    """Recompute one model's rolling speed window: the last 1000 uses.
+    Cheap (index on model+ts) and idempotent — the worker calls it for every
+    model that got new requests this tick."""
+    rows = con.execute(
+        "SELECT output_tokens, decode_ms FROM requests"
+        " WHERE model=? ORDER BY ts DESC LIMIT 1000", (model,)).fetchall()
+    if not rows:
+        con.execute("DELETE FROM agg_speed WHERE model=?", (model,))
+        return
+    con.execute(
+        "INSERT INTO agg_speed(model, requests, output, decode_ms)"
+        " VALUES(?,?,?,?) ON CONFLICT(model) DO UPDATE SET"
+        " requests=excluded.requests, output=excluded.output,"
+        " decode_ms=excluded.decode_ms",
+        (model, len(rows), sum(r[0] for r in rows), sum(r[1] for r in rows)))
+
+
 def _rebuild_agg(con) -> None:
     """Recompute the hour rollups from the raw journal. Runs on the one-time
     migration and after a reset only — neither the read path nor the 5 s
     ingest ever needs it."""
     con.execute("DELETE FROM agg_hour")
     con.execute("DELETE FROM agg_model")
+    con.execute("DELETE FROM agg_speed")
     hours: dict = {}
     models: dict = {}
     for ts, mo, p, ru, out, pms, dms in con.execute(
@@ -207,6 +242,8 @@ def _rebuild_agg(con) -> None:
         [(mo, h, *v) for (mo, h), v in models.items()])
     con.execute("INSERT INTO meta(key, value) VALUES('agg_v1', '1') "
                 "ON CONFLICT(key) DO UPDATE SET value='1'")
+    for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
+        _refresh_speed(con, mo)
 
 
 def _record_requests(model: str, reqs: list) -> int:
@@ -278,7 +315,10 @@ def _record_requests(model: str, reqs: list) -> int:
             " decode_ms=decode_ms+excluded.decode_ms,"
             " last_ts=MAX(last_ts, excluded.last_ts)",
             [(mo, h, *v) for (mo, h), v in model_d.items()])
-        return sum(a[0] for a in hour_d.values())
+        # the rolling speed windows follow the new requests right away
+        for mo in {k[0] for k in model_d}:
+            _refresh_speed(con, mo)
+        return sum(a[0] for a in hour_d.values()), list(model_d.keys())
 
 
 # ------------------------------------------------------------------ sampling
@@ -523,6 +563,10 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             " WHERE hour>=? AND hour<? GROUP BY model"
             " ORDER BY SUM(prompt)+SUM(output) DESC LIMIT 12",
             (start, stop)).fetchall()
+        # rolling speed windows are window-independent: the last 1000 uses
+        speeds = con.execute(
+            "SELECT model, requests, output, decode_ms FROM agg_speed"
+        ).fetchall()
 
     # r rows are (bucket index, count, prompt, reused, output): drop the join
     # key from the value so the loop below reads count/prompt/reused/output
@@ -577,6 +621,14 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             "energy_rub": round((e_sums[0] + e_sums[1]) / 1000.0 * prices["tariff_rub_kwh"], 4),
         },
         "buckets": buckets,
+        "speeds": [
+            {
+                "model": s[0],
+                "requests": s[1],
+                "tps": round(s[2] / (s[3] / 1000), 1) if s[3] > 0 else 0.0,
+            }
+            for s in speeds
+        ],
         "by_model": [
             {
                 "model": mrow[0] or "—",

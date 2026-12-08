@@ -12,7 +12,6 @@ import {
   fetchState,
   fetchStats,
   fmtContext,
-  fmtTokS,
   startModel,
   stopModel,
   useSSE,
@@ -54,9 +53,8 @@ function loadPending(): PendingStart | null {
 const SPEED_RED = 20;
 const SPEED_GREEN = 120;
 
-function speedColor(out: number, decodeMs: number): string {
-  const v = decodeMs > 0 ? out / (decodeMs / 1000) : 0;
-  const t = Math.min(1, Math.max(0, (v - SPEED_RED) / (SPEED_GREEN - SPEED_RED)));
+function speedColor(tps: number): string {
+  const t = Math.min(1, Math.max(0, (tps - SPEED_RED) / (SPEED_GREEN - SPEED_RED)));
   return `hsl(${Math.round(t * 140)}, 80%, 62%)`;
 }
 
@@ -92,17 +90,17 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
       .catch((e) => setListError(errText(e)));
   }, []);
 
-  // rough journal-derived figures per model (whole history): average
-  // generation speed; the cost lives in the Stats tab, here only speed
-  const [usage, setUsage] = useState<Record<string, { out: number; decode_ms: number; requests: number }>>({});
+  // rough journal-derived figures per model: the rolling speed window (last
+  // 1000 uses) with its size; the cost lives in the Stats tab
+  const [usage, setUsage] = useState<Record<string, { tps: number; requests: number }>>({});
   useEffect(() => {
     let stop = false;
     const load = () =>
       fetchStats("all")
         .then((s) => {
           if (stop) return;
-          const next: Record<string, { out: number; decode_ms: number; requests: number }> = {};
-          for (const b of s.by_model) next[b.model] = { out: b.output, decode_ms: b.decode_ms, requests: b.requests };
+          const next: Record<string, { tps: number; requests: number }> = {};
+          for (const sp of s.speeds ?? []) next[sp.model] = { tps: sp.tps, requests: sp.requests };
           setUsage(next);
         })
         .catch(() => undefined);
@@ -283,13 +281,13 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {fmtContext(m.context)} · {m.parallel} слот.
                               </span>
                             )}
-                            {!isPending && u && u.requests > 0 && (
+                            {!isPending && u && u.requests > 0 && u.tps > 0 && (
                               <span
                                 className="model-usage mono"
-                                title={`${u.requests} запросов по журналу · средняя скорость генерации`}
-                                style={{ color: speedColor(u.out, u.decode_ms), borderColor: speedColor(u.out, u.decode_ms) }}
+                                title={`окно последних ${u.requests} использований · средняя скорость генерации`}
+                                style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
                               >
-                                {fmtTokS(u.out, u.decode_ms)}
+                                {u.tps.toFixed(0)} ток/с
                               </span>
                             )}
                           </div>

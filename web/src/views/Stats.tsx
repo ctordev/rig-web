@@ -511,6 +511,8 @@ export function Stats() {
     let acc = 0;
     return a.map((v) => (acc += v));
   };
+  // speed comes from the rolling last-1000-uses window, not the selected one
+  const speedBy = new Map((data?.speeds ?? []).map((s) => [s.model, s]));
   // cost recomputed client-side so the «reused» toggle can drop cached
   // tokens: mirrors _usd_for on the server (fresh·in + reused·cached +
   // output·out), so with the toggle on the numbers match the API's
@@ -748,7 +750,12 @@ export function Stats() {
                       {reusedOn && <td className="num">{compact.format(m.reused)}</td>}
                       <td className="num">{compact.format(m.output)}</td>
                       <td className="num">{fmtHours(m.decode_ms)}</td>
-                      <td className="num">{fmtTokS(m.output, m.decode_ms)}</td>
+                      <td className="num" title="окно последних 1000 использований">
+                        {(() => {
+                          const sp = speedBy.get(m.model);
+                          return sp && sp.tps > 0 ? `${sp.tps.toFixed(0)} ток/с` : fmtTokS(m.output, m.decode_ms);
+                        })()}
+                      </td>
                       <td className="num">{fmtUsd(costUsd(m.fresh, m.reused, m.output))}</td>
                       {reusedOn && <td className="num tone-ok">{prices ? fmtRub(m.saved_usd * prices.usd_rub) : "—"}</td>}
                       <td className="num mono">{fmtClock(m.last_ts)}</td>
