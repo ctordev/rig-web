@@ -882,11 +882,6 @@ a.btn {
   line-height: 1.55;
 }
 
-/* the action row under the «Инстанс» card stats (the monitor link) */
-.instance-actions {
-  margin-top: 8px;
-}
-
 .btn:hover:not(:disabled) {
   border-color: var(--chart-cursor);
   background: #1c2333;

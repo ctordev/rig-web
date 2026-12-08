@@ -91,12 +91,6 @@ function slotStateClass(state: string | null | undefined): string {
   }
 }
 
-function stateTone(state: string | null | undefined): BadgeTone {
-  if (state === "ready") return "ok";
-  if (state === "draining") return "warn";
-  return "dim";
-}
-
 function num(v: number | null | undefined, digits = 0): string {
   return fmtNum(v ?? null, digits);
 }
@@ -287,8 +281,10 @@ export function Strata({
           title="Инстанс · модель"
           badge={
             <>
-              <Badge tone={stateTone(inst.state)}>{inst.state ?? "—"}</Badge>
               {model.loaded === false ? <Badge tone="warn">модель не загружена</Badge> : <Badge tone="ok">загружена</Badge>}
+              <a className="btn btn-sm" href={monitorUrl(engine?.port)} target="_blank" rel="noreferrer">
+                Стандартный монитор ↗
+              </a>
             </>
           }
         >
@@ -312,11 +308,6 @@ export function Strata({
               { label: "источник", value: monitor.source ?? "—" },
             ]}
           />
-          <div className="instance-actions">
-            <a className="btn btn-sm" href={monitorUrl(engine?.port)} target="_blank" rel="noreferrer">
-              Стандартный монитор ↗
-            </a>
-          </div>
         </Card>
 
         <Card title="Очередь" badge={<Badge tone={(work.queued ?? 0) > 0 ? "warn" : "dim"}>{num(work.queued ?? 0)} в очереди</Badge>}>
