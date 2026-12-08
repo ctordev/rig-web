@@ -1025,7 +1025,9 @@ a.btn {
 
 .slots-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  /* the floor keeps the longest line — «prompt 262 144 tok» at 13.5 px mono —
+     on one row: label + gap + value + padding needs ~168 px, 176 leaves room */
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
   gap: 10px;
 }
 
