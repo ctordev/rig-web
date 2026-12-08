@@ -311,25 +311,20 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       {hist.nCores === 0 ? (
         <div className="cpu-cores-hint">нет данных о ядрах</div>
       ) : (
-        <>
-          <div className="cpu-cores-hint">
-            загрузка каждого ядра, % · история 10 с · обновление 500 мс · рамка — средняя за 2 с
-          </div>
-          <div className="cpu-cores-plot" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
-            <canvas ref={canvasRef} />
-            {hover !== null && hoverV !== null && (
-              <div
-                className="cpu-cores-tip"
-                style={{
-                  left: (hover % cols) * colStep + cellW / 2,
-                  top: Math.floor(hover / cols) * (CELL_H + GAP),
-                }}
-              >
-                ядро {hover} · {hoverV.toFixed(0)} % · 2 с: {hoverAvg?.toFixed(0) ?? "—"} %
-              </div>
-            )}
-          </div>
-        </>
+        <div className="cpu-cores-plot" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
+          <canvas ref={canvasRef} />
+          {hover !== null && hoverV !== null && (
+            <div
+              className="cpu-cores-tip"
+              style={{
+                left: (hover % cols) * colStep + cellW / 2,
+                top: Math.floor(hover / cols) * (CELL_H + GAP),
+              }}
+            >
+              ядро {hover} · {hoverV.toFixed(0)} % · 2 с: {hoverAvg?.toFixed(0) ?? "—"} %
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
