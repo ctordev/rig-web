@@ -30,6 +30,17 @@ interface PendingStart {
 
 const LOAD_ESTIMATE_SEC = 90; // typical load time, for the progress bar
 
+// speed chip coloring: red at ≤20 tok/s, green at ≥120 tok/s, the hue ramps
+// through amber/yellow between them (no muddy RGB lerp)
+const SPEED_RED = 20;
+const SPEED_GREEN = 120;
+
+function speedColor(out: number, decodeMs: number): string {
+  const v = decodeMs > 0 ? out / (decodeMs / 1000) : 0;
+  const t = Math.min(1, Math.max(0, (v - SPEED_RED) / (SPEED_GREEN - SPEED_RED)));
+  return `hsl(${Math.round(t * 140)}, 80%, 62%)`;
+}
+
 function errText(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.status === 409) return "конфликт: модель уже запущена или не запущена";
@@ -252,6 +263,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                               <span
                                 className="model-usage mono"
                                 title={`${u.requests} запросов по журналу · средняя скорость генерации`}
+                                style={{ color: speedColor(u.out, u.decode_ms), borderColor: speedColor(u.out, u.decode_ms) }}
                               >
                                 {fmtTokS(u.out, u.decode_ms)}
                               </span>
