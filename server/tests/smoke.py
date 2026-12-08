@@ -229,18 +229,28 @@ def check_usage_ledger():
     now = time.time()
     usage._record_requests("m-test", [
         {"id": "a", "time": now - 7000, "prompt_tokens": 1000, "reused": 800,
-         "output_tokens": 100, "decode_ms": 5000},
+         "output_tokens": 100, "decode_ms": 5000, "finish": "stop"},
+        # b/c decode intervals in absolute time: b reads its prompt for 2 s
+        # (admission now-60 -> decode [now-58, now-50]), c decodes
+        # [now-54, now-48]; they overlap, so the union counts it once and the
+        # total speed (700/10) must exceed the per-stream one (100/5)
         {"id": "b", "time": now - 60, "prompt_tokens": 2000, "reused": 0,
-         "output_tokens": 200, "decode_ms": 9000},
-        # c overlaps b on purpose: the union counts the overlap once, so the
-        # total speed (800/19) must exceed the per-stream one (800/24)
+         "output_tokens": 200, "decode_ms": 8000, "prompt_ms": 2000,
+         "finish": "stop"},
         {"id": "c", "time": now - 55, "prompt_tokens": 500, "reused": 0,
-         "output_tokens": 500, "decode_ms": 10000},
+         "output_tokens": 500, "decode_ms": 6000, "prompt_ms": 1000,
+         "finish": "stop"},
+        # a cancelled request carries placeholder phase timings (the engine
+        # stopped counting when the client went away): it must not touch the
+        # speed window even though it stays in the journal
+        {"id": "d", "time": now - 30, "prompt_tokens": 100, "reused": 0,
+         "output_tokens": 999, "decode_ms": 5000, "prompt_ms": 999000,
+         "finish": "cancel"},
     ])
     d = usage.get_stats("day")
     bs = [b for b in d["buckets"] if b["requests"]]
-    report("usage ledger: 3 synthetic requests land in hourly buckets",
-           len(bs) >= 1 and sum(b["requests"] for b in bs) == 3, f"bs={bs}")
+    report("usage ledger: 4 synthetic requests land in hourly buckets",
+           len(bs) >= 1 and sum(b["requests"] for b in bs) == 4, f"bs={bs}")
     report("usage ledger: bucket sums match totals (no field shift)",
            sum(b["requests"] for b in bs) == d["totals"]["requests"]
            and sum(b["prompt"] for b in bs) == d["totals"]["prompt_tokens"]
@@ -251,11 +261,11 @@ def check_usage_ledger():
            and any(b["reused"] == 0 and b["fresh"] >= 2000 for b in bs), f"bs={bs}")
     sp = {x["model"]: x for x in d.get("speeds", [])}
     report("usage ledger: GEN-path solo speed and slot-path total speed",
-           sp.get("m-test", {}).get("requests") == 3
+           sp.get("m-test", {}).get("requests") == 4
            and sp.get("m-test", {}).get("solo_requests") == 1
            and sp.get("m-test", {}).get("multi_requests") == 2
            and abs(sp.get("m-test", {}).get("tps_stream", 0) - 20) < 0.3
-           and abs(sp.get("m-test", {}).get("tps", 0) - 50) < 0.3,
+           and abs(sp.get("m-test", {}).get("tps", 0) - 70) < 0.3,
            f"speeds={d.get('speeds')}")
     # the hour rollups must mirror the raw journal (they are what get_stats reads)
     with usage._db_lock, usage._db() as con:

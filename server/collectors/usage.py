@@ -32,11 +32,15 @@ from . import gpu
 _TICK_SEC = 5.0        # worker period: metrics + GPU energy
 _CPU_EVERY = 2         # turbostat fork is heavy (~1 s): sample every 10 s
 _CPU_HOLD_SEC = 30.0   # keep the last known CPU wattage for at most this gap
+# speed windows per execution path, sized to each path's cadence: GEN uses
+# arrive with every chat turn, slot uses come in rare load-test episodes
+_SOLO_WINDOW = 200
+_MULTI_WINDOW = 20
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests(
   id            TEXT PRIMARY KEY,   -- engine request id, the dedup key
-  ts            REAL NOT NULL,      -- engine-side finish time (epoch s)
+  ts            REAL NOT NULL,      -- engine-side admission (start) time (epoch s)
   model         TEXT NOT NULL,
   prompt_tokens INTEGER NOT NULL,
   reused        INTEGER NOT NULL,
@@ -79,9 +83,9 @@ CREATE TABLE IF NOT EXISTS agg_model(
   last_ts   REAL NOT NULL DEFAULT 0,
   PRIMARY KEY(model, hour)
 );
--- rolling speed window per model: the last 1000 uses, refreshed by the worker
--- whenever new requests land, so the speed figures slide with time instead of
--- being diluted by the whole history
+-- rolling speed window per model: the last 1000 uses are fetched and split by
+-- execution path, then each path keeps its own recent window (GEN 200 uses,
+-- slots 20), refreshed by the worker whenever new requests land
 CREATE TABLE IF NOT EXISTS agg_speed(
   model          TEXT PRIMARY KEY,
   requests       INTEGER NOT NULL DEFAULT 0,   -- window size (last 1000 uses)
@@ -150,13 +154,16 @@ def _connect() -> sqlite3.Connection:
     if not con.execute("SELECT 1 FROM meta WHERE key='agg_v1'").fetchone():
         _rebuild_agg(con)
     # one-time: the speed window is rebuilt per execution path (GEN vs slots);
-    # older shapes are dropped and recreated from the current schema
-    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v4'").fetchone():
+    # older shapes are dropped and recreated from the current schema. v5: spans
+    # start after the prompt (admission time, not finish) and cancel/disconnect
+    # rows leave the window. v6: per-path recency windows (200 GEN / 20 slots)
+    # — a 1000-use pool never let a new load test move the MT figure
+    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v6'").fetchone():
         con.execute("DROP TABLE IF EXISTS agg_speed")
         con.executescript(_SCHEMA)
         for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
             _refresh_speed(con, mo)
-        con.execute("INSERT INTO meta(key, value) VALUES('speed_v4', '1') "
+        con.execute("INSERT INTO meta(key, value) VALUES('speed_v6', '1') "
                     "ON CONFLICT(key) DO UPDATE SET value='1'")
     return con
 
@@ -209,8 +216,7 @@ def _parallel_of(model: str) -> int | None:
 
 
 def _refresh_speed(con, model: str) -> None:
-    """Recompute one model's rolling speed window: the last 1000 uses, split
-    by execution path.
+    """Recompute one model's rolling speed window, split by execution path.
 
     The engine decodes a lone request on the GEN path and batches overlapping
     ones through slots — two different routes with different per-stream
@@ -224,51 +230,76 @@ def _refresh_speed(con, model: str) -> None:
               intervals (overlaps counted once — the engine's total
               throughput while it batched).
 
+    Each path keeps its own recent window, sized to its cadence: GEN uses
+    arrive with every chat turn (last 200), slot uses come in rare episodes
+    (last 20) — so a new load test owns the MT figure at once instead of
+    sliding out of a 1000-use window over days, and an old pathological
+    episode stops diluting the number.
+
     A starter that declares 0/1 slots cannot decode two requests at once, so
     for it any overlap is a decode_ms artifact and the whole window is one
     GEN path (multi stays empty). Models the starter list does not know keep
-    the component split."""
+    the component split.
+
+    The engine's `time` is the admission instant, and the phases run in order:
+    the prompt is read in [ts, ts + prompt_ms], then the tokens stream in
+    [ts + prompt_ms, ts + prompt_ms + decode_ms] — that second interval is the
+    span. Cancelled/disconnected requests never reached the end: the engine
+    stops counting when the client goes away and their phase timings are
+    placeholders (prompt_ms measured in hours, spans landing in the future),
+    so they stay out of the window — their tokens remain in the ledger."""
     rows = con.execute(
-        "SELECT ts, output_tokens, decode_ms FROM requests"
+        "SELECT ts, output_tokens, decode_ms, prompt_ms, finish FROM requests"
         " WHERE model=? ORDER BY ts DESC LIMIT 1000", (model,)).fetchall()
     if not rows:
         con.execute("DELETE FROM agg_speed WHERE model=?", (model,))
         return
     spans = []
-    for ts, out, dec in rows:
+    for ts, out, dec, pms, fin in rows:
+        if fin in ("cancel", "disconnect"):
+            continue
         dec_s = (dec or 0.0) / 1000.0
         if dec_s <= 0:
             continue
-        spans.append((ts - dec_s, ts, out or 0))
+        start = ts + (pms or 0.0) / 1000.0
+        spans.append((start, start + dec_s, out or 0))
     spans.sort()
     par = _parallel_of(model)
+    solo_pool: list = []   # (start, end, output) of GEN-path uses
+    multi_pool: list = []  # (start, end, output) of slot-path uses
     if par is not None and par <= 1:
-        solo_n = len(spans)
-        solo_out = sum(o for _s, _e, o in spans)
-        solo_ms = sum(e - s for s, e, _o in spans)
-        multi_n = multi_out = 0
-        multi_ms = 0.0
+        solo_pool = spans
     else:
-        comps: list = []  # [start, end, [(end, output), …]]
+        comps: list = []  # [start, end, [(start, end, output), …]]
         for s, e, o in spans:
             if comps and s <= comps[-1][1]:
                 comps[-1][1] = max(comps[-1][1], e)
-                comps[-1][2].append((e, o))
+                comps[-1][2].append((s, e, o))
             else:
-                comps.append([s, e, [(e, o)]])
-        solo_n = solo_out = 0
-        solo_ms = 0.0
-        multi_n = multi_out = 0
-        multi_ms = 0.0
-        for cs, ce, members in comps:
+                comps.append([s, e, [(s, e, o)]])
+        for _cs, _ce, members in comps:
             if len(members) == 1:
-                solo_n += 1
-                solo_out += members[0][1]
-                solo_ms += ce - cs
+                solo_pool.append(members[0])
             else:
-                multi_n += len(members)
-                multi_out += sum(o for _e, o in members)
-                multi_ms += ce - cs
+                multi_pool.extend(members)
+    # recency windows, then the two aggregates
+    solo_pool = sorted(solo_pool, key=lambda m: -m[1])[:_SOLO_WINDOW]
+    multi_pool = sorted(multi_pool, key=lambda m: -m[1])[:_MULTI_WINDOW]
+    solo_n = len(solo_pool)
+    solo_out = sum(o for _s, _e, o in solo_pool)
+    solo_ms = sum(e - s for s, e, _o in solo_pool)
+    multi_n = len(multi_pool)
+    multi_out = sum(o for _s, _e, o in multi_pool)
+    # the slot path counts episode wall time: re-merge the kept uses, an
+    # overlap counted once
+    multi_pool.sort()
+    episodes: list = []
+    for s, e, _o in multi_pool:
+        if episodes and s <= episodes[-1][1]:
+            episodes[-1][1] = max(episodes[-1][1], e)
+        else:
+            episodes.append([s, e])
+    multi_ms = sum(e - s for s, e in episodes)
     con.execute(
         "INSERT INTO agg_speed(model, requests, solo_requests, solo_output,"
         " solo_ms, multi_requests, multi_output, multi_union_ms)"

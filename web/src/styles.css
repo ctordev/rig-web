@@ -980,9 +980,7 @@ a.btn {
 
 .strata-grid {
   display: grid;
-  /* the left column holds short fact cards (Инстанс · модель, Очередь,
-     Устройства движка); the charts and the task rows own the wider 2/3 */
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   align-items: stretch;
 }
@@ -1004,19 +1002,23 @@ a.btn {
   min-height: 320px;
 }
 
-/* live-task rows: one column while a single request runs (a slot-less model has
-   exactly one, and splitting it would be pointless), and from two rows on an
-   adaptive grid that fits as many columns of ≥330 px as the card has room for —
-   three on a 4K panel, two on a laptop, one again as the window narrows. No
-   media query: auto-fill recomputes with the card's own width. */
+/* live-task rows: one column by default, two once the card itself is wide
+   enough for the texts to fit without wrapping (container query — the card
+   lives in half of the grid, its width is what matters, not the window's) */
 .task-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 0 18px;
 }
 
-.task-list-multi {
-  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+.progress-card {
+  container-type: inline-size;
+}
+
+@container (min-width: 950px) {
+  .task-list-multi {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .slots-grid {
