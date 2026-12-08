@@ -432,8 +432,21 @@ export function Strata({
               single line; the second column only earns its width once there are
               several requests to fill it, and only when the card is wide */}
           {liveReqs.length === 0 ? (
-            <div className="hint">
-              {opActive ? `движок: ${liveLabel(liveOp)}` : "нет активных задач — движок простаивает"}
+            /* the idle state is drawn as a row of the same shape as a live one,
+               so the card does not change height when a request starts */
+            <div className="task-list">
+              <div className="task-row task-row-idle">
+                <Badge tone="dim">idle</Badge>
+                <div className="task-body">
+                  <div className="task-line">
+                    <span>{opActive ? liveLabel(liveOp) : "Движок простаивает"}</span>
+                    <span className="mono task-nums">нет активных задач</span>
+                  </div>
+                  <div className="progress task-progress">
+                    <i style={{ width: "0%" }} />
+                  </div>
+                </div>
+              </div>
             </div>
           ) : (
             <div className={`task-list${liveReqs.length > 1 ? " task-list-multi" : ""}`}>
@@ -487,11 +500,11 @@ export function Strata({
                         <span>{phaseLabel(r.state, lv)}</span>
                         {nums !== null && <span className="mono task-nums">{nums}</span>}
                       </div>
-                      {bar !== null && (
-                        <div className="progress task-progress">
-                          <i style={{ width: `${bar}%` }} />
-                        </div>
-                      )}
+                      {/* the track is always there: a row whose bar appears
+                          mid-flight would otherwise grow the card */}
+                      <div className="progress task-progress">
+                        <i style={{ width: `${bar ?? 0}%` }} />
+                      </div>
                     </div>
                     {r.slot != null ? (
                       <span className="mono task-route">S{r.slot}</span>

@@ -1562,6 +1562,13 @@ a.btn {
   color: var(--text-faint);
 }
 
+/* the idle placeholder row: the card's one row when nothing runs, drawn in the
+   shape of a live row so the card height does not jump when work starts */
+.task-row-idle {
+  color: var(--text-dim);
+  border-bottom: none;
+}
+
 /* the request id on a solo progress row — the solo view has no request table */
 .task-id {
   flex: none;
