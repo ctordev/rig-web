@@ -1004,19 +1004,23 @@ a.btn {
   min-height: 320px;
 }
 
-/* live-task rows: one column while a single request runs (a slot-less model has
-   exactly one, and splitting it would be pointless), and from two rows on an
-   adaptive grid that fits as many columns of ≥330 px as the card has room for —
-   three on a 4K panel, two on a laptop, one again as the window narrows. No
-   media query: auto-fill recomputes with the card's own width. */
+/* live-task rows: a wrapping flex line, not a grid. The basis (25% − a share
+   of the gap) fits at most four rows across — five would always overflow —
+   and flex-grow stretches a line to the full card width. The component sets
+   flex-grow: 0 inline on a trailing partial line, so a request there keeps
+   its column width instead of becoming a full-width band after a full line.
+   The 330 px floor keeps the texts from squeezing together when the card
+   narrows; below it the line simply holds three, two or one row. */
 .task-list {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
   gap: 0 18px;
 }
 
-.task-list-multi {
-  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+.task-list > .task-row {
+  flex: 1 1 calc(25% - 13.5px);
+  min-width: min(330px, 100%);
 }
 
 .slots-grid {
@@ -1565,13 +1569,6 @@ a.btn {
 .task-row-idle {
   color: var(--text-dim);
   border-bottom: none;
-}
-
-/* the request id on a solo progress row — the solo view has no request table */
-.task-id {
-  flex: none;
-  font-size: 12px;
-  color: var(--text-faint);
 }
 
 /* ------------------------------------------------------------ statistics -- */

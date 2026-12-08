@@ -4,7 +4,7 @@
 // activity event log. Every number refreshes with the SSE stream; the
 // monitor snapshot itself is refreshed by a background thread at 1 Hz.
 
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   fmtClock,
   fmtContext,
@@ -169,6 +169,29 @@ export function Strata({
     return { times, series };
   }, [points]);
 
+  /* live-task wrapping state: the progress card lists every live request in
+     lines of at most four; a full line stretches to the card width, a trailing
+     partial line keeps its natural column width instead (the tail items get an
+     inline flex-grow: 0 — pure CSS cannot say "do not stretch when the line
+     above is full"). The hooks stay above the early returns below so the hook
+     order never changes with the snapshot state. */
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [listW, setListW] = useState(0);
+  // the list element exists only while the engine is up, the monitor answered
+  // and at least one request is live — the effect re-attaches when that flips
+  const listMounted =
+    (snapshot?.strata?.monitor?.work?.requests ?? []).length > 0 &&
+    !!snapshot?.strata?.engine?.up &&
+    !!snapshot?.strata?.monitor;
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    setListW(el.clientWidth);
+    const ro = new ResizeObserver(() => setListW(el.clientWidth));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [listMounted]);
+
   if (!snapshot) {
     return (
       <Card title="Strata">
@@ -270,6 +293,19 @@ export function Strata({
   const uptime = fmtUptime(inst.boot_time ?? null, snapshot.ts);
   const cacheTokens = slots.reduce((s, c) => s + (c.held_tokens ?? 0), 0);
   const evRows = (activity?.events ?? []).slice(-12).reverse();
+
+  // rows across: items fit while k*natural + (k-1)*gap <= width, gap 18 px,
+  // natural = max(330 px floor, 25% - 13.5 px) — the same numbers as the CSS
+  const perLine =
+    listW > 0
+      ? Math.max(1, Math.min(4, Math.floor((listW + 18) / (Math.max(330, listW / 4 - 13.5) + 18))))
+      : 1;
+  // index where the trailing partial line starts, -1 when every line is full
+  // (an empty list never reaches the partial case: 0 > perLine is false)
+  const tailFrom =
+    liveReqs.length > perLine && liveReqs.length % perLine !== 0
+      ? Math.floor(liveReqs.length / perLine) * perLine
+      : -1;
 
   return (
     <div className="strata">
@@ -428,9 +464,9 @@ export function Strata({
             </span>
             <span className={`state-chip error${errRecent > 0 ? " on" : ""}`}><i />Error</span>
           </div>
-          {/* one row (a slot-less model has exactly one live request) stays on a
-              single line; the second column only earns its width once there are
-              several requests to fill it, and only when the card is wide */}
+          {/* live requests wrap into lines of at most four; a trailing partial
+              line keeps its natural column width instead of stretching across
+              the card (flex-grow: 0 from the tailFrom computation above) */}
           {liveReqs.length === 0 ? (
             /* the idle state is drawn as a row of the same shape as a live one,
                so the card does not change height when a request starts */
@@ -449,10 +485,10 @@ export function Strata({
               </div>
             </div>
           ) : (
-            <div className={`task-list${liveReqs.length > 1 ? " task-list-multi" : ""}`}>
+            <div className="task-list" ref={listRef}>
               {/* every live request gets a row — the badge counts them all, so
                   the list must too (a cap once showed 8 of 17) */}
-              {liveReqs.map((r) => {
+              {liveReqs.map((r, i) => {
                 // a request on a slot carries its own counters; a slot-less
                 // (parallel=0) request has none in telemetry, and the engine
                 // reports its progress in the /metrics `live` block instead
@@ -474,19 +510,13 @@ export function Strata({
                     : state === "reading" || state === "admitted"
                       ? elapsedSince(r.admitted_at, snapshot.ts)
                       : null;
-                // the time to the first token: the row carries it here, because
-                // the solo view has no «Живые запросы» table to put it in
-                const ttft =
-                  r.slot == null && r.first_engine_token_s != null
-                    ? ` · 1-й токен ${num(r.first_engine_token_s, 2)} с`
-                    : "";
                 const nums =
                   state === "reading" && total > 0
                     ? `${fmtTok(read)} / ${fmtTok(total)} токенов · ${readPct} %`
                     : gen > 0
-                      ? `${fmtTok(gen)} токенов${max ? ` / ${fmtTok(max)}` : ""}${rate != null ? ` · ${num(rate, 1)} t/s` : ""}${ttft}`
+                      ? `${fmtTok(gen)} токенов${max ? ` / ${fmtTok(max)}` : ""}${rate != null ? ` · ${num(rate, 1)} t/s` : ""}`
                       : total > 0 || waited != null
-                        ? `${total > 0 ? `${fmtTok(total)} prompt` : "ожидание"}${waited != null ? ` · ${num(waited, 1)} с` : ""}${ttft}`
+                        ? `${total > 0 ? `${fmtTok(total)} prompt` : "ожидание"}${waited != null ? ` · ${num(waited, 1)} с` : ""}`
                         : null;
                 const bar =
                   state === "reading" && total > 0
@@ -495,7 +525,11 @@ export function Strata({
                       ? genPct
                       : null;
                 return (
-                  <div key={r.id} className="task-row">
+                  <div
+                    key={r.id}
+                    className="task-row"
+                    style={tailFrom >= 0 && i >= tailFrom ? { flexGrow: 0 } : undefined}
+                  >
                     <Badge tone={state === "generating" || state === "decoding" ? "ok" : "info"}>{state}</Badge>
                     <div className="task-body">
                       <div className="task-line">
@@ -508,15 +542,7 @@ export function Strata({
                         <i style={{ width: `${bar ?? 0}%` }} />
                       </div>
                     </div>
-                    {r.slot != null ? (
-                      <span className="mono task-route">S{r.slot}</span>
-                    ) : (
-                      r.id && (
-                        <span className="mono task-id" title={`id запроса: ${r.id}`}>
-                          {r.id.slice(0, 8)}
-                        </span>
-                      )
-                    )}
+                    {r.slot != null && <span className="mono task-route">S{r.slot}</span>}
                   </div>
                 );
               })}
