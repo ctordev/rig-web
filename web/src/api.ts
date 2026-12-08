@@ -398,6 +398,9 @@ export interface StatsSpeed {
   tps_stream: number;
   /** requests inside that window */
   requests: number;
+  /** of which ran alone (GEN path) and in overlap (slot path) */
+  solo_requests: number;
+  multi_requests: number;
 }
 
 export interface Prices {

@@ -752,10 +752,16 @@ export function Stats() {
                       {reusedOn && <td className="num">{compact.format(m.reused)}</td>}
                       <td className="num">{compact.format(m.output)}</td>
                       <td className="num">{fmtHours(m.decode_ms)}</td>
-                      <td className="num">
+                      <td
+                        className="num"
+                        title={sp && sp.tps_stream > 0 ? `путь GEN: один поток · окно последних ${sp.solo_requests} использований` : undefined}
+                      >
                         {sp && sp.tps_stream > 0 ? `${sp.tps_stream.toFixed(0)} t/s` : "—"}
                       </td>
-                      <td className="num">
+                      <td
+                        className="num"
+                        title={sp && sp.tps > 0 ? `путь слотов: суммарно · окно последних ${sp.multi_requests} использований` : undefined}
+                      >
                         {sp && sp.tps > 0 ? `${sp.tps.toFixed(0)} t/s` : "—"}
                       </td>
                       <td className="num">{fmtUsd(costUsd(m.fresh, m.reused, m.output))}</td>

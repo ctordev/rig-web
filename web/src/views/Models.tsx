@@ -92,15 +92,15 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
 
   // rough journal-derived figures per model: the rolling speed window (last
   // 1000 uses) with its size; the cost lives in the Stats tab
-  const [usage, setUsage] = useState<Record<string, { tps: number; tps_stream: number; requests: number }>>({});
+  const [usage, setUsage] = useState<Record<string, { tps: number; tps_stream: number; requests: number; solo: number; multi: number }>>({});
   useEffect(() => {
     let stop = false;
     const load = () =>
       fetchStats("all")
         .then((s) => {
           if (stop) return;
-          const next: Record<string, { tps: number; tps_stream: number; requests: number }> = {};
-          for (const sp of s.speeds ?? []) next[sp.model] = { tps: sp.tps, tps_stream: sp.tps_stream, requests: sp.requests };
+          const next: Record<string, { tps: number; tps_stream: number; requests: number; solo: number; multi: number }> = {};
+          for (const sp of s.speeds ?? []) next[sp.model] = { tps: sp.tps, tps_stream: sp.tps_stream, requests: sp.requests, solo: sp.solo_requests, multi: sp.multi_requests };
           setUsage(next);
         })
         .catch(() => undefined);
@@ -287,7 +287,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {u.tps_stream > 0 && (
                                   <span
                                     className="model-usage mono"
-                                    title={`путь GEN: один поток · окно последних ${u.requests} использований`}
+                                    title={`путь GEN: один поток · окно последних ${u.solo} использований`}
                                     style={{ color: speedColor(u.tps_stream), borderColor: speedColor(u.tps_stream) }}
                                   >
                                     {u.tps_stream.toFixed(0)} t/s
@@ -296,7 +296,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {u.tps > 0 && (
                                   <span
                                     className="model-usage mono"
-                                    title={`MT · путь слотов: много потоков, суммарная скорость · окно последних ${u.requests} использований`}
+                                    title={`MT · путь слотов: много потоков, суммарная скорость · окно последних ${u.multi} использований`}
                                     style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
                                   >
                                     {u.tps.toFixed(0)} t/s
