@@ -580,6 +580,7 @@ export function Stats() {
           type="button"
           className={`chip${cum ? " chip-active" : ""}`}
           onClick={() => setCum((c) => !c)}
+          title="Каждый столбец — сумма с начала периода по этот час/день включительно, а не значение за сам интервал: сколько накопилось к этому моменту"
         >
           Накопительно
         </button>
