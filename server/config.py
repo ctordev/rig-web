@@ -14,8 +14,14 @@ FAKE = os.environ.get("RIG_WEB_FAKE", "") == "1"
 # The rig-web UI has no auth, so by default it stays LAN-only.
 ALLOWED_NETS = os.environ.get("RIG_WEB_ALLOWED_NET", "192.168.1.0/24")
 
+# The engine's HTTP port: where rig-web polls the production engine and the
+# port the engine's built-in web app (chat + the standard Monitor tab) is
+# served on. One port per deployment — the starters share it; move it here
+# (RIG_WEB_ENGINE_PORT) if that ever changes.
+ENGINE_PORT = int(os.environ.get("RIG_WEB_ENGINE_PORT", "8080"))
+
 # Strata production API (read-only polling, never start it from here).
-STRATA_API = "http://127.0.0.1:8080/v1/models"
+STRATA_API = f"http://127.0.0.1:{ENGINE_PORT}/v1/models"
 
 # Log file for a started model: /tmp/rig-web-<id>.log
 LOG_DIR = Path("/tmp")

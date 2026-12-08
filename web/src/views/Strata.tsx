@@ -10,6 +10,7 @@ import {
   fmtContext,
   fmtNum,
   fmtUptime,
+  monitorUrl,
   type MonitorSlot,
   type MonitorWork,
   type StateSnapshot,
@@ -231,6 +232,11 @@ export function Strata({
               },
             ]}
           />
+          <div className="instance-actions">
+            <a className="btn btn-sm" href={monitorUrl(engine?.port)} target="_blank" rel="noreferrer">
+              Стандартный монитор ↗
+            </a>
+          </div>
         </Card>
 
         <Card

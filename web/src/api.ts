@@ -62,6 +62,10 @@ export interface EngineState {
   state: string;
   context: number | null;
   parallel: number | null;
+  /** engine HTTP port: the port rig-web polls the engine on — its built-in
+   *  web app (chat + the standard Monitor tab) is served there too
+   *  (RIG_WEB_ENGINE_PORT, 8080 by default) */
+  port?: number | null;
 }
 
 // monitor — snapshot of `monitor.sh --once --json` (sanitized telemetry v1),
@@ -260,6 +264,16 @@ export interface ModelItem {
 export interface ModelsResponse {
   current: string | null;
   items: ModelItem[];
+}
+
+/** URL of the engine's built-in web app with the Monitor tab open: the
+ *  engine serves its chat+monitor app on its own HTTP port (per starter),
+ *  and the #monitor hash opens the standard Monitor tab directly. The app
+ *  lives on the same host as rig-web (the rig), so the browser's own
+ *  hostname is the host. */
+export function monitorUrl(port: number | null | undefined): string {
+  const p = port && port > 0 ? port : 8080;
+  return `http://${window.location.hostname}:${p}/#monitor`;
 }
 
 export interface StartStopResponse {

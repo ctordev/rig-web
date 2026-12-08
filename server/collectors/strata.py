@@ -36,6 +36,7 @@ def _fake():
             "state": "loaded",
             "context": 262144,
             "parallel": 16,
+            "port": 8080,
         },
         "monitor": {
             "instance": {"state": "running", "uptime_s": int(t % 3600)},
@@ -76,7 +77,7 @@ def _poll_engine_fresh():
         models = payload.get("data") or []
         if not models:
             return {"up": True, "model_id": "", "state": "unknown",
-                    "context": 0, "parallel": 0}
+                    "context": 0, "parallel": 0, "port": config.ENGINE_PORT}
         m = models[0]
         status = m.get("status")
         state = (status.get("value") if isinstance(status, dict) else None) or m.get("state") or "loaded"
@@ -86,10 +87,13 @@ def _poll_engine_fresh():
             "state": state,
             "context": m.get("max_context_length") or m.get("context_length") or m.get("context") or 0,
             "parallel": m.get("n_parallel") or m.get("parallel") or 0,
+            # the port this very poll succeeded on — where the engine's
+            # built-in web app (and its Monitor tab) is served
+            "port": config.ENGINE_PORT,
         }
     except Exception:
         return {"up": False, "model_id": "", "state": "down",
-                "context": 0, "parallel": 0}
+                "context": 0, "parallel": 0, "port": config.ENGINE_PORT}
 
 
 def _conf_for_model(model_id):
