@@ -10,7 +10,9 @@ import {
   ApiError,
   fetchModels,
   fetchState,
+  fetchStats,
   fmtContext,
+  fmtTokS,
   startModel,
   stopModel,
   useSSE,
@@ -37,6 +39,11 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+function moneyRub(v: number): string {
+  if (!Number.isFinite(v) || v <= 0) return "—";
+  return v >= 100 ? `${Math.round(v).toLocaleString("ru-RU")} ₽` : `${v.toFixed(2)} ₽`;
+}
+
 function groupLabel(family: string): string {
   return family.charAt(0).toUpperCase() + family.slice(1);
 }
@@ -58,6 +65,29 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
         setListError(null);
       })
       .catch((e) => setListError(errText(e)));
+  }, []);
+
+  // rough journal-derived figures per model (whole history): average
+  // generation speed and the API-equivalent cost of what it generated here
+  const [usage, setUsage] = useState<Record<string, { out: number; decode_ms: number; rub: number; requests: number }>>({});
+  useEffect(() => {
+    let stop = false;
+    const load = () =>
+      fetchStats("all")
+        .then((s) => {
+          if (stop) return;
+          const rub = s.prices.usd_rub;
+          const next: Record<string, { out: number; decode_ms: number; rub: number; requests: number }> = {};
+          for (const b of s.by_model) next[b.model] = { out: b.output, decode_ms: b.decode_ms, rub: b.api_cost_usd * rub, requests: b.requests };
+          setUsage(next);
+        })
+        .catch(() => undefined);
+    load();
+    const t = window.setInterval(load, 30000);
+    return () => {
+      stop = true;
+      window.clearInterval(t);
+    };
   }, []);
 
   useEffect(() => {
@@ -143,6 +173,12 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const currentId = models?.current ?? snapshot?.strata?.engine?.model_id ?? null;
   const engineUp = snapshot?.strata?.engine?.up ?? false;
 
+  // usage by journal model id: the journal records what the engine reports as
+  // its model_id; the list ids (m.name) match it in practice, fall back to
+  // the family-less suffix so a renamed starter still hits
+  const usageFor = (m: ModelItem) =>
+    usage[m.name] ?? usage[m.id] ?? Object.entries(usage).find(([k]) => m.name && k.endsWith(m.name))?.[1];
+
   // the log always shows the engine's model — or the one being started, so
   // the load progress is visible there too; clicks in the list do not move it
   const logModelId = pending?.id ?? currentId ?? null;
@@ -198,6 +234,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                     const elapsed = isPending ? Math.max(0, Math.round((now - pending.startedAt) / 1000)) : 0;
                     const pct = isPending ? Math.min(96, Math.round((elapsed / LOAD_ESTIMATE_SEC) * 100)) : 0;
                     const overloaded = elapsed > 240;
+                    const u = usageFor(m);
                     return (
                       <div
                         key={m.id}
@@ -213,6 +250,15 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                         ) : (
                           <span className="model-meta mono">
                             {fmtContext(m.context)} · {m.parallel} слот.
+                          </span>
+                        )}
+                        {!isPending && u && u.requests > 0 && (
+                          <span
+                            className="model-usage mono"
+                            title={`${u.requests} запросов по журналу · эквивалент API за всё время`}
+                          >
+                            {fmtTokS(u.out, u.decode_ms)}
+                            {u.rub > 0 && ` · ≈${moneyRub(u.rub)}`}
                           </span>
                         )}
                         {isCurrent || m.running ? (

@@ -665,6 +665,17 @@ body {
   color: var(--text-faint);
 }
 
+.model-usage {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-dim);
+  padding: 1px 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--bg-soft);
+  white-space: nowrap;
+}
+
 .model-row .load-text {
   flex: none;
   margin-top: 0;

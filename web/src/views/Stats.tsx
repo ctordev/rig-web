@@ -9,6 +9,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   fetchStats,
   fmtClock,
+  fmtTokS,
+  fmtUsd,
   resetStats,
   savePrices,
   type Prices,
@@ -41,11 +43,6 @@ const PRESETS: Prices[] = [
 const compact = new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 1 });
 const plain = new Intl.NumberFormat("ru-RU");
 
-function fmtUsd(v: number | undefined): string {
-  if (v === undefined || !Number.isFinite(v)) return "—";
-  return `$${v >= 100 ? v.toFixed(0) : v >= 1 ? v.toFixed(2) : v.toFixed(4)}`;
-}
-
 function fmtRub(v: number | undefined): string {
   if (v === undefined || !Number.isFinite(v)) return "—";
   return `${v >= 100 ? plain.format(Math.round(v)) : v.toFixed(2)} ₽`;
@@ -65,12 +62,6 @@ function fmtHours(ms: number | undefined): string {
   if (h >= 1) return `${h.toFixed(1)} ч`;
   const m = ms / 60_000;
   return m >= 1 ? `${m.toFixed(0)} мин` : `${Math.round(ms / 1000)} с`;
-}
-
-// average generation speed over the model's decode time
-function fmtTokS(out: number, decodeMs: number): string {
-  const v = decodeMs > 0 ? (out * 1000) / decodeMs : 0;
-  return v > 0 ? `${v.toFixed(0)} ток/с` : "—";
 }
 
 function bucketLabel(t: number, bucketSec: number): string {

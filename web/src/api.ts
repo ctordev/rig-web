@@ -618,3 +618,15 @@ export function fmtClock(epochSec: number | null | undefined): string {
   if (!epochSec) return "—";
   return new Date(epochSec * 1000).toLocaleTimeString("ru-RU");
 }
+
+/** money: $100+ rounds, $1+ two decimals, cents four */
+export function fmtUsd(v: number | undefined): string {
+  if (v === undefined || !Number.isFinite(v)) return "—";
+  return `$${v >= 100 ? v.toFixed(0) : v >= 1 ? v.toFixed(2) : v.toFixed(4)}`;
+}
+
+/** average generation speed: output tokens over decode seconds */
+export function fmtTokS(out: number, decodeMs: number): string {
+  const v = decodeMs > 0 ? (out * 1000) / decodeMs : 0;
+  return v > 0 ? `${v.toFixed(0)} ток/с` : "—";
+}
