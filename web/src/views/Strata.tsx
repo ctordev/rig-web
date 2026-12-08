@@ -256,7 +256,12 @@ export function Strata({
   const liveOp: MonitorLive | null = monitor.live ?? null;
   const opActive = liveActive(liveOp);
   const readingReqs = liveReqs.filter((r) => r.state === "reading" || (r.slot == null && liveOp?.state === "reading"));
-  const thinkingReqs = liveReqs.filter((r) => r.state === "thinking" || (r.slot == null && liveOp?.state === "thinking"));
+  // reasoning shows up as the engine's phase, not its state: live.state stays
+  // "generating" while live.phase reads "thinking" (measured on the rig with a
+  // step-by-step prompt; the reply also carried reasoning_content). A request
+  // state of "thinking" is kept as a fallback in case a path ever reports it.
+  const thinkingReqs = liveReqs.filter((r) => r.state === "thinking");
+  const thinkingNow = thinkingReqs.length > 0 || (liveOp?.phase ?? "") === "thinking";
   const decodingReqs = liveReqs.filter((r) => r.state === "decoding" || (r.slot == null && liveOp?.state === "generating"));
   const errRecent = recent.filter((r) => r.finish === "error" && snapshot.ts - (r.time ?? 0) < 120).length;
   const idleNow = !opActive && liveReqs.length === 0 && (work.queued ?? 0) === 0;
@@ -429,8 +434,8 @@ export function Strata({
             <span className={`state-chip reading${readingReqs.length > 0 ? " on" : ""}`}>
               <i />Reading{readingReqs.length > 1 ? ` ×${readingReqs.length}` : ""}
             </span>
-            <span className={`state-chip thinking${thinkingReqs.length > 0 ? " on" : ""}`}>
-              <i />Thinking{thinkingReqs.length > 1 ? ` ×${thinkingReqs.length}` : ""}
+            <span className={`state-chip thinking${thinkingNow ? " on" : ""}`}>
+              <i />Thinking
             </span>
             <span className={`state-chip generating${decodingReqs.length > 0 ? " on" : ""}`}>
               <i />Generating{decodingReqs.length > 1 ? ` ×${decodingReqs.length}` : ""}
