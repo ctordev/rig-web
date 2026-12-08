@@ -278,7 +278,8 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                               </span>
                             ) : (
                               <span className="model-meta mono">
-                                {fmtContext(m.context)} · {m.parallel} слот.
+                                {fmtContext(m.context)}
+                                {m.parallel > 0 && ` · ${m.parallel} слот.`}
                               </span>
                             )}
                             {!isPending && u && (u.tps > 0 || u.tps_stream > 0) && (
