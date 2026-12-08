@@ -583,13 +583,17 @@ export function Stats() {
         >
           Накопительно
         </button>
-        <button
-          type="button"
-          className={`chip${reusedOn ? " chip-active" : ""}`}
-          onClick={() => setReusedOn((v) => !v)}
-        >
+        <label className="switch">
+          <input
+            type="checkbox"
+            checked={reusedOn}
+            onChange={(e) => setReusedOn(e.target.checked)}
+          />
+          <span className="switch-track">
+            <span className="switch-knob" />
+          </span>
           reused в учёте
-        </button>
+        </label>
       </div>
 
       <div className="stats-grid">
