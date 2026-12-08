@@ -13,8 +13,8 @@
 
   /* text */
   --text: #e8ebf1;
-  --text-dim: #98a2b3;
-  --text-faint: #a0aabb;
+  --text-dim: #aab7c9;
+  --text-faint: #c1cbda;
 
   /* accents */
   --accent: #5b9dff;
@@ -59,7 +59,7 @@ body {
     var(--bg);
   color: var(--text);
   font-family: var(--font);
-  font-size: 14px;
+  font-size: 15.5px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
@@ -76,7 +76,7 @@ body {
 .hint {
   margin-top: 6px;
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: 13px;
 }
 
 /* ---------------------------------------------------------------- layout -- */
@@ -123,13 +123,13 @@ body {
 
 .brand-title {
   font-weight: 700;
-  font-size: 13.5px;
+  font-size: 15px;
   letter-spacing: 0.01em;
 }
 
 .brand-sub {
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 12px;
   font-family: var(--mono);
 }
 
@@ -152,7 +152,7 @@ body {
   background: transparent;
   color: var(--text-dim);
   font: inherit;
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 500;
   white-space: nowrap;
   text-align: left;
@@ -191,7 +191,7 @@ body {
   gap: 8px;
   flex: none;
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .dot {
@@ -230,7 +230,7 @@ body {
 
 .clock {
   color: var(--text-dim);
-  font-size: 13px;
+  font-size: 14.5px;
 }
 
 .engine-pill {
@@ -241,7 +241,7 @@ body {
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--card);
-  font-size: 12.5px;
+  font-size: 14px;
   color: var(--text-dim);
   max-width: 26vw;
   overflow: hidden;
@@ -300,7 +300,7 @@ body {
 
 .card-title {
   margin: 0;
-  font-size: 14px;
+  font-size: 15.5px;
   font-weight: 650;
   letter-spacing: 0.01em;
 }
@@ -340,7 +340,7 @@ body {
 
 .dash-toolbar-label {
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: 13.5px;
   margin-right: 2px;
 }
 
@@ -351,7 +351,7 @@ body {
   background: var(--card);
   color: var(--text-dim);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 14px;
   cursor: pointer;
   transition: all 0.15s;
 }
@@ -414,7 +414,7 @@ body {
 
 .stat-label {
   color: var(--text-faint);
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.07em;
@@ -422,7 +422,7 @@ body {
 }
 
 .stat-value {
-  font-size: 15px;
+  font-size: 16.5px;
   font-weight: 620;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -441,7 +441,7 @@ body {
   gap: 5px;
   padding: 2.5px 9px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 600;
   letter-spacing: 0.02em;
   border: 1px solid transparent;
@@ -490,7 +490,7 @@ body {
   padding: 10px 14px;
   border-radius: var(--radius-sm);
   margin-bottom: 14px;
-  font-size: 13px;
+  font-size: 14.5px;
   border: 1px solid transparent;
 }
 
@@ -516,13 +516,13 @@ body {
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 14.5px;
 }
 
 .table th {
   text-align: left;
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.07em;
@@ -652,7 +652,7 @@ body {
 
 .model-id {
   min-width: 0;
-  font-size: 12px;
+  font-size: 13.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -677,13 +677,13 @@ body {
 
 .model-meta {
   flex: none;
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-faint);
 }
 
 .model-usage {
   flex: none;
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-dim);
   padding: 1px 7px;
   border: 1px solid var(--border-soft);
@@ -695,7 +695,7 @@ body {
 .model-row .load-text {
   flex: none;
   margin-top: 0;
-  font-size: 11px;
+  font-size: 12.5px;
 }
 
 .model-progress {
@@ -771,7 +771,7 @@ body {
 .log-path {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -800,7 +800,7 @@ body {
 
 .log-mode-hint {
   flex: none;
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--amber);
   opacity: 0.85;
 }
@@ -812,7 +812,7 @@ body {
   align-items: center;
   justify-content: center;
   padding: 14px;
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .progress {
@@ -833,7 +833,7 @@ body {
 
 .load-text {
   margin-top: 5px;
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--accent);
   font-variant-numeric: tabular-nums;
 }
@@ -851,7 +851,7 @@ body {
   background: var(--card-2);
   color: var(--text);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.15s;
@@ -860,7 +860,7 @@ body {
 /* compact variant for row buttons and log toolbar */
 .btn-sm {
   padding: 2px 9px;
-  font-size: 11.5px;
+  font-size: 13px;
   border-radius: 6px;
 }
 
@@ -930,7 +930,7 @@ a.btn {
   display: grid;
   place-items: center;
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .chart-legend {
@@ -945,7 +945,7 @@ a.btn {
   align-items: center;
   gap: 6px;
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: 13.5px;
   white-space: nowrap;
 }
 
@@ -1036,11 +1036,11 @@ a.btn {
 .slot-num {
   font-family: var(--mono);
   font-weight: 700;
-  font-size: 13px;
+  font-size: 14.5px;
 }
 
 .slot-state {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -1057,7 +1057,7 @@ a.btn {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .slot-k {
@@ -1078,7 +1078,7 @@ a.btn {
 
 .slot-body-idle {
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .slot-idle {
@@ -1125,14 +1125,14 @@ a.btn {
 }
 
 .empty-title {
-  font-size: 16px;
+  font-size: 17.5px;
   font-weight: 650;
   margin-bottom: 6px;
 }
 
 .empty-hint {
   color: var(--text-dim);
-  font-size: 13px;
+  font-size: 14.5px;
   max-width: 520px;
   margin: 0 auto;
 }
@@ -1224,7 +1224,7 @@ a.btn {
 }
 
 .cpu-cores-hint {
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-dim);
   margin-bottom: 6px;
 }
@@ -1246,7 +1246,7 @@ a.btn {
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 3px 8px;
-  font-size: 11px;
+  font-size: 12.5px;
   font-family: var(--mono);
   color: var(--text);
   white-space: nowrap;
@@ -1255,7 +1255,7 @@ a.btn {
 /* ---- strata view: slot group tag ---- */
 .slot-grp {
   color: var(--text-faint);
-  font-size: 10px;
+  font-size: 11.5px;
 }
 
 /* ---- strata view: topology line ---- */
@@ -1281,7 +1281,7 @@ a.btn {
 }
 
 .speed-mini-title {
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-dim);
   margin-bottom: 2px;
 }
@@ -1332,14 +1332,14 @@ a.btn {
 /* ---- models table: family group rows ---- */
 .group-title {
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: 14px;
   color: var(--text);
   letter-spacing: 0.02em;
 }
 
 .group-count {
   margin-left: 8px;
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-faint);
   font-family: var(--mono);
 }
@@ -1368,18 +1368,18 @@ a.btn {
 
 .power-bar .btn {
   padding: 4px 12px;
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .power-msg {
-  font-size: 12px;
+  font-size: 13.5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .power-msg.power-ok {
-  color: #8b98a8;
+  color: var(--text-dim);
 }
 
 .power-msg.power-warn {
@@ -1392,8 +1392,8 @@ a.btn {
 
 .power-hint {
   margin-left: auto;
-  font-size: 11px;
-  color: #66707e;
+  font-size: 12.5px;
+  color: var(--text-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1434,8 +1434,8 @@ a.btn {
   gap: 12px;
   background: #0b0e14d9;
   border-radius: 8px;
-  font-size: 13px;
-  color: #8b98a8;
+  font-size: 14.5px;
+  color: var(--text-dim);
 }
 
 /* ------------------------------------------------------------ statistics -- */
@@ -1484,7 +1484,7 @@ a.btn {
   position: absolute;
   right: 6px;
   transform: translateY(50%);
-  font-size: 10px;
+  font-size: 11.5px;
   line-height: 1;
   color: var(--text-faint);
   white-space: nowrap;
@@ -1534,7 +1534,7 @@ a.btn {
 .bars-val {
   position: absolute;
   transform: translateX(-50%);
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 1;
   color: var(--text-dim);
   white-space: nowrap;
@@ -1551,13 +1551,13 @@ a.btn {
   border-radius: 8px;
   padding: 7px 9px;
   min-width: 128px;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
 }
 
 .bars-tip-title {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--text);
   margin-bottom: 4px;
   white-space: nowrap;
@@ -1601,7 +1601,7 @@ a.btn {
 
 .bars-tip-extra {
   margin-top: 4px;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--text-dim);
 }
 
@@ -1616,7 +1616,7 @@ a.btn {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--text-faint);
 }
 
@@ -1625,7 +1625,7 @@ a.btn {
   flex-wrap: wrap;
   gap: 6px 16px;
   margin-top: 8px;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-dim);
 }
 
@@ -1655,7 +1655,7 @@ a.btn {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--text-faint);
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -1668,7 +1668,7 @@ a.btn {
   color: var(--text);
   font: inherit;
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: 14.5px;
   padding: 6px 9px;
   width: 96px;
 }
@@ -1691,7 +1691,7 @@ select.field {
   margin-left: 6px;
   cursor: pointer;
   user-select: none;
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--text-dim);
 }
 
@@ -1761,6 +1761,6 @@ select.field {
 }
 
 .price-msg {
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--text-dim);
 }

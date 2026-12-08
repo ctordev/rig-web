@@ -47,7 +47,7 @@ function TerminalCard({ wide = false }: { wide?: boolean }) {
     setConn("connecting");
     const term = new Terminal({
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-      fontSize: 13,
+      fontSize: 14,
       cursorBlink: true,
       scrollback: 4000,
       theme: TERM_THEME,

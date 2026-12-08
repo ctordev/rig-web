@@ -132,7 +132,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
       if (disposed) return;
       term = new Terminal({
         fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-        fontSize: 12,
+        fontSize: 14,
         lineHeight: 1.35,
         cursorBlink: false,
         disableStdin: true,
