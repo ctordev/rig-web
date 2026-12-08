@@ -283,28 +283,24 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                             )}
                             {!isPending && u && (u.tps > 0 || u.tps_stream > 0) && (
                               <>
-                                <span
-                                  className="model-usage mono"
-                                  title={`соло · путь GEN: запросы без перекрыва · окно последних ${u.requests} использований`}
-                                  style={
-                                    u.tps_stream > 0
-                                      ? { color: speedColor(u.tps_stream), borderColor: speedColor(u.tps_stream) }
-                                      : { color: "var(--text-dim)", borderColor: "var(--border)" }
-                                  }
-                                >
-                                  соло {u.tps_stream > 0 ? u.tps_stream.toFixed(0) : "—"}
-                                </span>
-                                <span
-                                  className="model-usage mono"
-                                  title={`мульти · путь слотов: суммарная скорость перекрывающихся потоков · окно последних ${u.requests} использований`}
-                                  style={
-                                    u.tps > 0
-                                      ? { color: speedColor(u.tps), borderColor: speedColor(u.tps) }
-                                      : { color: "var(--text-dim)", borderColor: "var(--border)" }
-                                  }
-                                >
-                                  мульти {u.tps > 0 ? u.tps.toFixed(0) : "—"}
-                                </span>
+                                {u.tps_stream > 0 && (
+                                  <span
+                                    className="model-usage mono"
+                                    title={`соло · путь GEN: запросы без перекрыва · окно последних ${u.requests} использований`}
+                                    style={{ color: speedColor(u.tps_stream), borderColor: speedColor(u.tps_stream) }}
+                                  >
+                                    соло {u.tps_stream.toFixed(0)}
+                                  </span>
+                                )}
+                                {u.tps > 0 && (
+                                  <span
+                                    className="model-usage mono"
+                                    title={`мульти · путь слотов: суммарная скорость перекрывающихся потоков · окно последних ${u.requests} использований`}
+                                    style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
+                                  >
+                                    мульти {u.tps.toFixed(0)}
+                                  </span>
+                                )}
                               </>
                             )}
                           </div>

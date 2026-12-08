@@ -151,12 +151,12 @@ def _connect() -> sqlite3.Connection:
         _rebuild_agg(con)
     # one-time: the speed window is rebuilt per execution path (GEN vs slots);
     # older shapes are dropped and recreated from the current schema
-    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v3'").fetchone():
+    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v4'").fetchone():
         con.execute("DROP TABLE IF EXISTS agg_speed")
         con.executescript(_SCHEMA)
         for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
             _refresh_speed(con, mo)
-        con.execute("INSERT INTO meta(key, value) VALUES('speed_v3', '1') "
+        con.execute("INSERT INTO meta(key, value) VALUES('speed_v4', '1') "
                     "ON CONFLICT(key) DO UPDATE SET value='1'")
     return con
 
@@ -194,6 +194,20 @@ def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
         )
 
 
+def _parallel_of(model: str) -> int | None:
+    """Parallel slots the model's starter declares, or None when unknown.
+    Solo engines (0/1 slot) cannot decode two requests at once, so any
+    interval overlap in their journal is a decode_ms artifact, not a batch."""
+    try:
+        import strata
+
+        m = strata.find_model(model)
+        p = m.get("parallel") if m else None
+        return int(p) if p is not None else None
+    except Exception:
+        return None
+
+
 def _refresh_speed(con, model: str) -> None:
     """Recompute one model's rolling speed window: the last 1000 uses, split
     by execution path.
@@ -208,7 +222,12 @@ def _refresh_speed(con, model: str) -> None:
       solo  = singleton components: output / their decode wall time;
       multi = components of 2+ overlapping runs: output / union of their
               intervals (overlaps counted once — the engine's total
-              throughput while it batched)."""
+              throughput while it batched).
+
+    A starter that declares 0/1 slots cannot decode two requests at once, so
+    for it any overlap is a decode_ms artifact and the whole window is one
+    GEN path (multi stays empty). Models the starter list does not know keep
+    the component split."""
     rows = con.execute(
         "SELECT ts, output_tokens, decode_ms FROM requests"
         " WHERE model=? ORDER BY ts DESC LIMIT 1000", (model,)).fetchall()
@@ -222,26 +241,34 @@ def _refresh_speed(con, model: str) -> None:
             continue
         spans.append((ts - dec_s, ts, out or 0))
     spans.sort()
-    comps: list = []  # [start, end, [(end, output), …]]
-    for s, e, o in spans:
-        if comps and s <= comps[-1][1]:
-            comps[-1][1] = max(comps[-1][1], e)
-            comps[-1][2].append((e, o))
-        else:
-            comps.append([s, e, [(e, o)]])
-    solo_n = solo_out = 0
-    solo_ms = 0.0
-    multi_n = multi_out = 0
-    multi_ms = 0.0
-    for cs, ce, members in comps:
-        if len(members) == 1:
-            solo_n += 1
-            solo_out += members[0][1]
-            solo_ms += ce - cs
-        else:
-            multi_n += len(members)
-            multi_out += sum(o for _e, o in members)
-            multi_ms += ce - cs
+    par = _parallel_of(model)
+    if par is not None and par <= 1:
+        solo_n = len(spans)
+        solo_out = sum(o for _s, _e, o in spans)
+        solo_ms = sum(e - s for s, e, _o in spans)
+        multi_n = multi_out = 0
+        multi_ms = 0.0
+    else:
+        comps: list = []  # [start, end, [(end, output), …]]
+        for s, e, o in spans:
+            if comps and s <= comps[-1][1]:
+                comps[-1][1] = max(comps[-1][1], e)
+                comps[-1][2].append((e, o))
+            else:
+                comps.append([s, e, [(e, o)]])
+        solo_n = solo_out = 0
+        solo_ms = 0.0
+        multi_n = multi_out = 0
+        multi_ms = 0.0
+        for cs, ce, members in comps:
+            if len(members) == 1:
+                solo_n += 1
+                solo_out += members[0][1]
+                solo_ms += ce - cs
+            else:
+                multi_n += len(members)
+                multi_out += sum(o for _e, o in members)
+                multi_ms += ce - cs
     con.execute(
         "INSERT INTO agg_speed(model, requests, solo_requests, solo_output,"
         " solo_ms, multi_requests, multi_output, multi_union_ms)"
