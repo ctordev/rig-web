@@ -1,4 +1,4 @@
-// Strata: a read-only mirror of monitor.sh telemetry — instance, model,
+// Strata: a read-only mirror of the engine's /v1/telemetry snapshot — instance, model,
 // queue, rates (with live history), slot grid with conversation-cache
 // occupancy, engine-side GPUs, layer topology, recent requests and the
 // activity event log. Every number refreshes with the SSE stream; the
@@ -23,6 +23,16 @@ import { C, FILL } from "../palette";
 const ANSWER_SPEC: SeriesSpec[] = [{ label: "answer, tok/s", color: C.green, fill: FILL.green }];
 const PREFILL_LIVE_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
+
+// finish reason → badge label/tone, matching the engine web app's Monitor tab
+const FINISH: Record<string, { label: string; tone: BadgeTone }> = {
+  stop: { label: "Done", tone: "ok" },
+  length: { label: "Max tokens", tone: "info" },
+  cancel: { label: "Stopped", tone: "warn" },
+  disconnect: { label: "Closed", tone: "warn" },
+  error: { label: "Error", tone: "err" },
+  timeout: { label: "Timeout", tone: "warn" },
+};
 
 function slotStateClass(state: string | null | undefined): string {
   switch (state) {
@@ -164,7 +174,7 @@ export function Strata({
         >
           <EmptyState
             title="Монитор недоступен, движок не отвечает"
-            hint="monitor.sh не смог получить телеметрию (движок загружается или не отвечает на запросы). Данные обновятся, как только монитор восстановится."
+            hint="движок не отдал /v1/telemetry (загружается или не отвечает на запросы). Данные обновятся, как только монитор восстановится."
           />
           <Stats
             items={[
@@ -522,13 +532,13 @@ export function Strata({
                 <tr>
                   <th>время</th>
                   <th>id</th>
+                  <th>статус</th>
                   <th className="num">длит.</th>
-                  <th>finish</th>
                   <th className="num">prompt</th>
                   <th className="num">кэш-повтор</th>
                   <th className="num">output</th>
-                  <th className="num">prefill</th>
-                  <th className="num">decode</th>
+                  <th className="num">prefill, t/s</th>
+                  <th className="num">decode, t/s</th>
                   <th className="num">1-й токен</th>
                 </tr>
               </thead>
@@ -538,17 +548,31 @@ export function Strata({
                 )}
                 {recent.slice(0, 10).map((r) => {
                   const reuse = r.prompt_tokens ? ((r.reused ?? 0) / r.prompt_tokens) * 100 : null;
+                  // the engine web app's numbers: fresh tokens over the prefill
+                  // window; decode over the decode window (the engine's own
+                  // decode_tok_s is output_tokens/(decode_ms/1000) too)
+                  const fresh = r.prompt_tokens != null ? Math.max(0, r.prompt_tokens - (r.reused ?? 0)) : 0;
+                  const prefillRate = fresh > 0 && r.prompt_ms ? fresh / (r.prompt_ms / 1000) : null;
+                  const decodeRate = r.output_tokens != null && r.decode_ms ? r.output_tokens / (r.decode_ms / 1000) : null;
+                  const fin = FINISH[r.finish ?? ""];
                   return (
                     <tr key={r.id ?? r.time}>
                       <td className="mono">{fmtClock(r.time ?? null)}</td>
                       <td className="mono">{r.id}</td>
+                      <td>
+                        {fin ? <Badge tone={fin.tone}>{fin.label}</Badge>
+                             : <Badge tone="dim">{r.finish ?? "—"}</Badge>}
+                      </td>
                       <td className="num">{num(r.duration_s, 1)} с</td>
-                      <td className="mono">{r.finish ?? "—"}</td>
                       <td className="num">{fmtTok(r.prompt_tokens)}</td>
                       <td className="num">{reuse != null ? `${num(reuse, 0)} %` : "—"}</td>
                       <td className="num">{fmtTok(r.output_tokens)}</td>
-                      <td className="num">{num(r.prompt_ms, 0)} мс</td>
-                      <td className="num">{num(r.decode_ms, 0)} мс</td>
+                      <td className="num" title={r.prompt_ms != null ? `${num(r.prompt_ms, 0)} мс` : undefined}>
+                        {prefillRate != null ? num(prefillRate, 0) : "—"}
+                      </td>
+                      <td className="num" title={r.decode_ms != null ? `${num(r.decode_ms, 0)} мс` : undefined}>
+                        {decodeRate != null ? num(decodeRate, 1) : "—"}
+                      </td>
                       <td className="num">{num(r.first_engine_token_s, 2)} с</td>
                     </tr>
                   );
@@ -596,9 +620,6 @@ export function Strata({
             </table>
           </div>
         </Card>
-      </div>
-      <div className="hint">
-        источник: monitor.sh --once --json (снимок обновляется фоновым потоком раз в 1 с); снимок от {fmtClock(monitor.sampled_at ?? null)}
       </div>
     </div>
   );

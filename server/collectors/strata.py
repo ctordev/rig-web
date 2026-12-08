@@ -1,14 +1,13 @@
-"""Strata engine collector: /v1/models poll + monitor.sh snapshot.
+"""Strata engine collector: /v1/models poll + /v1/telemetry snapshot.
 
-The monitor snapshot is refreshed by a background thread at 1 Hz (the script
-itself takes ~0.16 s), so slot/queue/rate data is never more than ~1 s stale
-while the SSE hub keeps its 2 Hz cadence. Degrades gracefully: if the engine
-does not answer -> engine.up=false, monitor=null, no exception escapes.
+The telemetry snapshot is refreshed by a background thread at 1 Hz (a direct
+GET to the engine's own versioned endpoint — the same snapshot monitor.sh
+wraps), so slot/queue/rate data is never more than ~1 s stale while the SSE
+hub keeps its 2 Hz cadence. Degrades gracefully: if the engine does not
+answer -> engine.up=false, monitor=null, no exception escapes.
 """
 import json
 import math
-import os
-import subprocess
 import threading
 import time
 import urllib.request
@@ -18,7 +17,7 @@ import config
 
 _MONITOR_REFRESH_SEC = 1.0   # background refresh period
 _MONITOR_STALE_SEC = 4.0     # ignore the cache older than this
-_MONITOR_CACHE = {"ts": 0.0, "data": None, "conf": None}
+_MONITOR_CACHE = {"ts": 0.0, "data": None}
 _worker_lock = threading.Lock()
 _worker_started = False
 # the hub ticks at 2 Hz: one engine poll per second is plenty
@@ -126,19 +125,21 @@ def _config_field(conf, key):
         return 0
 
 
-def _run_monitor(conf):
-    """One `<MONITOR> --once --json` run (~0.16 s); None on any failure."""
-    if not os.path.exists(config.MONITOR):
-        return None
-    env = dict(os.environ)
-    if conf:
-        env["CONF"] = conf
+def _fetch_telemetry():
+    """GET /v1/telemetry — the engine's versioned telemetry endpoint (schema 1).
+
+    The same sanitized snapshot monitor.sh wraps (monitor.sh prefers this
+    endpoint itself); a direct GET skips the shell+python startup (~0.16 s)
+    per sample. None on any failure or schema mismatch — the view degrades
+    to «монитор недоступен».
+    """
     try:
-        out = subprocess.run([config.MONITOR, "--once", "--json"],
-                             capture_output=True, text=True, timeout=4, env=env)
-        if out.returncode != 0:
+        req = urllib.request.Request(config.STRATA_TELEMETRY, method="GET")
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(data, dict) or data.get("schema_version") != 1:
             return None
-        return json.loads(out.stdout)
+        return data
     except Exception:
         return None
 
@@ -149,9 +150,8 @@ def _worker_loop():
         t0 = time.monotonic()
         try:
             engine = _poll_engine()
-            conf = _conf_for_model(engine["model_id"]) if engine["up"] else None
-            data = _run_monitor(conf) if engine["up"] else None
-            _MONITOR_CACHE.update(ts=time.monotonic(), data=data, conf=conf)
+            data = _fetch_telemetry() if engine["up"] else None
+            _MONITOR_CACHE.update(ts=time.monotonic(), data=data)
         except Exception:
             pass
         time.sleep(max(0.05, _MONITOR_REFRESH_SEC - (time.monotonic() - t0)))
@@ -167,7 +167,7 @@ def _ensure_worker():
                                  name="rig-web-monitor").start()
 
 
-def _monitor_snapshot(conf):
+def _monitor_snapshot():
     """Latest cached snapshot; the worker thread fills it at 1 Hz.
 
     Cold start fetches once synchronously so the first paint is not empty.
@@ -175,10 +175,9 @@ def _monitor_snapshot(conf):
     _ensure_worker()
     cache = _MONITOR_CACHE
     if cache["ts"] == 0.0:
-        _MONITOR_CACHE.update(ts=time.monotonic(), data=_run_monitor(conf), conf=conf)
+        _MONITOR_CACHE.update(ts=time.monotonic(), data=_fetch_telemetry())
         cache = _MONITOR_CACHE
-    if (cache["data"] is None or cache["conf"] != conf
-            or time.monotonic() - cache["ts"] > _MONITOR_STALE_SEC):
+    if cache["data"] is None or time.monotonic() - cache["ts"] > _MONITOR_STALE_SEC:
         return None
     return cache["data"]
 
@@ -192,7 +191,5 @@ def collect() -> dict:
         conf = _conf_for_model(engine["model_id"])
         if not engine["parallel"]:
             engine["parallel"] = _config_field(conf, "parallel")   # /v1/models does not report it
-        monitor = _monitor_snapshot(conf)
-        if isinstance(monitor, dict) and "snapshot" in monitor:
-            monitor = monitor.get("snapshot")   # monitor.sh wraps: {schema_version, ok, snapshot}
+        monitor = _monitor_snapshot()
     return {"strata": {"engine": engine, "monitor": monitor}}

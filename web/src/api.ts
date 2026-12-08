@@ -68,7 +68,7 @@ export interface EngineState {
   port?: number | null;
 }
 
-// monitor — snapshot of `monitor.sh --once --json` (sanitized telemetry v1),
+// monitor — snapshot of `GET /v1/telemetry` (sanitized telemetry v1),
 // or null when the engine does not answer. Typed defensively: every field
 // may be missing or null.
 export interface MonitorSlot {

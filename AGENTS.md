@@ -19,7 +19,7 @@ Source lives here; the rig only receives deploys.
 
 - Port **8090** for this app; Strata production is **8080** — never touch it.
 - Never edit files under `/home/ashirin/Strata` from this project; read-only use
-  (starters, configs, monitor.sh).
+  (starters, configs).
 - Node on this workstation is 18.13: pin `vite@^5`, `react@^18`, `typescript@^5`.
 - Develop locally with `RIG_WEB_FAKE=1` (synthetic metrics, no real start/stop).
 - `npm run build` in `web/` must pass (tsc) before any deploy.

@@ -52,7 +52,7 @@ rig-web/
 │   │   ├── diskio.py     # /proc/diskstats + скорость чтения процессов strata
 │   │   │                 #   (/proc/<pid>/io) — это «скорость загрузки модели»
 │   │   ├── net.py        # /proc/net/dev
-│   │   └── strata.py     # monitor.sh --once --json + /v1/models
+│   │   └── strata.py     # /v1/telemetry + /v1/models
 │   ├── strata.py         # управление: список стартеров, start/stop, состояние
 │   ├── events.py         # SSE-хаб, фоновый цикл сбора каждые 1 с
 │   ├── requirements.txt  # fastapi, uvicorn, psutil
@@ -100,11 +100,11 @@ rig-web/
 }
 ```
 
-`monitor` — объект-снимок из `monitor.sh --once --json` (поля `instance`, `model`,
+`monitor` — объект-снимок из `GET /v1/telemetry` движка (поля `instance`, `model`,
 `work`: слоты, очередь, tok/s на слот, admission) или `null`, если движок не отвечает.
-Backend вызывает monitor.sh с `CONF=<конфиг запущенной модели>`, чтобы монитор
-пристёгивался к правильному движку; снимок обновляет фоновый поток раз в 1 с
-(сам monitor.sh отрабатывает ~0.16 с), хаб при этом держит свои 2 Гц.
+Это тот же sanitized-снимок (schema 1), который оборачивает monitor.sh, — backend
+забирает его прямым GET (миллисекунды вместо ~0.16 с субпроцесса); снимок обновляет
+фоновый поток раз в 1 с, хаб при этом держит свои 2 Гц.
 
 `GET /api/models`:
 
@@ -164,7 +164,7 @@ UI требует второго нажатия в течение 5 с (защи
 | `RIG_WEB_HOST` | `0.0.0.0` | адрес бинда |
 | `RIG_WEB_PORT` | `8090` | порт |
 | `RIG_WEB_STRATA_DIR` | `/home/ashirin/Strata/terminal` | каталог Strata на риге |
-| `RIG_WEB_MONITOR` | `/home/ashirin/Strata/monitor.sh` | монитор |
+| `RIG_WEB_ENGINE_PORT` | `8080` | порт прод-движка (API, `/v1/telemetry`, встроенный веб-монитор) |
 | `RIG_WEB_FAKE` | — | `1` — синтетические данные |
 | `RIG_WEB_ALLOWED_NET` | `192.168.1.0/24` | CIDR(ы) через запятой, которым открыт UI; loopback (127.0.0.0/8, ::1) разрешён всегда. Чужой peer получает `403` (HTTP) или close 1008 до accept (WebSocket) — ASGI-мидлварь `LocalNetOnly` в `server/app.py`; аутентификации в приложении нет, поэтому по умолчанию оно живёт только в LAN |
 
@@ -175,7 +175,7 @@ UI требует второго нажатия в течение 5 с (защи
   (каждый стартер сам зовёт `rig-stop.sh`).
 - Никаких `api_key` (Strata работает с `--no-api-key`).
 - Файлы `/home/ashirin/Strata` из этого проекта не менять — только читать
-  (стартеры, конфиги, monitor.sh).
+  (стартеры, конфиги).
 - Backend обязан деградировать без движка: `strata.engine.up=false`,
   страница мониторинга показывает «движок остановлен», без 500.
 

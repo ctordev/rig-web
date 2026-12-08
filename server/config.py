@@ -7,7 +7,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HOST = os.environ.get("RIG_WEB_HOST", "0.0.0.0")
 PORT = int(os.environ.get("RIG_WEB_PORT", "8090"))
 STRATA_DIR = Path(os.environ.get("RIG_WEB_STRATA_DIR", "/home/ashirin/Strata/terminal"))
-MONITOR = os.environ.get("RIG_WEB_MONITOR", "/home/ashirin/Strata/monitor.sh")
 FAKE = os.environ.get("RIG_WEB_FAKE", "") == "1"
 
 # Comma-separated CIDRs allowed to reach the app (plus loopback always).
@@ -22,6 +21,11 @@ ENGINE_PORT = int(os.environ.get("RIG_WEB_ENGINE_PORT", "8080"))
 
 # Strata production API (read-only polling, never start it from here).
 STRATA_API = f"http://127.0.0.1:{ENGINE_PORT}/v1/models"
+
+# The engine's versioned telemetry endpoint (schema 1): the same snapshot
+# monitor.sh wraps (monitor.sh prefers this endpoint itself). A direct GET
+# replaces the ~0.16 s shell+python subprocess per sample.
+STRATA_TELEMETRY = f"http://127.0.0.1:{ENGINE_PORT}/v1/telemetry"
 
 # Log file for a started model: /tmp/rig-web-<id>.log
 LOG_DIR = Path("/tmp")

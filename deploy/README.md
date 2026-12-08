@@ -58,4 +58,4 @@ ssh 192.168.1.6 'sudo -n systemctl stop rig-web; \
 - **8080** — прод Strata. Не трогать.
 - `RIG_WEB_FAKE=1` — синтетические метрики (разработка, не деплой).
 - `RIG_WEB_STRATA_DIR` — каталог Strata (по умолчанию `/home/ashirin/Strata/terminal`).
-- `RIG_WEB_MONITOR` — путь к `monitor.sh` (по умолчанию `/home/ashirin/Strata/monitor.sh`).
+- `RIG_WEB_ENGINE_PORT` — порт прод-движка Strata (по умолчанию `8080`): API, `/v1/telemetry`, встроенный веб-монитор.
