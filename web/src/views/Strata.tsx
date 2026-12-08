@@ -215,6 +215,12 @@ export function Strata({
   // the slot grid stays empty while work.active counts it
   const workActive = work.active ?? activeCount;
   const soloCount = work.outside_slots ?? 0;
+  // current-task state for the progress card: live requests by state, the
+  // queue depth, and an error in the last two minutes of finished requests
+  const readingReqs = liveReqs.filter((r) => r.state === "reading");
+  const decodingReqs = liveReqs.filter((r) => r.state === "decoding");
+  const errRecent = recent.filter((r) => r.finish === "error" && snapshot.ts - (r.time ?? 0) < 120).length;
+  const idleNow = liveReqs.length === 0 && (work.queued ?? 0) === 0;
   const uptime = fmtUptime(inst.boot_time ?? null, snapshot.ts);
   // how old the monitor snapshot is, in seconds — ticks with every SSE frame
   const freshS = Math.max(0, snapshot.ts - (monitor.sampled_at ?? snapshot.ts));
@@ -280,6 +286,58 @@ export function Strata({
               { label: "client disconnect cancels", value: num(work.client_disconnect_cancels) },
             ]}
           />
+        </Card>
+
+        <Card
+          wide
+          title="Прогресс текущей задачи"
+          badge={<Badge tone={liveReqs.length > 0 ? "ok" : "dim"}>{liveReqs.length > 0 ? `${liveReqs.length} в работе` : "простой"}</Badge>}
+        >
+          <div className="task-chips">
+            <span className={`state-chip idle${idleNow ? " on" : ""}`}><i />Idle</span>
+            <span className={`state-chip reading${readingReqs.length > 0 ? " on" : ""}`}>
+              <i />Reading{readingReqs.length > 1 ? ` ×${readingReqs.length}` : ""}
+            </span>
+            <span className={`state-chip generating${decodingReqs.length > 0 ? " on" : ""}`}>
+              <i />Generating{decodingReqs.length > 1 ? ` ×${decodingReqs.length}` : ""}
+            </span>
+            <span className={`state-chip queued${(work.queued ?? 0) > 0 ? " on" : ""}`}>
+              <i />Queued{(work.queued ?? 0) > 0 ? ` ×${work.queued}` : ""}
+            </span>
+            <span className={`state-chip error${errRecent > 0 ? " on" : ""}`}><i />Error</span>
+          </div>
+          {liveReqs.length === 0 ? (
+            <div className="hint">нет активных задач — движок простаивает</div>
+          ) : (
+            liveReqs.slice(0, 8).map((r) => {
+              const total = r.prompt_tokens ?? 0;
+              const read = r.prompt_read ?? 0;
+              const pct = total > 0 ? Math.min(100, Math.round((read / total) * 100)) : 0;
+              const rate =
+                r.slot != null ? slots.find((s) => s.request_id === r.id && s.slot === r.slot)?.tok_s ?? null : null;
+              return (
+                <div key={r.id} className="task-row">
+                  <Badge tone={r.state === "decoding" ? "ok" : "info"}>{r.state}</Badge>
+                  <div className="task-body">
+                    <div className="task-line">
+                      <span>{r.state === "reading" ? "Чтение prompt" : r.state === "decoding" ? "Генерация" : r.state}</span>
+                      <span className="mono task-nums">
+                        {r.state === "reading" && total > 0
+                          ? `${fmtTok(read)} / ${fmtTok(total)} токенов · ${pct} %`
+                          : `${fmtTok(r.generated)} токенов${rate != null ? ` · ${num(rate, 1)} tok/s` : ""}`}
+                      </span>
+                    </div>
+                    {r.state === "reading" && total > 0 && (
+                      <div className="progress task-progress">
+                        <i style={{ width: `${pct}%` }} />
+                      </div>
+                    )}
+                  </div>
+                  <span className="mono task-route">{r.slot != null ? `S${r.slot}` : "solo"}</span>
+                </div>
+              );
+            })
+          )}
         </Card>
 
         <Card

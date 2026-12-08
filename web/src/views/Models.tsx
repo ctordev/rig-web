@@ -30,6 +30,25 @@ interface PendingStart {
 
 const LOAD_ESTIMATE_SEC = 90; // typical load time, for the progress bar
 
+// a start in flight survives tab switches and page reloads: the pending state
+// lives in localStorage, so coming back to the tab keeps showing the loading
+// row and keeps the log on the model that is loading
+const PENDING_KEY = "rigweb.pendingStart";
+const PENDING_MAX_AGE_MS = 30 * 60 * 1000;
+
+function loadPending(): PendingStart | null {
+  try {
+    const p = JSON.parse(localStorage.getItem(PENDING_KEY) || "null");
+    if (p && typeof p.id === "string" && typeof p.startedAt === "number" &&
+        Date.now() - p.startedAt < PENDING_MAX_AGE_MS) {
+      return p;
+    }
+  } catch {
+    /* corrupted entry — treat as nothing pending */
+  }
+  return null;
+}
+
 // speed chip coloring: red at ≤20 tok/s, green at ≥120 tok/s, the hue ramps
 // through amber/yellow between them (no muddy RGB lerp)
 const SPEED_RED = 20;
@@ -59,7 +78,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const [listError, setListError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [pending, setPending] = useState<PendingStart | null>(null);
+  const [pending, setPending] = useState<PendingStart | null>(loadPending);
   const [now, setNow] = useState(() => Date.now());
   const pendingRef = useRef<PendingStart | null>(null);
   pendingRef.current = pending;
@@ -117,6 +136,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const finishPending = useCallback(
     (id: string) => {
       if (pendingRef.current?.id !== id) return;
+      localStorage.removeItem(PENDING_KEY);
       setPending(null);
       setNotice(`модель «${id}» загружена и готова`);
       reload();
@@ -157,7 +177,9 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
     setNotice(null);
     try {
       await startModel(m.id);
-      setPending({ id: m.id, startedAt: Date.now() });
+      const p = { id: m.id, startedAt: Date.now() };
+      localStorage.setItem(PENDING_KEY, JSON.stringify(p));
+      setPending(p);
     } catch (e) {
       setActionError(errText(e));
     }
@@ -168,6 +190,8 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
     setNotice(null);
     try {
       await stopModel(m.id);
+      localStorage.removeItem(PENDING_KEY);
+      setPending(null);
       setNotice(`модель «${m.id}» остановлена`);
       reload();
     } catch (e) {

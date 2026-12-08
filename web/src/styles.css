@@ -1438,6 +1438,113 @@ a.btn {
   color: var(--text-dim);
 }
 
+/* current-task progress card */
+.task-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.state-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.state-chip i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  opacity: 0.45;
+}
+
+.state-chip.on {
+  color: var(--text);
+}
+
+.state-chip.on i {
+  opacity: 1;
+}
+
+.state-chip.idle.on {
+  color: var(--green);
+  border-color: rgba(52, 211, 153, 0.45);
+}
+.state-chip.idle.on i { background: var(--green); }
+
+.state-chip.reading.on {
+  color: #7cb3ff;
+  border-color: rgba(91, 157, 255, 0.5);
+  background: rgba(91, 157, 255, 0.1);
+}
+.state-chip.reading.on i { background: var(--accent); }
+
+.state-chip.generating.on {
+  color: var(--green);
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(52, 211, 153, 0.08);
+}
+.state-chip.generating.on i { background: var(--green); }
+
+.state-chip.queued.on {
+  color: var(--amber);
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(251, 191, 36, 0.08);
+}
+.state-chip.queued.on i { background: var(--amber); }
+
+.state-chip.error.on {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(248, 113, 113, 0.08);
+}
+.state-chip.error.on i { background: #f87171; }
+
+.task-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.task-row:last-child {
+  border-bottom: none;
+}
+
+.task-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.task-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13.5px;
+}
+
+.task-nums {
+  color: var(--text-dim);
+}
+
+.task-progress {
+  margin-top: 6px;
+}
+
+.task-route {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
 /* ------------------------------------------------------------ statistics -- */
 .stats-grid {
   display: grid;
