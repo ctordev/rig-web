@@ -300,7 +300,6 @@ export function Strata({
               { label: "контекст", value: fmtContext(model.context ?? engine.context) },
               { label: "слоты", value: `${num(work.slots_effective ?? engine.parallel)} / ${num(work.slots_requested ?? engine.parallel)}` },
               { label: "групп", value: num(work.groups) },
-              { label: "server", value: inst.server ?? "—" },
               { label: "аптайм", value: uptime },
             ]}
           />
