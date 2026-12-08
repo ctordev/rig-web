@@ -1037,11 +1037,16 @@ a.btn {
   border-radius: 10px;
   padding: 9px 11px;
   min-height: 86px;
+  /* column flex so the sparkline can sit at the bottom of the plate even
+     when the cell is stretched taller than its content (idle plates) */
+  display: flex;
+  flex-direction: column;
 }
 
 /* per-slot speed sparkline at the bottom of the slot plate */
 .slot-spark {
-  margin-top: 8px;
+  margin-top: auto;
+  padding-top: 8px;
 }
 
 .slot-head {
