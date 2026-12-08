@@ -213,6 +213,38 @@ export interface MonitorActivity {
   events?: MonitorActivityEvent[] | null;
 }
 
+/**
+ * The engine's `/metrics` → `live` block, published by the backend as
+ * `monitor.live`: the current operation's phase and counters. This is what
+ * Strata's own monitor reads, and the only per-request progress a slot-less
+ * (parallel=0) model reports — its `/v1/telemetry` request sits in state
+ * «admitted» with no counters at all.
+ */
+export interface MonitorLive {
+  /** "idle" | "reading" | "generating" (defensively: any string) */
+  state?: string | null;
+  /** the engine's own words for the phase, shown as-is while generating */
+  phase?: string | null;
+  queued?: number | null;
+  running?: number | null;
+  prompt_tokens?: number | null;
+  /** prompt tokens read so far — the prefill progress numerator */
+  prompt_read?: number | null;
+  prompt_total?: number | null;
+  /** tokens generated so far — the generation progress numerator */
+  generated?: number | null;
+  max_tokens?: number | null;
+  elapsed_s?: number | null;
+  /** live generation speed */
+  tok_s?: number | null;
+  tok_s_mean?: number | null;
+  /** live prefill speed */
+  prefill_tok_s_mean?: number | null;
+  reused?: number | null;
+  /** the /metrics sample time, epoch seconds */
+  ts?: number | null;
+}
+
 export interface MonitorSnapshot {
   schema_version?: number;
   source?: string | null;
@@ -220,6 +252,7 @@ export interface MonitorSnapshot {
   instance?: MonitorInstance | null;
   model?: MonitorModel | null;
   work?: MonitorWork | null;
+  live?: MonitorLive | null;
   rates?: MonitorRates | null;
   topology?: MonitorTopology | null;
   devices?: MonitorDevice[] | null;
@@ -227,6 +260,12 @@ export interface MonitorSnapshot {
   recent?: MonitorRecentRequest[] | null;
   totals?: MonitorTotals | null;
   activity?: MonitorActivity | null;
+}
+
+/** An active operation: the engine is reading a prompt or answering. */
+export function liveActive(live: MonitorLive | null | undefined): boolean {
+  const s = live?.state;
+  return !!s && s !== "idle" && s !== "unloaded";
 }
 
 export interface StrataState {

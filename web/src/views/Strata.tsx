@@ -10,15 +10,15 @@ import {
   fmtContext,
   fmtNum,
   fmtUptime,
+  liveActive,
   monitorUrl,
-  type MonitorRequest,
+  type MonitorLive,
   type MonitorSlot,
   type MonitorWork,
   type StateSnapshot,
 } from "../api";
 import { Chart, Sparkline, type SeriesSpec } from "../components/Chart";
 import { Badge, Card, EmptyState, Stats, type BadgeTone } from "../components/ui";
-import { isGenerating, useSoloProgress } from "../soloProgress";
 import { C, FILL } from "../palette";
 
 
@@ -26,30 +26,41 @@ const ANSWER_SPEC: SeriesSpec[] = [{ label: "answer, tok/s", color: C.green, fil
 const PREFILL_LIVE_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
 
-/** The engine's raw state → a Russian phrase for the progress row. */
+/**
+ * Operation phase → a Russian phrase. The phase itself is the engine's, taken
+ * from `/metrics` `live.state` — the same source Strata's own dashboard uses
+ * (app/host/server/monitor-dashboard.mjs: phase = live.state, and the bar
+ * numerators live.prompt_read / live.generated).
+ */
 const STATE_LABEL: Record<string, string> = {
   queued: "Ждёт слот",
-  admitted: "Принят в работу",
   reading: "Чтение prompt",
-  prefill: "Чтение prompt",
-  decoding: "Генерация",
+  thinking: "Размышление",
+  generating: "Генерация",
+  idle: "Простой",
+  unloaded: "Модель не загружена",
 };
 
 /**
- * The phase a live request is in, in Russian. The slot path states it directly;
- * the slot-less (parallel=0) path lumps prompt reading and generation into one
- * state «admitted», so its output delta decides between the two phases.
+ * The phase of the operation a live request belongs to: the engine's own state.
+ * The slot path names it per request (`work.requests[].state`); the slot-less
+ * (parallel=0) path names it once for the whole engine, in `live.state`.
  */
-function phaseLabel(r: MonitorRequest, out: number): string {
-  if (r.state === "decoding" || out > 0) return "Генерация";
-  if (r.slot == null && (r.state === "admitted" || r.state === "prefill")) return "Чтение prompt";
-  return STATE_LABEL[r.state ?? ""] ?? r.state ?? "—";
+function phaseLabel(state: string | null | undefined, live: MonitorLive | null): string {
+  const key = state && state !== "admitted" ? state : live?.state ?? state;
+  if (key === "decoding") return "Генерация";
+  return STATE_LABEL[key ?? ""] ?? live?.phase ?? key ?? "—";
+}
+
+/** The engine's current operation, in words — for a card with no request rows. */
+function liveLabel(live: MonitorLive | null): string {
+  return STATE_LABEL[live?.state ?? ""] ?? live?.phase ?? live?.state ?? "—";
 }
 
 /**
  * Seconds a live request has been running, from the engine's own admission stamp
- * (epoch seconds) against the snapshot clock — for a solo request the only
- * timing the engine reports, as it carries no generated/prompt_read counters.
+ * (epoch seconds) against the snapshot clock — the timing of a request the
+ * engine has not started counting tokens for yet.
  */
 function elapsedSince(stamp: number | null | undefined, now: number): number | null {
   if (stamp == null || !Number.isFinite(stamp)) return null;
@@ -164,15 +175,6 @@ export function Strata({
     return { times, series };
   }, [points]);
 
-  // A slot-less (parallel=0) model reports every request in one state with no
-  // token counters, so its live progress comes from the engine's live output
-  // counter — see soloProgress.ts. Called before the early returns.
-  const soloProg = useSoloProgress(
-    snapshot?.strata?.monitor?.work?.requests ?? [],
-    snapshot?.strata?.monitor?.rates?.output_tokens_server_counter ?? 0,
-    snapshot?.ts ?? 0,
-  );
-
   if (!snapshot) {
     return (
       <Card title="Strata">
@@ -258,15 +260,15 @@ export function Strata({
   const workActive = work.active ?? activeCount;
   const soloCount = work.outside_slots ?? 0;
   // current-task state for the progress card: live requests by phase, the queue
-  // depth, and an error in the last two minutes of finished requests. The
-  // slot-less (parallel=0) path reports one state («admitted») for the whole
-  // request, so its phase comes from the derived output delta: admitted and
-  // silent is prompt reading, admitted with tokens is generation
-  const readingReqs = liveReqs.filter((r) => r.state === "reading");
-  const decodingReqs = liveReqs.filter((r) => isGenerating(r, soloProg));
-  const admittedReqs = liveReqs.filter((r) => r.state === "admitted" && !isGenerating(r, soloProg));
+  // depth, and an error in the last two minutes of finished requests. A
+  // slot-less (parallel=0) model names its phase once for the whole engine, in
+  // the /metrics `live` block, so requests with no slot read it from there
+  const liveOp: MonitorLive | null = monitor.live ?? null;
+  const opActive = liveActive(liveOp);
+  const readingReqs = liveReqs.filter((r) => r.state === "reading" || (r.slot == null && liveOp?.state === "reading"));
+  const decodingReqs = liveReqs.filter((r) => r.state === "decoding" || (r.slot == null && liveOp?.state === "generating"));
   const errRecent = recent.filter((r) => r.finish === "error" && snapshot.ts - (r.time ?? 0) < 120).length;
-  const idleNow = liveReqs.length === 0 && (work.queued ?? 0) === 0;
+  const idleNow = !opActive && liveReqs.length === 0 && (work.queued ?? 0) === 0;
   const uptime = fmtUptime(inst.boot_time ?? null, snapshot.ts);
   // how old the monitor snapshot is, in seconds — ticks with every SSE frame
   const freshS = Math.max(0, snapshot.ts - (monitor.sampled_at ?? snapshot.ts));
@@ -429,9 +431,6 @@ export function Strata({
             <span className={`state-chip queued${(work.queued ?? 0) > 0 ? " on" : ""}`}>
               <i />Queued{(work.queued ?? 0) > 0 ? ` ×${work.queued}` : ""}
             </span>
-            <span className={`state-chip admitted${admittedReqs.length > 0 ? " on" : ""}`}>
-              <i />Admitted{admittedReqs.length > 1 ? ` ×${admittedReqs.length}` : ""}
-            </span>
             <span className={`state-chip reading${readingReqs.length > 0 ? " on" : ""}`}>
               <i />Reading{readingReqs.length > 1 ? ` ×${readingReqs.length}` : ""}
             </span>
@@ -441,44 +440,58 @@ export function Strata({
             <span className={`state-chip error${errRecent > 0 ? " on" : ""}`}><i />Error</span>
           </div>
           {liveReqs.length === 0 ? (
-            <div className="hint">нет активных задач — движок простаивает</div>
+            <div className="hint">
+              {opActive ? `движок: ${liveLabel(liveOp)}` : "нет активных задач — движок простаивает"}
+            </div>
           ) : (
             <div className="task-list">
               {liveReqs.slice(0, 8).map((r) => {
-                const total = r.prompt_tokens ?? 0;
-                const read = r.prompt_read ?? 0;
-                const pct = total > 0 ? Math.min(100, Math.round((read / total) * 100)) : 0;
-                // the slot path has per-request counters; the slot-less path has
-                // none, so its tokens and rate come from the derived delta
-                const solo = soloProg.get(r.id ?? "");
+                // a request on a slot carries its own counters; a slot-less
+                // (parallel=0) request has none in telemetry, and the engine
+                // reports its progress in the /metrics `live` block instead
+                const lv = r.slot == null ? liveOp : null;
+                const state = r.slot == null && opActive ? lv?.state ?? r.state : r.state;
+                const total = r.prompt_tokens ?? lv?.prompt_total ?? lv?.prompt_tokens ?? 0;
+                const read = r.prompt_read ?? lv?.prompt_read ?? 0;
+                const gen = r.generated ?? lv?.generated ?? 0;
+                const max = lv?.max_tokens ?? null;
                 const rate =
                   r.slot != null
                     ? slots.find((s) => s.request_id === r.id && s.slot === r.slot)?.tok_s ?? null
-                    : solo?.rate ?? null;
-                const gen = r.generated ?? solo?.out ?? 0;
+                    : lv?.tok_s ?? null;
+                const readPct = total > 0 ? Math.min(100, Math.round((read / total) * 100)) : 0;
+                const genPct = max && max > 0 ? Math.min(100, Math.round((gen / max) * 100)) : null;
                 const waited =
-                  elapsedSince(r.state === "queued" ? r.queued_at : r.admitted_at, snapshot.ts) ??
-                  solo?.elapsedS ??
-                  null;
+                  state === "queued"
+                    ? elapsedSince(r.queued_at, snapshot.ts)
+                    : state === "reading" || state === "admitted"
+                      ? elapsedSince(r.admitted_at, snapshot.ts)
+                      : null;
                 const nums =
-                  r.state === "reading" && total > 0
-                    ? `${fmtTok(read)} / ${fmtTok(total)} токенов · ${pct} %`
+                  state === "reading" && total > 0
+                    ? `${fmtTok(read)} / ${fmtTok(total)} токенов · ${readPct} %`
                     : gen > 0
-                      ? `${fmtTok(gen)} токенов${rate != null ? ` · ${num(rate, 1)} t/s` : ""}`
+                      ? `${fmtTok(gen)} токенов${max ? ` / ${fmtTok(max)}` : ""}${rate != null ? ` · ${num(rate, 1)} t/s` : ""}`
                       : total > 0 || waited != null
                         ? `${total > 0 ? `${fmtTok(total)} prompt` : "ожидание"}${waited != null ? ` · ${num(waited, 1)} с` : ""}`
                         : null;
+                const bar =
+                  state === "reading" && total > 0
+                    ? readPct
+                    : genPct != null && state === "generating"
+                      ? genPct
+                      : null;
                 return (
                   <div key={r.id} className="task-row">
-                    <Badge tone={isGenerating(r, soloProg) ? "ok" : "info"}>{r.state}</Badge>
+                    <Badge tone={state === "generating" || state === "decoding" ? "ok" : "info"}>{state}</Badge>
                     <div className="task-body">
                       <div className="task-line">
-                        <span>{phaseLabel(r, gen)}</span>
+                        <span>{phaseLabel(r.state, lv)}</span>
                         {nums !== null && <span className="mono task-nums">{nums}</span>}
                       </div>
-                      {r.state === "reading" && total > 0 && (
+                      {bar !== null && (
                         <div className="progress task-progress">
-                          <i style={{ width: `${pct}%` }} />
+                          <i style={{ width: `${bar}%` }} />
                         </div>
                       )}
                     </div>
@@ -620,23 +633,22 @@ export function Strata({
                   const route = r.replica != null || r.slot != null
                     ? `${r.replica != null ? `R${r.replica}/` : ""}S${r.slot ?? "--"}`
                     : "solo";
-                  const solo = soloProg.get(r.id ?? "");
+                  // the slot path reports its own counters; the slot-less path
+                  // reports them in the /metrics `live` block
+                  const lv = r.slot == null ? liveOp : null;
                   const rate =
                     r.slot != null
                       ? slots.find((s) => s.request_id === r.id && s.slot === r.slot)?.tok_s ?? null
-                      : solo?.rate ?? null;
-                  // the slot path reports its own counters; the slot-less path
-                  // reports none, so out and t/s come from the derived delta
-                  const out = r.generated ?? solo?.out ?? null;
-                  const derived = r.generated == null && solo != null;
+                      : lv?.tok_s ?? null;
+                  const out = r.generated ?? lv?.generated ?? null;
                   const promptLabel =
-                    r.state === "reading" && r.prompt_read != null
-                      ? `${num(r.prompt_read)}/${num(r.prompt_tokens)}`
-                      : fmtTok(r.prompt_tokens);
+                    (r.state === "reading" || lv?.state === "reading") && (r.prompt_read ?? lv?.prompt_read) != null
+                      ? `${num(r.prompt_read ?? lv?.prompt_read)}/${num(r.prompt_tokens ?? lv?.prompt_total)}`
+                      : fmtTok(r.prompt_tokens ?? lv?.prompt_total);
                   return (
                     <tr key={r.id ?? ""}>
                       <td className="mono">{r.id}</td>
-                      <td className={`mono ${isGenerating(r, soloProg) ? "tone-ok" : r.state === "reading" ? "tone-warn" : ""}`}>
+                      <td className={`mono ${r.state === "decoding" || lv?.state === "generating" ? "tone-ok" : r.state === "reading" || lv?.state === "reading" ? "tone-warn" : ""}`}>
                         {r.state}
                       </td>
                       <td className="mono">
@@ -644,7 +656,7 @@ export function Strata({
                         {r.group != null ? ` · G${r.group}` : ""}
                       </td>
                       <td className="num">{promptLabel}</td>
-                      <td className="num" title={derived ? "solo-путь: счётчик выводится из прироста output движка" : undefined}>
+                      <td className="num" title={lv && opActive ? "счётчик из /metrics live (у соло-пути своих полей в телеметрии нет)" : undefined}>
                         {fmtTok(out)}
                       </td>
                       <td className="num">{rate != null ? num(rate, 1) : "—"}</td>
@@ -656,8 +668,8 @@ export function Strata({
             </table>
           </div>
           <div className="hint">
-            live-запросы движка (панель REQUESTS монитора); запрос без слота идёт по соло-пути движка —
-            его state не меняется («admitted»), а out и t/s считаются по приросту счётчика output
+            live-запросы движка (панель REQUESTS монитора); state — из телеметрии, a out и t/s соло-пути —
+            из `/metrics live`, где движок ведёт эти счётчики
           </div>
         </Card>
 

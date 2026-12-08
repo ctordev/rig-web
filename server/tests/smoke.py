@@ -87,6 +87,15 @@ def check_state():
     eng = st.get("engine", {})
     report("strata.engine.up=true (fake)", eng.get("up") is True)
     report("strata.monitor present or null", "monitor" in st)
+    # the /metrics `live` block rides along: it is the progress card's source for
+    # a slot-less (parallel=0) model, whose telemetry requests have no counters
+    mon = st.get("monitor")
+    live = (mon or {}).get("live")
+    report("monitor.live publishes the engine's progress counters",
+           not mon or (isinstance(live, dict)
+                       and {"state", "prompt_read", "prompt_total",
+                            "generated", "max_tokens", "tok_s"} <= set(live)),
+           f"keys={sorted(live)[:6] if isinstance(live, dict) else live}")
 
 
 def check_models():

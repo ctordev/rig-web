@@ -1,10 +1,13 @@
-"""Strata engine collector: /v1/models poll + /v1/telemetry snapshot.
+"""Strata engine collector: /v1/models poll + /v1/telemetry snapshot + /metrics live.
 
 The telemetry snapshot is refreshed by a background thread at 1 Hz (a direct
-GET to the engine's own versioned endpoint — the same snapshot monitor.sh
-wraps), so slot/queue/rate data is never more than ~1 s stale while the SSE
-hub keeps its 2 Hz cadence. Degrades gracefully: if the engine does not
-answer -> engine.up=false, monitor=null, no exception escapes.
+GET to the engine's own versioned endpoint), so slot/queue/rate data is never
+more than ~1 s stale while the SSE hub keeps its 2 Hz cadence. The /metrics
+`live` block is polled in the same tick and published as `monitor.live`: it is
+the only place the engine reports per-operation progress (prompt_read,
+generated, tok_s) for a slot-less (parallel=0) model, whose /v1/telemetry
+requests stay in state «admitted» with no counters. Degrades gracefully: if the
+engine does not answer -> engine.up=false, monitor=null, no exception escapes.
 """
 import json
 import math
@@ -17,7 +20,14 @@ import config
 
 _MONITOR_REFRESH_SEC = 1.0   # background refresh period
 _MONITOR_STALE_SEC = 4.0     # ignore the cache older than this
-_MONITOR_CACHE = {"ts": 0.0, "data": None}
+_MONITOR_CACHE = {"ts": 0.0, "data": None, "live": None}
+# /metrics `live` fields the progress card shows: the operation's phase, its
+# prefill and generation counters, and the live speeds
+_LIVE_KEYS = (
+    "state", "phase", "queued", "running", "prompt_tokens", "prompt_read",
+    "prompt_total", "generated", "max_tokens", "elapsed_s", "tok_s",
+    "tok_s_mean", "prefill_tok_s_mean", "reused",
+)
 _worker_lock = threading.Lock()
 _worker_started = False
 # the hub ticks at 2 Hz: one engine poll per second is plenty
@@ -53,6 +63,15 @@ def _fake():
                      "tok_s": round(util * (0.5 + 0.5 * math.sin(t / 3.0 + i)), 1)}
                     for i in range(4)
                 ],
+            },
+            # the engine's /metrics `live` block, the progress card's source
+            "live": {
+                "state": "generating", "phase": "generating", "queued": 0, "running": 1,
+                "prompt_tokens": 1024, "prompt_read": 1024, "prompt_total": 1024,
+                "generated": int(t * 40 % 900), "max_tokens": 900,
+                "elapsed_s": round(t % 24.0, 1), "tok_s": round(util, 1),
+                "tok_s_mean": round(util * 0.95, 1), "prefill_tok_s_mean": 1800.0,
+                "reused": 700,
             },
         },
     }}
@@ -144,14 +163,42 @@ def _fetch_telemetry():
         return None
 
 
+def _fetch_live():
+    """GET /metrics — the engine's `live` block: its own per-operation counters.
+
+    Strata's monitor reads this endpoint, and for good reason: a model with no
+    declared parallel slots runs on the singleton GEN path, which /v1/telemetry
+    reports as one state («admitted») with no counters at all, while /metrics
+    `live` carries the real progress — prompt_read/prompt_total while the prompt
+    is read, generated/max_tokens and tok_s while it answers. Trimmed to the
+    fields the UI shows; None on any failure.
+    """
+    try:
+        req = urllib.request.Request(config.STRATA_METRICS, method="GET")
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        live = data.get("live")
+        if not isinstance(live, dict):
+            return None
+        out = {k: live.get(k) for k in _LIVE_KEYS if k in live}
+        if not out:
+            return None
+        out["ts"] = data.get("time")
+        return out
+    except Exception:
+        return None
+
+
 def _worker_loop():
     """Refresh the monitor snapshot every second, off the hub thread."""
     while True:
         t0 = time.monotonic()
         try:
             engine = _poll_engine()
-            data = _fetch_telemetry() if engine["up"] else None
-            _MONITOR_CACHE.update(ts=time.monotonic(), data=data)
+            up = engine["up"]
+            data = _fetch_telemetry() if up else None
+            live = _fetch_live() if up else None
+            _MONITOR_CACHE.update(ts=time.monotonic(), data=data, live=live)
         except Exception:
             pass
         time.sleep(max(0.05, _MONITOR_REFRESH_SEC - (time.monotonic() - t0)))
@@ -170,16 +217,21 @@ def _ensure_worker():
 def _monitor_snapshot():
     """Latest cached snapshot; the worker thread fills it at 1 Hz.
 
-    Cold start fetches once synchronously so the first paint is not empty.
+    The /metrics `live` block rides along under `monitor.live` — the engine's
+    own progress counters, which the telemetry snapshot does not carry for a
+    slot-less (parallel=0) request. Cold start fetches once synchronously so
+    the first paint is not empty.
     """
     _ensure_worker()
     cache = _MONITOR_CACHE
     if cache["ts"] == 0.0:
-        _MONITOR_CACHE.update(ts=time.monotonic(), data=_fetch_telemetry())
+        _MONITOR_CACHE.update(ts=time.monotonic(), data=_fetch_telemetry(), live=_fetch_live())
         cache = _MONITOR_CACHE
     if cache["data"] is None or time.monotonic() - cache["ts"] > _MONITOR_STALE_SEC:
         return None
-    return cache["data"]
+    if cache["live"] is None:
+        return cache["data"]
+    return {**cache["data"], "live": cache["live"]}
 
 
 def collect() -> dict:
