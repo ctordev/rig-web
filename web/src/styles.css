@@ -993,6 +993,21 @@ a.btn {
 
 .strata-col-right .speed-card {
   flex: 1 1 auto;
+  /* floor so a tall progress block can never squeeze the rate charts */
+  min-height: 320px;
+}
+
+/* live-task rows fill two columns, adding cells as the queue grows */
+.task-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 18px;
+}
+
+@media (max-width: 1150px) {
+  .task-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .slots-grid {

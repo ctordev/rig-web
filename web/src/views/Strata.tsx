@@ -393,7 +393,8 @@ export function Strata({
           {liveReqs.length === 0 ? (
             <div className="hint">нет активных задач — движок простаивает</div>
           ) : (
-            liveReqs.slice(0, 8).map((r) => {
+            <div className="task-list">
+              {liveReqs.slice(0, 8).map((r) => {
               const total = r.prompt_tokens ?? 0;
               const read = r.prompt_read ?? 0;
               const pct = total > 0 ? Math.min(100, Math.round((read / total) * 100)) : 0;
@@ -420,7 +421,8 @@ export function Strata({
                   <span className="mono task-route">{r.slot != null ? `S${r.slot}` : "solo"}</span>
                 </div>
               );
-            })
+              })}
+            </div>
           )}
         </Card>
         </div>
