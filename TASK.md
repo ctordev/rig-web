@@ -18,7 +18,9 @@
 7. Задача ведётся в отдельном workspace OpenCode (этот каталог).
 8. Веб-интерфейс стартует при загрузке системы: system unit `rig-web.service`
    (User=ashirin, 8090); `deploy.sh` ставит и включает юнит, деплой перезапускает
-   его через `systemctl restart`.
+   его через `systemctl restart`. Установка юнита необязательна: без `sudo -n`
+   на риге деплой продолжается с предупреждением (рестарт — через systemd либо
+   nohup-фолбэк), чтобы новый код не остался на диске при старом процессе.
 
 ## Стек (решения приняты, не пересматривать без причины)
 
@@ -26,8 +28,9 @@
   `/home/ashirin/rig-web/.venv` (создаёт deploy-скрипт, там Python 3.14).
   Венв Strata (`/home/ashirin/Strata/terminal/.venv`) и его зависимости
   не трогать и не использовать.
-- **Realtime**: SSE `GET /api/events` (событие `snapshot` раз в 0.5 Гц — 500 мс;
-  события `models`, `log`). WebSocket не нужен: метрики однонаправленны.
+- **Realtime**: SSE `GET /api/events` (событие `snapshot` раз в 2 Гц — 500 мс;
+  событие `models`). Для метрик WebSocket не нужен — они однонаправленны;
+  WebSocket занят только живым логом (`WS /ws/log`) и терминалом (`WS /ws/term`).
 - **Frontend**: Vite **5.x** + React 18 + TypeScript 5 + uPlot.
   На рабочей станции Node 18.13 — новые Vite (6/7, требуют Node 20+) не ставить.
   Стили — чистый CSS с дизайн-токенами (CSS-переменные), тёмная тема.
@@ -52,24 +55,30 @@ rig-web/
 │   │   ├── diskio.py     # /proc/diskstats + скорость чтения процессов strata
 │   │   │                 #   (/proc/<pid>/io) — это «скорость загрузки модели»
 │   │   ├── net.py        # /proc/net/dev
-│   │   └── strata.py     # /v1/telemetry + /v1/models
+│   │   ├── strata.py     # /v1/telemetry + /v1/models
+│   │   └── usage.py      # журнал запросов и энергии (SQLite data/usage.db)
 │   ├── strata.py         # управление: список стартеров, start/stop, состояние
-│   ├── events.py         # SSE-хаб, фоновый цикл сбора каждые 1 с
-│   ├── requirements.txt  # fastapi, uvicorn, psutil
+│   ├── events.py         # SSE-хаб, фоновый цикл сбора 2 Гц
+│   ├── engine_stream.py  # хвост лога движка -> WS /ws/log
+│   ├── term.py           # shell в pty <-> WS /ws/term
+│   ├── requirements.txt  # fastapi, uvicorn, psutil, websockets
 │   └── tests/            # smoke-тесты в fake-режиме
 ├── web/
 │   ├── package.json      # vite@^5, react@^18, typescript@^5, uplot
-│   ├── vite.config.ts    # dev-прокси /api и /events -> 127.0.0.1:8090
+│   ├── vite.config.ts    # dev-прокси /api и /ws -> 127.0.0.1:8090
+│   ├── mock-server.mjs   # фейковый бэкенд по контракту API (визуальные проверки)
 │   └── src/
 │       ├── api.ts        # типизированный клиент REST + хук SSE
-│       ├── views/        # Dashboard.tsx, Models.tsx, Strata.tsx
-│       ├── components/   # Chart (обёртка uPlot), карточки, таблицы
+│       ├── palette.ts    # цвета графиков (зеркало CSS-токенов)
+│       ├── views/        # Dashboard, Models, Strata, Stats, Server
+│       ├── components/   # Chart (обёртка uPlot), карточки, таблицы, LogView
 │       └── styles.css    # дизайн-токены, тёмная тема
 ├── deploy/
 │   ├── deploy.sh         # rsync -> риг, venv, pip install, рестарт на 8090
 │   ├── rig-web.service   # system unit: автозапуск при загрузке (User=ashirin)
 │   └── README.md
 ├── scripts/              # интеграционные проверки (make check)
+│   └── check.sh          # fake-backend + все эндпоинты + сборка + smoke
 ├── Makefile              # dev / build / test / check / deploy
 ├── TASK.md               # этот файл
 ├── AGENTS.md             # правила для агентов в репозитории
@@ -145,8 +154,10 @@ rig-web/
 дополнительно сверяется с движком минуя кэш списка.
 В fake-режиме start/stop отвечают `{ok: true, fake: true}` и ничего не выполняют.
 
-`GET /api/events` — SSE: `snapshot` (2 Гц, 500 мс), `models` (при изменении списка),
-`log` (строки лога; v1 — хвост `strata-<model>.log` запущенной модели, можно позже).
+`GET /api/events` — SSE: `snapshot` (2 Гц, 500 мс), `models` (при изменении списка).
+События `log` не существует: живой лог идёт WebSocket'ом `WS /ws/log`
+(`server/engine_stream.py` хвостит `/tmp/rig-web-<id>.log` запущенной модели), а
+REST-снимок хвоста с дельтой по `offset` отдаёт `GET /api/models/{id}/log`.
 
 `GET /api/history` → `{"points": [...]}` — серверная история точек для графиков:
 компактная проекция снимков (cpu/gpus/mem/disk/net/strata-rates, без таблиц слотов
@@ -271,10 +282,13 @@ UI требует второго нажатия в течение 5 с (защи
 
 ## Definition of done v1
 
-- [ ] `server/`: коллекторы работают в обоих режимах, SSE жив, start/stop работают.
-- [ ] `web/`: три экрана (Dashboard, Models, Strata), `npm run build` без ошибок.
-- [ ] `deploy/`: `deploy.sh` копирует проект на риг, создаёт venv, поднимает на 8090.
-- [ ] `make check` на рабочей станции проходит (backend fake + curl + сборка фронта).
+- [x] `server/`: коллекторы работают в обоих режимах, SSE жив, start/stop работают
+      (`server/tests/smoke.py`, fake-режим).
+- [x] `web/`: пять вкладок (Dashboard, Models, Strata, Stats, Server), `npm run build` без ошибок.
+- [x] `deploy/`: `deploy.sh` копирует проект на риг, ставит venv и зависимости,
+      ставит/включает юнит и перезапускает приложение на 8090 (прогон — п. ниже).
+- [x] `make check` на рабочей станции проходит (fake-backend + эндпоинты + SSE +
+      сборка фронта + smoke бэкенда).
 - [ ] Деплой на риг и проверка на реальных данных — делает ведущий задачи.
 
 ## Параллельная разработка (эта итерация)

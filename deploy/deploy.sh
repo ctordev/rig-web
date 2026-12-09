@@ -14,7 +14,9 @@ echo "== frontend: npm ci && npm run build"
 (cd "$HERE/web" && npm ci && npm run build)
 
 echo "== бэкап прежней версии на риге -> $RIG_DIR.prev"
-ssh "$RIG_HOST" "if [ -d $RIG_DIR ] && [ -n \"\$(ls -A $RIG_DIR 2>/dev/null)\" ]; then rm -rf $RIG_DIR.prev; cp -a $RIG_DIR $RIG_DIR.prev; fi"
+# rsync, а не cp -a: копия .venv рига (сотни мегабайт) в бэкапе не нужна,
+# её всё равно пересоздаёт/доливает шаг зависимостей ниже
+ssh "$RIG_HOST" "if [ -d $RIG_DIR ] && [ -n \"\$(ls -A $RIG_DIR 2>/dev/null)\" ]; then rm -rf $RIG_DIR.prev; mkdir -p $RIG_DIR.prev; rsync -a --exclude .venv $RIG_DIR/ $RIG_DIR.prev/; fi"
 
 echo "== rsync -> $RIG_HOST:$RIG_DIR"
 ssh "$RIG_HOST" "mkdir -p $RIG_DIR"
@@ -24,23 +26,40 @@ rsync -a --delete \
   "$HERE/" "$RIG_HOST:$RIG_DIR/"
 
 echo "== venv и зависимости на риге"
-ssh "$RIG_HOST" "cd $RIG_DIR && { [ -x .venv/bin/python ] || python3 -m venv .venv; } && .venv/bin/pip install -q -r server/requirements.txt"
+# --upgrade обязателен: requirements заданы как >=, а pip на существующем venv
+# без --upgrade считает их удовлетворёнными и ничего не поднимает — новый код
+# уезжает со старыми зависимостями
+ssh "$RIG_HOST" "cd $RIG_DIR && { [ -x .venv/bin/python ] || python3 -m venv .venv; } && .venv/bin/pip install -q --upgrade -r server/requirements.txt"
 
 echo "== systemd unit: автозапуск при загрузке"
 # ставим юнит из уже засинхроненной на риг копии репозитория (rsync выше),
 # включаем при загрузке; /dev/stdin-трюк с pipe-stdin срабатывает через раз,
-# поэтому берём путь на риге
-ssh "$RIG_HOST" "sudo -n install -m 0644 -o root -g root $RIG_DIR/deploy/rig-web.service /etc/systemd/system/rig-web.service && sudo -n systemctl daemon-reload && sudo -n systemctl enable rig-web.service"
+# поэтому берём путь на риге.
+# Шаг НЕОБЯЗАТЕЛЬНЫЙ: под set -e упавший здесь sudo -n (NOPASSWD отвалился)
+# обрывал деплой ровно между rsync и рестартом — на диске новый код, в памяти
+# старый процесс. Юнит нужен только для автозапуска, рестарт ниже переживёт
+# его отсутствие (systemd-путь либо nohup-фолбэк), поэтому продолжаем с явным
+# предупреждением.
+if ! ssh "$RIG_HOST" "sudo -n install -m 0644 -o root -g root $RIG_DIR/deploy/rig-web.service /etc/systemd/system/rig-web.service && sudo -n systemctl daemon-reload && sudo -n systemctl enable rig-web.service"; then
+  echo "WARN: не удалось поставить/включить юнит rig-web (нет sudo -n на риге?) —"
+  echo "WARN: продолжаю деплой; автозапуск при загрузке НЕ включён, рестарт идёт ниже"
+fi
+
+echo "== остановка юнита (если стоит)"
+# Штатное завершение через systemd ДО pkill; шаг необязательный (юнита может не
+# быть, sudo -n может не работать) — тогда процесс снимет pkill ниже. Окно
+# недоступности не растягиваем: stop -> pkill -> restart идут подряд.
+ssh "$RIG_HOST" "sudo -n systemctl stop rig-web.service" >/dev/null 2>&1 || true
 
 echo "== чистка вне-systemd инстансов"
-# Безусловный pkill перед рестартом: «призрачный» инстанс вне systemd (остался от
-# nohup-фолбэка прошлого деплоя) делает systemctl restart успешным — job на форке,
-# новый инстанс падает на EADDRINUSE, а health-check получает OK от процесса-сироты
-# со старым кодом. Паттерн убивает и юнитовский процесс — не страшно: следом идёт
-# systemctl restart. Два отдельных ssh-вызова: в командной строке shell, который
-# ЗАПУСКАЕТ процесс, есть литерал server/app.py, поэтому pkill в том же вызове убил бы
-# сам ssh-сеанс (Error 255). Класс-запись [s] в паттерне не даёт pkill совпасть с самим
-# собой и с bash -c этого вызова (там "[s]erver...", а не "server...").
+# pkill после stop — страховка от «призрачного» инстанса вне systemd (остался от
+# nohup-фолбэка прошлого деплоя): он делает systemctl restart успешным — job на
+# форке, новый инстанс падает на EADDRINUSE, а health-check получает OK от
+# процесса-сироты со старым кодом. Два отдельных ssh-вызова: в командной строке
+# shell, который ЗАПУСКАЕТ процесс, есть литерал server/app.py, поэтому pkill в
+# том же вызове убил бы сам ssh-сеанс (Error 255). Класс-запись [s] в паттерне не
+# даёт pkill совпасть с самим собой и с bash -c этого вызова (там "[s]erver...",
+# а не "server...").
 ssh "$RIG_HOST" "pkill -f '[s]erver/app\.py' 2>/dev/null || true; sleep 1; pkill -9 -f '[s]erver/app\.py' 2>/dev/null || true; sleep 1"
 
 echo "== рестарт через systemd"

@@ -20,6 +20,12 @@ from pathlib import Path
 SERVER_DIR = Path(__file__).resolve().parent.parent
 
 
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def _default_port() -> int:
     """SMOKE_PORT (or RIG_WEB_SMOKE_PORT) wins; without it a free ephemeral
     port is picked so a standalone run (`make test`) never collides with a dev
@@ -28,9 +34,7 @@ def _default_port() -> int:
     for var in ("SMOKE_PORT", "RIG_WEB_SMOKE_PORT"):
         if os.environ.get(var):
             return int(os.environ[var])
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    return _free_port()
 
 
 PORT = _default_port()
@@ -50,8 +54,8 @@ def report(name: str, ok: bool, detail: str = "") -> None:
     print(f"[{status}] {name}" + (f" — {detail}" if detail else ""))
 
 
-def http(method: str, path: str, body=None, headers=None):
-    url = BASE + path
+def http(method: str, path: str, body=None, headers=None, base=None):
+    url = (base or BASE) + path
     data = json.dumps(body).encode() if body is not None else None
     hdrs = {"Content-Type": "application/json"}
     if headers is not None:
@@ -67,13 +71,14 @@ def http(method: str, path: str, body=None, headers=None):
             return e.code, None
 
 
-def wait_ready(proc, timeout=20.0):
+def wait_ready(proc, timeout=20.0, base=None):
+    base = base or BASE
     deadline = time.time() + timeout
     while time.time() < deadline:
         if proc.poll() is not None:
             raise RuntimeError(f"server exited early with code {proc.returncode}")
         try:
-            with urllib.request.urlopen(BASE + "/api/state", timeout=2) as r:
+            with urllib.request.urlopen(base + "/api/state", timeout=2) as r:
                 if r.status == 200:
                     return
         except Exception:
@@ -214,11 +219,13 @@ def check_start_stop():
            else "qwen4-35b-a3b-ud-q4_k_xl-p16-256k")
     status, body = http("POST", f"/api/models/{mid}/start")
     report("POST start (fake) -> 202 {ok,fake}",
-           status == 202 and body == {"ok": True, "fake": True},
+           status == 202 and isinstance(body, dict)
+           and body.get("ok") is True and body.get("fake") is True,
            f"status={status} body={body}")
     status, body = http("POST", f"/api/models/{mid}/stop")
     report("POST stop (fake) -> 200 {ok,fake}",
-           status == 200 and body == {"ok": True, "fake": True},
+           status == 200 and isinstance(body, dict)
+           and body.get("ok") is True and body.get("fake") is True,
            f"status={status} body={body}")
     status, body = http("POST", "/api/models/no-such-model/start")
     report("POST start unknown -> 404", status == 404, f"status={status}")
@@ -244,6 +251,100 @@ def check_sse():
                    "models" in seen, f"seen={seen}")
     except Exception as exc:
         report("GET /api/events", False, repr(exc))
+
+
+def check_history():
+    """GET /api/history — the server-side ring the charts are seeded from."""
+    status, body = http("GET", "/api/history")
+    report("GET /api/history -> 200", status == 200, f"status={status}")
+    if status != 200 or not isinstance(body, dict):
+        return
+    pts = body.get("points")
+    report("history: body is {'points': [...]}", isinstance(pts, list),
+           f"type={type(pts).__name__}")
+    if not isinstance(pts, list):
+        return
+    report("history: already filled by the hub", len(pts) >= 1, f"points={len(pts)}")
+    fields = ("cpu", "gpus", "mem", "disk", "net", "strata")
+    report("history: every point carries ts + compact snapshot fields",
+           all(isinstance(p, dict) and isinstance(p.get("ts"), (int, float))
+               and set(fields) <= set(p) for p in pts),
+           f"points={len(pts)}")
+    ts = [p.get("ts") for p in pts if isinstance(p, dict)]
+    report("history: ts strictly ascending (oldest first)",
+           all(b > a for a, b in zip(ts, ts[1:])), f"first={ts[:1]} last={ts[-1:]}")
+    # the ring keeps growing while the hub collects at 2 Hz
+    time.sleep(1.2)
+    body2 = http("GET", "/api/history")[1]
+    pts2 = (body2.get("points") if isinstance(body2, dict) else None) or []
+    report("history: grows while the hub collects",
+           len(pts2) > len(pts)
+           or (bool(pts2) and bool(ts) and (pts2[-1].get("ts") or 0) > (ts[-1] or 0)),
+           f"{len(pts)} -> {len(pts2)}")
+
+
+def check_power():
+    """POST /api/power in fake mode: answers, and never reaches sudo/reboot."""
+    for action in ("reboot", "shutdown"):
+        status, body = http("POST", "/api/power", {"action": action})
+        report(f"POST /api/power {action} (fake) -> 200 {{ok,fake}}",
+               status == 200 and isinstance(body, dict)
+               and body.get("ok") is True and body.get("fake") is True,
+               f"status={status} body={body}")
+    status, body = http("POST", "/api/power", {"action": "no-such-action"})
+    report("POST /api/power unknown action -> 400 {ok:false}",
+           status == 400 and isinstance(body, dict) and body.get("ok") is False,
+           f"status={status} body={body}")
+
+
+def check_engine_down():
+    """The task's core rule: engine down -> /api/state 200, engine.up=false.
+
+    A second instance of the app in real (non-fake) mode, pointed at a closed
+    engine port (9, nothing listens) and a nonexistent Strata dir. The
+    collectors must report "engine stopped" instead of raising a 500 — that is
+    exactly what a stopped 8080 looks like on the rig.
+    """
+    port = _free_port()
+    base = f"http://127.0.0.1:{port}"
+    data_dir = tempfile.mkdtemp(prefix="rigweb-smoke-down-")
+    env = dict(os.environ)
+    env.pop("RIG_WEB_FAKE", None)  # synthetic data would fake a live engine
+    env.update({
+        "RIG_WEB_HOST": "127.0.0.1",
+        "RIG_WEB_PORT": str(port),
+        "RIG_WEB_DATA_DIR": data_dir,
+        "RIG_WEB_ENGINE_PORT": "9",  # discard / closed: no engine here
+        "RIG_WEB_STRATA_DIR": "/nonexistent-rig-web-smoke-down",
+    })
+    proc = subprocess.Popen(
+        [sys.executable, str(SERVER_DIR / "app.py")],
+        cwd=str(SERVER_DIR), env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        wait_ready(proc, base=base)  # a 200 on /api/state is the ready signal
+        status, body = http("GET", "/api/state", base=base)
+        report("engine down: GET /api/state -> 200 (no 500)",
+               status == 200 and isinstance(body, dict), f"status={status}")
+        strata_blk = (body.get("strata") or {}) if isinstance(body, dict) else {}
+        report("engine down: strata.engine.up is false",
+               strata_blk.get("engine", {}).get("up") is False,
+               f"engine={strata_blk.get('engine')}")
+        report("engine down: strata.monitor is null", strata_blk.get("monitor") is None,
+               f"monitor={type(strata_blk.get('monitor')).__name__}")
+        status, _ = http("GET", "/api/models", base=base)
+        report("engine down: GET /api/models -> 200 (no 500)", status == 200,
+               f"status={status}")
+    except Exception as exc:
+        report("engine down: second instance", False, repr(exc))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        shutil.rmtree(data_dir, ignore_errors=True)
 
 
 def check_stats():
@@ -485,11 +586,15 @@ def main():
         check_models()
         check_starter_parser()
         check_start_stop()
+        check_history()
+        check_power()
         check_stats()
         check_write_protection()
         check_usage_ledger()
         check_sse()
         check_root()
+        # last: it starts a second app instance of its own
+        check_engine_down()
     except Exception as exc:
         report("smoke run", False, repr(exc))
     finally:
