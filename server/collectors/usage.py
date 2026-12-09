@@ -1,10 +1,12 @@
 """Usage & cost ledger: a persistent request journal + energy totals.
 
-The engine keeps only the last ~20 finished requests in memory and zeroes its
-counters on every restart; «Статистика» needs more than that. This module
-samples, every 5 s:
+The engine keeps the finished requests in a bounded deque (maxlen 500) and
+zeroes its counters on every restart; «Статистика» needs more than that.
+This module samples, every 5 s:
 
-  * GET /metrics          — finished requests (deduped by engine request id)
+  * GET /metrics?requests=all — the engine's whole history deque (the
+                                default answer exposes only the last 12);
+                                deduped by engine request id
   * the strata collector  — samples /v1/telemetry at 1 Hz and accumulates the
                             slot each in-flight request runs on; the ledger
                             reads that map when a finished request lands, so
@@ -465,9 +467,21 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> int:
 
 # ------------------------------------------------------------------ sampling
 def _fetch_metrics():
+    """The engine's finished-request history.
+
+    `?requests=all` asks for the engine's whole history deque (maxlen 500,
+    server.py `self.history`); the default answer exposes only the last 12.
+    The worker ticks every 5 s and the journal's busiest measured 5 s window
+    held 11 completions — one record under the default ring's cap, so a
+    slightly heavier burst would rotate unfinished records out of sight for
+    good. With the full deque, losing a record needs 500+ completions inside
+    one 5 s tick (100 req/s sustained) — far beyond what a 16-slot engine
+    produced. Re-fetching records already journaled is harmless: the insert
+    is INSERT OR IGNORE keyed by the engine's request id."""
     import urllib.request
     try:
-        req = urllib.request.Request(config.STRATA_METRICS, method="GET")
+        req = urllib.request.Request(config.STRATA_METRICS + "?requests=all",
+                                     method="GET")
         with urllib.request.urlopen(req, timeout=2.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return data if isinstance(data, dict) else None
