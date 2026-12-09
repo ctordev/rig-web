@@ -56,22 +56,6 @@ _FAKE_MODELS = [
      "name": "Qwen4-35B-A3B 1M, 4 slots",
      "starter": "run-qwen4-1m-p4.sh", "config": "strata-qwen4-1m-p4.json",
      "context": 1048576, "parallel": 4},
-    {"id": "hy4-flash-sq-96",
-     "name": "Hy4-Flash SQ 96",
-     "starter": "run-hy4-flash-sq96.sh", "config": "strata-hy4-flash-sq96.json",
-     "context": 98304, "parallel": 1},
-    {"id": "hy4-flash-sq-96-128k",
-     "name": "Hy4-Flash SQ 128K",
-     "starter": "run-hy4-flash-sq96-128k.sh", "config": "strata-hy4-flash-sq96-128k.json",
-     "context": 131072, "parallel": 1},
-    {"id": "hy4-flash-sq-96-256k",
-     "name": "Hy4-Flash SQ 256K",
-     "starter": "run-hy4-flash-sq96-256k.sh", "config": "strata-hy4-flash-sq96-256k.json",
-     "context": 262144, "parallel": 1},
-    {"id": "hy4-flash-sq-96-512k",
-     "name": "Hy4-Flash SQ 512K",
-     "starter": "run-hy4-flash-sq96-512k.sh", "config": "strata-hy4-flash-sq96-512k.json",
-     "context": 524288, "parallel": 1},
     {"id": "swift-1.5-iq3_s",
      "name": "Swift 1.5 IQ3_S",
      "starter": "run-swift-1.5-iq3_s.sh", "config": "strata-swift-1.5-iq3_s.json",
@@ -97,7 +81,7 @@ def _model_id_from_starter(starter_name: str) -> str:
 
 
 def _family_of(model_id: str) -> str:
-    """Model family = first token of the id: qwen4-… -> qwen4, hy4-… -> hy4."""
+    """Model family = first token of the id: qwen4-… -> qwen4."""
     return (model_id or "").split("-", 1)[0] or "?"
 
 
