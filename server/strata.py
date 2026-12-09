@@ -43,6 +43,17 @@ _starting: dict[str, float] = {}
 # A load takes 40-120 s; the TTL only bounds an entry whose starter died
 # silently — stop_model clears the entry explicitly, it is not a timer.
 _STARTING_TTL_SEC = 300.0
+# model_id -> monotonic ts of the rig-stop.sh run in flight. The guard is
+# installed under the lock BEFORE the script starts and dropped in finally:
+# with the lock released for the run, a failing rig-stop.sh used to leave
+# neither a load guard nor a running script guard, so a parallel start could
+# launch a starter into a half-killed engine.
+_stopping: dict[str, float] = {}
+# rig-stop.sh kills the engine and waits for it to go; 90 s is the script's
+# budget, the TTL only bounds an entry whose process died without its finally
+# (service killed mid-stop), it is not a timer.
+_STOP_TIMEOUT_SEC = 90.0
+_STOPPING_TTL_SEC = 120.0
 
 # Built-in fallback list for fake mode on a machine without the Strata dir.
 # Starter names here are placeholders; the real list comes from run-*.sh.
@@ -108,12 +119,21 @@ def _parse_config(path: Path) -> dict:
         args = data.get("args") or []
         if isinstance(args, str):
             args = args.split()
+        if not isinstance(args, (list, tuple)):
+            args = []
+        # The setup-generated configs quote every token on its own —
+        # "args": "\"--parallel\" \"4\"" — or keep such tokens as list
+        # entries; a leftover quote hides the flag, so parallel/context read 0.
+        args = [a.strip("\"'") if isinstance(a, str) else str(a) for a in args]
         for i, a in enumerate(args):
             if a == "--parallel" and i + 1 < len(args):
-                par = par or _to_int(args[i + 1])
+                par = _to_int(par) or _to_int(args[i + 1])
             elif a.startswith("--parallel="):
-                par = par or _to_int(a.split("=", 1)[1])
-        out["parallel"] = int(par or 0)
+                par = _to_int(par) or _to_int(a.split("=", 1)[1])
+        # _to_int, never int(): "parallel": "auto" raised ValueError here, and
+        # an exception in _scan_starters emptied /api/models and turned every
+        # start/stop into a 500
+        out["parallel"] = _to_int(par)
         ctx = 0
         for i, a in enumerate(args):
             if a in ("--max-context", "--max-ctx") and i + 1 < len(args):
@@ -129,9 +149,11 @@ def _parse_config(path: Path) -> dict:
 
 
 def _to_int(x):
+    """Never raises: configs carry "auto"/null/Infinity and one bad value
+    inside _scan_starters used to empty the whole model list."""
     try:
         return int(float(x))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -194,29 +216,57 @@ def _engine_state_fresh() -> dict:
         return {"up": False, "model_id": "", "state": "down"}
 
 
-def _watch_start(model_id: str) -> None:
-    """Drop the _starting entry once its outcome is visible on the port:
-    the engine came up — with this model (loaded) or with another one
-    (this starter lost the port or failed). Until then the engine is down,
-    which is exactly what a load looks like, so waiting is correct."""
+def _expire_stopping() -> None:
+    """Drop stop entries whose run died without its finally (the service was
+    killed mid-stop). Called with _ctl_lock held."""
+    if not _stopping:
+        return
+    now = time.monotonic()
+    for mid, ts in list(_stopping.items()):
+        if now - ts > _STOPPING_TTL_SEC:
+            _stopping.pop(mid, None)
+
+
+def _clear_starting(model_id: str) -> None:
+    """Drop the load guard; takes the lock itself, never call under it."""
+    with _ctl_lock:
+        _starting.pop(model_id, None)
+
+
+def _watch_start(model_id: str, preexisting: str = "") -> None:
+    """Drop the _starting entry once THIS load's outcome is visible on the port.
+
+    `preexisting` is the model the engine served when the start was accepted.
+    On an A->B switch the old engine keeps answering /v1/models for A for the
+    first seconds of B's load, and the entry used to be dropped on that very
+    first poll (~2 s) — B finished loading unguarded, and the next start
+    launched a second starter whose rig-stop.sh killed it. So "up with a named
+    model" says nothing: the load counts as resolved only when the engine was
+    seen DOWN and then came up with exactly this id (a `preexisting` equal to
+    this id needs no down — it already served before the start). Everything
+    else — up with another id, or with no id yet while the engine boots — is
+    ambiguous and keeps waiting; stop_model and the TTL stay the escapes."""
     deadline = time.monotonic() + _STARTING_TTL_SEC
+    seen_down = False
     while time.monotonic() < deadline:
         time.sleep(2.0)
-        eng = None
-        try:
-            from collectors.strata import _poll_engine
-            eng = _poll_engine()
-        except Exception:
-            eng = None
+        # uncached: the 1 s engine cache may still hold the pre-start answer
+        eng = _engine_state_fresh()
         with _ctl_lock:
             if model_id not in _starting:
                 return  # stop_model or the TTL already resolved it
-            # "up" with an empty id (engine answers, no models yet) is
-            # ambiguous during a boot — keep waiting; a NAMED model
-            # settles the outcome either way
-            if eng is not None and eng.get("up") and eng.get("model_id"):
+            if not eng.get("up"):
+                # a load looks exactly like "down"; remembering it is what
+                # makes a later "up" provably the model that came up now
+                seen_down = True
+                continue
+            current = eng.get("model_id") or ""
+            if current == model_id and (seen_down or preexisting == model_id):
                 _starting.pop(model_id, None)
                 return
+            # up with a foreign id (the previous model still serving) or with
+            # an empty one (engine booted, no model registered yet): neither
+            # tells us how THIS load ended — keep the guard
     # the load never showed up on the port (starter died?): let start/stop
     # act on the engine again instead of a stale 409
     with _ctl_lock:
@@ -261,6 +311,14 @@ def start_model(model_id: str) -> dict:
     if not starter.is_file():
         return {"ok": False, "code": 404, "error": f"starter not found: {starter}"}
     with _ctl_lock:
+        # A stop in flight leaves the engine in an unknown half-killed state:
+        # a starter launched now would race its own rig-stop.sh against the
+        # running one. Refuse until the stop resolves (finally or TTL).
+        _expire_stopping()
+        if _stopping:
+            busy = ", ".join(sorted(_stopping))
+            return {"ok": False, "code": 409,
+                    "error": f"идёт остановка движка: {busy}"}
         # Any start while a load is in flight is destructive: every starter
         # begins with its own rig-stop.sh, so it would kill the loading
         # model. The cached `running` flag also lags the engine by seconds,
@@ -275,6 +333,10 @@ def start_model(model_id: str) -> dict:
         eng = _engine_state_fresh()
         if eng.get("up") and eng.get("model_id") == model_id:
             return {"ok": False, "code": 409, "error": "already running"}
+        # The model the port serves right now: on an A->B switch the old
+        # engine keeps answering for A while B bootstraps, and the watcher
+        # must not read that answer as the end of B's load.
+        preexisting = (eng.get("model_id") or "") if eng.get("up") else ""
         # stdout/stderr go to the log file; the UI streams that file to the
         # client as terminal output (engine_stream -> /ws/log -> xterm).
         # FORCE_COLOR keeps the terminal look (colours) even though stdout
@@ -309,7 +371,7 @@ def start_model(model_id: str) -> dict:
         _starting[model_id] = time.monotonic()
     # off the lock: the watcher outlives this request and only touches the
     # registry under the lock
-    threading.Thread(target=_watch_start, args=(model_id,), daemon=True,
+    threading.Thread(target=_watch_start, args=(model_id, preexisting), daemon=True,
                      name=f"rig-web-start-{model_id[:24]}").start()
     return {"ok": True}
 
@@ -325,23 +387,56 @@ def stop_model(model_id: str) -> dict:
     if not stop_script.is_file():
         return {"ok": False, "code": 500, "error": f"stop script missing: {stop_script}"}
     with _ctl_lock:
-        # During a load /v1/models does not know the model, so the cached
-        # `running` flag says False — but rig-stop.sh is the ONLY way to
-        # abort a load, so a stop in the loading window must go through
-        # (that is also what clears the registry entry).
-        loading = _starting.pop(model_id, None) is not None
-        if not loading and not item["running"]:
-            # the list cache can also lag a fresh readiness by seconds
-            eng = _engine_state_fresh()
-            if not (eng.get("up") and eng.get("model_id") == model_id):
-                return {"ok": False, "code": 409, "error": "not running"}
+        # One engine sits on the port, so rig-stop.sh kills whatever serves
+        # it: the decision must rest on a fresh id, never on the cached
+        # `running` flag / `item["running"]` — they still named A while B
+        # already served the port, and «Стоп» on A's card killed B.
+        eng = _engine_state_fresh()
+        current = (eng.get("model_id") or "") if eng.get("up") else ""
+        if current and current != model_id:
+            return {"ok": False, "code": 409,
+                    "error": f"работает другая модель: {current} — остановка отменена"}
+        # During a load /v1/models does not know the model, so the fresh poll
+        # says "down" — but rig-stop.sh is the ONLY way to abort a load, so a
+        # stop inside the loading window must go through (that is what clears
+        # the registry entry as well).
+        loading = model_id in _starting
+        if not loading and current != model_id:
+            return {"ok": False, "code": 409, "error": "not running"}
+        _expire_stopping()
+        if _stopping:
+            busy = ", ".join(sorted(_stopping))
+            return {"ok": False, "code": 409,
+                    "error": f"остановка уже выполняется: {busy}"}
+        # Installed before the script starts, dropped in finally: the lock is
+        # released for the run, and this is what keeps a start out of the gap.
+        _stopping[model_id] = time.monotonic()
     # rig-stop.sh runs outside the lock: it can take tens of seconds and
     # must not block the next start/stop decision
     try:
-        out = subprocess.run(["bash", str(stop_script)], capture_output=True,
-                             text=True, timeout=30)
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "code": 500, "error": "rig-stop.sh timed out"}
-    if out.returncode != 0:
-        return {"ok": False, "code": 500, "error": out.stderr.strip() or "rig-stop.sh failed"}
-    return {"ok": True}
+        try:
+            out = subprocess.run(["bash", str(stop_script)], capture_output=True,
+                                 text=True, cwd=str(stop_script.parent),
+                                 timeout=_STOP_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            # not a silent 500: the script may have killed the engine and hung
+            # afterwards, so the answer follows what the port says now
+            eng = _engine_state_fresh()
+            if not eng.get("up"):
+                _clear_starting(model_id)   # confirmed down — the guard is spent
+                return {"ok": True}
+            return {"ok": False, "code": 500, "error": "rig-stop.sh timed out"}
+        if out.returncode != 0:
+            # a failed script keeps the load guard unless the engine is
+            # provably gone: clearing it here let a start kill a live load
+            if not _engine_state_fresh().get("up"):
+                _clear_starting(model_id)
+            return {"ok": False, "code": 500, "error": out.stderr.strip() or "rig-stop.sh failed"}
+        # Successful stop = the aborted load is over (a rig-stop.sh that
+        # returned 0 without killing anything leaves the model up, and a
+        # stale guard would only block its next start with a bogus 409)
+        _clear_starting(model_id)
+        return {"ok": True}
+    finally:
+        with _ctl_lock:
+            _stopping.pop(model_id, None)
