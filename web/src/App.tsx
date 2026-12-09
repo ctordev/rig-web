@@ -14,7 +14,9 @@ const Server = lazy(() => import("./views/Server"));
 // A stale tab after a redeploy clicks into a lazy chunk that no longer
 // exists (rsync wipes the old hashed assets): the rejected dynamic import
 // would unmount the whole React tree (white screen). Contain it here and
-// offer a reload — switching the tab away unmounts and resets the boundary.
+// offer a reload. The boundary is keyed by the active tab (see the render
+// below), so switching tabs resets a failed state without keying the whole
+// view wrapper.
 class ChunkErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state: { failed: boolean } = { failed: false };
 
@@ -28,7 +30,8 @@ class ChunkErrorBoundary extends Component<{ children: ReactNode }, { failed: bo
         <div className="empty-state">
           <div className="empty-title">Вкладка не загрузилась</div>
           <div className="empty-hint">
-            приложение обновилось на сервере — обновите страницу, чтобы забрать новую версию
+            приложение обновилось на сервере или вкладка сломалась — обновите страницу,
+            чтобы забрать новую версию
           </div>
           <button type="button" className="btn" onClick={() => window.location.reload()}>
             перезагрузить
@@ -107,15 +110,46 @@ function Clock() {
   return <span className="clock mono">{now.toLocaleTimeString("ru-RU")}</span>;
 }
 
-export default function App() {
-  const [tab, setTab] = useState<TabId>(() => {
-    const saved = localStorage.getItem("rigweb.tab");
+const TAB_KEY = "rigweb.tab";
+
+// localStorage is not always usable: private windows and blocked site data
+// throw from the getter, an exhausted quota throws from setItem. Getting it
+// from a useState initialiser without a guard unmounts the whole tree.
+function safeStorage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function loadTab(): TabId {
+  const ls = safeStorage();
+  if (ls === null) return "dashboard";
+  try {
+    const saved = ls.getItem(TAB_KEY);
     return saved === "models" || saved === "strata" || saved === "stats" || saved === "server"
       ? saved
       : "dashboard";
-  });
+  } catch {
+    return "dashboard";
+  }
+}
+
+function saveTab(tab: TabId): void {
+  const ls = safeStorage();
+  if (ls === null) return;
+  try {
+    ls.setItem(TAB_KEY, tab);
+  } catch {
+    /* storage full or read-only — the tab choice just does not persist */
+  }
+}
+
+export default function App() {
+  const [tab, setTab] = useState<TabId>(loadTab);
   useEffect(() => {
-    localStorage.setItem("rigweb.tab", tab);
+    saveTab(tab);
   }, [tab]);
 
   const sse = useSSE<StateSnapshot>("/api/events", { event: "snapshot", bufferSize: 2400, historyUrl: "/api/history" });
@@ -183,18 +217,21 @@ export default function App() {
       </header>
 
       <main className="main">
-        <div className="view" key={tab}>
-          {tab === "dashboard" && <Dashboard points={sse.points} latest={sse.latest} />}
-          {tab === "models" && <Models snapshot={latest} />}
-          {tab === "strata" && <Strata snapshot={latest} points={sse.points} />}
-          {tab === "stats" && <Stats />}
-          {tab === "server" && (
-            <ChunkErrorBoundary>
+        {/* the view wrapper itself carries no key: keying it remounted the
+            whole tab on every switch. The boundary is keyed instead, so a
+            failed boundary resets when the tab changes */}
+        <div className="view">
+          <ChunkErrorBoundary key={tab}>
+            {tab === "dashboard" && <Dashboard points={sse.points} latest={sse.latest} />}
+            {tab === "models" && <Models snapshot={latest} />}
+            {tab === "strata" && <Strata snapshot={latest} points={sse.points} />}
+            {tab === "stats" && <Stats />}
+            {tab === "server" && (
               <Suspense fallback={<div className="hint">загрузка терминала…</div>}>
                 <Server />
               </Suspense>
-            </ChunkErrorBoundary>
-          )}
+            )}
+          </ChunkErrorBoundary>
         </div>
       </main>
     </div>

@@ -3,7 +3,8 @@
 // coloured by load. The line's x-position comes from a wall-clock edge clock
 // (same mechanism as Chart.tsx), so it scrolls smoothly between the 500 ms
 // data ticks instead of stepping one sample at a time. Redraws on every tick,
-// on resize, on hover and on the 100 ms ticker.
+// on resize and on the 100 ms ticker; the hover highlight lives on a separate
+// overlay canvas, so moving the pointer never repaints the grid behind it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
@@ -35,7 +36,11 @@ const SNAP_AHEAD = 5;       // long data gap (hidden tab): snap, not crawl
 // the load-heat ramp (green -> amber -> red) is shared with Chart.tsx's
 // heat line: heat.ts, one definition for line colour and area fill
 
-function lastFinite(arr: number[]): number | null {
+// the collector falls back to `cores_pct: []` when the CPU probe fails, so a
+// per-core array can be missing entirely: both helpers take "no array" as "no
+// data" instead of crashing the whole tree from a render path
+function lastFinite(arr: number[] | undefined): number | null {
+  if (!Array.isArray(arr)) return null;
   for (let i = arr.length - 1; i >= 0; i--) {
     const v = arr[i];
     if (!Number.isNaN(v)) return v;
@@ -44,7 +49,8 @@ function lastFinite(arr: number[]): number | null {
 }
 
 /** mean of the last k samples (NaN gaps skipped); 4 samples = 2 s at 500 ms */
-function avgTail(arr: number[], k: number): number | null {
+function avgTail(arr: number[] | undefined, k: number): number | null {
+  if (!Array.isArray(arr)) return null;
   let sum = 0;
   let cnt = 0;
   for (let i = arr.length - 1; i >= 0 && cnt < k; i--) {
@@ -76,6 +82,7 @@ interface Hist {
 export function CpuCores({ points }: { points: StateSnapshot[] }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayRef = useRef<HTMLCanvasElement | null>(null);
   const [width, setWidth] = useState(0);
   const [hover, setHover] = useState<number | null>(null);
 
@@ -134,10 +141,16 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     const canvas = canvasRef.current;
     if (!canvas || width === 0 || hist.nCores === 0) return;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(canvasH * dpr);
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${canvasH}px`;
+    // assigning width/height resets the bitmap and reallocates the backing
+    // buffer, so at the 10 Hz ticker it must only happen on a real size change
+    const pxW = Math.round(width * dpr);
+    const pxH = Math.round(canvasH * dpr);
+    if (canvas.width !== pxW) canvas.width = pxW;
+    if (canvas.height !== pxH) canvas.height = pxH;
+    const cssW = `${width}px`;
+    const cssH = `${canvasH}px`;
+    if (canvas.style.width !== cssW) canvas.style.width = cssW;
+    if (canvas.style.height !== cssH) canvas.style.height = cssH;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -156,16 +169,18 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       const cy = Math.floor(i / cols) * (CELL_H + GAP);
 
       const arr = hist.cores[i];
+      if (!arr) continue; // cores_pct went missing — skip the cell, never throw
       const lastV = lastFinite(arr);
 
       // cell background + border; the border glows in the core's load colour
-      // averaged over the last 2 s, so busy cores stand out at a glance
+      // averaged over the last 2 s, so busy cores stand out at a glance.
+      // The hover highlight is painted by the overlay canvas (drawHover)
       cellPath(ctx, cx + 0.5, cy + 0.5, cellW - 1, CELL_H - 1);
       ctx.fillStyle = "#0d131f";
       ctx.fill();
       const avg2s = avgTail(arr, 4);
-      ctx.strokeStyle = avg2s !== null ? heatColor(avg2s) : hover === i ? "#3d4d6b" : "#1f2735";
-      ctx.lineWidth = hover === i ? 1.6 : 1;
+      ctx.strokeStyle = avg2s !== null ? heatColor(avg2s) : "#1f2735";
+      ctx.lineWidth = 1;
       ctx.stroke();
       // core index (top-left), current value (top-right); dark shadow keeps
       // the glyphs readable over the coloured load line
@@ -236,7 +251,42 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
   };
   drawRef.current = draw;
 
-  // draw on data / size / hover changes…
+  // The hover highlight sits on its own canvas: setHover fires whenever the
+  // pointer crosses a cell, and repainting all 48 cells (two Path2D and a
+  // gradient each) per pointer event is wasted work — here only one border
+  // is stroked. The slow ticker keeps redrawing the grid underneath, the
+  // overlay is untouched by it.
+  const drawHover = () => {
+    const canvas = overlayRef.current;
+    if (!canvas) return; // no cores -> the overlay is not rendered at all
+    const dpr = window.devicePixelRatio || 1;
+    const pxW = Math.round(width * dpr);
+    const pxH = Math.round(canvasH * dpr);
+    if (canvas.width !== pxW) canvas.width = pxW;
+    if (canvas.height !== pxH) canvas.height = pxH;
+    const cssW = `${width}px`;
+    const cssH = `${canvasH}px`;
+    if (canvas.style.width !== cssW) canvas.style.width = cssW;
+    if (canvas.style.height !== cssH) canvas.style.height = cssH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, canvasH);
+    // a stale index (the core list shrank) is simply not painted; the effect
+    // below resets the state itself
+    if (hover === null || hover < 0 || hover >= hist.nCores) return;
+    const cx = (hover % cols) * colStep;
+    const cy = Math.floor(hover / cols) * (CELL_H + GAP);
+    const avg2s = avgTail(hist.cores[hover], 4);
+    cellPath(ctx, cx + 0.5, cy + 0.5, cellW - 1, CELL_H - 1);
+    // the grid already painted the thin border: a thicker stroke in the load
+    // colour (grey when the core has no history yet) reads as "this one"
+    ctx.strokeStyle = avg2s !== null ? heatColor(avg2s) : "#3d4d6b";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  };
+
+  // draw on data / size changes…
   useEffect(() => {
     try {
       draw();
@@ -244,7 +294,17 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       console.warn("cpu cores draw failed", e);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hist, width, cols, colStep, cellW, canvasH, hover]);
+  }, [hist, width, cols, colStep, cellW, canvasH]);
+
+  // …and the hover layer on its own, without touching the grid
+  useEffect(() => {
+    try {
+      drawHover();
+    } catch (e) {
+      console.warn("cpu cores hover draw failed", e);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hover, hist, width, cols, colStep, cellW, canvasH]);
 
   // …and on the 100 ms ticker, advancing the edge clock between ticks
   useEffect(() => {
@@ -290,6 +350,14 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     if (next !== hover) setHover(next);
   };
 
+  // The CPU collector falls back to `cores_pct: []` when its probe fails: the
+  // core list can shrink under a resting pointer, and a stale index would read
+  // past the end. Drop the hover instead of keeping a broken cell.
+  useEffect(() => {
+    if (hover === null) return;
+    if (hist.nCores === 0 || hover >= hist.nCores) setHover(null);
+  }, [hover, hist.nCores]);
+
   const hoverV = hover !== null ? lastFinite(hist.cores[hover]) : null;
   const hoverAvg = hover !== null ? avgTail(hist.cores[hover], 4) : null;
 
@@ -303,6 +371,12 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       ) : (
         <div className="cpu-cores-plot" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
           <canvas ref={canvasRef} />
+          {/* hover layer: absolutely positioned over the grid, never in the
+              hit-test path (pointer-events: none) so onMouseMove keeps working */}
+          <canvas
+            ref={overlayRef}
+            style={{ position: "absolute", left: 0, top: 0, pointerEvents: "none" }}
+          />
           {hover !== null && hoverV !== null && (
             <div
               className="cpu-cores-tip"
