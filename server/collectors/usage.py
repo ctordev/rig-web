@@ -36,6 +36,7 @@ import subprocess
 import threading
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import config
 from . import gpu
@@ -275,6 +276,96 @@ def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
             "cpu_meas_s = cpu_meas_s + excluded.cpu_meas_s",
             (hour_ts, gpu_wh, cpu_wh, gpu_s, cpu_s),
         )
+
+
+_ALIAS_TTL_SEC = 300.0   # configs change rarely; the worker must not walk
+_ALIAS_CACHE: dict = {"ts": 0.0, "map": {}}   # the starter dir every 5 s tick
+
+
+def _model_aliases() -> dict[str, str]:
+    """engine model spelling -> starter-list id.
+
+    The engine's /metrics spells the model as the --model FILE name —
+    `Qwen4-35B-A3B-Ultra.strata` on the setup-built .strata engines —
+    while the starter list and /v1/models use the config id
+    (`qwen4-35b-a3b-ultra-256k`). The journal must key by the id: the
+    Models tab joins its speed chips on it, and _parallel_of() finds the
+    starter by it. The aliases come from each starter's config args (the
+    --model path's basename and stem), so nothing about the engines is
+    hardcoded here."""
+    now = time.monotonic()
+    if _ALIAS_CACHE["map"] and now - _ALIAS_CACHE["ts"] < _ALIAS_TTL_SEC:
+        return _ALIAS_CACHE["map"]
+    out: dict[str, str] = {}
+    try:
+        import strata
+
+        directory = Path(config.STRATA_DIR)
+        for item in strata.list_models().get("items") or []:
+            cfg_path = directory / item.get("config", "")
+            if not item.get("config") or not cfg_path.is_file():
+                continue
+            try:
+                data = json.loads(cfg_path.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            args = data.get("args") or []
+            if isinstance(args, str):
+                args = args.split()
+            if not isinstance(args, (list, tuple)):
+                continue
+            # the setup configs quote every token separately; a leftover
+            # quote hides the flag (same rule as strata._parse_config)
+            args = [a.strip("\"'") if isinstance(a, str) else str(a) for a in args]
+            for i, a in enumerate(args):
+                # two spellings: the ultra config passes the build via
+                # --model, the inkling/qwen4/swift configs via --native;
+                # the value slot may hold the next flag (--vision --kv),
+                # such a non-path must not become an alias
+                if a in ("--model", "--native") and i + 1 < len(args) \
+                        and not args[i + 1].startswith("--"):
+                    f = Path(args[i + 1])
+                    # setdefault: configs may share one model file (the qwen4
+                    # slot/context variants share the trunk GGUF) — first
+                    # wins, deterministic regardless of the list order
+                    out.setdefault(f.name, item["id"])   # Qwen4-35B-A3B-Ultra.strata
+                    out.setdefault(f.stem, item["id"])    # Qwen4-35B-A3B-Ultra
+                    break
+    except Exception:
+        pass  # an unreadable starter dir leaves the aliases empty: the raw
+              # engine spelling then journals as-is, as it always did
+    _ALIAS_CACHE.update(ts=now, map=out)
+    return out
+
+
+def _resolve_model(name: str) -> str:
+    """The engine's /metrics model spelling -> the starter-list id."""
+    return _model_aliases().get(name, name)
+
+
+def _migrate_model_names() -> None:
+    """Rename journal rows written under an engine file spelling (before the
+    alias resolver existed) to the starter-list id, so the existing history
+    — the setup engines' benchmark runs — joins in the Models tab too.
+    Idempotent: once renamed, the old spelling has no rows left to match.
+    requests.id remains the dedup key, so engine ids re-offered after the
+    rename still no-op. UPDATE OR REPLACE: agg_model/agg_speed key on the
+    model, and if both spellings ever existed the id row is the one kept."""
+    for old, new in _model_aliases().items():
+        if old == new:
+            continue
+        with _db_lock, _db() as con:
+            hit = con.execute(
+                "SELECT 1 FROM requests WHERE model=? UNION ALL "
+                "SELECT 1 FROM agg_model WHERE model=? UNION ALL "
+                "SELECT 1 FROM agg_speed WHERE model=? LIMIT 1",
+                (old, old, old)).fetchone()
+            if not hit:
+                continue
+            for table in ("requests", "agg_model", "agg_speed"):
+                con.execute(
+                    f"UPDATE OR REPLACE {table} SET model=? WHERE model=?",
+                    (new, old))
 
 
 def _parallel_of(model: str) -> int | None:
@@ -623,6 +714,7 @@ def _fake_metrics(now: float):
 
 
 def _worker_loop():
+    _migrate_model_names()   # once per start: engine spellings -> starter ids
     last_gpu: float | None = None
     last_cpu: float | None = None     # integration cursor: energy is added up to here
     last_meas: float | None = None    # ts of the last real turbostat sample
@@ -638,7 +730,9 @@ def _worker_loop():
             #    that finished between two ledger ticks still carries its slot
             data = _fake_metrics(now) if config.FAKE else _fetch_metrics()
             if data:
-                _record_requests(str((data.get("engine") or {}).get("model") or ""),
+                # /metrics of the .strata setup engines reports the --model
+                # file name; the journal keys by the starter-list id
+                _record_requests(_resolve_model(str((data.get("engine") or {}).get("model") or "")),
                                  data.get("requests") or [], strata_col.slot_map())
             # 2. GPU energy — every tick, whatever the engine state. An empty
             #    card list is a failed reading, not zero watts: skip the tick
