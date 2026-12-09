@@ -7,10 +7,11 @@ RIG_DIR=${RIG_DIR:-/home/ashirin/rig-web}
 RIG_WEB_PORT=${RIG_WEB_PORT:-8090}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 
-echo "== frontend: собираем, если нет dist"
-if [ ! -f "$HERE/web/dist/index.html" ]; then
-  (cd "$HERE/web" && npm ci && npm run build)
-fi
+# Сборка безусловна на каждом деплое: существующий web/dist может быть устаревшим
+# (его увезли бы на риг как есть), а npm run build (tsc -b) — обязательный гейт
+# перед любым деплоем (AGENTS.md).
+echo "== frontend: npm ci && npm run build"
+(cd "$HERE/web" && npm ci && npm run build)
 
 echo "== бэкап прежней версии на риге -> $RIG_DIR.prev"
 ssh "$RIG_HOST" "if [ -d $RIG_DIR ] && [ -n \"\$(ls -A $RIG_DIR 2>/dev/null)\" ]; then rm -rf $RIG_DIR.prev; cp -a $RIG_DIR $RIG_DIR.prev; fi"
@@ -31,14 +32,21 @@ echo "== systemd unit: автозапуск при загрузке"
 # поэтому берём путь на риге
 ssh "$RIG_HOST" "sudo -n install -m 0644 -o root -g root $RIG_DIR/deploy/rig-web.service /etc/systemd/system/rig-web.service && sudo -n systemctl daemon-reload && sudo -n systemctl enable rig-web.service"
 
+echo "== чистка вне-systemd инстансов"
+# Безусловный pkill перед рестартом: «призрачный» инстанс вне systemd (остался от
+# nohup-фолбэка прошлого деплоя) делает systemctl restart успешным — job на форке,
+# новый инстанс падает на EADDRINUSE, а health-check получает OK от процесса-сироты
+# со старым кодом. Паттерн убивает и юнитовский процесс — не страшно: следом идёт
+# systemctl restart. Два отдельных ssh-вызова: в командной строке shell, который
+# ЗАПУСКАЕТ процесс, есть литерал server/app.py, поэтому pkill в том же вызове убил бы
+# сам ssh-сеанс (Error 255). Класс-запись [s] в паттерне не даёт pkill совпасть с самим
+# собой и с bash -c этого вызова (там "[s]erver...", а не "server...").
+ssh "$RIG_HOST" "pkill -f '[s]erver/app\.py' 2>/dev/null || true; sleep 1; pkill -9 -f '[s]erver/app\.py' 2>/dev/null || true; sleep 1"
+
 echo "== рестарт через systemd"
 if ! ssh "$RIG_HOST" "sudo -n systemctl restart rig-web.service"; then
   # страховка: юнит не поднялся — старый способ, чтобы приложение точно жило
-  echo "WARN: systemctl restart не сработал, откат на pkill+nohup"
-  # Два отдельных ssh-вызова: в командной строке shell, который ЗАПУСКАЕТ процесс, есть литерал
-  # server/app.py, поэтому pkill в том же вызове убил бы сам ssh-сеанс (Error 255). Класс-запись [s]
-  # в паттерне не даёт pkill совпасть с самим собой и с bash -c этого вызова (там "[s]erver...", а не "server...").
-  ssh "$RIG_HOST" "pkill -f '[s]erver/app\.py' 2>/dev/null || true; sleep 1; pkill -9 -f '[s]erver/app\.py' 2>/dev/null || true; sleep 1"
+  echo "WARN: systemctl restart не сработал, откат на nohup"
   ssh "$RIG_HOST" "cd $RIG_DIR && setsid nohup .venv/bin/python server/app.py > /tmp/rig-web.log 2>&1 < /dev/null & echo started"
 fi
 

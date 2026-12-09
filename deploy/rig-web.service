@@ -9,7 +9,9 @@ User=ashirin
 Group=ashirin
 WorkingDirectory=/home/ashirin/rig-web
 Environment=HOME=/home/ashirin
-Environment=RIG_WEB_PORT=8090
+# RIG_WEB_PORT is deliberately NOT set here: the app default is 8090
+# (server/config.py), and pinning it in the unit would ignore deploy-time
+# overrides. To change the port use a systemd drop-in (deploy/README.md).
 ExecStart=/home/ashirin/rig-web/.venv/bin/python server/app.py
 # on-failure: a crash or a stray exit must not leave the rig without its UI;
 # deliberate stops (systemctl stop / deploy restart) are not "failures"

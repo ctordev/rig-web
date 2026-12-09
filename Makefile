@@ -19,7 +19,7 @@ dev: $(PY)
 build:
 	cd web && npm ci && npm run build
 
-test:
+test: $(PY)
 	@if [ -f server/tests/smoke.py ]; then $(PY) server/tests/smoke.py; \
 	else echo "server/tests/smoke.py ещё нет — пропускаю"; fi
 

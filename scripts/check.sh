@@ -5,6 +5,9 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
 PORT=${CHECK_PORT:-18099}
+# throwaway data dir: the fake-mode usage worker persists synthetic requests,
+# and without this every `make check` would pollute the repo's data/usage.db
+CHECK_DATA=$(mktemp -d)
 FAIL=0
 ok()  { printf "CHECK OK   %s\n" "$1"; }
 bad() { printf "CHECK FAIL %s\n" "$1"; FAIL=1; }
@@ -20,10 +23,12 @@ fi
 PY=server/.venv/bin/python
 [ -x "$PY" ] || { bad "нет python в server/.venv"; exit 1; }
 
-# подъём backend в fake-режиме
-RIG_WEB_FAKE=1 RIG_WEB_PORT=$PORT "$PY" server/app.py > /tmp/rig-web-check.log 2>&1 &
+# подъём backend в fake-режиме (только loopback: на время проверки UI не
+# должен светиться в LAN)
+RIG_WEB_FAKE=1 RIG_WEB_HOST=127.0.0.1 RIG_WEB_PORT=$PORT RIG_WEB_DATA_DIR=$CHECK_DATA \
+  "$PY" server/app.py > /tmp/rig-web-check.log 2>&1 &
 BPID=$!
-trap 'kill $BPID 2>/dev/null' EXIT
+trap 'kill $BPID 2>/dev/null; rm -rf "$CHECK_DATA"' EXIT
 
 for _ in $(seq 1 20); do
   curl -sf -m 2 "http://127.0.0.1:$PORT/api/state" > /dev/null 2>&1 && break
@@ -61,9 +66,11 @@ else
   bad "каталог web/ не найден"
 fi
 
-# smoke бэкенда, если уже написан
+# smoke бэкенда, если уже написан. Отдельный порт SMOKE_PORT=PORT+1: основной
+# backend проверки ещё поднят (убирается строкой ниже), и smoke со своим
+# сервером на дефолтном порту упёрся бы в EADDRINUSE.
 if [ -f server/tests/smoke.py ]; then
-  "$PY" server/tests/smoke.py && ok "server smoke" || bad "server smoke"
+  SMOKE_PORT=$((PORT + 1)) "$PY" server/tests/smoke.py && ok "server smoke" || bad "server smoke"
 fi
 
 kill $BPID 2>/dev/null

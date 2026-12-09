@@ -8,15 +8,35 @@ make deploy        # = bash deploy/deploy.sh
 
 Что делает скрипт:
 
-1. Собирает фронтенд, если нет `web/dist` (`npm ci && npm run build`).
+1. Собирает фронтенд: `npm ci && npm run build` на каждом деплое (безусловно —
+   устаревший `web/dist` не должен уезжать на риг; `npm run build` гоняет `tsc -b`,
+   это обязательная проверка перед деплоем).
 2. Бэкапит прежнюю версию на риге в `/home/ashirin/rig-web.prev`.
 3. rsync проекта (исключая `.git`, `node_modules`, `.venv`, `__pycache__`, логи
    и `data` — журнал статистики на шаге «Журнал статистики»).
 4. Создаёт `.venv` на риге и ставит `server/requirements.txt`.
-5. Перезапускает процесс и ждёт `/api/state` до 30 секунд.
+5. Убивает вне-systemd инстансы (могли остаться от nohup-фолбэка прошлого
+   деплоя), перезапускает юнит через `systemctl restart` и ждёт `/api/state`
+   до 30 секунд.
 
 Переменные: `RIG_HOST` (192.168.1.6), `RIG_DIR` (/home/ashirin/rig-web),
-`RIG_WEB_PORT` (8090). Пример: `RIG_WEB_PORT=8091 make deploy`.
+`RIG_WEB_PORT` (8090 — только порт health-check'а в deploy.sh).
+
+Порт приложения юнит не задаёт — приложение берёт дефолт из `server/config.py`
+(8090). Чтобы реально сменить порт, добавьте drop-in юниту и передайте тот же
+`RIG_WEB_PORT` в деплой:
+
+```sh
+ssh 192.168.1.6 'sudo -n mkdir -p /etc/systemd/system/rig-web.service.d && \
+  printf "[Service]\nEnvironment=RIG_WEB_PORT=8091\n" | sudo -n tee /etc/systemd/system/rig-web.service.d/port.conf && \
+  sudo -n systemctl daemon-reload'
+RIG_WEB_PORT=8091 make deploy
+```
+
+`RIG_DIR` меняет только путь rsync для кода. Юнит жёстко прописывает
+`WorkingDirectory` и `ExecStart` = `/home/ashirin/rig-web`, поэтому оверрайд
+`RIG_DIR` без правки юнита **не поддерживается**: деплой разъедется с юнитом
+(код поедет в новый каталог, юнит продолжит запускать старый).
 
 ## Автозапуск (systemd system-unit)
 
@@ -47,9 +67,16 @@ setuid-sudo требует повышения привилегий.
 
 ## Откат
 
+Откат подменяет каталог целиком, поэтому сначала текущий `data/` отодвигается
+в сторону: журнал статистики возвращается от работавшей версии (записи между
+бэкапом и откатом не теряются), а не копией на момент бэкапа.
+
 ```sh
 ssh 192.168.1.6 'sudo -n systemctl stop rig-web; \
+  mv /home/ashirin/rig-web/data /home/ashirin/rig-web.data-keep 2>/dev/null || true; \
   rm -rf /home/ashirin/rig-web && mv /home/ashirin/rig-web.prev /home/ashirin/rig-web; \
+  if [ -d /home/ashirin/rig-web.data-keep ]; then rm -rf /home/ashirin/rig-web/data; \
+    mv /home/ashirin/rig-web.data-keep /home/ashirin/rig-web/data; fi; \
   sudo -n systemctl start rig-web'
 ```
 
@@ -66,7 +93,8 @@ SQLite `data/usage.db` на риге. Каталог исключён из rsync
   и passwordless sudo — оба на риге есть. Без них `cpu_wh` просто остаётся 0.
 - Цены для «эквивалента API» редактируются в UI и лежат в таблице `meta` той же
   базы; применяются ретроспективно при чтении.
-- Каталог можно перенести: `RIG_WEB_DATA_DIR` в юните.
+- Каталог можно перенести: `RIG_WEB_DATA_DIR` через drop-in юнита (по образцу
+  смены порта выше).
 
 ## Порты и переменные
 

@@ -5,8 +5,9 @@
 //   node web/mock-server.mjs            # http://127.0.0.1:18091
 //   MOCK_PORT=18092 node web/mock-server.mjs
 //
-// Endpoints: GET /api/state, GET /api/models,
-//            POST /api/models/{id}/start|stop, GET /api/events (SSE, 1 Hz).
+// Endpoints: GET /api/state, GET /api/models, GET /api/history, GET /api/stats*,
+//            GET /api/models/{id}/log,
+//            POST /api/models/{id}/start|stop, GET /api/events (SSE, 2 Hz).
 
 import { createServer } from "node:http";
 
@@ -14,6 +15,8 @@ const PORT = Number(process.env.MOCK_PORT ?? 18091);
 const HOST = "127.0.0.1";
 const TICK_MS = 500;
 const LOAD_SEC = 8; // simulated model-load duration (real rig: 40–120 s)
+const ENGINE_PORT = 8080; // RIG_WEB_ENGINE_PORT: the engine's own web app port
+const GPU_POWER_LIMIT = 300; // V100-32GB power cap, like the real collector
 
 // ---------------------------------------------------------------- catalog --
 // mirrors the run-*.sh starters on the rig
@@ -32,13 +35,19 @@ const N_CORES = 48; // EPYC 7413: 24C/48T
 const MEM_TOTAL_GIB = 125;
 const BOOT_TIME = Date.now() / 1000 - 3 * 86400 - 5 * 3600;
 
+// Engine states mirror server/collectors/strata.py: model_id is always a
+// string ("" when down), context/parallel are numbers, `port` is always there.
+const engineUp = (m) => ({ up: true, model_id: m.id, state: "loaded", context: m.context, parallel: m.parallel, port: ENGINE_PORT });
+const engineDown = (state) => ({ up: false, model_id: "", state, context: 0, parallel: 0, port: ENGINE_PORT });
+
 // ------------------------------------------------------------- simulation --
 const sim = {
   load: [1.2, 0.9, 0.7],
   cores: Array.from({ length: N_CORES }, () => 8 + Math.random() * 20),
+  cpuTemp: 47,
   gpus: [
-    { idx: 0, name: "V100-SXM2-32GB", util: 12, memUsed: 21500, memTotal: 32768, temp: 66, power: 95 },
-    { idx: 1, name: "V100-SXM2-32GB", util: 8, memUsed: 21000, memTotal: 32768, temp: 63, power: 88 },
+    { idx: 0, name: "V100-SXM2-32GB", util: 12, memUsed: 21500, memTotal: 32768, temp: 66, power: 95, powerLimit: GPU_POWER_LIMIT },
+    { idx: 1, name: "V100-SXM2-32GB", util: 8, memUsed: 21000, memTotal: 32768, temp: 63, power: 88, powerLimit: GPU_POWER_LIMIT },
   ],
   memUsed: 71,
   diskRead: 2,
@@ -46,7 +55,7 @@ const sim = {
   diskIo: 3,
   netRx: 1.1,
   netTx: 0.4,
-  engine: { up: true, model_id: MODELS[0].id, state: "loaded", context: MODELS[0].context, parallel: MODELS[0].parallel },
+  engine: engineUp(MODELS[0]),
   pendingStart: null, // { id, readyAt }
 };
 
@@ -58,6 +67,63 @@ function walk(v, min, max, step) {
 const r1 = (v) => Math.round(v * 10) / 10;
 const r2 = (v) => Math.round(v * 100) / 100;
 
+// The /metrics `live` block the backend publishes as monitor.live: one
+// synthetic operation at a time (idle -> reading the prompt -> generating),
+// the source of the progress card and the «thinking» chip.
+const live = {
+  state: "idle", phase: null, queued: 0, running: 0,
+  prompt_read: 0, prompt_total: 0, generated: 0, max_tokens: 0,
+  tok_s: 0, tok_s_mean: 0, prefill_tok_s_mean: 0, reused: 0, elapsed_s: 0,
+};
+
+function tickLive(dt) {
+  if (!sim.engine.up) {
+    live.state = "idle";
+    live.phase = null;
+    live.queued = 0;
+    live.running = 0;
+    return;
+  }
+  live.elapsed_s = r1(live.elapsed_s + dt);
+  if (live.state === "idle") {
+    live.tok_s = 0;
+    live.tok_s_mean = 0;
+    live.queued = Math.random() < 0.15 ? 1 : 0;
+    live.running = 0;
+    if (Math.random() < 0.3) { // a request arrives: read its prompt first
+      live.state = "reading";
+      live.phase = "reading prompt";
+      live.running = 1;
+      live.prompt_total = 2000 + Math.floor(Math.random() * 16000);
+      live.prompt_read = 0;
+      live.generated = 0;
+      live.max_tokens = 300 + Math.floor(Math.random() * 1500);
+      live.reused = Math.floor(live.prompt_total * 0.6);
+      live.elapsed_s = 0;
+    }
+    return;
+  }
+  if (live.state === "reading") {
+    live.prefill_tok_s_mean = r1(1800 + Math.random() * 900);
+    live.prompt_read = Math.min(live.prompt_total, live.prompt_read + live.prefill_tok_s_mean * dt);
+    if (live.prompt_read >= live.prompt_total) {
+      live.state = "generating";
+      live.phase = "generating";
+      live.tok_s = r1(14 + Math.random() * 28);
+    }
+    return;
+  }
+  // generating
+  live.tok_s = r1(walk(live.tok_s, 8, 45, 1.5));
+  live.tok_s_mean = r1(live.tok_s * 0.95);
+  live.generated = Math.min(live.max_tokens, live.generated + live.tok_s * dt);
+  if (live.generated >= live.max_tokens) {
+    live.state = "idle";
+    live.phase = null;
+    live.running = 0;
+  }
+}
+
 function tick() {
   const now = Date.now() / 1000;
   const loading = !!sim.pendingStart;
@@ -65,13 +131,16 @@ function tick() {
   // finish a simulated start
   if (sim.pendingStart && now >= sim.pendingStart.readyAt) {
     const m = MODELS.find((x) => x.id === sim.pendingStart.id);
-    sim.engine = { up: true, model_id: m.id, state: "loaded", context: m.context, parallel: m.parallel };
+    sim.engine = engineUp(m);
     sim.pendingStart = null;
     broadcastModels();
   }
 
+  tickLive(TICK_MS / 1000);
+
   sim.load = sim.load.map((v, i) => walk(v, 0.1, loading ? 26 : 9 + i, loading ? 1.8 : 0.25));
   sim.cores = sim.cores.map((c) => walk(c, 2, loading ? 96 : 85, loading ? 9 : 4));
+  sim.cpuTemp = walk(sim.cpuTemp, 42, 58, 0.2);
 
   for (const g of sim.gpus) {
     g.util = walk(g.util, 0, loading ? 25 : 97, loading ? 5 : 9);
@@ -169,6 +238,8 @@ function buildMonitor() {
       prefill_tok_s: r1(active > 0 ? 300 + Math.random() * 900 : 0),
       output_tokens_server_counter: 4812307,
     },
+    // the engine's /metrics live block (see `live` above)
+    live: { ...live },
   };
 }
 
@@ -181,6 +252,7 @@ function buildState() {
       load5: r2(sim.load[1]),
       load15: r2(sim.load[2]),
       cores_pct: sim.cores.map((c) => r1(c)),
+      temp_c: r1(sim.cpuTemp),
     },
     gpus: sim.gpus.map((g) => ({
       idx: g.idx,
@@ -190,6 +262,7 @@ function buildState() {
       mem_total_mib: g.memTotal,
       temp_c: Math.round(g.temp),
       power_w: r1(g.power),
+      power_limit: g.powerLimit,
     })),
     mem: {
       total_gib: MEM_TOTAL_GIB,
@@ -213,10 +286,15 @@ function buildState() {
 }
 
 function buildModels() {
-  const current = sim.engine.up ? sim.engine.model_id : null;
+  // the real backend always answers a string: "" when nothing is running
+  const current = sim.engine.up ? sim.engine.model_id : "";
   return {
     current,
-    items: MODELS.map((m) => ({ ...m, running: current === m.id })),
+    items: MODELS.map((m) => ({
+      ...m,
+      family: m.id.split("-")[0], // family = first token of the id (TASK.md)
+      running: current === m.id,
+    })),
   };
 }
 
@@ -253,14 +331,77 @@ function handleSse(req, res) {
   req.on("close", () => sseClients.delete(res));
 }
 
-const server = createServer((req, res) => {
+// ------------------------------------------------------------ stats stub --
+// The mock keeps no journal, but the «Статистика» tab must render and the
+// price editor must round-trip. Defaults follow the TASK.md example.
+const prices = {
+  label: "deepseek-v3",
+  price_in_usd: 0.27,
+  price_cached_usd: 0.07,
+  price_out_usd: 1.1,
+  usd_rub: 90.0,
+  tariff_rub_kwh: 6.0,
+};
+
+function buildStats(url) {
+  const raw = url.searchParams.get("window") || "week";
+  let win = raw;
+  let bucketSec = 86400;
+  if (raw === "day") {
+    bucketSec = 3600;
+  } else if (raw === "custom") {
+    const from = Number(url.searchParams.get("from"));
+    const to = Number(url.searchParams.get("to"));
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) {
+      win = "week"; // broken custom range falls back, like the real backend
+    } else {
+      bucketSec = to - from <= 48 * 3600 ? 3600 : 86400;
+    }
+  } else if (!["week", "month", "all"].includes(raw)) {
+    win = "week"; // unknown window falls back
+  }
+  const to = Date.now() / 1000;
+  return {
+    window: win,
+    bucket_sec: bucketSec,
+    from: to - 7 * 86400,
+    to,
+    first_ts: null,
+    totals: {
+      requests: 0, prompt_tokens: 0, fresh: 0, reused: 0, output_tokens: 0,
+      prompt_ms: 0.0, decode_ms: 0.0, api_cost_usd: 0.0, api_cost_rub: 0.0,
+      cache_saved_usd: 0.0, energy_wh: { gpu: 0.0, cpu: 0.0 },
+      measured_sec: 0.0, energy_rub: 0.0,
+    },
+    buckets: [],
+    by_model: [],
+    speeds: [],
+    prices: { ...prices },
+  };
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let data = "";
+    req.on("data", (c) => (data += c));
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(data || "{}"));
+      } catch {
+        resolve({});
+      }
+    });
+  });
+}
+
+const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? HOST}`);
   const p = url.pathname;
 
   if (req.method === "OPTIONS") {
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type",
     });
     return res.end();
@@ -269,35 +410,76 @@ const server = createServer((req, res) => {
   if (p === "/api/state" && req.method === "GET") return sendJson(res, 200, buildState());
   if (p === "/api/models" && req.method === "GET") return sendJson(res, 200, buildModels());
 
-  const act = p.match(/^\/api\/models\/([^/]+)\/(start|stop)$/);
-  if (act && req.method === "POST") {
+  // chart history: no server-side ring buffer in the mock — charts fill
+  // from the live SSE stream (the frontend tolerates an empty history)
+  if (p === "/api/history" && req.method === "GET") return sendJson(res, 200, { points: [] });
+
+  if (p === "/api/stats" && req.method === "GET") return sendJson(res, 200, buildStats(url));
+  if (p === "/api/stats/prices" && req.method === "GET") return sendJson(res, 200, { ...prices });
+  if (p === "/api/stats/prices" && req.method === "PUT") {
+    const patch = await readJsonBody(req);
+    for (const [k, v] of Object.entries(patch)) {
+      if (!(k in prices)) continue;
+      if (typeof v === "number" && Number.isFinite(v)) prices[k] = Math.max(0, v);
+      else if (k === "label" && typeof v === "string") prices[k] = v;
+    }
+    return sendJson(res, 200, { ...prices });
+  }
+  if (p === "/api/stats/reset" && req.method === "POST") {
+    return sendJson(res, 200, { ok: true, model: null, deleted: { requests: 0, energy_rows: 0 } });
+  }
+
+  const act = p.match(/^\/api\/models\/([^/]+)\/(start|stop|log)$/);
+  if (act) {
     const id = decodeURIComponent(act[1]);
     const model = MODELS.find((m) => m.id === id);
-    if (!model) return sendJson(res, 404, { ok: false, detail: `unknown model: ${id}` });
+    if (!model) return sendJson(res, 404, { ok: false, error: `unknown model: ${id}` });
 
-    if (act[2] === "start") {
-      if (sim.engine.up) return sendJson(res, 409, { ok: false, detail: "engine already serves a model" });
-      if (sim.pendingStart) return sendJson(res, 409, { ok: false, detail: "start already in progress" });
-      sim.pendingStart = { id, readyAt: Date.now() / 1000 + LOAD_SEC };
-      sim.engine = { up: false, model_id: null, state: "loading", context: null, parallel: null };
-      console.log(`[mock] start ${id} (ready in ${LOAD_SEC}s)`);
-      return sendJson(res, 202, { ok: true, fake: true });
+    // REST log tail (LogView's snapshot fallback): a stub, the /ws/log
+    // websocket is not simulated
+    if (act[2] === "log" && req.method === "GET") {
+      const running = sim.engine.up && sim.engine.model_id === id;
+      const loading = sim.pendingStart?.id === id;
+      const text = loading ? `[mock] loading ${id}...\n` : running ? `[mock] ${id} loaded\n` : "";
+      return sendJson(res, 200, { path: null, size: text.length, offset: text.length, text, running });
     }
 
-    if (!sim.engine.up && !sim.pendingStart) return sendJson(res, 409, { ok: false, detail: "nothing is running" });
-    sim.engine = { up: false, model_id: null, state: "stopped", context: null, parallel: null };
-    sim.pendingStart = null;
-    console.log(`[mock] stop ${id}`);
-    broadcastModels();
-    return sendJson(res, 200, { ok: true, fake: true });
+    if (act[2] !== "log" && req.method === "POST") {
+      if (act[2] === "start") {
+        // like the real backend (server/strata.py): 409 only when THIS model
+        // is already loaded. Starting another model is the main scenario —
+        // every starter stops the previous engine itself, so the old model
+        // goes away and a fresh load phase begins. There is no
+        // "start already in progress" state to answer 409 with.
+        if (sim.engine.up && sim.engine.model_id === id) {
+          return sendJson(res, 409, { ok: false, error: "already running" });
+        }
+        if (sim.engine.up) console.log(`[mock] ${sim.engine.model_id} stopped (the starter stops the old engine)`);
+        sim.pendingStart = { id, readyAt: Date.now() / 1000 + LOAD_SEC };
+        sim.engine = engineDown("loading");
+        broadcastModels();
+        console.log(`[mock] start ${id} (ready in ${LOAD_SEC}s)`);
+        return sendJson(res, 202, { ok: true, fake: true });
+      }
+
+      // stop mirrors the backend: 409 unless THIS model is the running one
+      if (!sim.engine.up || sim.engine.model_id !== id) {
+        return sendJson(res, 409, { ok: false, error: "not running" });
+      }
+      sim.engine = engineDown("down");
+      sim.pendingStart = null;
+      console.log(`[mock] stop ${id}`);
+      broadcastModels();
+      return sendJson(res, 200, { ok: true, fake: true });
+    }
   }
 
   if (p === "/api/events" && req.method === "GET") return handleSse(req, res);
 
-  sendJson(res, 404, { ok: false, detail: "not found" });
+  sendJson(res, 404, { ok: false, error: "not found" });
 });
 
-// global 1 Hz simulation tick; every SSE client gets the fresh snapshot
+// global 2 Hz simulation tick (TICK_MS=500); every SSE client gets the fresh snapshot
 setInterval(() => {
   tick();
   const payload = JSON.stringify(buildState());
@@ -308,6 +490,7 @@ setInterval(() => {
 
 server.listen(PORT, HOST, () => {
   console.log(`[mock] rig-web mock backend on http://${HOST}:${PORT}`);
-  console.log(`[mock] endpoints: GET /api/state, GET /api/models, POST /api/models/{id}/start|stop, GET /api/events (SSE 1 Hz)`);
+  console.log(`[mock] endpoints: GET /api/state, GET /api/models, GET /api/history, GET /api/stats*,`);
+  console.log(`[mock]            GET /api/models/{id}/log, POST /api/models/{id}/start|stop, GET /api/events (SSE 2 Hz)`);
   console.log(`[mock] point the vite dev proxy here:  VITE_PROXY_TARGET=http://${HOST}:${PORT} npm run dev`);
 });
