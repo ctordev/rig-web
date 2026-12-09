@@ -13,6 +13,7 @@ import {
   liveActive,
   monitorUrl,
   type MonitorLive,
+  type MonitorRequest,
   type MonitorSlot,
   type MonitorWork,
   type StateSnapshot,
@@ -181,6 +182,7 @@ export function Strata({
       ? reqsNow.reduce((best, r) => ((r.admitted_at ?? 0) > (best.admitted_at ?? -1) ? r : best))
       : null;
   const trackedSlot = newestReq?.slot ?? null;
+  const trackedId = newestReq?.id ?? null;
   const [thinkSeenAt, setThinkSeenAt] = useState(0);
   const [thinkSlot, setThinkSlot] = useState<number | null>(null);
   useEffect(() => {
@@ -284,17 +286,33 @@ export function Strata({
   // the /metrics `live` block, so requests with no slot read it from there
   const liveOp: MonitorLive | null = monitor.live ?? null;
   const opActive = liveActive(liveOp);
-  const readingReqs = liveReqs.filter((r) => r.state === "reading" || (r.slot == null && liveOp?.state === "reading"));
+  /* one effective state per live request, read by the chips and the rows
+     alike — three sources disagree without it. The /metrics `live` block
+     tracks the newest admitted request only, and its phase is the engine's
+     own word for that stream: «thinking» while it reasons, although
+     live.state stays «generating» (measured). Telemetry keeps a slot-less
+     request at «reading» for its whole life (measured), so a slot-less row
+     takes the live block's coarse state instead; every other stream keeps
+     its telemetry state, the only word the engine gives for them. */
+  const effState = (r: MonitorRequest): string => {
+    if (trackedId != null && r.id === trackedId && (liveOp?.phase ?? "") === "thinking") return "thinking";
+    if (r.slot == null && opActive) return liveOp?.state ?? r.state ?? "";
+    return r.state ?? "";
+  };
+  const readingReqs = liveReqs.filter((r) => effState(r) === "reading");
   // reasoning shows up as the engine's phase, not its state: live.state stays
   // "generating" while live.phase reads "thinking" (measured on the rig with a
   // step-by-step prompt; the reply also carried reasoning_content). A request
   // state of "thinking" is kept as a fallback in case a path ever reports it.
-  const thinkingReqs = liveReqs.filter((r) => r.state === "thinking");
+  const thinkingReqs = liveReqs.filter((r) => r.state === "thinking" || effState(r) === "thinking");
   const thinkingNow = thinkingReqs.length > 0 || (liveOp?.phase ?? "") === "thinking";
   // the 2 s hold from the hook above: without it a ~1 s phase caught by one
   // 1 Hz sample lights the chip for a single render no human can see
   const thinkingShown = thinkingNow || Date.now() - thinkSeenAt < 2000;
-  const decodingReqs = liveReqs.filter((r) => r.state === "decoding" || (r.slot == null && liveOp?.state === "generating"));
+  const decodingReqs = liveReqs.filter((r) => {
+    const s = effState(r);
+    return s === "decoding" || s === "generating";
+  });
   const errRecent = recent.filter((r) => r.finish === "error" && snapshot.ts - (r.time ?? 0) < 120).length;
   const idleNow = !opActive && liveReqs.length === 0 && (work.queued ?? 0) === 0;
   const uptime = fmtUptime(inst.boot_time ?? null, snapshot.ts);
@@ -509,7 +527,13 @@ export function Strata({
                 // (parallel=0) request has none in telemetry, and the engine
                 // reports its progress in the /metrics `live` block instead
                 const lv = r.slot == null ? liveOp : null;
-                const state = r.slot == null && opActive ? lv?.state ?? r.state : r.state;
+                /* the tracked row says «thinking» while the Thinking chip is
+                   lit — the chip holds the phase for 2 s after the last
+                   sample (the phase is shorter than the 1 Hz monitor), and a
+                   badge reverting to «generating» while the chip still reads
+                   Thinking is the contradiction the user saw */
+                const isTracked = trackedId != null && r.id === trackedId;
+                const state = isTracked && thinkingShown ? "thinking" : effState(r);
                 const total = r.prompt_tokens ?? lv?.prompt_total ?? lv?.prompt_tokens ?? 0;
                 const read = r.prompt_read ?? lv?.prompt_read ?? 0;
                 const gen = r.generated ?? lv?.generated ?? 0;
@@ -537,7 +561,7 @@ export function Strata({
                 const bar =
                   state === "reading" && total > 0
                     ? readPct
-                    : genPct != null && state === "generating"
+                    : genPct != null && (state === "generating" || state === "thinking")
                       ? genPct
                       : null;
                 return (
