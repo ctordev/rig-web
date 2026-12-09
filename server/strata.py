@@ -7,18 +7,39 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 import config
 
-_CONFIG_RE = re.compile(r"""--config\s+["']?([^\s"']*strata-[^\s"']*\.json)""")
+# Both spellings occur in the starters: `--config path` and `--config=path`
+# (the = form used to be missed, silently yielding context/parallel = 0).
+_CONFIG_RE = re.compile(r"""--config(?:\s+|\s*=\s*)["']?([^\s"']*strata-[^\s"']*\.json)""")
 
 # The events hub ticks at 2 Hz and _conf_for_model() resolves the running
 # model through find_model() -> list_models(); a 3 s cache keeps the starter
 # directory scan off the hot path (the `models` SSE poll is 5 s anyway).
 _LIST_CACHE_SEC = 3.0
 _LIST_CACHE = {"ts": 0.0, "data": None}
+
+# ---------------------------------------------------- start/stop serialization
+# The engine is visible only through /v1/models, which does not know about
+# a model for its whole load (40-120 s) and sits behind caches (1 s engine,
+# 3 s list). Without mutual exclusion: a second start in that window ran a
+# second starter whose rig-stop.sh killed the first load right after the
+# API had answered 202; a stop in the window was refused with 409 although
+# rig-stop.sh is the ONLY way to abort a load; and a start a few seconds
+# after readiness killed the freshly loaded model on a stale "down". One
+# lock guards the registry below plus an uncached engine check, making the
+# decide-and-launch step atomic against every other start/stop call.
+_ctl_lock = threading.Lock()
+# model_id -> monotonic ts of the accepted start request; cleared by the
+# watcher when the load resolves, by stop_model, or by the TTL below
+_starting: dict[str, float] = {}
+# A load takes 40-120 s; the TTL only bounds an entry whose starter died
+# silently — stop_model clears the entry explicitly, it is not a timer.
+_STARTING_TTL_SEC = 300.0
 
 # Built-in fallback list for fake mode on a machine without the Strata dir.
 # Starter names here are placeholders; the real list comes from run-*.sh.
@@ -61,6 +82,12 @@ _FAKE_MODELS = [
      "config": "strata-qwen3.8-flash-next-unsloth.json",
      "context": 262144, "parallel": 4},
 ]
+
+# Fake mode must agree with the collector (collectors/strata.py::_fake
+# reports engine.up=true with exactly this model, kept in sync by hand):
+# the model list marks it running too — otherwise the dashboard and the
+# model list contradict each other.
+_FAKE_CURRENT = "qwen4-35b-a3b-ud-q4_k_xl-p16-256k"
 
 
 def _model_id_from_starter(starter_name: str) -> str:
@@ -156,13 +183,53 @@ def _scan_starters() -> list[dict]:
 def _engine_current() -> str:
     """Model id currently served by the engine, '' if down/unknown."""
     if config.FAKE:
-        return ""
+        return _FAKE_CURRENT
     try:
         from collectors.strata import _poll_engine
         eng = _poll_engine()
         return eng["model_id"] if eng["up"] else ""
     except Exception:
         return ""
+
+
+def _engine_state_fresh() -> dict:
+    """Uncached /v1/models poll, bypassing both caches. The start/stop
+    decision must not act on a cache entry from before the model became
+    ready: a stale 'down' let a second start kill the loaded model."""
+    try:
+        from collectors.strata import _poll_engine_fresh
+        return _poll_engine_fresh()
+    except Exception:
+        return {"up": False, "model_id": "", "state": "down"}
+
+
+def _watch_start(model_id: str) -> None:
+    """Drop the _starting entry once its outcome is visible on the port:
+    the engine came up — with this model (loaded) or with another one
+    (this starter lost the port or failed). Until then the engine is down,
+    which is exactly what a load looks like, so waiting is correct."""
+    deadline = time.monotonic() + _STARTING_TTL_SEC
+    while time.monotonic() < deadline:
+        time.sleep(2.0)
+        eng = None
+        try:
+            from collectors.strata import _poll_engine
+            eng = _poll_engine()
+        except Exception:
+            eng = None
+        with _ctl_lock:
+            if model_id not in _starting:
+                return  # stop_model or the TTL already resolved it
+            # "up" with an empty id (engine answers, no models yet) is
+            # ambiguous during a boot — keep waiting; a NAMED model
+            # settles the outcome either way
+            if eng is not None and eng.get("up") and eng.get("model_id"):
+                _starting.pop(model_id, None)
+                return
+    # the load never showed up on the port (starter died?): let start/stop
+    # act on the engine again instead of a stale 409
+    with _ctl_lock:
+        _starting.pop(model_id, None)
 
 
 def list_models() -> dict:
@@ -198,28 +265,60 @@ def start_model(model_id: str) -> dict:
         return {"ok": False, "code": 404, "error": "unknown model"}
     if config.FAKE:
         return {"ok": True, "fake": True}
-    if item["running"]:
-        return {"ok": False, "code": 409, "error": "already running"}
     starter = Path(config.STRATA_DIR) / item["starter"]
     if not starter.is_file():
         return {"ok": False, "code": 404, "error": f"starter not found: {starter}"}
-    # stdout/stderr go to the log file; the UI streams that file to the client
-    # as terminal output (engine_stream -> /ws/log -> xterm). FORCE_COLOR keeps
-    # the terminal look (colours) even though stdout is not a tty. nohup plus
-    # setsid plus the unit's KillMode=process make the engine survive every
-    # rig-web restart — the UI must NEVER stop the running model (a pty here
-    # was tried and rejected: closing its master at restart SIGHUPs the engine).
-    log_path = config.LOG_DIR / f"rig-web-{model_id}.log"
-    log = open(log_path, "ab")
-    env = dict(os.environ, FORCE_COLOR="1", COLORTERM="truecolor")
-    try:
-        subprocess.Popen(
-            ["setsid", "nohup", "bash", str(starter)],
-            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            start_new_session=True, cwd=str(starter.parent), env=env,
-        )
-    finally:
-        log.close()
+    with _ctl_lock:
+        # Any start while a load is in flight is destructive: every starter
+        # begins with its own rig-stop.sh, so it would kill the loading
+        # model. The cached `running` flag also lags the engine by seconds,
+        # so the running check is a fresh poll made under this lock — two
+        # racing starts cannot both pass it.
+        if model_id in _starting:
+            return {"ok": False, "code": 409, "error": "model is already loading"}
+        if _starting:
+            loading = ", ".join(sorted(_starting))
+            return {"ok": False, "code": 409,
+                    "error": f"another model is loading: {loading}"}
+        eng = _engine_state_fresh()
+        if eng.get("up") and eng.get("model_id") == model_id:
+            return {"ok": False, "code": 409, "error": "already running"}
+        # stdout/stderr go to the log file; the UI streams that file to the
+        # client as terminal output (engine_stream -> /ws/log -> xterm).
+        # FORCE_COLOR keeps the terminal look (colours) even though stdout
+        # is not a tty. nohup plus setsid plus the unit's KillMode=process
+        # make the engine survive every rig-web restart — the UI must NEVER
+        # stop the running model (a pty here was tried and rejected: closing
+        # its master at restart SIGHUPs the engine).
+        log_path = config.LOG_DIR / f"rig-web-{model_id}.log"
+        try:
+            # "wb", not "ab": a new run is a new terminal — the previous
+            # run's output must not leak into this one's viewer, and the
+            # file must not grow across runs; the tailer treats
+            # size < pos as truncation and rewinds on its own
+            log = open(log_path, "wb")
+        except OSError as exc:
+            return {"ok": False, "code": 500, "error": f"cannot open log: {exc}"}
+        env = dict(os.environ, FORCE_COLOR="1", COLORTERM="truecolor")
+        try:
+            subprocess.Popen(
+                ["setsid", "nohup", "bash", str(starter)],
+                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                start_new_session=True, cwd=str(starter.parent), env=env,
+            )
+        except OSError as exc:
+            # a missing setsid/nohup or a permission problem used to escape
+            # as a bare 500 without a JSON body
+            return {"ok": False, "code": 500,
+                    "error": f"starter launch failed: {exc}"}
+        finally:
+            log.close()
+        # registered only after a successful launch
+        _starting[model_id] = time.monotonic()
+    # off the lock: the watcher outlives this request and only touches the
+    # registry under the lock
+    threading.Thread(target=_watch_start, args=(model_id,), daemon=True,
+                     name=f"rig-web-start-{model_id[:24]}").start()
     return {"ok": True}
 
 
@@ -230,11 +329,22 @@ def stop_model(model_id: str) -> dict:
         return {"ok": False, "code": 404, "error": "unknown model"}
     if config.FAKE:
         return {"ok": True, "fake": True}
-    if not item["running"]:
-        return {"ok": False, "code": 409, "error": "not running"}
     stop_script = Path(config.STRATA_DIR) / "rig-stop.sh"
     if not stop_script.is_file():
         return {"ok": False, "code": 500, "error": f"stop script missing: {stop_script}"}
+    with _ctl_lock:
+        # During a load /v1/models does not know the model, so the cached
+        # `running` flag says False — but rig-stop.sh is the ONLY way to
+        # abort a load, so a stop in the loading window must go through
+        # (that is also what clears the registry entry).
+        loading = _starting.pop(model_id, None) is not None
+        if not loading and not item["running"]:
+            # the list cache can also lag a fresh readiness by seconds
+            eng = _engine_state_fresh()
+            if not (eng.get("up") and eng.get("model_id") == model_id):
+                return {"ok": False, "code": 409, "error": "not running"}
+    # rig-stop.sh runs outside the lock: it can take tens of seconds and
+    # must not block the next start/stop decision
     try:
         out = subprocess.run(["bash", str(stop_script)], capture_output=True,
                              text=True, timeout=30)

@@ -188,7 +188,13 @@ class Hub:
                         self._last_models = dump
                         self._broadcast("models", dump)
                 except Exception:
-                    pass
+                    # same throttle as the snapshot errors: a silently
+                    # swallowed failure here left the `models` SSE stream
+                    # stale with no trace in the log at all
+                    err_now = time.monotonic()
+                    if err_now - _last_err_log > 10.0:
+                        _last_err_log = err_now
+                        _log.exception("model list poll failed")
             # keep the 500 ms cadence even if a collector was slow
             time.sleep(max(0.05, tick - (time.monotonic() - t0)))
 
@@ -207,7 +213,15 @@ class Hub:
             try:
                 q.put_nowait(payload)
             except asyncio.QueueFull:
-                pass  # slow consumer: drop, next snapshot will come
+                # slow consumer: drop the OLDEST frame and enqueue the new
+                # one — dropping the fresh frame (the old behaviour) left a
+                # slow client chewing 30 stale snapshots (~15 s) behind
+                # the live edge and it never caught up
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                q.put_nowait(payload)
 
 
 hub = Hub()

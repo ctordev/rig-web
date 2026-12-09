@@ -4,8 +4,22 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+
+def _env_int(name: str, default: int) -> int:
+    """int() over an env var, with a message that names the variable: a bare
+    ValueError at import time sent systemd into a restart loop with a
+    traceback nobody could act on. Fail-fast itself stays."""
+    raw = os.environ.get(name, "")
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise SystemExit(f"{name}: expected an integer, got {raw!r}") from None
+
+
 HOST = os.environ.get("RIG_WEB_HOST", "0.0.0.0")
-PORT = int(os.environ.get("RIG_WEB_PORT", "8090"))
+PORT = _env_int("RIG_WEB_PORT", 8090)
 STRATA_DIR = Path(os.environ.get("RIG_WEB_STRATA_DIR", "/home/ashirin/Strata/terminal"))
 FAKE = os.environ.get("RIG_WEB_FAKE", "") == "1"
 
@@ -17,7 +31,7 @@ ALLOWED_NETS = os.environ.get("RIG_WEB_ALLOWED_NET", "192.168.1.0/24")
 # port the engine's built-in web app (chat + the standard Monitor tab) is
 # served on. One port per deployment — the starters share it; move it here
 # (RIG_WEB_ENGINE_PORT) if that ever changes.
-ENGINE_PORT = int(os.environ.get("RIG_WEB_ENGINE_PORT", "8080"))
+ENGINE_PORT = _env_int("RIG_WEB_ENGINE_PORT", 8080)
 
 # Strata production API (read-only polling, never start it from here).
 STRATA_API = f"http://127.0.0.1:{ENGINE_PORT}/v1/models"

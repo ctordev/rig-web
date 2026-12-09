@@ -28,6 +28,7 @@ class _Tailer:
         self._pos = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._retired = False
 
     # ---------------------------------------------------------- subscribers
     def attach(self, cb) -> tuple[bytes, callable]:
@@ -45,6 +46,12 @@ class _Tailer:
             def detach() -> None:
                 with self._lock:
                     self._subs.pop(key, None)
+                    # a retired tailer (its file was replaced by a newer one)
+                    # serves only its existing subscribers; the last detach
+                    # ends its pump instead of leaking one poll loop per
+                    # replaced file
+                    if self._retired and not self._subs:
+                        self._stop.set()
 
             return backlog, detach
 
@@ -94,8 +101,16 @@ class _Tailer:
         except OSError:
             return None
 
-    def stop(self) -> None:
-        self._stop.set()
+    def retire(self) -> None:
+        """The file was replaced by a newer output (see EngineStream.attach):
+        no new subscriber can arrive — the registry now points elsewhere —
+        but the current subscribers must keep receiving chunks until the
+        last one detaches; stopping the pump right here left their sockets
+        alive but silent forever, with no frame and no close."""
+        with self._lock:
+            self._retired = True
+            if not self._subs:
+                self._stop.set()
 
 
 class EngineStream:
@@ -107,10 +122,11 @@ class EngineStream:
         """Subscribe to chunks of the model's output file.
 
         Returns (backlog_bytes, unsubscribe). A missing file (model never
-        started) yields an empty backlog and a no-op unsubscribe. The tailer
-        thread stays alive while the app runs (one per model file, a stat
-        poll every POLL_SEC) so concurrent subscribers never disturb each
-        other; only the replaced file's tailer is stopped.
+        started) yields an empty backlog and a no-op unsubscribe. The
+        tailer thread stays alive while the app runs (one per model file,
+        a stat poll every POLL_SEC) so concurrent subscribers never disturb
+        each other; a tailer whose file was replaced is retired — it keeps
+        serving its subscribers until the last one detaches.
         """
         if path is None:
             return b"", lambda: None
@@ -118,10 +134,16 @@ class EngineStream:
             tailer = self._tailers.get(model_id)
             if tailer is None or tailer.path != path:
                 if tailer is not None:
-                    tailer.stop()
+                    # the output moved to a different file: retire the old
+                    # tailer instead of stopping it dead — its subscribers
+                    # would hang on a socket that never speaks again
+                    tailer.retire()
                 tailer = _Tailer(path)
                 self._tailers[model_id] = tailer
-        backlog, detach = tailer.attach(cb)  # detach removes only this subscriber
+            # attach under the same lock: a retire racing this registration
+            # from another attach() could otherwise stop the pump right
+            # after this cb signed up, muting it
+            backlog, detach = tailer.attach(cb)  # detach removes only this subscriber
         return backlog, detach
 
 

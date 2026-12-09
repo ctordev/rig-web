@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Query, Request, WebSocket
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -41,6 +42,29 @@ app = FastAPI(title="rig-web", lifespan=lifespan)
 
 
 # ---------------------------------------------------------------- api state
+def _degraded_state() -> dict:
+    """Contract-shaped empty snapshot for the cold-hub + failing-collectors
+    fallback: the frontend reads state.strata.engine.up and the chart blocks
+    unconditionally, so a bare {} was a degradation-contract break exactly
+    when the box was hardest to reach."""
+    return {
+        "ts": time.time(),
+        "cpu": {"load1": 0.0, "load5": 0.0, "load15": 0.0, "cores_pct": [],
+                "temp_c": None},
+        "gpus": [],
+        "mem": {"total_gib": 0.0, "used_gib": 0.0, "avail_gib": 0.0,
+                "swap_used_gib": 0.0, "hugepages_mib": 0.0},
+        "disk": {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0,
+                 "top": []},
+        "net": {"rx_mib_s": 0.0, "tx_mib_s": 0.0},
+        "strata": {
+            "engine": {"up": False, "model_id": "", "state": "down",
+                       "context": 0, "parallel": 0},
+            "monitor": None,
+        },
+    }
+
+
 @app.get("/api/state")
 def api_state():
     """The hub's newest snapshot — the same body as the SSE `snapshot` event,
@@ -54,8 +78,8 @@ def api_state():
     if snap is None:
         try:
             snap = {"ts": time.time(), **collectors.collect_snapshot()}
-        except Exception:  # degrade, never 500
-            snap = {}
+        except Exception:  # degrade, never 500 — but keep the contract shape
+            snap = _degraded_state()
     return JSONResponse(snap)
 
 
@@ -185,8 +209,12 @@ def api_model_log(model_id: str, offset: int = -1, max_bytes: int = _LOG_MAX_BYT
         with path.open("rb") as fh:
             fh.seek(start)
             data = fh.read(max_bytes)
-    except OSError as exc:
-        return JSONResponse({"error": f"log unreadable: {exc}"}, status_code=500)
+    except OSError:
+        # the file vanished between the is_file() check and the open (/tmp
+        # cleanup, a restart): an empty tail, not a 500 — the client's delta
+        # loop simply continues from offset 0
+        return {"path": str(path), "size": 0, "offset": 0, "text": "",
+                "running": running}
     return {
         "path": str(path),
         "size": size,
@@ -207,7 +235,9 @@ async def ws_engine_log(ws: WebSocket):
     """
     model_id = (ws.query_params.get("model") or "").strip()
     await ws.accept()
-    item = models_ctl.find_model(model_id)
+    # find_model on a cold cache scans the starter dir and polls the engine
+    # (timeout 1 s) — in the event loop that froze every other client
+    item = await run_in_threadpool(models_ctl.find_model, model_id)
     if item is None:
         await ws.send_text(json.dumps({"type": "meta", "model": model_id, "path": None,
                                        "error": "model not found"}))
@@ -273,8 +303,14 @@ def api_power(req: PowerRequest):
         return JSONResponse({"ok": False, "error": f"neizvestno deystvie: {req.action}"}, status_code=400)
     if config.fake_flag():
         return JSONResponse({"ok": True, "fake": True, "action": req.action})
-    # preflight: passwordless sudo must not prompt (the rig has NOPASSWD: ALL)
-    pre = subprocess.run(["sudo", "-n", "true"], capture_output=True, text=True)
+    # preflight: passwordless sudo must not prompt (the rig has NOPASSWD: ALL);
+    # a timeout too — a hung sudo (NSS/LDAP stall) used to pin this thread
+    try:
+        pre = subprocess.run(["sudo", "-n", "true"], capture_output=True,
+                             text=True, timeout=5)
+    except subprocess.TimeoutExpired:
+        return JSONResponse({"ok": False, "error": "sudo preflight timed out"},
+                            status_code=502)
     if pre.returncode != 0:
         err = (pre.stderr or "").strip().replace("\n", " ")[:200]
         return JSONResponse({"ok": False, "error": f"sudo bez parolya nedostupen: {err}"}, status_code=502)
@@ -298,9 +334,13 @@ async def ws_term(ws: WebSocket):
 # ------------------------------------------------------------------- SSE
 @app.get("/api/events")
 async def api_events(request: Request):
-    q = hub.subscribe()
-
     async def gen():
+        # subscribe INSIDE the generator, so subscribe/unsubscribe are
+        # symmetric: a client that vanishes before the first iteration
+        # never runs the finally (aclose of an unstarted generator does
+        # not execute it) and its queue sat in the hub forever, filling
+        # up on every tick
+        q = hub.subscribe()
         try:
             yield b": connected\n\n"
             while True:
@@ -353,7 +393,14 @@ def _allowed_nets():
     for part in config.ALLOWED_NETS.split(","):
         part = part.strip()
         if part:
-            nets.append(ipaddress.ip_network(part, strict=False))
+            try:
+                nets.append(ipaddress.ip_network(part, strict=False))
+            except ValueError:
+                # fail fast, but name the variable and the bad value — a
+                # bare ValueError at import time was an unreadable traceback
+                # in the systemd restart loop
+                raise SystemExit(
+                    f"RIG_WEB_ALLOWED_NET: invalid CIDR: {part!r}") from None
     # loopback always allowed: health-checks and local tooling
     nets.append(ipaddress.ip_network("127.0.0.0/8"))
     nets.append(ipaddress.ip_network("::1/128"))
