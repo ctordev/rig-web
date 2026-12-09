@@ -41,7 +41,13 @@ _worker_lock = threading.Lock()
 _worker_started = False
 # the hub ticks at 2 Hz: one engine poll per second is plenty
 _ENGINE_CACHE_SEC = 1.0
+# guards the engine/parallel caches; never held across network or file I/O
+_ENGINE_LOCK = threading.Lock()
 _ENGINE_CACHE = {"ts": 0.0, "data": None}
+# `parallel` the model's starter config declares, keyed by model id:
+# /v1/models does not report it for slot-less models and the config JSON
+# sits on disk, so it is resolved once per model, not once per collect
+_PARALLEL_CACHE: dict = {}
 
 
 def _fake():
@@ -87,13 +93,19 @@ def _fake():
 
 
 def _poll_engine():
-    """GET /v1/models with a short timeout, cached for 1 s. Engine dict or down-state."""
+    """GET /v1/models with a short timeout, cached for 1 s. Engine dict or down-state.
+
+    Returns a copy on both the hit and the miss: the cached object is shared
+    by every caller, so no consumer may patch it in place."""
     now = time.monotonic()
-    if _ENGINE_CACHE["data"] is not None and now - _ENGINE_CACHE["ts"] < _ENGINE_CACHE_SEC:
-        return dict(_ENGINE_CACHE["data"])   # a copy: collect() may fill in `parallel`
-    result = _poll_engine_fresh()
-    _ENGINE_CACHE.update(ts=now, data=result)
-    return result
+    with _ENGINE_LOCK:
+        data = _ENGINE_CACHE["data"]
+        if data is not None and now - _ENGINE_CACHE["ts"] < _ENGINE_CACHE_SEC:
+            return dict(data)
+    result = _poll_engine_fresh()   # the poll itself runs outside the lock
+    with _ENGINE_LOCK:
+        _ENGINE_CACHE.update(ts=now, data=result)
+    return dict(result)
 
 
 def _poll_engine_fresh():
@@ -151,6 +163,24 @@ def _config_field(conf, key):
         return int(json.loads(Path(conf).read_text()).get(key) or 0)
     except Exception:
         return 0
+
+
+def _declared_parallel(model_id: str) -> int:
+    """Slots the model's starter config declares (0 when unknown).
+
+    /v1/models reports no `parallel` for slot-less models, so collect() fills
+    it in from the config JSON. The lookup walks the starter list and reads
+    the file — cached per model id (ids come from the engine's own list, a
+    handful), it runs once per model instead of once per second."""
+    if not model_id:
+        return 0
+    with _ENGINE_LOCK:
+        if model_id in _PARALLEL_CACHE:
+            return _PARALLEL_CACHE[model_id]
+    par = _config_field(_conf_for_model(model_id), "parallel")
+    with _ENGINE_LOCK:
+        _PARALLEL_CACHE[model_id] = par
+    return par
 
 
 def _fetch_telemetry():
@@ -282,8 +312,7 @@ def collect() -> dict:
     engine = _poll_engine()
     monitor = None
     if engine["up"]:
-        conf = _conf_for_model(engine["model_id"])
         if not engine["parallel"]:
-            engine["parallel"] = _config_field(conf, "parallel")   # /v1/models does not report it
+            engine["parallel"] = _declared_parallel(engine["model_id"])
         monitor = _monitor_snapshot()
     return {"strata": {"engine": engine, "monitor": monitor}}

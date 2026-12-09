@@ -23,6 +23,9 @@ table, so editing a price recomputes the whole history retroactively.
 
 Everything degrades quietly: engine down -> no new requests, GPU/CPU energy
 keeps flowing; turbostat unavailable -> cpu_wh stays 0 (the UI shows "—").
+A turbostat sample that starts failing at runtime is bridged for at most
+30 s and beyond that integrates nothing — stale wattage must not pile up as
+fictitious energy over a long outage.
 """
 import collections
 import json
@@ -41,6 +44,9 @@ from . import strata as strata_col
 _TICK_SEC = 5.0        # worker period: metrics + GPU energy
 _CPU_EVERY = 2         # turbostat fork is heavy (~1 s): sample every 10 s
 _CPU_HOLD_SEC = 30.0   # keep the last known CPU wattage for at most this gap
+# integration-span cap: a longer unmeasured gap is discarded rather than
+# bridged with whatever wattage the next successful sample brings
+_CPU_MAX_GAP_SEC = 8 * _TICK_SEC * _CPU_EVERY
 # the speed window is the task's, per path: the last 1000 GEN uses AND the
 # last 1000 slot uses of each model, counted independently — the fetch takes
 # the model's last 2000 uses, enough to fill both windows
@@ -146,7 +152,18 @@ _PRICE_LIMITS = {
 _db_lock = threading.Lock()
 _worker_lock = threading.Lock()
 _worker_started = False
-_turbostat = shutil.which("turbostat")
+# turbostat is resolved lazily and, while absent, re-checked at most once a
+# minute: the package may be installed long after the service started
+_turbostat: str | None = None
+_turbostat_ts = 0.0
+
+
+def _find_turbostat() -> str | None:
+    global _turbostat, _turbostat_ts
+    if _turbostat is None and time.monotonic() - _turbostat_ts > 60.0:
+        _turbostat_ts = time.monotonic()
+        _turbostat = shutil.which("turbostat")
+    return _turbostat
 
 # window name -> (span seconds or None for "all", bucket seconds)
 _WINDOWS = {
@@ -200,7 +217,7 @@ def _connect() -> sqlite3.Connection:
             con.execute("DROP TABLE IF EXISTS agg_speed")
             con.executescript(_SCHEMA)
             for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-                _refresh_speed(con, mo)
+                _refresh_speed(con, mo, _parallel_of(mo))
             con.execute("INSERT INTO meta(key, value) VALUES('speed_v6', '1') "
                         "ON CONFLICT(key) DO UPDATE SET value='1'")
         # one-time: v7 restores the task's window — the last 1000 uses per model
@@ -208,7 +225,7 @@ def _connect() -> sqlite3.Connection:
         # the stored figures are recomputed, the table shape is unchanged
         if not con.execute("SELECT 1 FROM meta WHERE key='speed_v7'").fetchone():
             for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-                _refresh_speed(con, mo)
+                _refresh_speed(con, mo, _parallel_of(mo))
             con.execute("INSERT INTO meta(key, value) VALUES('speed_v7', '1') "
                         "ON CONFLICT(key) DO UPDATE SET value='1'")
         # one-time: v8 makes the window per path — the last 1000 GEN uses AND the
@@ -217,7 +234,7 @@ def _connect() -> sqlite3.Connection:
         # recomputed, the table shape is unchanged
         if not con.execute("SELECT 1 FROM meta WHERE key='speed_v8'").fetchone():
             for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-                _refresh_speed(con, mo)
+                _refresh_speed(con, mo, _parallel_of(mo))
             con.execute("INSERT INTO meta(key, value) VALUES('speed_v8', '1') "
                         "ON CONFLICT(key) DO UPDATE SET value='1'")
         _SCHEMA_READY = True
@@ -274,8 +291,12 @@ def _parallel_of(model: str) -> int | None:
         return None
 
 
-def _refresh_speed(con, model: str) -> None:
+def _refresh_speed(con, model: str, par: int | None) -> None:
     """Recompute one model's rolling speed window, split by execution path.
+
+    `par` is the parallel slots the model's starter declares, resolved by
+    the caller: the lookup walks the starter directory and may poll the
+    engine, which has no business happening under the db lock.
 
     The engine decodes a lone request on the GEN path and batches overlapping
     ones through slots — two different routes with different per-stream
@@ -327,7 +348,6 @@ def _refresh_speed(con, model: str) -> None:
         start = ts + (pms or 0.0) / 1000.0
         spans.append((start, start + dec_s, out or 0, slot))
     spans.sort(key=lambda m: (m[0], m[1]))
-    par = _parallel_of(model)
     solo_pool: list = []   # (start, end, output, slot) of GEN-path uses
     multi_pool: list = []  # (start, end, output, slot) of slot-path uses
     if par is not None and par <= 1:
@@ -420,17 +440,26 @@ def _rebuild_agg(con) -> None:
     con.execute("INSERT INTO meta(key, value) VALUES('agg_v1', '1') "
                 "ON CONFLICT(key) DO UPDATE SET value='1'")
     for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-        _refresh_speed(con, mo)
+        _refresh_speed(con, mo, _parallel_of(mo))
 
 
-def _record_requests(model: str, reqs: list, slots: dict | None = None) -> int:
+def _mark_seen(rid: str) -> None:
+    """Remember a journaled id in the bounded memory (the deque evicts the set)."""
+    if len(_SEEN_IDS) == _SEEN_IDS.maxlen:
+        _SEEN_SET.discard(_SEEN_IDS[0])
+    _SEEN_IDS.append(rid)
+    _SEEN_SET.add(rid)
+
+
+def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple[int, list]:
     """INSERT OR IGNORE every finished request; ids dedup across polls.
     `slots` maps a request id to the slot the engine's telemetry showed it
     running on — the journal's proof it took the slot path. Rows that
     actually landed are added to the hour rollups as deltas in the same
-    transaction, so reads sum the rollups instead of the journal."""
+    transaction, so reads sum the rollups instead of the journal.
+    Returns (landed rows, the [(model, hour), …] the rollups grew by)."""
     if not reqs:
-        return 0
+        return 0, []
     slots = slots or {}
     rows = []
     for r in reqs:
@@ -452,7 +481,11 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> int:
         except (KeyError, TypeError, ValueError):
             continue
     if not rows:
-        return 0
+        return 0, []
+    # starter metadata walks the run-*.sh directory and may poll the engine
+    # (1 s timeout): resolve it before the db lock so a hung engine cannot
+    # stall every stats read
+    par = _parallel_of(model)
     with _db_lock, _db() as con:
         hour_d: dict = {}
         model_d: dict = {}
@@ -466,12 +499,13 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> int:
                     " prompt_tokens, reused, output_tokens, prompt_ms,"
                     " decode_ms, finish, slot) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     row).rowcount != 1:
+                # already journaled — the in-memory set does not survive a
+                # restart; remember it anyway so the next ticks stop
+                # re-offering it to sqlite
+                _mark_seen(row[0])
                 continue
+            _mark_seen(row[0])
             _rid, ts, mo, p, ru, out, pms, dms, _fin, _slot = row
-            if len(_SEEN_IDS) == _SEEN_IDS.maxlen:
-                _SEEN_SET.discard(_SEEN_IDS[0])
-            _SEEN_IDS.append(_rid)
-            _SEEN_SET.add(_rid)
             h = _hour_start(ts)
             a = hour_d.setdefault(h, [0, 0, 0, 0, 0.0, 0.0])
             a[0] += 1
@@ -507,7 +541,7 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> int:
             [(mo, h, *v) for (mo, h), v in model_d.items()])
         # the rolling speed windows follow the new requests right away
         for mo in {k[0] for k in model_d}:
-            _refresh_speed(con, mo)
+            _refresh_speed(con, mo, par)
         return sum(a[0] for a in hour_d.values()), list(model_d.keys())
 
 
@@ -539,11 +573,12 @@ def _cpu_power_w(now: float):
     """CPU package watts via turbostat (reads the AMD energy MSR as root)."""
     if config.FAKE:
         return 60.0 + 40.0 * (0.5 + 0.5 * math.sin(now / 17.0))
-    if not _turbostat:
+    ts = _find_turbostat()
+    if not ts:
         return None
     try:
         out = subprocess.run(
-            ["sudo", "-n", _turbostat, "-q", "-n", "1", "-i", "1", "-s", "PkgWatt"],
+            ["sudo", "-n", ts, "-q", "-n", "1", "-i", "1", "-s", "PkgWatt"],
             capture_output=True, text=True, timeout=5.0,
         )
         if out.returncode != 0:
@@ -589,7 +624,8 @@ def _fake_metrics(now: float):
 
 def _worker_loop():
     last_gpu: float | None = None
-    last_cpu: float | None = None
+    last_cpu: float | None = None     # integration cursor: energy is added up to here
+    last_meas: float | None = None    # ts of the last real turbostat sample
     last_cpu_w: float | None = None
     tick = 0
     while True:
@@ -604,25 +640,41 @@ def _worker_loop():
             if data:
                 _record_requests(str((data.get("engine") or {}).get("model") or ""),
                                  data.get("requests") or [], strata_col.slot_map())
-            # 2. GPU energy — every tick, whatever the engine state
-            power = sum(g.get("power_w") or 0.0 for g in gpu.collect()["gpus"])
-            if last_gpu is not None and 0 < now - last_gpu < 4 * _TICK_SEC:
-                _add_energy(_hour_start(now), gpu_wh=power * (now - last_gpu) / 3600.0,
-                            gpu_s=now - last_gpu)
-            last_gpu = now
-            # 3. CPU energy — every second tick; hold the last reading briefly
-            # across a failed sample so a single hiccup does not punch a hole
+            # 2. GPU energy — every tick, whatever the engine state. An empty
+            #    card list is a failed reading, not zero watts: skip the tick
+            #    so measured_sec does not grow at 0 W and drag the average
+            #    power towards zero
+            gpus = gpu.collect()["gpus"]
+            if gpus:
+                power = sum(g.get("power_w") or 0.0 for g in gpus)
+                if last_gpu is not None and 0 < now - last_gpu < 4 * _TICK_SEC:
+                    _add_energy(_hour_start(now), gpu_wh=power * (now - last_gpu) / 3600.0,
+                                gpu_s=now - last_gpu)
+                last_gpu = now
+            # 3. CPU energy — every second tick. Two clocks: the hold window is
+            #    measured from the last REAL sample (a held value must not
+            #    extend its own validity — updating the origin on skipped
+            #    ticks made the 30 s hold never expire and a runtime
+            #    turbostat/sudo failure integrate stale watts indefinitely),
+            #    and the cursor advances only when energy was actually added,
+            #    so a longer outage integrates nothing instead of last_cpu*Δt
+            #    forever
             if tick % _CPU_EVERY == 0:
                 w = _cpu_power_w(now)
-                if w is None and last_cpu_w is not None and last_cpu is not None \
-                        and now - last_cpu <= _CPU_HOLD_SEC:
-                    w = last_cpu_w
-                if w is not None and last_cpu is not None and 0 < now - last_cpu < 8 * _TICK_SEC * _CPU_EVERY:
+                real = w is not None
+                if not real and last_cpu_w is not None and last_meas is not None \
+                        and now - last_meas <= _CPU_HOLD_SEC:
+                    w = last_cpu_w   # bridge a single hiccup, bounded by the hold
+                if w is not None and last_cpu is not None \
+                        and 0 < now - last_cpu < _CPU_MAX_GAP_SEC:
                     _add_energy(_hour_start(now), cpu_wh=w * (now - last_cpu) / 3600.0,
                                 cpu_s=now - last_cpu)
-                if w is not None:
+                    last_cpu = now              # energy added: the cursor moves
+                elif last_cpu is None or now - last_cpu >= _CPU_MAX_GAP_SEC:
+                    last_cpu = now              # unmeasured gap: discard, restart
+                if real:
+                    last_meas = now
                     last_cpu_w = w
-                last_cpu = now
             tick += 1
         except Exception:
             pass
@@ -651,38 +703,49 @@ def _migrate_prices(prices: dict) -> dict:
     return prices
 
 
-def get_prices() -> dict:
+def _read_prices(con) -> dict:
+    """Stored prices over the defaults; raises nothing a caller must handle
+    beyond sqlite/json errors (get_prices turns those into the defaults)."""
     prices = dict(DEFAULT_PRICES)
+    row = con.execute("SELECT value FROM meta WHERE key='prices'").fetchone()
+    if row:
+        stored = json.loads(row[0])
+        if isinstance(stored, dict):
+            # migrate the stored dict first: a legacy cached_factor must
+            # win over the default cached price, not be shadowed by it
+            prices.update(_migrate_prices(stored))
+    return prices
+
+
+def get_prices() -> dict:
     try:
         with _db_lock, _db() as con:
-            row = con.execute("SELECT value FROM meta WHERE key='prices'").fetchone()
-        if row:
-            stored = json.loads(row[0])
-            if isinstance(stored, dict):
-                # migrate the stored dict first: a legacy cached_factor must
-                # win over the default cached price, not be shadowed by it
-                prices.update(_migrate_prices(stored))
+            return _read_prices(con)
     except Exception:
-        pass
-    return prices
+        return dict(DEFAULT_PRICES)
 
 
 def set_prices(patch: dict) -> dict:
-    prices = get_prices()
-    for key, (lo, hi) in _PRICE_LIMITS.items():
-        if key in patch and patch[key] is not None:
-            prices[key] = min(hi, max(lo, float(patch[key])))
-    # legacy API shape: a cached_factor PUT rewrites the explicit cached price
-    if patch.get("cached_factor") is not None:
-        factor = min(1.0, max(0.0, float(patch["cached_factor"])))
-        prices["price_cached_usd"] = round(prices["price_in_usd"] * factor, 6)
-    if "label" in patch and patch["label"] is not None:
-        prices["label"] = str(patch["label"])[:48]
+    # read-modify-write under one lock: two overlapping PUTs must not lose
+    # each other's fields (single-admin LAN, but it costs nothing)
     with _db_lock, _db() as con:
+        try:
+            prices = _read_prices(con)
+        except Exception:
+            prices = dict(DEFAULT_PRICES)  # unreadable settings: start over
+        for key, (lo, hi) in _PRICE_LIMITS.items():
+            if key in patch and patch[key] is not None:
+                prices[key] = min(hi, max(lo, float(patch[key])))
+        # legacy API shape: a cached_factor PUT rewrites the explicit cached price
+        if patch.get("cached_factor") is not None:
+            factor = min(1.0, max(0.0, float(patch["cached_factor"])))
+            prices["price_cached_usd"] = round(prices["price_in_usd"] * factor, 6)
+        if "label" in patch and patch["label"] is not None:
+            prices["label"] = str(patch["label"])[:48]
         con.execute("INSERT INTO meta(key, value) VALUES('prices', ?) "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     (json.dumps(prices),))
-    return prices
+        return prices
 
 
 # --------------------------------------------------------------------- stats
@@ -710,9 +773,11 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
     if window == "custom":
         try:
             f, t = float(from_ts), float(to_ts)
-            assert 0 < f < t
+            if not 0 < f < t:
+                # explicit check: an assert would vanish under `python -O`
+                raise ValueError("custom window needs 0 < from < to")
             custom = (max(f, t - 366 * 86400), min(t, now + 3600))
-        except (TypeError, ValueError, AssertionError):
+        except (TypeError, ValueError):
             window = "week"   # garbage parameters -> the default window
     if window not in _WINDOWS and window != "custom":
         window = "week"
@@ -781,8 +846,12 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
     by_b = {r[0]: r[1:] for r in rows}
     eby_b = {r[0]: r for r in erows}
     buckets = []
-    n = int(max(1, min(400, (stop - start) / bucket)))
-    for i in range(n):
+    # the response caps at 400 buckets; a window spanning more (window=all
+    # over an old journal) keeps the NEWEST 400 — totals above still cover
+    # the whole range, and it was the fresh end the old cap was cutting off
+    n_all = max(1, int((stop - start) // bucket))
+    first_b = n_all - 400 if n_all > 400 else 0
+    for i in range(first_b, n_all):
         b = start + i * bucket
         r = by_b.get(i)
         e = eby_b.get(i)

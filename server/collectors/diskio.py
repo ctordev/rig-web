@@ -5,14 +5,16 @@ processes whose names match strata/engine are listed first, then the global
 top-5 by IO rate.
 """
 import math
+import os
+import re
 import time
 
 import psutil
 
 import config
 
-_PREV = {"ts": 0.0, "sectors": {}, "proc": {}, "top": []}
-_MIB = 512.0 * 1024.0  # sectors (512 B) -> MiB
+_PREV = {"ts": 0.0, "r": 0, "w": 0, "io_ms": 0, "proc": {}, "top": []}
+_MIB = 2048.0  # 512-byte sectors per MiB (diskstats fields 5/9 are sectors)
 _PROC_FILTER = ("strata", "engine")
 _TOP_N = 5
 # below this total disk rate the per-process walk is skipped: it answers one
@@ -20,10 +22,27 @@ _TOP_N = 5
 # nobody (measured: one walk over this host's ~600 processes costs ~27 ms,
 # and two of them ran per 500 ms tick)
 _IDLE_MIB_S = 1.0
+# Stacked/virtual devices sit on a physical disk and their IO is already
+# counted on it (and in the parent disk's aggregate): summing them next to
+# the real disks would count the same sectors twice
+_VIRTUAL = re.compile(r"^(?:loop|ram|zram|dm-|md)")
+
+
+def _whole_devices():
+    """Whole disk names from /sys/block (partitions live one level down)."""
+    try:
+        return {d for d in os.listdir("/sys/block") if not _VIRTUAL.match(d)}
+    except OSError:
+        return None  # sysfs unavailable: fall back to the raw diskstats lines
 
 
 def _read_diskstats():
-    """Return {dev: (sectors_read, sectors_written, io_ticks_ms)}."""
+    """{dev: (sectors_read, sectors_written, io_ticks_ms)} — whole disks only.
+
+    /proc/diskstats lists partitions next to their parent (sda aggregates
+    what sda1/sda2 carry), so summing every line counts each partition's
+    traffic twice."""
+    whole = _whole_devices()
     data = {}
     with open("/proc/diskstats") as f:
         for line in f:
@@ -31,6 +50,8 @@ def _read_diskstats():
             if len(parts) < 14:
                 continue
             dev = parts[2]
+            if whole and dev not in whole:
+                continue
             data[dev] = (int(parts[5]), int(parts[9]), int(parts[12]))
     return data
 
@@ -41,7 +62,7 @@ def _diskio_totals():
     w = sum(v[1] for v in data.values())
     # io time sum across devices; %io is capped per-tick against wall time
     io_ms = sum(v[2] for v in data.values())
-    return r, w, io_ms, data
+    return r, w, io_ms
 
 
 def _fake():
@@ -102,7 +123,7 @@ def collect() -> dict:
         return _fake()  # synthetic: dev/CI only
     try:
         now = time.monotonic()
-        r, w, io_ms, data = _diskio_totals()
+        r, w, io_ms = _diskio_totals()
         prev_ts = _PREV["ts"]
         result = {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0, "top": []}
         if prev_ts:
@@ -126,7 +147,7 @@ def collect() -> dict:
                 top, proc_map = _process_rates_and_snapshot(now, _PREV["proc"])
                 result["top"] = top
                 _PREV["proc"] = proc_map
-        _PREV.update(ts=now, r=r, w=w, io_ms=io_ms, sectors=data)
+        _PREV.update(ts=now, r=r, w=w, io_ms=io_ms)
         _PREV["top"] = result["top"]
         return result
     except Exception:

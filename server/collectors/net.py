@@ -5,7 +5,10 @@ import time
 import config
 
 _PREV = {"ts": 0.0, "rx": 0, "tx": 0}
-_SKIP = ("lo",)
+# Virtual plumbing: container veths, docker/libvirt bridges and VM taps carry
+# the very same frames the physical NIC already counts, so summing them
+# alongside the real interfaces would double the traffic on a container host
+_SKIP = ("lo", "veth", "br-", "docker", "virbr", "tap", "tun", "cni", "kube")
 
 
 def _read_netdev():
@@ -14,7 +17,7 @@ def _read_netdev():
         for line in f.readlines()[2:]:
             iface, _, rest = line.partition(":")
             iface = iface.strip()
-            if iface in _SKIP or ":" in iface:
+            if iface.startswith(_SKIP) or ":" in iface:
                 continue
             parts = rest.split()
             if len(parts) < 9:

@@ -24,13 +24,17 @@ from pathlib import Path
 
 import config
 
+# Resolved once at import; a None result is retried at use time — the
+# driver/tool may appear long after the process started.
 _NVIDIA_SMI = shutil.which("nvidia-smi")
 _LSPCI = shutil.which("lspci")
 # nvidia-smi costs a fork + NVML init per call (measured: ~25 ms wall, most
 # of it in the child); the amdgpu sysfs walk is cheap but still hits several
 # files per card. The hub asks at 2 Hz and the usage worker at 0.2 Hz — with-
 # out a shared cache that is ~2.2 child processes per second, forever. A 1 s
-# TTL collapses them to ~1/s; GPU power moves far slower than that.
+# TTL collapses them to ~1/s; GPU power moves far slower than that. The lock
+# guards only the cache slots: detection runs without it, so a hung
+# nvidia-smi delays its own caller, not every GPU reader.
 _GPU_LOCK = threading.Lock()
 _GPU_CACHE_SEC = 1.0
 _GPU_CACHE: dict = {"ts": 0.0, "data": None}
@@ -56,11 +60,14 @@ def _read_int(path) -> int | None:
 
 def _amd_model_name(pci_slot: str) -> str:
     """Human model name for an AMD card. lspci knows it; sysfs does not."""
+    global _LSPCI
     if not pci_slot:
         return "AMD GPU"
     with _NAME_LOCK:
         if pci_slot in _NAME_CACHE:
             return _NAME_CACHE[pci_slot]
+    if _LSPCI is None:
+        _LSPCI = shutil.which("lspci")  # may have been installed since import
     name = f"AMD GPU ({pci_slot})"
     if _LSPCI:
         try:
@@ -84,6 +91,11 @@ def _amd_model_name(pci_slot: str) -> str:
 
 def _collect_nvidia() -> list[dict]:
     """Cards reported by nvidia-smi (empty when the tool is absent)."""
+    global _NVIDIA_SMI
+    if _NVIDIA_SMI is None:
+        # the driver may have been installed since import: retry the lookup
+        # (cheap, and it only repeats while the binary stays missing)
+        _NVIDIA_SMI = shutil.which("nvidia-smi")
     if _NVIDIA_SMI is None:
         return []
     out = subprocess.run(
@@ -91,16 +103,19 @@ def _collect_nvidia() -> list[dict]:
          "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,"
          "temperature.gpu,power.draw,power.limit",
          "--format=csv,noheader,nounits"],
-        capture_output=True, text=True, timeout=5,
+        # 2 s, not more: a wedged driver must not hold the sequential
+        # snapshot pipeline hostage (a healthy call takes ~25 ms)
+        capture_output=True, text=True, timeout=2,
     )
     if out.returncode != 0:
         return []
 
     def num(x, cast=float):
+        # "[N/A]" (no sensor on this card) means unknown, not a zero
         try:
             return cast(x)
         except ValueError:
-            return 0
+            return None
 
     gpus = []
     for line in out.stdout.strip().splitlines():
@@ -108,14 +123,14 @@ def _collect_nvidia() -> list[dict]:
         if len(parts) < 7:
             continue
         gpus.append({
-            "idx": num(parts[0], int),
+            "idx": num(parts[0], int) or 0,
             "name": parts[1],
-            "util_pct": num(parts[2]),
-            "mem_used_mib": num(parts[3], int),
-            "mem_total_mib": num(parts[4], int),
+            "util_pct": num(parts[2]) or 0.0,
+            "mem_used_mib": num(parts[3], int) or 0,
+            "mem_total_mib": num(parts[4], int) or 0,
             "temp_c": num(parts[5], int),
             "power_w": num(parts[6]),
-            "power_limit": num(parts[7]) if len(parts) > 7 else 0,
+            "power_limit": num(parts[7]) if len(parts) > 7 else None,
         })
     return gpus
 
@@ -171,12 +186,15 @@ def _collect_amd() -> list[dict]:
         gpus.append({
             "idx": 0,  # renumbered by the caller across vendors
             "name": _amd_model_name(slot),
-            "util_pct": float(util) if util is not None else 0.0,
-            "mem_used_mib": used // 1_048_576 if used is not None else 0,
-            "mem_total_mib": total // 1_048_576 if total is not None else 0,
-            "temp_c": temp if temp is not None else 0,
-            "power_w": power if power is not None else 0.0,
-            "power_limit": cap if cap is not None else 0,
+            # absent sysfs files mean "no sensor", not a zero reading; the
+            # frontend and the SSE history projection both render that as
+            # a gap/«—», not as a number
+            "util_pct": float(util) if util is not None else None,
+            "mem_used_mib": used // 1_048_576 if used is not None else None,
+            "mem_total_mib": total // 1_048_576 if total is not None else None,
+            "temp_c": temp,
+            "power_w": power,
+            "power_limit": cap,
         })
     return gpus
 
@@ -218,13 +236,20 @@ def _fake():
 def collect() -> dict:
     if config.FAKE:
         return _fake()
+    now = time.monotonic()
     with _GPU_LOCK:
-        now = time.monotonic()
-        if _GPU_CACHE["data"] is not None and now - _GPU_CACHE["ts"] < _GPU_CACHE_SEC:
+        data = _GPU_CACHE["data"]
+        if data is not None and now - _GPU_CACHE["ts"] < _GPU_CACHE_SEC:
+            return data
+    # detection outside the lock: a slow/hung nvidia-smi blocks only the
+    # caller that missed the cache; concurrent misses pay a duplicate
+    # subprocess for the ~25 ms it takes to settle
+    data = _detect()
+    with _GPU_LOCK:
+        if now < _GPU_CACHE["ts"]:
+            # a concurrent refresh already stored newer data: keep it
             return _GPU_CACHE["data"]
         # a fresh object each refresh: callers may hold the previous one
         # (an SSE frame being serialized) while this call replaces it
-        data = _detect()
-        _GPU_CACHE["ts"] = now
-        _GPU_CACHE["data"] = data
+        _GPU_CACHE.update(ts=time.monotonic(), data=data)
         return data
