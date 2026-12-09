@@ -263,8 +263,10 @@ def check_usage_ledger():
            any(b["reused"] == 800 and b["fresh"] == 200 for b in bs)
            and any(b["reused"] == 0 and b["fresh"] >= 2000 for b in bs), f"bs={bs}")
     sp = {x["model"]: x for x in d.get("speeds", [])}
+    # requests counts the uses inside the path windows (1 solo + 2 slot),
+    # not the rows fetched — the cancelled 4th one belongs to no window
     report("usage ledger: GEN-path solo speed and slot-path total speed",
-           sp.get("m-test", {}).get("requests") == 4
+           sp.get("m-test", {}).get("requests") == 3
            and sp.get("m-test", {}).get("solo_requests") == 1
            and sp.get("m-test", {}).get("multi_requests") == 2
            and abs(sp.get("m-test", {}).get("tps_stream", 0) - 20) < 0.3
@@ -294,6 +296,24 @@ def check_usage_ledger():
            and sp2.get("m-test2", {}).get("solo_requests") == 0
            and abs(sp2.get("m-test2", {}).get("tps", 0) - 900 / 21) < 0.3,
            f"speeds={sp2}")
+    # the window is per path: the GEN figure covers the model's newest 1000
+    # GEN uses, not the newest 1000 uses of the model — 1500 solo uses 20 s
+    # apart (no overlap), the oldest 500 emitting only 10 tokens: windowed
+    # (newest 1000 × 100 tok / 1000 s) = 100 t/s, unwindowed it would be
+    # (1000·100 + 500·10) / 1500 s = 70 t/s
+    base = now - 40000
+    usage._record_requests("m-win", [
+        {"id": f"w{i}", "time": base + i * 20.0, "prompt_tokens": 10,
+         "reused": 0, "output_tokens": 10 if i < 500 else 100,
+         "decode_ms": 1000, "finish": "stop"}
+        for i in range(1500)])
+    spw = {x["model"]: x for x in usage.get_stats("day").get("speeds", [])}
+    report("usage ledger: each path keeps its own window of the last 1000 uses",
+           spw.get("m-win", {}).get("solo_requests") == 1000
+           and spw.get("m-win", {}).get("multi_requests") == 0
+           and spw.get("m-win", {}).get("requests") == 1000
+           and abs(spw.get("m-win", {}).get("tps_stream", 0) - 100) < 0.3,
+           f"m-win={spw.get('m-win')}")
     # the hour rollups must mirror the raw journal (they are what get_stats reads)
     with usage._db_lock, usage._db() as con:
         raw = con.execute("SELECT COUNT(*), SUM(output_tokens), SUM(prompt_tokens)"
@@ -306,6 +326,7 @@ def check_usage_ledger():
            f"raw={raw} agg_hour={agg} agg_model={agg_m}")
     usage.reset("m-test2")
     usage.reset("m-test")  # per-model resets rebuild the rollups
+    usage.reset("m-win")
     d2 = usage.get_stats("all")
     report("usage ledger: per-model reset clears the rollups",
            d2["totals"]["requests"] == 0 and d2["by_model"] == []

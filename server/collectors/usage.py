@@ -40,9 +40,11 @@ from . import strata as strata_col
 _TICK_SEC = 5.0        # worker period: metrics + GPU energy
 _CPU_EVERY = 2         # turbostat fork is heavy (~1 s): sample every 10 s
 _CPU_HOLD_SEC = 30.0   # keep the last known CPU wattage for at most this gap
-# the speed window is the task's: the last 1000 uses of each model (the pool
-# query below), no per-path cuts inside it — GEN over its solo uses, slots
-# over the union of their intervals
+# the speed window is the task's, per path: the last 1000 GEN uses AND the
+# last 1000 slot uses of each model, counted independently — the fetch takes
+# the model's last 2000 uses, enough to fill both windows
+_WINDOW_USES = 1000
+_FETCH_USES = 2 * _WINDOW_USES
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests(
@@ -94,17 +96,18 @@ CREATE TABLE IF NOT EXISTS agg_model(
   last_ts   REAL NOT NULL DEFAULT 0,
   PRIMARY KEY(model, hour)
 );
--- rolling speed window per model: the last 1000 uses of THAT model (the
--- task's window, no per-path cuts) split by execution path — a journaled
--- slot means the slot path, without one the decode-interval overlap split
--- decides — refreshed by the worker whenever new requests land
+-- rolling speed windows per model, one per execution path: the last 1000
+-- GEN-path uses AND the last 1000 slot-path uses of THAT model, each window
+-- on its own — a journaled slot means the slot path, without one the
+-- decode-interval overlap split decides — refreshed by the worker whenever
+-- new requests land
 CREATE TABLE IF NOT EXISTS agg_speed(
   model          TEXT PRIMARY KEY,
-  requests       INTEGER NOT NULL DEFAULT 0,   -- window size (last 1000 uses)
-  solo_requests  INTEGER NOT NULL DEFAULT 0,   -- runs with no overlap (GEN path)
+  requests       INTEGER NOT NULL DEFAULT 0,   -- uses inside both windows
+  solo_requests  INTEGER NOT NULL DEFAULT 0,   -- GEN window size (<= 1000)
   solo_output    INTEGER NOT NULL DEFAULT 0,
   solo_ms        REAL NOT NULL DEFAULT 0,      -- their decode wall time
-  multi_requests INTEGER NOT NULL DEFAULT 0,   -- runs overlapping others (slot path)
+  multi_requests INTEGER NOT NULL DEFAULT 0,   -- slot window size (<= 1000)
   multi_output   INTEGER NOT NULL DEFAULT 0,
   multi_union_ms REAL NOT NULL DEFAULT 0       -- union of their decode intervals
 );
@@ -189,6 +192,15 @@ def _connect() -> sqlite3.Connection:
             _refresh_speed(con, mo)
         con.execute("INSERT INTO meta(key, value) VALUES('speed_v7', '1') "
                     "ON CONFLICT(key) DO UPDATE SET value='1'")
+    # one-time: v8 makes the window per path — the last 1000 GEN uses AND the
+    # last 1000 slot uses of the model, each on its own (v7 kept a single pool
+    # of 1000 uses and split the paths inside it); stored figures are
+    # recomputed, the table shape is unchanged
+    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v8'").fetchone():
+        for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
+            _refresh_speed(con, mo)
+        con.execute("INSERT INTO meta(key, value) VALUES('speed_v8', '1') "
+                    "ON CONFLICT(key) DO UPDATE SET value='1'")
     return con
 
 
@@ -258,12 +270,11 @@ def _refresh_speed(con, model: str) -> None:
               engine's total throughput, overlapping streams counted once
               in the denominator).
 
-    The window is the task's: the last 1000 uses of this model, one pool
-    per model, no per-path cuts inside it. (An earlier 20-use cut truncated
-    a 132-request load test — it kept the tokens but dropped most of the
-    wall time, halving the figure; the "newest episode" window that
-    replaced it answered that complaint by throwing the rest of the window
-    away.)
+    The window is the task's, per path: the last 1000 GEN uses AND the last
+    1000 slot uses of this model, each counted on its own — a model used
+    heavily on both paths carries two full windows, not one pool cut in two.
+    The fetch takes the model's last 2000 uses (enough to fill both windows);
+    a path that cannot fill 1000 from that range keeps what is there.
 
     A starter that declares 0/1 slots cannot decode two requests at once, so
     for it any overlap is a decode_ms artifact and the whole window is one
@@ -279,7 +290,7 @@ def _refresh_speed(con, model: str) -> None:
     so they stay out of the window — their tokens remain in the ledger."""
     rows = con.execute(
         "SELECT ts, output_tokens, decode_ms, prompt_ms, finish, slot FROM requests"
-        " WHERE model=? ORDER BY ts DESC LIMIT 1000", (model,)).fetchall()
+        " WHERE model=? ORDER BY ts DESC LIMIT ?", (model, _FETCH_USES)).fetchall()
     if not rows:
         con.execute("DELETE FROM agg_speed WHERE model=?", (model,))
         return
@@ -314,8 +325,11 @@ def _refresh_speed(con, model: str) -> None:
                     multi_pool.append(m)
                 else:
                     solo_pool.append(m)
-    # the window is the whole pool — the last 1000 uses of this model — then
-    # the two aggregates
+    # each path keeps its own window: the newest _WINDOW_USES uses of THAT
+    # path — the pools arrive oldest-first from the sorted spans, so the
+    # tail is the recent end — then the two aggregates
+    solo_pool = solo_pool[-_WINDOW_USES:]
+    multi_pool = multi_pool[-_WINDOW_USES:]
     solo_n = len(solo_pool)
     solo_out = sum(o for _s, _e, o, _sl in solo_pool)
     solo_ms = sum(e - s for s, e, _o, _sl in solo_pool)
@@ -331,6 +345,7 @@ def _refresh_speed(con, model: str) -> None:
     multi_n = len(multi_pool)
     multi_out = sum(o for _s, _e, o, _sl in multi_pool)
     multi_ms = sum(e - s for s, e in episodes)
+    # `requests` is the windows' real size: the uses inside both of them
     con.execute(
         "INSERT INTO agg_speed(model, requests, solo_requests, solo_output,"
         " solo_ms, multi_requests, multi_output, multi_union_ms)"
@@ -340,7 +355,7 @@ def _refresh_speed(con, model: str) -> None:
         " solo_output=excluded.solo_output, solo_ms=excluded.solo_ms,"
         " multi_requests=excluded.multi_requests,"
         " multi_output=excluded.multi_output, multi_union_ms=excluded.multi_union_ms",
-        (model, len(rows), solo_n, solo_out, solo_ms * 1000,
+        (model, solo_n + multi_n, solo_n, solo_out, solo_ms * 1000,
          multi_n, multi_out, multi_ms * 1000))
 
 
@@ -722,8 +737,8 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             " WHERE hour>=? AND hour<? GROUP BY model"
             " ORDER BY SUM(prompt)+SUM(output) DESC LIMIT 12",
             (start, stop)).fetchall()
-        # rolling speed windows are window-independent: the last 1000 uses,
-        # split by execution path (GEN vs slots)
+        # rolling speed windows are window-independent: the last 1000 uses
+        # of each path (GEN vs slots), each on its own
         speeds = con.execute(
             "SELECT model, requests, solo_requests, solo_output, solo_ms,"
             " multi_requests, multi_output, multi_union_ms FROM agg_speed"

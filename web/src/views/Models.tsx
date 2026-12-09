@@ -264,8 +264,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                     const u = usageFor(m);
                     // a model that runs one stream at a time has no path to
                     // speak of: every use is the single-stream path, so the
-                    // GEN pill needs no «путь/соло» framing — the window is
-                    // all there is. Slot-capable models keep the full label.
+                    // GEN pill carries no «путь» label — just the window.
                     const multiStream = (m.parallel ?? 0) > 1;
                     return (
                       <div
@@ -293,8 +292,8 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                   <span
                                     className="model-usage mono"
                                     title={multiStream
-                                      ? `путь GEN: соло — один поток · окно — последние ${u.requests} использований модели · из них: ${u.solo}`
-                                      : `окно — последние ${u.requests} использований модели`}
+                                      ? `путь GEN: один поток · окно — последние ${u.solo} использований`
+                                      : `окно — последние ${u.solo} использований модели`}
                                     style={{ color: speedColor(u.tps_stream), borderColor: speedColor(u.tps_stream) }}
                                   >
                                     {u.tps_stream.toFixed(0)} t/s
@@ -303,7 +302,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {u.tps > 0 && (
                                   <span
                                     className="model-usage mono"
-                                    title={`MT · путь слотов: много потоков, суммарная скорость · окно — последние ${u.requests} использований модели · из них: ${u.multi}`}
+                                    title={`MT · путь слотов: много потоков, суммарная скорость · окно — последние ${u.multi} использований`}
                                     style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
                                   >
                                     {u.tps.toFixed(0)} t/s

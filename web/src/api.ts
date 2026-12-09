@@ -431,14 +431,17 @@ export interface StatsModel {
 
 export interface StatsSpeed {
   model: string;
-  /** total throughput over the rolling window of the model's last uses (up to 1000) */
+  /** total throughput over the slot path's window — the model's last 1000
+   *  slot-path uses, on their own (not a cut of a shared pool) */
   tps: number;
-  /** a single stream's speed over the same window — the solo figure */
+  /** a single stream's speed over the GEN path's own window — the model's
+   *  last 1000 GEN uses */
   tps_stream: number;
-  /** requests inside that window — the window's real size */
+  /** uses inside both path windows (GEN + slot) */
   requests: number;
-  /** of which ran alone (GEN path) and in overlap (slot path) */
+  /** GEN window size — uses of the single-stream path (≤ 1000) */
   solo_requests: number;
+  /** slot window size — uses of the multi-stream path (≤ 1000) */
   multi_requests: number;
 }
 
