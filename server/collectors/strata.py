@@ -21,6 +21,15 @@ import config
 _MONITOR_REFRESH_SEC = 1.0   # background refresh period
 _MONITOR_STALE_SEC = 4.0     # ignore the cache older than this
 _MONITOR_CACHE = {"ts": 0.0, "data": None, "live": None}
+# {request id: slot} accumulated from every telemetry sample: the engine drops
+# a request from its telemetry the moment it finishes and the /metrics history
+# record carries no slot, so the slot a request ran on can only be caught
+# while it runs — and short requests live well under the usage ledger's 5 s
+# tick. The 1 Hz sample cadence here catches them; the ledger reads the map
+# when a finished request's history record lands (usage.slot_map below).
+_SLOT_MAP: dict = {}
+_SLOT_MAP_LOCK = threading.Lock()
+_SLOT_MAP_CAP = 4000      # bound the map: drop the oldest entries past it
 # /metrics `live` fields the progress card shows: the operation's phase, its
 # prefill and generation counters, and the live speeds
 _LIVE_KEYS = (
@@ -189,6 +198,37 @@ def _fetch_live():
         return None
 
 
+def _note_slots(data):
+    """Fold one telemetry snapshot's in-flight requests into the slot map."""
+    try:
+        fresh = {}
+        for r in ((data.get("work") or {}).get("requests") or []):
+            rid, sl = r.get("id"), r.get("slot")
+            if rid is None or not isinstance(sl, (int, float)) or sl < 0:
+                continue
+            fresh[str(rid)] = int(sl)
+        if not fresh:
+            return
+        with _SLOT_MAP_LOCK:
+            _SLOT_MAP.update(fresh)
+            if len(_SLOT_MAP) > _SLOT_MAP_CAP:   # drop the oldest entries
+                for k in list(_SLOT_MAP)[: _SLOT_MAP_CAP // 4]:
+                    del _SLOT_MAP[k]
+    except Exception:
+        pass
+
+
+def slot_map() -> dict:
+    """{request id: slot} seen in any telemetry sample so far (a copy).
+
+    The journal's proof which execution path a request took: a request in
+    this map ran on the slot path; one that never shows up either ran the
+    lone GEN path or was too brief to be sampled — the usage ledger then
+    falls back to the decode-interval overlap split."""
+    with _SLOT_MAP_LOCK:
+        return dict(_SLOT_MAP)
+
+
 def _worker_loop():
     """Refresh the monitor snapshot every second, off the hub thread."""
     while True:
@@ -197,6 +237,8 @@ def _worker_loop():
             engine = _poll_engine()
             up = engine["up"]
             data = _fetch_telemetry() if up else None
+            if data is not None:
+                _note_slots(data)
             live = _fetch_live() if up else None
             _MONITOR_CACHE.update(ts=time.monotonic(), data=data, live=live)
         except Exception:

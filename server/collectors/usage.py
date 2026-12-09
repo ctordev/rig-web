@@ -5,6 +5,11 @@ counters on every restart; «Статистика» needs more than that. This m
 samples, every 5 s:
 
   * GET /metrics          — finished requests (deduped by engine request id)
+  * the strata collector  — samples /v1/telemetry at 1 Hz and accumulates the
+                            slot each in-flight request runs on; the ledger
+                            reads that map when a finished request lands, so
+                            the journal carries the engine's own proof which
+                            execution path the request took
   * the gpu collector     — summed GPU power draw (nvidia-smi), integrated to Wh
   * turbostat (sudo -n)   — CPU package power (PkgWatt via MSR; RAPL domains are
                             dead on this EPYC kernel, so turbostat is the only
@@ -28,14 +33,17 @@ from contextlib import contextmanager
 
 import config
 from . import gpu
+from . import strata as strata_col
 
 _TICK_SEC = 5.0        # worker period: metrics + GPU energy
 _CPU_EVERY = 2         # turbostat fork is heavy (~1 s): sample every 10 s
 _CPU_HOLD_SEC = 30.0   # keep the last known CPU wattage for at most this gap
-# speed windows per execution path, sized to each path's cadence: GEN uses
-# arrive with every chat turn, slot uses come in rare load-test episodes
+# the GEN window is sized to the path's cadence: solo requests arrive with
+# every chat turn, so the last 200 stay fresh. The slot path has no count
+# window: its figure is the newest episode, kept whole however many requests
+# it holds — a 20-use cut kept the tokens but most of the wall time and halved
+# the aggregate of a 100+ request load test
 _SOLO_WINDOW = 200
-_MULTI_WINDOW = 20
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests(
@@ -47,7 +55,11 @@ CREATE TABLE IF NOT EXISTS requests(
   output_tokens INTEGER NOT NULL,
   prompt_ms     REAL NOT NULL,
   decode_ms     REAL NOT NULL,
-  finish        TEXT NOT NULL
+  finish        TEXT NOT NULL,
+  -- the slot the engine's telemetry showed this request running on; NULL
+  -- when it was never seen on one (a GEN-path request, or one too brief to
+  -- be sampled): the speed window then falls back to the overlap split
+  slot          INTEGER
 );
 CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts);
 CREATE TABLE IF NOT EXISTS energy(
@@ -84,8 +96,10 @@ CREATE TABLE IF NOT EXISTS agg_model(
   PRIMARY KEY(model, hour)
 );
 -- rolling speed window per model: the last 1000 uses are fetched and split by
--- execution path, then each path keeps its own recent window (GEN 200 uses,
--- slots 20), refreshed by the worker whenever new requests land
+-- execution path (a journaled slot means the slot path; without one the
+-- decode-interval overlap split decides), then GEN keeps its last 200 uses
+-- and the slot path its newest episode whole, refreshed by the worker
+-- whenever new requests land
 CREATE TABLE IF NOT EXISTS agg_speed(
   model          TEXT PRIMARY KEY,
   requests       INTEGER NOT NULL DEFAULT 0,   -- window size (last 1000 uses)
@@ -145,6 +159,10 @@ def _connect() -> sqlite3.Connection:
             con.execute(f"ALTER TABLE energy ADD COLUMN {col} REAL NOT NULL DEFAULT 0")
         except sqlite3.OperationalError:
             pass
+    try:  # the slot a request ran on: NULL on rows journaled before it existed
+        con.execute("ALTER TABLE requests ADD COLUMN slot INTEGER")
+    except sqlite3.OperationalError:
+        pass
     # legacy rows carry Wh but no measured seconds — the service sampled the
     # whole hour, so assume full coverage once (after this, Wh and seconds
     # always grow together and the condition never matches again)
@@ -220,21 +238,25 @@ def _refresh_speed(con, model: str) -> None:
 
     The engine decodes a lone request on the GEN path and batches overlapping
     ones through slots — two different routes with different per-stream
-    speeds, so one blended number lies about both. The journal has no path
-    flag, but the paths are separable by time: requests whose decode intervals
-    overlap another request's went through the slot path, requests that
-    decoded alone went through GEN. Merging the intervals into components
-    gives exactly that split:
+    speeds, so one blended number lies about both. Which route a request took
+    is in the journal now: the worker records the slot the engine's telemetry
+    showed the request running on, and a request seen on a slot went through
+    the slot path even when its decode interval happens not to overlap
+    another's. Rows journaled without a slot (before the column existed, or
+    too briefly to be sampled) fall back to the time split: requests whose
+    decode intervals overlap another request's went through the slot path,
+    requests that decoded alone went through GEN. Merging the intervals into
+    components gives that split:
       solo  = singleton components: output / their decode wall time;
-      multi = components of 2+ overlapping runs: output / union of their
-              intervals (overlaps counted once — the engine's total
-              throughput while it batched).
+      multi = slot-path runs, counted per episode — one connected run of
+              overlapping slot-path uses: output / the episode's wall time
+              (the engine's total throughput while it batched).
 
     Each path keeps its own recent window, sized to its cadence: GEN uses
-    arrive with every chat turn (last 200), slot uses come in rare episodes
-    (last 20) — so a new load test owns the MT figure at once instead of
-    sliding out of a 1000-use window over days, and an old pathological
-    episode stops diluting the number.
+    arrive with every chat turn (last 200), slot uses come in episodes — and
+    an episode is kept whole, however many requests it holds, so a load test
+    of any size owns the MT figure instead of being cut at the last 20 uses
+    (the cut kept the tokens but most of the wall time, halving the number).
 
     A starter that declares 0/1 slots cannot decode two requests at once, so
     for it any overlap is a decode_ms artifact and the whole window is one
@@ -249,57 +271,67 @@ def _refresh_speed(con, model: str) -> None:
     placeholders (prompt_ms measured in hours, spans landing in the future),
     so they stay out of the window — their tokens remain in the ledger."""
     rows = con.execute(
-        "SELECT ts, output_tokens, decode_ms, prompt_ms, finish FROM requests"
+        "SELECT ts, output_tokens, decode_ms, prompt_ms, finish, slot FROM requests"
         " WHERE model=? ORDER BY ts DESC LIMIT 1000", (model,)).fetchall()
     if not rows:
         con.execute("DELETE FROM agg_speed WHERE model=?", (model,))
         return
     spans = []
-    for ts, out, dec, pms, fin in rows:
+    for ts, out, dec, pms, fin, slot in rows:
         if fin in ("cancel", "disconnect"):
             continue
         dec_s = (dec or 0.0) / 1000.0
         if dec_s <= 0:
             continue
         start = ts + (pms or 0.0) / 1000.0
-        spans.append((start, start + dec_s, out or 0))
-    spans.sort()
+        spans.append((start, start + dec_s, out or 0, slot))
+    spans.sort(key=lambda m: (m[0], m[1]))
     par = _parallel_of(model)
-    solo_pool: list = []   # (start, end, output) of GEN-path uses
-    multi_pool: list = []  # (start, end, output) of slot-path uses
+    solo_pool: list = []   # (start, end, output, slot) of GEN-path uses
+    multi_pool: list = []  # (start, end, output, slot) of slot-path uses
     if par is not None and par <= 1:
         solo_pool = spans
     else:
-        comps: list = []  # [start, end, [(start, end, output), …]]
-        for s, e, o in spans:
+        comps: list = []  # [start, end, [(start, end, output, slot), …]]
+        for s, e, o, slot in spans:
             if comps and s <= comps[-1][1]:
                 comps[-1][1] = max(comps[-1][1], e)
-                comps[-1][2].append((s, e, o))
+                comps[-1][2].append((s, e, o, slot))
             else:
-                comps.append([s, e, [(s, e, o)]])
+                comps.append([s, e, [(s, e, o, slot)]])
         for _cs, _ce, members in comps:
-            if len(members) == 1:
-                solo_pool.append(members[0])
-            else:
-                multi_pool.extend(members)
+            for m in members:
+                # a journaled slot is the engine's own answer: slot path, full
+                # stop. Without one the overlap split decides.
+                if m[3] is not None or len(members) > 1:
+                    multi_pool.append(m)
+                else:
+                    solo_pool.append(m)
     # recency windows, then the two aggregates
     solo_pool = sorted(solo_pool, key=lambda m: -m[1])[:_SOLO_WINDOW]
-    multi_pool = sorted(multi_pool, key=lambda m: -m[1])[:_MULTI_WINDOW]
     solo_n = len(solo_pool)
-    solo_out = sum(o for _s, _e, o in solo_pool)
-    solo_ms = sum(e - s for s, e, _o in solo_pool)
-    multi_n = len(multi_pool)
-    multi_out = sum(o for _s, _e, o in multi_pool)
-    # the slot path counts episode wall time: re-merge the kept uses, an
-    # overlap counted once
-    multi_pool.sort()
-    episodes: list = []
-    for s, e, _o in multi_pool:
+    solo_out = sum(o for _s, _e, o, _sl in solo_pool)
+    solo_ms = sum(e - s for s, e, _o, _sl in solo_pool)
+    # the slot path keeps its newest episode whole: merge the slot-path uses
+    # into connected runs and take the last one — a load test's requests
+    # overlap in chains, so one run is the whole test
+    multi_pool.sort(key=lambda m: (m[0], m[1]))
+    episodes: list = []  # [start, end, [(start, end, output, slot), …]]
+    for s, e, o, slot in multi_pool:
         if episodes and s <= episodes[-1][1]:
             episodes[-1][1] = max(episodes[-1][1], e)
+            episodes[-1][2].append((s, e, o, slot))
         else:
-            episodes.append([s, e])
-    multi_ms = sum(e - s for s, e in episodes)
+            episodes.append([s, e, [(s, e, o, slot)]])
+    if episodes:
+        _es, _ee, members = episodes[-1]
+        multi_n = len(members)
+        multi_out = sum(o for _s, _e, o, _sl in members)
+        # the episode's wall time: overlaps counted once
+        multi_ms = _ee - _es
+    else:
+        multi_n = multi_out = 0
+        multi_ms = 0.0
     con.execute(
         "INSERT INTO agg_speed(model, requests, solo_requests, solo_output,"
         " solo_ms, multi_requests, multi_output, multi_union_ms)"
@@ -354,16 +386,20 @@ def _rebuild_agg(con) -> None:
         _refresh_speed(con, mo)
 
 
-def _record_requests(model: str, reqs: list) -> int:
+def _record_requests(model: str, reqs: list, slots: dict | None = None) -> int:
     """INSERT OR IGNORE every finished request; ids dedup across polls.
-    Rows that actually landed are added to the hour rollups as deltas in the
-    same transaction, so reads sum the rollups instead of the journal."""
+    `slots` maps a request id to the slot the engine's telemetry showed it
+    running on — the journal's proof it took the slot path. Rows that
+    actually landed are added to the hour rollups as deltas in the same
+    transaction, so reads sum the rollups instead of the journal."""
     if not reqs:
         return 0
+    slots = slots or {}
     rows = []
     for r in reqs:
         try:
             rid = str(r["id"])
+            slot = slots.get(rid)
             rows.append((
                 rid,
                 float(r.get("time") or 0.0),
@@ -374,6 +410,7 @@ def _record_requests(model: str, reqs: list) -> int:
                 max(0.0, float(r.get("prompt_ms") or 0.0)),
                 max(0.0, float(r.get("decode_ms") or 0.0)),
                 str(r.get("finish") or ""),
+                int(slot) if isinstance(slot, int) and slot >= 0 else None,
             ))
         except (KeyError, TypeError, ValueError):
             continue
@@ -386,10 +423,10 @@ def _record_requests(model: str, reqs: list) -> int:
             if con.execute(
                     "INSERT OR IGNORE INTO requests(id, ts, model,"
                     " prompt_tokens, reused, output_tokens, prompt_ms,"
-                    " decode_ms, finish) VALUES(?,?,?,?,?,?,?,?,?)",
+                    " decode_ms, finish, slot) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     row).rowcount != 1:
                 continue
-            _rid, ts, mo, p, ru, out, pms, dms, _fin = row
+            _rid, ts, mo, p, ru, out, pms, dms, _fin, _slot = row
             h = _hour_start(ts)
             a = hour_d.setdefault(h, [0, 0, 0, 0, 0.0, 0.0])
             a[0] += 1
@@ -502,11 +539,14 @@ def _worker_loop():
         t0 = time.monotonic()
         now = time.time()
         try:
-            # 1. finished requests (engine session only; ids dedup)
+            # 1. finished requests (engine session only; ids dedup). The slot
+            #    map comes from the strata collector's 1 Hz telemetry samples:
+            #    it accumulates every request seen in flight, so a request
+            #    that finished between two ledger ticks still carries its slot
             data = _fake_metrics(now) if config.FAKE else _fetch_metrics()
             if data:
                 _record_requests(str((data.get("engine") or {}).get("model") or ""),
-                                 data.get("requests") or [])
+                                 data.get("requests") or [], strata_col.slot_map())
             # 2. GPU energy — every tick, whatever the engine state
             power = sum(g.get("power_w") or 0.0 for g in gpu.collect()["gpus"])
             if last_gpu is not None and 0 < now - last_gpu < 4 * _TICK_SEC:

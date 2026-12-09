@@ -227,6 +227,9 @@ def check_usage_ledger():
     sys.path.insert(0, str(SERVER_DIR))
     from collectors import usage
     now = time.time()
+    # b and c carry the slots the telemetry showed them on: the journaled
+    # slot is the engine's own answer for the execution path, no overlap
+    # reasoning needed (they do overlap here, so the split is the same)
     usage._record_requests("m-test", [
         {"id": "a", "time": now - 7000, "prompt_tokens": 1000, "reused": 800,
          "output_tokens": 100, "decode_ms": 5000, "finish": "stop"},
@@ -246,7 +249,7 @@ def check_usage_ledger():
         {"id": "d", "time": now - 30, "prompt_tokens": 100, "reused": 0,
          "output_tokens": 999, "decode_ms": 5000, "prompt_ms": 999000,
          "finish": "cancel"},
-    ])
+    ], {"b": 3, "c": 4})
     d = usage.get_stats("day")
     bs = [b for b in d["buckets"] if b["requests"]]
     report("usage ledger: 4 synthetic requests land in hourly buckets",
@@ -267,6 +270,30 @@ def check_usage_ledger():
            and abs(sp.get("m-test", {}).get("tps_stream", 0) - 20) < 0.3
            and abs(sp.get("m-test", {}).get("tps", 0) - 70) < 0.3,
            f"speeds={d.get('speeds')}")
+    with usage._db_lock, usage._db() as con:
+        slots = dict(con.execute(
+            "SELECT id, slot FROM requests WHERE model='m-test'").fetchall())
+    report("usage ledger: the slot a request ran on is journaled",
+           slots.get("b") == 3 and slots.get("c") == 4 and slots.get("a") is None,
+           f"slots={slots}")
+    # the slot path keeps its newest episode whole: p+q overlap (one episode
+    # of two slot-less uses), r ran alone on a slot but finished later — the
+    # window must show r's episode (600 tok / 6 s = 100 t/s), not a
+    # count-cut blend of all three
+    usage._record_requests("m-test2", [
+        {"id": "p", "time": now - 100, "prompt_tokens": 10, "reused": 0,
+         "output_tokens": 100, "decode_ms": 10000, "finish": "stop"},
+        {"id": "q", "time": now - 95, "prompt_tokens": 10, "reused": 0,
+         "output_tokens": 200, "decode_ms": 10000, "finish": "stop"},
+        {"id": "r", "time": now - 50, "prompt_tokens": 10, "reused": 0,
+         "output_tokens": 600, "decode_ms": 6000, "finish": "stop"},
+    ], {"r": 9})
+    sp2 = {x["model"]: x for x in usage.get_stats("day").get("speeds", [])}
+    report("usage ledger: the slot window is the newest episode, kept whole",
+           sp2.get("m-test2", {}).get("multi_requests") == 1
+           and sp2.get("m-test2", {}).get("solo_requests") == 0
+           and abs(sp2.get("m-test2", {}).get("tps", 0) - 100) < 0.3,
+           f"speeds={sp2}")
     # the hour rollups must mirror the raw journal (they are what get_stats reads)
     with usage._db_lock, usage._db() as con:
         raw = con.execute("SELECT COUNT(*), SUM(output_tokens), SUM(prompt_tokens)"
@@ -277,7 +304,8 @@ def check_usage_ledger():
     report("usage ledger: hour rollups mirror the raw journal",
            tuple(agg) == raw and tuple(agg_m) == raw[0:1] + raw[1:2],
            f"raw={raw} agg_hour={agg} agg_model={agg_m}")
-    usage.reset("m-test")  # per-model reset rebuilds the rollups
+    usage.reset("m-test2")
+    usage.reset("m-test")  # per-model resets rebuild the rollups
     d2 = usage.get_stats("all")
     report("usage ledger: per-model reset clears the rollups",
            d2["totals"]["requests"] == 0 and d2["by_model"] == []

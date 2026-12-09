@@ -733,8 +733,8 @@ export function Stats() {
                     {reusedOn && <th className="num">prompt reused</th>}
                     <th className="num">вывод</th>
                     <th className="num">генерация</th>
-                    <th className="num" title="путь GEN: запросы без перекрыва, окно последних 1000">соло</th>
-                    <th className="num" title="путь слотов: суммарно по перекрывающимся потокам, окно последних 1000">мульти</th>
+                    <th className="num" title="путь GEN: запросы без перекрыва, окно последних 200">соло</th>
+                    <th className="num" title="путь слотов: суммарно по последней серии потоков">мульти</th>
                     <th className="num">API</th>
                     {reusedOn && <th className="num">экономия</th>}
                     <th className="num">последний</th>
@@ -760,7 +760,7 @@ export function Stats() {
                       </td>
                       <td
                         className="num"
-                        title={sp && sp.tps > 0 ? `путь слотов: суммарно · окно последних ${sp.multi_requests} использований` : undefined}
+                        title={sp && sp.tps > 0 ? `путь слотов: суммарно · последняя серия: ${sp.multi_requests} запросов` : undefined}
                       >
                         {sp && sp.tps > 0 ? `${sp.tps.toFixed(0)} t/s` : "—"}
                       </td>

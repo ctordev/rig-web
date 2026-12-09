@@ -296,7 +296,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {u.tps > 0 && (
                                   <span
                                     className="model-usage mono"
-                                    title={`MT · путь слотов: много потоков, суммарная скорость · окно последних ${u.multi} использований`}
+                                    title={`MT · путь слотов: много потоков, суммарная скорость · последняя серия: ${u.multi} запросов`}
                                     style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
                                   >
                                     {u.tps.toFixed(0)} t/s
