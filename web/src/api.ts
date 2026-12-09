@@ -20,12 +20,13 @@ export interface CpuState {
 export interface GpuState {
   idx: number;
   name: string;
-  util_pct: number;
-  mem_used_mib: number;
-  mem_total_mib: number;
-  temp_c: number;
-  power_w: number;
-  power_limit: number;
+  /** null when the card has no such sensor (nvidia-smi "[N/A]" / missing sysfs) */
+  util_pct: number | null;
+  mem_used_mib: number | null;
+  mem_total_mib: number | null;
+  temp_c: number | null;
+  power_w: number | null;
+  power_limit: number | null;
 }
 
 export interface MemState {
