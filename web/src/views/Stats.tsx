@@ -733,8 +733,8 @@ export function Stats() {
                     {reusedOn && <th className="num">prompt reused</th>}
                     <th className="num">вывод</th>
                     <th className="num">генерация</th>
-                    <th className="num" title="путь GEN: запросы без перекрыва, окно — последние 1000 использований модели">соло</th>
-                    <th className="num" title="путь слотов: суммарно по перекрывающимся потокам, окно — последние 1000 использований модели">мульти</th>
+                    <th className="num" title="путь GEN: запросы без перекрыва, окно — до 1000 последних использований модели">соло</th>
+                    <th className="num" title="путь слотов: суммарно по перекрывающимся потокам, окно — до 1000 последних использований модели">мульти</th>
                     <th className="num">API</th>
                     {reusedOn && <th className="num">экономия</th>}
                     <th className="num">последний</th>
@@ -754,13 +754,13 @@ export function Stats() {
                       <td className="num">{fmtHours(m.decode_ms)}</td>
                       <td
                         className="num"
-                        title={sp && sp.tps_stream > 0 ? `путь GEN: один поток · окно — последние 1000 использований модели · соло: ${sp.solo_requests}` : undefined}
+                        title={sp && sp.tps_stream > 0 ? `путь GEN: один поток · окно — последние ${sp.requests} использований модели · соло: ${sp.solo_requests}` : undefined}
                       >
                         {sp && sp.tps_stream > 0 ? `${sp.tps_stream.toFixed(0)} t/s` : "—"}
                       </td>
                       <td
                         className="num"
-                        title={sp && sp.tps > 0 ? `путь слотов: суммарно · окно — последние 1000 использований модели · слот: ${sp.multi_requests}` : undefined}
+                        title={sp && sp.tps > 0 ? `путь слотов: суммарно · окно — последние ${sp.requests} использований модели · слот: ${sp.multi_requests}` : undefined}
                       >
                         {sp && sp.tps > 0 ? `${sp.tps.toFixed(0)} t/s` : "—"}
                       </td>
