@@ -27,6 +27,10 @@ const ANSWER_SPEC: SeriesSpec[] = [{ label: "answer, tok/s", color: C.green, fil
 const PREFILL_LIVE_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
 
+// the live-requests table caps its rows; the badge above still counts every
+// request, so the cap must say so instead of silently dropping the tail
+const LIVE_REQ_ROWS = 8;
+
 /**
  * Seconds a live request has been running, from the engine's own admission stamp
  * (epoch seconds) against the snapshot clock — the timing of a request the
@@ -124,11 +128,19 @@ export function Strata({
     while (i >= 0 && points[i].ts >= t0) i--;
     const win = points.slice(i + 1);
     const times = win.map((p) => p.ts);
-    const last = win[win.length - 1];
-    const n =
-      last?.strata?.monitor?.work?.slots?.length ??
-      last?.strata?.engine?.parallel ??
-      0;
+    // columns are keyed by the slot's own number, not its list position: a
+    // sparse numbering (1-based, gaps) must keep its column instead of
+    // silently vanishing past the dense count — the grid reads the same
+    // number, and the window max (not the last frame's length) keeps a
+    // column alive after its slot drops out of the current snapshot
+    let maxSlot = -1;
+    for (const p of win) {
+      (p.strata?.monitor?.work?.slots ?? []).forEach((s, idx) => {
+        const k = typeof s.slot === "number" ? s.slot : idx;
+        if (k > maxSlot) maxSlot = k;
+      });
+    }
+    const n = maxSlot + 1;
     // zero-filled like the live rate charts: a tick where the monitor
     // reported no rate for the slot (idle, between requests) plots 0, so
     // the line rests at the bottom instead of leaving the right part of
@@ -301,8 +313,19 @@ export function Strata({
      takes the live block's coarse state instead; every other stream keeps
      its telemetry state, the only word the engine gives for them. */
   const effState = (r: MonitorRequest): string => {
+    // a queued request has no slot yet, and the live block follows a
+    // different (admitted) request: without this guard the queued row
+    // borrows the live block's state and lights «Generating» over a row
+    // that is merely waiting — its own state is the engine's only word
+    if (r.state === "queued") return "queued";
     if (trackedId != null && r.id === trackedId && (liveOp?.phase ?? "") === "thinking") return "thinking";
-    if (r.slot == null && opActive) return liveOp?.state ?? r.state ?? "";
+    // the live block's coarse state stands in only for the row it tracks
+    // (telemetry keeps a slot-less request at «reading» for its whole
+    // life); it must not be lent to every slot-less row — queued ones
+    // included — because its counters describe that tracked request alone
+    if (trackedId != null && r.id === trackedId && r.slot == null && opActive) {
+      return liveOp?.state ?? r.state ?? "";
+    }
     return r.state ?? "";
   };
   const readingReqs = liveReqs.filter((r) => effState(r) === "reading");
@@ -420,8 +443,8 @@ export function Strata({
                 {devices.length === 0 && (
                   <tr><td colSpan={6} className="muted">нет данных об устройствах</td></tr>
                 )}
-                {devices.map((d) => (
-                  <tr key={d.index}>
+                {devices.map((d, i) => (
+                  <tr key={d.index ?? i}>
                     <td className="mono">#{d.index} · {d.name}</td>
                     <td className="mono">{gib(d.mem_used)} / {gib(d.mem_total, 0)} ГиБ</td>
                     <td className="num">{num(d.util)} %</td>
@@ -531,15 +554,21 @@ export function Strata({
               {liveReqs.map((r, i) => {
                 // a request on a slot carries its own counters; a slot-less
                 // (parallel=0) request has none in telemetry, and the engine
-                // reports its progress in the /metrics `live` block instead
-                const lv = r.slot == null ? liveOp : null;
+                // reports its progress in the /metrics `live` block instead —
+                // but that block follows the tracked request only, so it is
+                // not lent to other slot-less (queued) rows
+                const isTracked = trackedId != null && r.id === trackedId;
+                // queued never borrows the live block's counters either: when
+                // every visible request waits, the tracked row is a queued
+                // one, and the live block still describes an older request
+                const lv = isTracked && r.slot == null && r.state !== "queued" ? liveOp : null;
                 /* the tracked row says «thinking» while the Thinking chip is
                    lit — the chip holds the phase for 2 s after the last
                    sample (the phase is shorter than the 1 Hz monitor), and a
                    badge reverting to «generating» while the chip still reads
-                   Thinking is the contradiction the user saw */
-                const isTracked = trackedId != null && r.id === trackedId;
-                const state = isTracked && thinkingShown ? "thinking" : effState(r);
+                   Thinking is the contradiction the user saw; a queued row
+                   never takes it — it waits, no matter what the chip holds */
+                const state = isTracked && thinkingShown && effState(r) !== "queued" ? "thinking" : effState(r);
                 const total = r.prompt_tokens ?? lv?.prompt_total ?? lv?.prompt_tokens ?? 0;
                 const read = r.prompt_read ?? lv?.prompt_read ?? 0;
                 const gen = r.generated ?? lv?.generated ?? 0;
@@ -572,7 +601,7 @@ export function Strata({
                       : null;
                 return (
                   <div
-                    key={r.id}
+                    key={r.id ?? ""}
                     className="task-row"
                     style={tailFrom >= 0 && i >= tailFrom ? { flex: `0 0 ${colW}px` } : undefined}
                   >
@@ -729,13 +758,15 @@ export function Strata({
                 {liveReqs.length === 0 && (
                   <tr><td colSpan={7} className="muted">нет активных запросов — движок простаивает</td></tr>
                 )}
-                {liveReqs.slice(0, 8).map((r) => {
+                {liveReqs.slice(0, LIVE_REQ_ROWS).map((r) => {
                   const route = r.replica != null || r.slot != null
                     ? `${r.replica != null ? `R${r.replica}/` : ""}S${r.slot ?? "--"}`
                     : "solo";
                   // the slot path reports its own counters; the slot-less path
-                  // reports them in the /metrics `live` block
-                  const lv = r.slot == null ? liveOp : null;
+                  // reports them in the /metrics `live` block — which follows
+                  // the tracked request only, never other slot-less rows nor
+                  // a queued one that happens to be tracked
+                  const lv = trackedId != null && r.id === trackedId && r.slot == null && r.state !== "queued" ? liveOp : null;
                   const rate =
                     r.slot != null
                       ? slots.find((s) => s.request_id === r.id && s.slot === r.slot)?.tok_s ?? null
@@ -764,6 +795,13 @@ export function Strata({
                     </tr>
                   );
                 })}
+                {liveReqs.length > LIVE_REQ_ROWS && (
+                  <tr>
+                    <td colSpan={7} className="muted">
+                      показано {LIVE_REQ_ROWS} из {liveReqs.length} — остальные скрыты
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -856,8 +894,8 @@ export function Strata({
                 {evRows.length === 0 && (
                   <tr><td colSpan={5} className="muted">событий нет</td></tr>
                 )}
-                {evRows.map((e) => (
-                  <tr key={e.seq}>
+                {evRows.map((e, i) => (
+                  <tr key={e.seq ?? i}>
                     <td className="num mono">{e.seq}</td>
                     <td className="mono">{fmtClock(e.at ?? null)}</td>
                     <td className="mono">{e.request_id ?? "—"}</td>

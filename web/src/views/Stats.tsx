@@ -350,16 +350,37 @@ export function Stats() {
   const [msg, setMsg] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
 
+  // one timer for the save/reset message: a newer message replaces the
+  // pending clear instead of stacking timers; successes clear in 2.5 s,
+  // errors hold 10 s — an error nobody can read flashes by unnoticed
+  const msgTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(msgTimer.current), []);
+  const showMsg = useCallback((text: string, ms: number) => {
+    setMsg(text);
+    window.clearTimeout(msgTimer.current);
+    msgTimer.current = window.setTimeout(() => setMsg(null), ms);
+  }, []);
+
+  // a fast period switch can resolve an older fetch last: only the newest
+  // request may touch the state, or a stale answer overwrites the fresh
+  // one for up to the whole poll interval
+  const loadSeq = useRef(0);
+
   const load = useCallback(() => {
     const r = win === "custom" ? range : null;
     if (win === "custom" && !r) return;
+    const seq = ++loadSeq.current;
     fetchStats(win, r)
       .then((d) => {
+        if (seq !== loadSeq.current) return;
         setData(d);
         setError(null);
         if (!dirty.current) setForm(toForm(d.prices));
       })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+      .catch((e) => {
+        if (seq !== loadSeq.current) return;
+        setError(e instanceof Error ? e.message : String(e));
+      });
   }, [win, range]);
 
   useEffect(() => {
@@ -439,7 +460,12 @@ export function Stats() {
     if (!form) return;
     const patch: Partial<Prices> = { label: form.label };
     for (const f of FIELDS) {
-      const v = Number(form[f.key]);
+      // an emptied field means "keep the saved value", not 0: Number("") is
+      // 0, and a zero sent in the patch would silently null the price with
+      // a retroactive recount of the whole history
+      const raw = form[f.key].trim();
+      if (raw === "") continue;
+      const v = Number(raw);
       if (Number.isFinite(v)) patch[f.key] = v;
     }
     setSaving(true);
@@ -447,13 +473,12 @@ export function Stats() {
       const next = await savePrices(patch);
       dirty.current = false;
       setForm(toForm(next));
-      setMsg("сохранено");
+      showMsg("сохранено", 2500);
       load();
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      showMsg(e instanceof Error ? e.message : String(e), 10_000);
     } finally {
       setSaving(false);
-      window.setTimeout(() => setMsg(null), 2500);
     }
   };
 
@@ -463,12 +488,11 @@ export function Stats() {
     try {
       await resetStats();
       setConfirmReset(false);
-      setMsg("журнал очищен");
+      showMsg("журнал очищен", 2500);
       load();
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      showMsg(e instanceof Error ? e.message : String(e), 10_000);
     }
-    window.setTimeout(() => setMsg(null), 2500);
   };
 
   // per-model reset: only that model's requests; energy is whole-rig and stays
@@ -477,12 +501,11 @@ export function Stats() {
     try {
       await resetStats(model);
       setConfirmRow(null);
-      setMsg(`журнал «${model}» удалён`);
+      showMsg(`журнал «${model}» удалён`, 2500);
       load();
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      showMsg(e instanceof Error ? e.message : String(e), 10_000);
     }
-    window.setTimeout(() => setMsg(null), 2500);
   };
 
   // ------------------------------------------------------------------ view

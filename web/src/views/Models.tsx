@@ -33,7 +33,15 @@ const LOAD_ESTIMATE_SEC = 90; // typical load time, for the progress bar
 // lives in localStorage, so coming back to the tab keeps showing the loading
 // row and keeps the log on the model that is loading
 const PENDING_KEY = "rigweb.pendingStart";
+// hard staleness bound for a stored entry: anything older is dropped on
+// load without a word (the soft timeout below reports instead)
 const PENDING_MAX_AGE_MS = 30 * 60 * 1000;
+// how long the readiness poll waits for engine.model_id to name the started
+// model before giving up: a real load takes 40–120 s, so 5 min covers the
+// slowest rig while never locking the buttons for half an hour when the
+// engine never reports the model (fake mode does exactly this for any
+// model but the p16 one it reports)
+const PENDING_TIMEOUT_MS = 5 * 60 * 1000;
 
 function loadPending(): PendingStart | null {
   try {
@@ -80,6 +88,9 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const [now, setNow] = useState(() => Date.now());
   const pendingRef = useRef<PendingStart | null>(null);
   pendingRef.current = pending;
+  // delayed /api/models refresh past the backend's ~3 s list cache
+  const reloadDelay = useRef(0);
+  useEffect(() => () => window.clearTimeout(reloadDelay.current), []);
 
   const reload = useCallback(() => {
     fetchModels()
@@ -138,9 +149,35 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
       setPending(null);
       setNotice(`модель «${id}» загружена и готова`);
       reload();
+      // /api/models is cached ~3 s on the backend: the first reload can
+      // still name the previous model as current, so refresh again past the
+      // cache window (the SSE snapshot has already flipped by then)
+      window.clearTimeout(reloadDelay.current);
+      reloadDelay.current = window.setTimeout(() => reload(), 4000);
     },
     [reload],
   );
+
+  // give up on a start the engine never reported: unlock the buttons with a
+  // visible warning instead of holding them for PENDING_MAX_AGE_MS
+  const expirePending = useCallback((id: string) => {
+    if (pendingRef.current?.id !== id) return;
+    localStorage.removeItem(PENDING_KEY);
+    setPending(null);
+    setActionError(
+      `модель «${id}» не появилась в движке за ${Math.round(PENDING_TIMEOUT_MS / 60000)} мин — ожидание снято; ` +
+        "загрузка могла не запуститься или идёт дольше обычного (состояние движка — вкладка «Strata»)",
+    );
+  }, []);
+
+  // manual unlock: forget the pending start; the starter on the rig keeps
+  // running either way — the button only stops this tab from waiting
+  const cancelPending = useCallback(() => {
+    if (pendingRef.current == null) return;
+    localStorage.removeItem(PENDING_KEY);
+    setPending(null);
+    setNotice("ожидание загрузки снято — процесс на риге продолжает работать");
+  }, []);
 
   // poll /api/state while a start is in flight (contract: readiness via engine.model_id)
   useEffect(() => {
@@ -151,10 +188,16 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
         const st = await fetchState();
         if (stop) return;
         const eng = st.strata?.engine;
-        if (eng?.up && eng.model_id === pending.id) finishPending(pending.id);
+        if (eng?.up && eng.model_id === pending.id) {
+          finishPending(pending.id);
+          return;
+        }
       } catch {
         /* not ready yet — keep polling */
       }
+      // checked after a failed fetch too: a start that never matches must
+      // not outlive the timeout whatever the poll saw
+      if (Date.now() - pending.startedAt > PENDING_TIMEOUT_MS) expirePending(pending.id);
     };
     poll();
     const t = window.setInterval(poll, 2000);
@@ -162,7 +205,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
       stop = true;
       window.clearInterval(t);
     };
-  }, [pending, finishPending]);
+  }, [pending, finishPending, expirePending]);
 
   // the live SSE snapshot can reveal readiness even faster
   useEffect(() => {
@@ -197,8 +240,12 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
     }
   };
 
-  const currentId = models?.current ?? snapshot?.strata?.engine?.model_id ?? null;
+  // the SSE engine snapshot is the live truth; /api/models.current is always
+  // a string and reads "" (not null) when the engine is down or in fake
+  // mode, so the old `models?.current ?? …` never fell through to the
+  // snapshot — an empty string means "no current model" here
   const engineUp = snapshot?.strata?.engine?.up ?? false;
+  const currentId = (engineUp && snapshot?.strata?.engine?.model_id) || models?.current || null;
 
   // usage by journal model id: the journal records what the engine reports as
   // its model_id; the list ids (m.name) match it in practice, fall back to
@@ -237,7 +284,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
           title="Модели"
           badge={
             engineUp ? (
-              <Badge tone="accent">{snapshot?.strata?.engine?.model_id ?? currentId ?? "—"}</Badge>
+              <Badge tone="accent">{currentId ?? "—"}</Badge>
             ) : (
               <Badge tone="warn">движок остановлен</Badge>
             )
@@ -313,13 +360,24 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                           </div>
                         </div>
                         {isCurrent || m.running ? (
+                          /* never disabled by a pending start: stopping the
+                             running model while another loads is the way out
+                             of a stuck wait */
                           <button
                             type="button"
                             className="btn btn-sm btn-danger"
-                            disabled={pending !== null}
                             onClick={() => void onStop(m)}
                           >
                             Стоп
+                          </button>
+                        ) : isPending ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            title="снять ожидание: загрузка на риге продолжается, кнопка лишь перестаёт ждать готовности"
+                            onClick={cancelPending}
+                          >
+                            отменить
                           </button>
                         ) : (
                           <button
@@ -353,7 +411,11 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
           badge={logModelId ? <Badge tone="info">{logModelId}</Badge> : undefined}
           className="log-card"
         >
-          <LogView modelId={logModelId} running={pending !== null || (engineUp && currentId === logModelId)} />
+          {/* pending means the starter process behind the log is alive; with
+              no start in flight, logModelId is by construction the engine's
+              current model (or null with the engine down), so the explicit
+              id comparison used here was a constant */}
+          <LogView modelId={logModelId} running={pending !== null || engineUp} />
         </Card>
       </div>
     </div>

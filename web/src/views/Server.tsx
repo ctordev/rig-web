@@ -40,11 +40,16 @@ function TerminalCard({ wide = false }: { wide?: boolean }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [attempt, setAttempt] = useState(0);
   const [conn, setConn] = useState<ConnState>("connecting");
+  // last {"type":"error"} text from the backend: it is written to the
+  // terminal too, but the closed overlay sits on top of it (~85 % opaque),
+  // so without this state the reason a session died is invisible
+  const [termError, setTermError] = useState<string | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     setConn("connecting");
+    setTermError(null);
     const term = new Terminal({
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
       fontSize: 14,
@@ -63,16 +68,24 @@ function TerminalCard({ wide = false }: { wide?: boolean }) {
     let disposed = false;
 
     ws.onopen = () => {
+      // buffered events can land after the cleanup closed the socket and
+      // disposed the terminal — the xterm contract forbids a disposed one
+      if (disposed) return;
       setConn("open");
       ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
       term.focus();
     };
     ws.onmessage = (e: MessageEvent) => {
+      if (disposed) return;
       if (typeof e.data === "string") {
         try {
           const ctl = JSON.parse(e.data) as { type?: string; error?: string };
           if (ctl.type === "exit") setConn("exit");
-          if (ctl.type === "error") term.writeln(`\r\n\x1b[33m[rig-web] ${ctl.error ?? "?"}\x1b[0m`);
+          if (ctl.type === "error") {
+            const text = ctl.error ?? "?";
+            setTermError(text);
+            term.writeln(`\r\n\x1b[33m[rig-web] ${text}\x1b[0m`);
+          }
         } catch {
           /* ignore malformed control frame */
         }
@@ -96,7 +109,10 @@ function TerminalCard({ wide = false }: { wide?: boolean }) {
     const refocus = (ev: PointerEvent) => {
       const t = ev.target as HTMLElement | null;
       if (t && t.closest("button, a, input, select, textarea:not(.xterm-helper-textarea)")) return;
-      window.setTimeout(() => term.focus(), 0);
+      window.setTimeout(() => {
+        if (disposed) return;
+        term.focus();
+      }, 0);
     };
     document.addEventListener("pointerdown", refocus);
     const onResize = term.onResize(({ cols, rows }) => {
@@ -142,6 +158,11 @@ function TerminalCard({ wide = false }: { wide?: boolean }) {
           <div className="term-overlay">
             <span>
               {conn === "exit" ? "shell завершился (exit)" : "соединение с терминалом закрыто"}
+              {termError && (
+                <span style={{ display: "block", marginTop: 6, color: "var(--amber)" }}>
+                  причина: {termError}
+                </span>
+              )}
             </span>
             <button type="button" className="btn btn-primary" onClick={() => setAttempt((a) => a + 1)}>
               переподключить
