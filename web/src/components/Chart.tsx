@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, type CSSProperties } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { fmtNum } from "../api";
+import { heatColor } from "./heat";
 import { gradAlongX, traceSmooth } from "./spline";
 
 // ------------------------------------------------------------- ticker
@@ -132,28 +133,8 @@ function lastNonNull(arr: (number | null)[] | undefined): number | null {
 }
 
 // ---------------------------------------------------------------- heat line
-// per-segment line colour by value: 0 % green -> 55 % amber -> 100 % red
-const HEAT_STOPS: [number, [number, number, number]][] = [
-  [0, [74, 222, 128]],
-  [55, [251, 191, 36]],
-  [100, [248, 113, 113]],
-];
-
-function heatColor(v: number): string {
-  const p = Math.max(0, Math.min(100, v));
-  let a = HEAT_STOPS[0];
-  let b = HEAT_STOPS[HEAT_STOPS.length - 1];
-  for (let i = 0; i < HEAT_STOPS.length - 1; i++) {
-    if (p >= HEAT_STOPS[i][0] && p <= HEAT_STOPS[i + 1][0]) {
-      a = HEAT_STOPS[i];
-      b = HEAT_STOPS[i + 1];
-      break;
-    }
-  }
-  const t = b[0] === a[0] ? 0 : (p - a[0]) / (b[0] - a[0]);
-  const c = a[1].map((av, i) => Math.round(av + (b[1][i] - av) * t));
-  return `rgb(${c[0]},${c[1]},${c[2]})`;
-}
+// the per-value load ramp (0 % green -> 55 % amber -> 100 % red) lives in
+// heat.ts, shared with the per-core grid
 
 /** "rgb(...)" / "#rrggbb" -> "rgba(...,a)": the area fills reuse the line
  *  colours at 22 % alpha, same rule as the core cells */
@@ -201,10 +182,22 @@ export function Chart({
   // follows the toolbar instead of freezing at the mount-time value
   const windowSecRef = useRef(windowSec);
   windowSecRef.current = windowSec;
+  // same rule for the series styling and the axis formatter: they are
+  // captured by the chart-creation effect, whose key below is structural —
+  // a style-only change (color, width, dash, fill, a new formatter
+  // closure) must repaint without a rebuild, so the overlay and the axis
+  // values read them through refs instead of the creation-time snapshot
+  const specsRef = useRef(specs);
+  specsRef.current = specs;
+  const yTickFmtRef = useRef(yTickFmt);
+  yTickFmtRef.current = yTickFmt;
 
   const yKey = yRange ? yRange.join(":") : `cap:${yMaxAtLeast ?? ""}|${yLowerAt ?? ""}|${yMinFixed ?? ""}`;
   const y2Key = y2Range ? y2Range.join(":") : "";
   const hasY2 = specs.some((s) => s.scale === "y2");
+  // structural fingerprint of the series list: identity of a rebuild.
+  // Style fields are deliberately NOT part of it — they flow through
+  // specsRef on every paint
   const specsKey = specs.map((s) => `${s.label}|${s.scale ?? "y"}|${s.heat ? 1 : 0}`).join(",");
   const empty = times.length === 0;
 
@@ -225,8 +218,13 @@ export function Chart({
             font: AXIS_FONT,
             size: 46,
             grid: { show: true, stroke: gridColor, width: 1 },
+            // the formatter is read through a ref: a new closure (same
+            // shape) applies from the next redraw, not only on a rebuild
             values: yTickFmt
-              ? (_self: uPlot, splits: number[]) => splits.map((v) => yTickFmt(v))
+              ? (_self: uPlot, splits: number[]) => {
+                  const f = yTickFmtRef.current;
+                  return splits.map((v) => (f != null ? f(v) : String(v)));
+                }
               : undefined,
           },
           // uPlot's default side for the third axis is LEFT (side: 3), which
@@ -501,7 +499,7 @@ export function Chart({
       // same rule as the core cells: the line colour at 22 % alpha, as a
       // gradient where the line colour varies along x; explicit spec.fill wins
       for (let k = 0; k < collected.length; k++) {
-        const spec = specs[k];
+        const spec = specsRef.current[k];
         const { pts, vals } = collected[k];
         if (!spec || pts.length < 2) continue;
         const wants = spec.fill || spec.heat || spec.colorAt || spec.fillAuto;
@@ -523,7 +521,7 @@ export function Chart({
       // pass 2: the splines themselves; heat series get a load-coloured
       // gradient stroke, the rest their solid colour
       for (let k = 0; k < collected.length; k++) {
-        const spec = specs[k];
+        const spec = specsRef.current[k];
         const { pts, vals } = collected[k];
         if (!spec || pts.length < 2) continue;
         const path = new Path2D();
@@ -551,7 +549,7 @@ export function Chart({
       }
     };
     heatPaintRef.current = safePaint;
-    requestAnimationFrame(safePaint); // once laid out
+    const firstPaint = requestAnimationFrame(safePaint); // once laid out
 
     const ro = new ResizeObserver(() => {
       const w = wrapRef.current?.clientWidth ?? 0;
@@ -560,9 +558,12 @@ export function Chart({
         chart.setSize({ width: w, height: h });
         safePaint();
       }
-    });    ro.observe(el);
+    });
+    ro.observe(el);
 
     return () => {
+      // the frame may still be pending if the chart unmounted immediately
+      cancelAnimationFrame(firstPaint);
       ro.disconnect();
       if (heatPaintRef.current === safePaint) heatPaintRef.current = null;
       overlay.remove();
@@ -575,7 +576,19 @@ export function Chart({
   // push new data on every tick
   useEffect(() => {
     const chart = chartRef.current;
-    if (!chart || empty) return;
+    if (!chart) return;
+    if (empty) {
+      // non-empty -> empty: drop the last drawing instead of leaving it on
+      // screen under the transparent "нет данных" hint. setData gets the
+      // empty form — an empty x plus one empty array per series, a bare
+      // [[]] would leave uPlot iterating undefined series data — and
+      // safePaint clears the overlay (collect() returns no points for
+      // empty data, but its clearRect still runs)
+      const blank: (number | null)[][] = Array.from({ length: chart.series.length - 1 }, () => []);
+      chart.setData(toAligned([], blank));
+      heatPaintRef.current?.();
+      return;
+    }
     chart.setData(toAligned(times, values));
     if (windowSec != null) {
       const s = slideRef.current;

@@ -96,10 +96,20 @@ function windowed(points: StateSnapshot[], windowSec: number): StateSnapshot[] {
   return points.slice(i + 1);
 }
 
-export function Dashboard({ points }: { points: StateSnapshot[] }) {
+export function Dashboard({
+  points,
+  latest,
+}: {
+  points: StateSnapshot[];
+  /** newest LIVE SSE frame (the useSSE hook keeps it separate from the
+   *  history-seeded buffer): TASK.md requires `latest` to be formed from
+   *  live frames only — the /api/history projection is compact (no
+   *  disk.top, no work.queued/live), so reading it as "current state" lied
+   *  for the first second after page open */
+  latest: StateSnapshot | null;
+}) {
   const [windowSec, setWindowSec] = useState(60); // default window: 1 min
   const win = useMemo(() => windowed(points, windowSec), [points, windowSec]);
-  const latest = win.length > 0 ? win[win.length - 1] : null;
   const times = useMemo(() => win.map((p) => p.ts), [win]);
 
   const d = useMemo(() => {
@@ -116,10 +126,19 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
     const dIo: (number | null)[] = [];
     const netRx: (number | null)[] = [];
     const netTx: (number | null)[] = [];
-    const gpuUtil: (number | null)[][] = [];
-    const gpuMem: (number | null)[][] = [];
-    const gpuTemp: (number | null)[][] = [];
-    const gpuPower: (number | null)[][] = [];
+    // per-GPU series are pre-sized to the window's max GPU count and kept
+    // index-aligned with `times` (same rule as the per-core NaN padding in
+    // CpuCores): a snapshot whose collector failed (nvidia-smi error ->
+    // honest []) reports fewer GPUs, and uPlot aligns series by index —
+    // a short array shifts every later sample one slot left and silently
+    // drops the newest one; pre-sizing also covers the recovery direction,
+    // where the series would otherwise start only at the first snapshot
+    // that lists GPUs again
+    const nGpu = win.reduce((m, p) => Math.max(m, p.gpus?.length ?? 0), 0);
+    const gpuUtil: (number | null)[][] = Array.from({ length: nGpu }, () => []);
+    const gpuMem: (number | null)[][] = Array.from({ length: nGpu }, () => []);
+    const gpuTemp: (number | null)[][] = Array.from({ length: nGpu }, () => []);
+    const gpuPower: (number | null)[][] = Array.from({ length: nGpu }, () => []);
 
     for (const p of win) {
       cpuAvg.push(avg(p.cpu?.cores_pct));
@@ -140,19 +159,13 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
       netTx.push(p.net?.tx_mib_s ?? null);
 
       const gpus = p.gpus ?? [];
-      while (gpuUtil.length < gpus.length) {
-        gpuUtil.push([]);
-        gpuMem.push([]);
-        gpuTemp.push([]);
-        gpuPower.push([]);
+      for (let i = 0; i < nGpu; i++) {
+        const g = gpus[i];
+        gpuUtil[i].push(g ? (g.util_pct ?? null) : null);
+        gpuMem[i].push(g && (g.mem_total_mib ?? 0) > 0 ? ((g.mem_used_mib ?? 0) / (g.mem_total_mib as number)) * 100 : null);
+        gpuTemp[i].push(g ? (g.temp_c ?? null) : null);
+        gpuPower[i].push(g ? (g.power_w ?? null) : null);
       }
-      gpus.forEach((g, i) => {
-        gpuUtil[i].push(g.util_pct ?? null);
-        const memPct = g.mem_total_mib > 0 ? ((g.mem_used_mib ?? 0) / g.mem_total_mib) * 100 : null;
-        gpuMem[i].push(memPct);
-        gpuTemp[i].push(g.temp_c ?? null);
-        gpuPower[i].push(g.power_w ?? null);
-      });
     }
     return {
       cpuAvg, load1, load5, load15, cpuTemp,
@@ -192,8 +205,9 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
       pre,
       act,
       // charts plot 0 where the monitor has no rate, so an idle period reads
-      // as a line at the bottom instead of an empty graph; stats/badge keep
-      // the nulls ("движок простаивает")
+      // as a line at the bottom instead of an empty graph; the badge/tiles
+      // keep the nulls and NAME the state instead — "движок простаивает"
+      // while the engine is up, "движок остановлен" when it is down
       ans0: ans.map((v) => v ?? 0),
       pre0: pre.map((v) => v ?? 0),
       act0: act.map((v) => v ?? 0),
@@ -206,9 +220,18 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
     }
     return null;
   };
-  const strataAns = lastFinite(strataHist.ans);
-  const strataAct = lastFinite(strataHist.act) ?? 0;
   const cpuTempNow = lastFinite(d.cpuTemp);
+
+  // The speed tiles read the newest live frame only. Once the engine stops,
+  // every new snapshot carries monitor=null (rates=null), but the old
+  // buffer-wide lastFinite kept the last pre-stop tok/s on screen for up to
+  // 20 minutes of ring buffer, so a stopped engine read as a busy one.
+  // Down -> "движок остановлен"; up + null rates -> "простаивает".
+  const engineUp = latest?.strata?.engine?.up ?? false;
+  const liveRates = engineUp ? (latest?.strata?.monitor?.rates ?? null) : null;
+  const strataAns = liveRates?.answer_tok_s ?? null;
+  const strataPref = liveRates?.prefill_tok_s ?? null;
+  const strataAct = engineUp ? (latest?.strata?.monitor?.work?.active ?? 0) : 0;
 
   // engine state chips, duplicated from the Strata tab's progress card; a
   // slot-less (parallel=0) model names its phase in the /metrics `live` block
@@ -250,7 +273,23 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
   const dashErr = (mon?.recent ?? []).filter(
     (r) => r.finish === "error" && (latest?.ts ?? 0) - (r.time ?? 0) < 120,
   ).length;
-  const dashIdle = !dashOp && dashLive.length === 0 && dashQueued === 0;
+  // "stopped" is not "idle": with the engine down the Idle chip must stay
+  // dark — the card names the stop through its badge instead of imitating
+  // an idle-but-running engine
+  const dashIdle = engineUp && !dashOp && dashLive.length === 0 && dashQueued === 0;
+
+  // speed-card badge, three states: engine down (warn), up and producing
+  // (ok), up and idle (dim). latest===null (the first ~500 ms after page
+  // open, before the first live frame) reads neutral — a fresh page must
+  // not flash "stopped" while connecting
+  const speedBadge: { tone: "ok" | "warn" | "dim"; text: string } =
+    latest == null
+      ? { tone: "dim", text: "подключение…" }
+      : !engineUp
+        ? { tone: "warn", text: "движок остановлен" }
+        : strataAns != null
+          ? { tone: "ok", text: `ответ: ${fmtNum(strataAns, 0)} tok/s` }
+          : { tone: "dim", text: "движок простаивает" };
 
   return (
     <div className="dash">
@@ -321,9 +360,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
           className="speed-card dash-speed"
           title="Strata · скорость"
           badge={
-            <Badge tone={strataAns != null ? "ok" : "dim"}>
-              {strataAns != null ? `ответ: ${fmtNum(strataAns, 0)} tok/s` : "движок простаивает"}
-            </Badge>
+            <Badge tone={speedBadge.tone}>{speedBadge.text}</Badge>
           }
         >
           <div className="task-chips">
@@ -345,7 +382,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
           <Stats
             items={[
               { label: "answer, tok/s", value: fmtNum(strataAns, 1) },
-              { label: "prefill, tok/s", value: fmtNum(lastFinite(strataHist.pre), 1) },
+              { label: "prefill, tok/s", value: fmtNum(strataPref, 1) },
               { label: "активных запросов", value: fmtNum(strataAct, 0) },
               { label: "output всего", value: fmtNum(latest?.strata?.monitor?.rates?.output_tokens_server_counter) },
             ]}
@@ -396,7 +433,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                 specs={[{ label: "мощн., Вт", color: C.pink, fillAuto: true }]}
                 height={100}
                 windowSec={windowSec}
-                yRange={g.power_limit > 0 ? [0, g.power_limit] : null}
+                yRange={(g.power_limit ?? 0) > 0 ? [0, g.power_limit as number] : null}
                 legendValues={false}
               />
               <Chart

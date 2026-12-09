@@ -45,6 +45,10 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     let reconnect: number | null = null;
     let metaTimer: number | null = null;
     let firstOpen = true;
+    // created inside the async IIFE below (after the xterm import resolves);
+    // the handle lives here so the cleanup can disconnect it — otherwise the
+    // observer survives the effect and keeps fitting a disposed terminal
+    let ro: ResizeObserver | null = null;
 
     // Fallback for stuck sockets/silent servers (the backend may accept the
     // upgrade and die before sending any frame, leaving the client OPEN
@@ -154,7 +158,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
         const baseY = (term?.buffer as unknown as { baseY: number } | undefined)?.baseY ?? 0;
         setAtBottom(y >= baseY);
       });
-      const ro = new ResizeObserver(() => {
+      ro = new ResizeObserver(() => {
         try {
           fit.fit();
         } catch {
@@ -178,6 +182,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
           /* already closed */
         }
       }
+      ro?.disconnect();
       term?.dispose();
       termRef.current = null;
     };

@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import type { StateSnapshot } from "../api";
+import { heatColor, heatRgba } from "./heat";
 import { gradAlongX, traceThrough } from "./spline";
 
 const WINDOW_SEC = 10;      // history depth of one cell
@@ -31,30 +32,8 @@ const ROWS = 6;             // design row count at full width (48 cores ->
 const STEP_MS = 100;        // ticker step, matches Chart.tsx
 const SNAP_AHEAD = 5;       // long data gap (hidden tab): snap, not crawl
 
-const COLD = [74, 222, 128];   // #4ade80 — idle, 0 %
-const MID = [251, 191, 36];    // #fbbf24 — busy, 55 %
-const HOT = [248, 113, 113];   // #f87171 — hot, 100 %
-
-/** load % -> colour: green (0 %) -> amber (55 %) -> red (100 %) — the same
- *  house ramp as Chart.tsx's per-value heat line and the dashboard legend */
-function heat(pct: number): string {
-  const p = Math.max(0, Math.min(100, pct));
-  const [a, b, t] = p < 55 ? [COLD, MID, p / 55] : [MID, HOT, (p - 55) / 45];
-  const r = Math.round(a[0] + (b[0] - a[0]) * t);
-  const g = Math.round(a[1] + (b[1] - a[1]) * t);
-  const bl = Math.round(a[2] + (b[2] - a[2]) * t);
-  return `rgb(${r},${g},${bl})`;
-}
-
-/** same heat ramp with alpha — for the area fill under the line */
-function heatRgba(pct: number, a: number): string {
-  const p = Math.max(0, Math.min(100, pct));
-  const [c1, c2, t] = p < 55 ? [COLD, MID, p / 55] : [MID, HOT, (p - 55) / 45];
-  const r = Math.round(c1[0] + (c2[0] - c1[0]) * t);
-  const g = Math.round(c1[1] + (c2[1] - c1[1]) * t);
-  const bl = Math.round(c1[2] + (c2[2] - c1[2]) * t);
-  return `rgba(${r},${g},${bl},${a})`;
-}
+// the load-heat ramp (green -> amber -> red) is shared with Chart.tsx's
+// heat line: heat.ts, one definition for line colour and area fill
 
 function lastFinite(arr: number[]): number | null {
   for (let i = arr.length - 1; i >= 0; i--) {
@@ -185,7 +164,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       ctx.fillStyle = "#0d131f";
       ctx.fill();
       const avg2s = avgTail(arr, 4);
-      ctx.strokeStyle = avg2s !== null ? heat(avg2s) : hover === i ? "#3d4d6b" : "#1f2735";
+      ctx.strokeStyle = avg2s !== null ? heatColor(avg2s) : hover === i ? "#3d4d6b" : "#1f2735";
       ctx.lineWidth = hover === i ? 1.6 : 1;
       ctx.stroke();
       // core index (top-left), current value (top-right); dark shadow keeps
@@ -196,7 +175,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       ctx.textAlign = "left";
       ctx.fillText(String(i), cx + PAD + 1, cy + PAD + 9);
       if (lastV !== null) {
-        ctx.fillStyle = heat(lastV);
+        ctx.fillStyle = heatColor(lastV);
         ctx.textAlign = "right";
         ctx.fillText(`${Math.round(lastV)}%`, cx + cellW - PAD - 1, cy + PAD + 9);
       }
@@ -248,7 +227,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
         // coloured "frame" around the line
         ctx.beginPath();
         traceThrough(ctx, pts);
-        ctx.strokeStyle = gradAlongX(ctx, pts, (i) => heat(vals[i]));
+        ctx.strokeStyle = gradAlongX(ctx, pts, (i) => heatColor(vals[i]));
         ctx.stroke();
         ctx.restore();
       }

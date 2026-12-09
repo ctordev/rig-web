@@ -11,10 +11,12 @@
   --border: #1f2735;
   --border-soft: #1a2130;
 
-  /* text */
+  /* text — faint must read fainter than dim: the values used to sit the
+     other way around, and every "faint" label glowed brighter than the
+     "dim" body text beside it */
   --text: #e8ebf1;
-  --text-dim: #aab7c9;
-  --text-faint: #c1cbda;
+  --text-dim: #c1cbda;
+  --text-faint: #aab7c9;
 
   /* accents */
   --accent: #5b9dff;
@@ -204,14 +206,17 @@ body {
 .conn-on .dot {
   background: var(--green);
   box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
-  animation: pulse 2.4s ease-in-out infinite;
+  animation: pulse-soft 2.4s ease-in-out infinite;
 }
 
 .conn-off .dot {
   background: var(--amber);
 }
 
-@keyframes pulse {
+/* gentle breathing of the connection dot; the model row's stronger blink
+   is a separate @keyframes pulse below — the shared name used to shadow
+   this one (only the last definition wins), leaving it dead */
+@keyframes pulse-soft {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }
 }
@@ -252,6 +257,9 @@ body {
 .engine-pill .dot {
   width: 7px;
   height: 7px;
+  /* neutral until the first live frame decides the state — the pill shows
+     "подключение…" while latest is still null and neither on nor off applies */
+  background: var(--text-dim);
 }
 
 .engine-on .dot {
@@ -1159,6 +1167,11 @@ a.btn {
   font-size: 14.5px;
   max-width: 520px;
   margin: 0 auto;
+}
+
+/* the chunk-error boundary's reload button under the hint */
+.empty-state .btn {
+  margin-top: 12px;
 }
 
 /* ----------------------------------------------------------- responsive -- */

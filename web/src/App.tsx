@@ -1,7 +1,7 @@
 // App shell: one compact horizontal topbar (brand + tab navigation + live
 // status), view switching below it.
 
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Component, Suspense, lazy, useEffect, useState, type ReactNode } from "react";
 import { useSSE, type StateSnapshot } from "./api";
 import { Dashboard } from "./views/Dashboard";
 import { Models } from "./views/Models";
@@ -10,6 +10,35 @@ import { Stats } from "./views/Stats";
 
 // xterm is heavy; keep it out of the main bundle until the tab is opened
 const Server = lazy(() => import("./views/Server"));
+
+// A stale tab after a redeploy clicks into a lazy chunk that no longer
+// exists (rsync wipes the old hashed assets): the rejected dynamic import
+// would unmount the whole React tree (white screen). Contain it here and
+// offer a reload — switching the tab away unmounts and resets the boundary.
+class ChunkErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state: { failed: boolean } = { failed: false };
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="empty-state">
+          <div className="empty-title">Вкладка не загрузилась</div>
+          <div className="empty-hint">
+            приложение обновилось на сервере — обновите страницу, чтобы забрать новую версию
+          </div>
+          <button type="button" className="btn" onClick={() => window.location.reload()}>
+            перезагрузить
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 type TabId = "dashboard" | "models" | "strata" | "stats" | "server";
 
@@ -135,9 +164,19 @@ export default function App() {
             <span className="dot" />
             {!sse.connected && (sse.lastError ?? "подключение…")}
           </span>
-          <span className={`engine-pill${engineUp ? " engine-on" : " engine-off"}`}>
+          {/* while no live frame has arrived yet (the hub seeds `models` at
+              subscribe and sends the first snapshot on its next tick, up to
+              ~500 ms later) the pill must stay neutral instead of flashing
+              the red "stopped" state on every load */}
+          <span
+            className={`engine-pill${latest == null ? "" : engineUp ? " engine-on" : " engine-off"}`}
+          >
             <span className="dot" />
-            {engineUp ? `движок: ${engine?.model_id ?? "—"}` : "движок остановлен"}
+            {latest == null
+              ? "подключение…"
+              : engineUp
+                ? `движок: ${engine?.model_id ?? "—"}`
+                : "движок остановлен"}
           </span>
           <Clock />
         </div>
@@ -145,14 +184,16 @@ export default function App() {
 
       <main className="main">
         <div className="view" key={tab}>
-          {tab === "dashboard" && <Dashboard points={sse.points} />}
+          {tab === "dashboard" && <Dashboard points={sse.points} latest={sse.latest} />}
           {tab === "models" && <Models snapshot={latest} />}
           {tab === "strata" && <Strata snapshot={latest} points={sse.points} />}
           {tab === "stats" && <Stats />}
           {tab === "server" && (
-            <Suspense fallback={<div className="hint">загрузка терминала…</div>}>
-              <Server />
-            </Suspense>
+            <ChunkErrorBoundary>
+              <Suspense fallback={<div className="hint">загрузка терминала…</div>}>
+                <Server />
+              </Suspense>
+            </ChunkErrorBoundary>
           )}
         </div>
       </main>
