@@ -1,8 +1,8 @@
 // Dashboard: live system metrics — CPU, per-GPU, RAM, disk (+ top processes),
 // network. uPlot charts over a rolling window fed by the SSE snapshot stream.
 
-import { useMemo, useState } from "react";
-import type { StateSnapshot } from "../api";
+import { useEffect, useMemo, useState } from "react";
+import type { MonitorRequest, StateSnapshot } from "../api";
 import { fmtNum, liveActive } from "../api";
 import { Chart, type SeriesSpec } from "../components/Chart";
 import { CpuCores } from "../components/CpuCores";
@@ -209,8 +209,36 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
   const dashLive = mon?.work?.requests ?? [];
   const dashLiveOp = mon?.live ?? null;
   const dashOp = liveActive(dashLiveOp);
-  const dashReading = dashLive.filter((r) => r.state === "reading" || (r.slot == null && dashLiveOp?.state === "reading")).length;
-  const dashGenerating = dashLive.filter((r) => r.state === "decoding" || (r.slot == null && dashLiveOp?.state === "generating")).length;
+  /* the same effective state the Strata tab's chips and rows use: the tracked
+     request (the one the /metrics `live` block describes — the newest admitted)
+     reads the engine's own phase, «thinking» while it reasons although
+     live.state stays «generating»; a slot-less request reads the live block's
+     coarse state instead of telemetry's stale «reading»; every other stream
+     keeps its telemetry state */
+  const dashNewest =
+    dashLive.length > 0
+      ? dashLive.reduce((best, r) => ((r.admitted_at ?? 0) > (best.admitted_at ?? -1) ? r : best))
+      : null;
+  const dashTrackedId = dashNewest?.id ?? null;
+  const dashEff = (r: MonitorRequest): string => {
+    if (dashTrackedId != null && r.id === dashTrackedId && (dashLiveOp?.phase ?? "") === "thinking") return "thinking";
+    if (r.slot == null && dashOp) return dashLiveOp?.state ?? r.state ?? "";
+    return r.state ?? "";
+  };
+  /* the thinking phase can be shorter than the 1 Hz monitor: the chip holds
+     the state for two seconds after the last thinking sample, as on the
+     Strata tab */
+  const dashPhaseThinking = (dashLiveOp?.phase ?? "") === "thinking";
+  const [dashThinkSeenAt, setDashThinkSeenAt] = useState(0);
+  useEffect(() => {
+    if (dashPhaseThinking) setDashThinkSeenAt(Date.now());
+  }, [dashPhaseThinking]);
+  const dashThinkingShown = dashPhaseThinking || Date.now() - dashThinkSeenAt < 2000;
+  const dashReading = dashLive.filter((r) => dashEff(r) === "reading").length;
+  const dashGenerating = dashLive.filter((r) => {
+    const s = dashEff(r);
+    return s === "decoding" || s === "generating";
+  }).length;
   const dashQueued = mon?.work?.queued ?? 0;
   const dashErr = (mon?.recent ?? []).filter(
     (r) => r.finish === "error" && (latest?.ts ?? 0) - (r.time ?? 0) < 120,
@@ -269,6 +297,9 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
             </span>
             <span className={`state-chip reading${dashReading > 0 ? " on" : ""}`}>
               <i />Reading{dashReading > 1 ? ` ×${dashReading}` : ""}
+            </span>
+            <span className={`state-chip thinking${dashThinkingShown ? " on" : ""}`}>
+              <i />Thinking
             </span>
             <span className={`state-chip generating${dashGenerating > 0 ? " on" : ""}`}>
               <i />Generating{dashGenerating > 1 ? ` ×${dashGenerating}` : ""}
