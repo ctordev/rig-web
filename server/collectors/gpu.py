@@ -14,7 +14,7 @@ When neither source yields a card the collector returns an empty list and the
 UI shows "no GPUs"; it never invents cards. Synthetic values are produced only
 in fake mode (RIG_WEB_FAKE=1), for development and the smoke test.
 """
-import os
+import logging
 import re
 import shutil
 import subprocess
@@ -24,10 +24,8 @@ from pathlib import Path
 
 import config
 
-# Resolved once at import; a None result is retried at use time — the
-# driver/tool may appear long after the process started.
-_NVIDIA_SMI = shutil.which("nvidia-smi")
-_LSPCI = shutil.which("lspci")
+_log = logging.getLogger("rig-web.gpu")
+
 # nvidia-smi costs a fork + NVML init per call (measured: ~25 ms wall, most
 # of it in the child); the amdgpu sysfs walk is cheap but still hits several
 # files per card. The hub asks at 2 Hz and the usage worker at 0.2 Hz — with-
@@ -39,9 +37,28 @@ _GPU_LOCK = threading.Lock()
 _GPU_CACHE_SEC = 1.0
 _GPU_CACHE: dict = {"ts": 0.0, "data": None}
 
+# The binary path is re-probed at most once a minute, not on every tick: the
+# driver may be loaded (or PATH fixed) long after import, but while it stays
+# missing a `which` twice a second is pure noise on the snapshot pipeline.
+_SMI_WHICH_SEC = 60.0
+_SMI: dict = {"path": None, "checked": float("-inf")}
+
 # A GPU model string is static per PCI slot: resolve the lspci name once.
 _NAME_LOCK = threading.Lock()
 _NAME_CACHE: dict = {}
+_LSPCI = shutil.which("lspci")
+
+# nvidia-smi is the one collector that can wedge: a driver hiccup makes it
+# exit non-zero, a wedged one hangs until the timeout expires. Both used to
+# read as "no cards", so the GPU cards vanished on exactly the ticks the rig
+# is watched under load, and a hang re-paid its 2 s timeout every tick inside
+# the sequential snapshot pipeline. So a failure keeps the last good answer
+# for a grace window and blocks the next launch for a backoff period.
+_NV_LOCK = threading.Lock()
+_NV_GRACE_SEC = 10.0   # serve the last good card list this long after a failure
+_NV_BACKOFF_SEC = 5.0  # ... and re-launch nvidia-smi no sooner than this
+_NV_LOG_SEC = 30.0     # failure log throttle
+_NV: dict = {"good": [], "good_ts": 0.0, "fail_ts": 0.0, "logged": 0.0}
 
 _AMD_VENDOR = "0x1002"
 
@@ -89,50 +106,136 @@ def _amd_model_name(pci_slot: str) -> str:
     return name
 
 
-def _collect_nvidia() -> list[dict]:
-    """Cards reported by nvidia-smi (empty when the tool is absent)."""
-    global _NVIDIA_SMI
-    if _NVIDIA_SMI is None:
-        # the driver may have been installed since import: retry the lookup
-        # (cheap, and it only repeats while the binary stays missing)
-        _NVIDIA_SMI = shutil.which("nvidia-smi")
-    if _NVIDIA_SMI is None:
-        return []
-    out = subprocess.run(
-        [_NVIDIA_SMI,
-         "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,"
-         "temperature.gpu,power.draw,power.limit",
-         "--format=csv,noheader,nounits"],
-        # 2 s, not more: a wedged driver must not hold the sequential
-        # snapshot pipeline hostage (a healthy call takes ~25 ms)
-        capture_output=True, text=True, timeout=2,
-    )
-    if out.returncode != 0:
-        return []
+def _smi_path():
+    """nvidia-smi path, cached; a miss is re-probed once a minute."""
+    if _SMI["path"]:
+        return _SMI["path"]
+    now = time.monotonic()
+    if now - _SMI["checked"] >= _SMI_WHICH_SEC:
+        _SMI["checked"] = now
+        _SMI["path"] = shutil.which("nvidia-smi")
+    return _SMI["path"]
 
+
+# one line of --format=csv,noheader,nounits:
+#   <index>,<name>,<util %>,<mem used>,<mem total>,<temp>,<power>,<power limit>
+# The name is the only free-text field: it may contain a comma, and nvidia-smi
+# may quote it. The numeric tail has a fixed width, so it is split off from the
+# right — a plain split(",") shifted every field after a comma in the name.
+_NV_NUMERIC = 6
+
+
+def _parse_nvidia(text: str) -> list[dict]:
     def num(x, cast=float):
-        # "[N/A]" (no sensor on this card) means unknown, not a zero
+        # "[N/A]" / "[Not Supported]" (no sensor on this card) means unknown —
+        # a null in the contract — not a zero: `num(x) or 0.0` used to write
+        # "0 %, 0 MiB used", and the charts drew an idle, empty card
         try:
             return cast(x)
-        except ValueError:
+        except (TypeError, ValueError):
             return None
 
     gpus = []
-    for line in out.stdout.strip().splitlines():
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) < 7:
+    for line in text.strip().splitlines():
+        if not line.strip():
             continue
+        head, _, tail = line.partition(",")
+        fields = tail.rsplit(",", _NV_NUMERIC)
+        if len(fields) != _NV_NUMERIC + 1:
+            continue  # not a card row
+        fields = [f.strip().strip('"') for f in fields]
         gpus.append({
-            "idx": num(parts[0], int) or 0,
-            "name": parts[1],
-            "util_pct": num(parts[2]) or 0.0,
-            "mem_used_mib": num(parts[3], int) or 0,
-            "mem_total_mib": num(parts[4], int) or 0,
-            "temp_c": num(parts[5], int),
-            "power_w": num(parts[6]),
-            "power_limit": num(parts[7]) if len(parts) > 7 else None,
+            "idx": 0,  # renumbered across vendors by _detect
+            "vendor_idx": num(head.strip(), int),
+            "name": fields[0],
+            "util_pct": num(fields[1]),
+            "mem_used_mib": num(fields[2], int),
+            "mem_total_mib": num(fields[3], int),
+            "temp_c": num(fields[4], int),
+            "power_w": num(fields[5]),
+            "power_limit": num(fields[6]),
         })
     return gpus
+
+
+def _query_nvidia() -> tuple[list[dict] | None, str]:
+    """One nvidia-smi call.
+
+    Returns (cards, "") on success (an empty list means "no NVIDIA card"),
+    (None, reason) when the call itself failed — non-zero exit, timeout or a
+    spawn error. The two are different: only a failure earns the backoff.
+    """
+    path = _smi_path()
+    if path is None:
+        return [], ""
+    try:
+        out = subprocess.run(
+            [path,
+             "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,"
+             "temperature.gpu,power.draw,power.limit",
+             "--format=csv,noheader,nounits"],
+            # 2 s, not more: a wedged driver must not hold the sequential
+            # snapshot pipeline hostage (a healthy call takes ~25 ms)
+            capture_output=True, text=True, timeout=2,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    except OSError as exc:
+        # the binary vanished or became unrunnable: drop the resolved path so
+        # the next attempt re-probes it instead of hammering a dead path
+        _SMI["path"] = None
+        _SMI["checked"] = float("-inf")
+        return None, f"spawn: {exc}"
+    if out.returncode != 0:
+        return None, f"exit {out.returncode}"
+    try:
+        return _parse_nvidia(out.stdout), ""
+    except Exception as exc:  # a parser bug is a failed reading, not a crash
+        return None, f"parse: {exc}"
+
+
+def _nvidia_failed(now: float, why: str) -> None:
+    """Arm the backoff and log the failure, throttled."""
+    with _NV_LOCK:
+        _NV["fail_ts"] = now
+        if now - _NV["logged"] < _NV_LOG_SEC:
+            return
+        _NV["logged"] = now
+    _log.warning(
+        "nvidia-smi: %s — serving the last good reading for up to %.0f s and "
+        "re-launching at most every %.0f s", why, _NV_GRACE_SEC, _NV_BACKOFF_SEC)
+
+
+def _nvidia_last_good(now: float) -> list[dict]:
+    """The last successful card list while it is still within the grace window."""
+    with _NV_LOCK:
+        cards, ts = _NV["good"], _NV["good_ts"]
+    if cards and now - ts <= _NV_GRACE_SEC:
+        # copies: _detect() renumbers `idx` in place, and the cache has to keep
+        # what nvidia-smi actually answered
+        return [dict(g) for g in cards]
+    return []
+
+
+def _collect_nvidia(now: float) -> list[dict]:
+    """Cards reported by nvidia-smi (empty when the tool is absent)."""
+    with _NV_LOCK:
+        fail_ts = _NV["fail_ts"]
+    if fail_ts and now - fail_ts < _NV_BACKOFF_SEC:
+        # backoff: no fork this tick, the previous reading is still good
+        return _nvidia_last_good(now)
+    cards, why = _query_nvidia()
+    if cards is None:
+        _nvidia_failed(now, why)
+        return _nvidia_last_good(now)
+    if cards:
+        with _NV_LOCK:
+            _NV.update(fail_ts=0.0, good=cards, good_ts=time.monotonic())
+        return [dict(g) for g in cards]
+    # a working nvidia-smi that lists nothing: no NVIDIA card on this host
+    with _NV_LOCK:
+        _NV.update(fail_ts=0.0, good=[], good_ts=0.0)
+    return []
 
 
 def _collect_amd() -> list[dict]:
@@ -185,6 +288,9 @@ def _collect_amd() -> list[dict]:
 
         gpus.append({
             "idx": 0,  # renumbered by the caller across vendors
+            # amdgpu has no driver-side index (the card number is a discovery
+            # order artefact); NVIDIA's vendor index comes from nvidia-smi
+            "vendor_idx": None,
             "name": _amd_model_name(slot),
             # absent sysfs files mean "no sensor", not a zero reading; the
             # frontend and the SSE history projection both render that as
@@ -199,15 +305,16 @@ def _collect_amd() -> list[dict]:
     return gpus
 
 
-def _detect() -> dict:
+def _detect(now: float) -> dict:
     """All physical GPUs, NVIDIA first then AMD, renumbered 0..N-1."""
     gpus: list[dict] = []
-    for source in (_collect_nvidia, _collect_amd):
+    for vendor, source in (("nvidia", lambda: _collect_nvidia(now)),
+                           ("amd", _collect_amd)):
         try:
             gpus += source()
         except Exception:
             # one backend failing must not hide the cards the other found
-            pass
+            _log.exception("gpu: %s backend failed", vendor)
     for i, g in enumerate(gpus):
         g["idx"] = i
     return {"gpus": gpus}
@@ -222,6 +329,7 @@ def _fake():
         mem_used = 16000 + 8000 * (0.5 + 0.5 * math.sin(t / 23.0 + i))
         gpus.append({
             "idx": i,
+            "vendor_idx": i,
             "name": "V100-SXM2-32GB",
             "util_pct": round(max(0.0, util), 1),
             "mem_used_mib": int(mem_used),
@@ -244,7 +352,7 @@ def collect() -> dict:
     # detection outside the lock: a slow/hung nvidia-smi blocks only the
     # caller that missed the cache; concurrent misses pay a duplicate
     # subprocess for the ~25 ms it takes to settle
-    data = _detect()
+    data = _detect(now)
     with _GPU_LOCK:
         if now < _GPU_CACHE["ts"]:
             # a concurrent refresh already stored newer data: keep it

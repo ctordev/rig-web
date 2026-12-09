@@ -13,19 +13,36 @@ import psutil
 
 import config
 
-_PREV = {"ts": 0.0, "r": 0, "w": 0, "io_ms": 0, "proc": {}, "top": []}
+# Shared state; collectors.collect_snapshot() holds one lock around the whole
+# tick, so the hub thread and the /api/state fallback never interleave here
+# (a double sample would divide one interval by the other's timestamp).
+_PREV = {"ts": 0.0, "r": 0, "w": 0, "io": {},
+         "proc_ts": 0.0, "proc": {}, "top": []}
 _MIB = 2048.0  # 512-byte sectors per MiB (diskstats fields 5/9 are sectors)
 _PROC_FILTER = ("strata", "engine")
 _TOP_N = 5
 # below this total disk rate the per-process walk is skipped: it answers one
 # question — which processes move data — and on an idle disk the answer is
-# nobody (measured: one walk over this host's ~600 processes costs ~27 ms,
-# and two of them ran per 500 ms tick)
+# nobody (measured: one walk over this host's ~600 processes costs 30-45 ms)
 _IDLE_MIB_S = 1.0
+# ... and while the disk IS busy the walk still runs at most once a second:
+# at 2 Hz it was 5-9 % of a core, permanently, in the most IO-heavy phase.
+# Rates are divided by the real gap between two walks, never by the tick.
+_PROC_MIN_SEC = 1.0
+# Shortest interval two samples may be divided by. Two concurrent ticks (or a
+# duplicate call) land microseconds apart: any delta over such a window reads
+# as a huge spike, and a zero dt divides by zero. Below the floor the rates
+# stay at 0 and the BASELINE IS KEPT, so the next tick averages over the real
+# gap instead of over the artefact.
+_MIN_DT = 0.05
 # Stacked/virtual devices sit on a physical disk and their IO is already
 # counted on it (and in the parent disk's aggregate): summing them next to
 # the real disks would count the same sectors twice
 _VIRTUAL = re.compile(r"^(?:loop|ram|zram|dm-|md)")
+# The sysfs-less fallback sees partitions next to their parent (sda aggregates
+# sda1/sda2): a whole-disk name carries no partition index
+_PARTITION = re.compile(
+    r"^(?:sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|mmcblk\d+|nvme\d+n\d+)p?\d+$")
 
 
 def _whole_devices():
@@ -36,7 +53,7 @@ def _whole_devices():
         return None  # sysfs unavailable: fall back to the raw diskstats lines
 
 
-def _read_diskstats():
+def _read_diskstats(path="/proc/diskstats"):
     """{dev: (sectors_read, sectors_written, io_ticks_ms)} — whole disks only.
 
     /proc/diskstats lists partitions next to their parent (sda aggregates
@@ -44,15 +61,25 @@ def _read_diskstats():
     traffic twice."""
     whole = _whole_devices()
     data = {}
-    with open("/proc/diskstats") as f:
+    with open(path) as f:
         for line in f:
             parts = line.split()
-            if len(parts) < 14:
+            # fields used below: 2 dev, 5 sectors read, 9 sectors written,
+            # 12 io ticks — index 12 needs 13 columns, not 14
+            if len(parts) < 13:
                 continue
             dev = parts[2]
-            if whole and dev not in whole:
+            if whole:
+                if dev not in whole:
+                    continue
+            elif _VIRTUAL.match(dev) or _PARTITION.match(dev):
+                # no sysfs allowlist: drop the virtual stack and the
+                # partitions by name, or every sector is counted twice
                 continue
-            data[dev] = (int(parts[5]), int(parts[9]), int(parts[12]))
+            try:
+                data[dev] = (int(parts[5]), int(parts[9]), int(parts[12]))
+            except ValueError:
+                continue
     return data
 
 
@@ -60,9 +87,25 @@ def _diskio_totals():
     data = _read_diskstats()
     r = sum(v[0] for v in data.values())
     w = sum(v[1] for v in data.values())
-    # io time sum across devices; %io is capped per-tick against wall time
-    io_ms = sum(v[2] for v in data.values())
-    return r, w, io_ms
+    return r, w, data
+
+
+def _io_pct(io: dict, prev_io: dict, dt: float) -> float:
+    """Busiest single device, 0..100 %.
+
+    Per-device share, not the sum: io_ticks are wall-clock milliseconds per
+    device, so summing four of them hit the 100 % clamp at a quarter load each
+    and the chart saturating told nothing about which disk was busy.
+    """
+    pcts = []
+    for dev, (_, _, ms) in io.items():
+        old = prev_io.get(dev)
+        if old is None:
+            continue
+        pcts.append((ms - old[2]) / (dt * 1000.0) * 100.0)
+    if not pcts:
+        return 0.0
+    return min(100.0, max(0.0, max(pcts)))
 
 
 def _fake():
@@ -104,8 +147,10 @@ def _process_rates_and_snapshot(now, prev_proc):
         dt = now - prev["ts"]
         if dt <= 0:
             continue
-        r = (io.read_bytes - prev["r"]) / dt / (1024 * 1024)
-        w = (io.write_bytes - prev["w"]) / dt / (1024 * 1024)
+        # clamped at 0: a recycled PID inherits a lower counter and a negative
+        # rate would sort the table from the wrong end
+        r = max(0.0, (io.read_bytes - prev["r"]) / dt / (1024 * 1024))
+        w = max(0.0, (io.write_bytes - prev["w"]) / dt / (1024 * 1024))
         if r < 0.01 and w < 0.01:
             continue
         rows.append({"pid": pid, "cmd": name, "read_mib_s": round(r, 1),
@@ -118,37 +163,58 @@ def _process_rates_and_snapshot(now, prev_proc):
     return filtered + others, proc_map
 
 
+def _refresh_top(now: float, result: dict, total_rate: float) -> None:
+    """Fill result["top"] with per-process rates, at most once per _PROC_MIN_SEC.
+
+    A skipped tick keeps the previous table: it is under a second old, and
+    blanking it twice a second made the load readout blink.
+    """
+    prev = _PREV
+    if total_rate < _IDLE_MIB_S and not prev["top"]:
+        # idle disk: nobody moves data — skip the walk and drop the snapshot,
+        # a stale one would average the next burst over the idle gap
+        result["top"] = []
+        prev["proc"] = {}
+        prev["proc_ts"] = 0.0
+        return
+    # the idle check comes before the throttle on purpose: a burst that just
+    # ended still has a table on screen, and one walk now empties it instead of
+    # leaving a stale "890 MiB/s" beside a quiet disk for a whole second
+    if prev["proc"] and now - prev["proc_ts"] < _PROC_MIN_SEC:
+        return  # throttled: the last table stands
+    top, proc_map = _process_rates_and_snapshot(now, prev["proc"])
+    result["top"] = top
+    prev["proc"] = proc_map
+    prev["proc_ts"] = now
+
+
 def collect() -> dict:
     if config.FAKE:
         return _fake()  # synthetic: dev/CI only
     try:
         now = time.monotonic()
-        r, w, io_ms = _diskio_totals()
-        prev_ts = _PREV["ts"]
-        result = {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0, "top": []}
-        if prev_ts:
-            dt = now - prev_ts
-            dr = (r - _PREV["r"]) / dt / _MIB
-            dw = (w - _PREV["w"]) / dt / _MIB
-            dio = (io_ms - _PREV["io_ms"]) / (dt * 1000.0) * 100.0
-            result["read_mib_s"] = round(max(0.0, dr), 1)
-            result["write_mib_s"] = round(max(0.0, dw), 1)
-            result["io_pct"] = round(min(100.0, max(0.0, dio)), 1)
-            # idle gate: on a quiet disk with nothing to show last tick, skip
-            # the process walk entirely and drop the snapshot — a stale one
-            # would average the next burst over the idle gap. The first tick
-            # after IO resumes then has no rates (the walk runs, the snapshot
-            # is new); the tick after that is exact. A load test lasts
-            # minutes; one blank tick at its start is invisible.
-            if dr + dw < _IDLE_MIB_S and not _PREV["top"]:
-                result["top"] = []
-                _PREV["proc"] = {}
-            else:
-                top, proc_map = _process_rates_and_snapshot(now, _PREV["proc"])
-                result["top"] = top
-                _PREV["proc"] = proc_map
-        _PREV.update(ts=now, r=r, w=w, io_ms=io_ms)
-        _PREV["top"] = result["top"]
+        r, w, io = _diskio_totals()
+        prev = _PREV
+        dt = now - prev["ts"]
+        result = {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0,
+                  "top": prev["top"]}
+        # dt guard: a second call in the same instant (or the hub and the
+        # /api/state fallback interleaving) divides by ~zero — either a
+        # ZeroDivisionError that dropped the whole block to zeros, or a spike
+        # of gigabytes per second. Rates need a real interval; below the floor
+        # the baseline is kept, so the next tick covers the real gap.
+        if prev["ts"] and dt >= _MIN_DT:
+            dr = max(0.0, (r - prev["r"]) / dt / _MIB)
+            dw = max(0.0, (w - prev["w"]) / dt / _MIB)
+            result["read_mib_s"] = round(dr, 1)
+            result["write_mib_s"] = round(dw, 1)
+            result["io_pct"] = round(_io_pct(io, prev["io"], dt), 1)
+            prev.update(ts=now, r=r, w=w, io=io)
+            _refresh_top(now, result, dr + dw)
+        elif not prev["ts"]:
+            # the very first sample: rates are unknown, the baseline is this one
+            prev.update(ts=now, r=r, w=w, io=io)
+        prev["top"] = result["top"]
         return result
     except Exception:
         # no reading: a zeroed tick, never the synthetic collector output

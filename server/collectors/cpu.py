@@ -7,9 +7,23 @@ import config
 
 # hwmon chips that report the CPU package temperature, in preference order
 # (AMD k10temp with Tctl/Tdie first, then Intel coretemp Package id, then the
-# generic ones); a chip's unlabelled reading is the last resort
-_TEMP_CHIPS = ("k10temp", "zenpower", "coretemp", "cpu_thermal", "acpitz")
+# generic ones); a chip's unlabelled reading is the last resort.
+# acpitz is deliberately NOT in the list: on this board class its "CPU zone"
+# reports a fictional 27-30 °C from a dead sensor and used to win whenever
+# k10temp was missing, so the dashboard showed a cool CPU under load.
+_TEMP_CHIPS = ("k10temp", "zenpower", "coretemp", "cpu_thermal")
 _TEMP_LABELS = ("Tctl", "Tctl/Tdie", "Tdie", "Package id 0", "Physical id 0")
+
+# The rig is an EPYC 7413: 24 cores / 48 threads. Fake mode draws a grid of
+# rig cores, not of whatever machine renders the UI (a 16-thread workstation
+# made the fake dashboard look nothing like production).
+_FAKE_CORES = 48
+
+if not config.FAKE:
+    # psutil.cpu_percent(percpu=True) has no baseline on its very first call
+    # in the process and returns 0.0 for every core (measured). Prime it here
+    # and throw the result away, so the first real tick measures something.
+    psutil.cpu_percent(percpu=True)
 
 
 def _read_loadavg():
@@ -27,7 +41,8 @@ def _cpu_temp():
     for want_label in (True, False):
         for chip in _TEMP_CHIPS:
             for e in chips.get(chip) or []:
-                if e.current and (e.label in _TEMP_LABELS) == want_label:
+                # `e.current` as a truth value dropped a legitimate 0.0 °C
+                if e.current is not None and (e.label in _TEMP_LABELS) == want_label:
                     return round(e.current, 1)
     return None
 
@@ -37,7 +52,7 @@ def _fake():
     t = time.time()
     base = 4.0 + 3.0 * math.sin(t / 17.0)
     cores = []
-    for i in range(psutil.cpu_count(logical=True) or 2):
+    for i in range(_FAKE_CORES):
         cores.append(round(max(0.0, base + 25.0 * math.sin(t / 5.0 + i * 0.7)), 1))
     return {
         "load1": round(2.5 + 1.5 * math.sin(t / 31.0), 2),
@@ -51,16 +66,21 @@ def _fake():
 def collect() -> dict:
     if config.FAKE:
         return _fake()  # synthetic: dev/CI only
+    # three independent readings: one failing must not blank the other two.
+    # The single try block around all of them turned a missing /proc/loadavg
+    # or a dead hwmon into "no CPU at all": zero load and an empty core grid.
     try:
         load1, load5, load15 = _read_loadavg()
-        return {
-            "load1": load1,
-            "load5": load5,
-            "load15": load15,
-            "cores_pct": psutil.cpu_percent(percpu=True),
-            "temp_c": _cpu_temp(),
-        }
-    except Exception:
-        # no reading: neutral, never the synthetic profile
-        return {"load1": 0.0, "load5": 0.0, "load15": 0.0,
-                "cores_pct": [], "temp_c": None}
+    except (OSError, ValueError, IndexError):
+        load1 = load5 = load15 = 0.0
+    try:
+        cores = psutil.cpu_percent(percpu=True)
+    except (AttributeError, OSError, RuntimeError):
+        cores = []
+    return {
+        "load1": load1,
+        "load5": load5,
+        "load15": load15,
+        "cores_pct": cores,
+        "temp_c": _cpu_temp(),
+    }

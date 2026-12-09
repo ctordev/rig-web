@@ -6,9 +6,38 @@ raises — or a payload missing a field — degrades to that block's neutral
 fallback instead of killing the whole snapshot: the hub keeps ticking and
 /api/state keeps its full shape.
 """
+import copy
+import logging
+import threading
+import time
+
 import config
 
 from . import cpu, diskio, gpu, mem, net, strata
+
+_log = logging.getLogger("rig-web.collectors")
+
+# Serialises a whole tick. The hub thread collects at 2 Hz and /api/state's
+# startup fallback (or a test) may collect at the same moment; most collectors
+# keep deltas in module state, so two interleaved passes read each other's
+# baseline and one of them divides a tiny interval — a wild rate spike plus a
+# corrupted baseline for the next tick.
+_SNAPSHOT_LOCK = threading.Lock()
+
+# A failing collector is logged once a minute, not on every tick: one dead
+# hwmon would otherwise write 2 lines/s into the journal forever.
+_ERR_LOG_SEC = 60.0
+_err_logged: dict[str, float] = {}
+
+
+def _log_failure(name: str) -> None:
+    now = time.monotonic()
+    if now - _err_logged.get(name, 0.0) < _ERR_LOG_SEC:
+        return
+    _err_logged[name] = now
+    # called from the except handler below: the traceback comes along, so the
+    # journal says which collector broke and why, not just "zeros in the UI"
+    _log.exception("collector %s failed; its block is served from the fallback", name)
 
 
 def _cpu(d: dict) -> dict:
@@ -80,12 +109,19 @@ REGISTRY = [
 
 
 def collect_snapshot() -> dict:
-    """Collect all collectors into the /api/state payload shape (TASK.md)."""
+    """Collect all collectors into the /api/state payload shape (TASK.md).
+
+    Serialised: see _SNAPSHOT_LOCK.
+    """
     snap: dict = {}
-    for collect, extract, fallback in REGISTRY:
-        try:
-            snap.update(extract(collect()))
-        except Exception:
-            # one dead collector costs its own block, never the tick
-            snap.update(fallback)
+    with _SNAPSHOT_LOCK:
+        for collect, extract, fallback in REGISTRY:
+            try:
+                snap.update(extract(collect()))
+            except Exception:
+                # one dead collector costs its own block, never the tick
+                _log_failure(getattr(collect, "__module__", "?").rsplit(".", 1)[-1])
+                # a copy: the fallback dicts are module state, and a caller that
+                # tweaks its snapshot would otherwise poison every later tick
+                snap.update(copy.deepcopy(fallback))
     return snap
