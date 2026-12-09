@@ -6,9 +6,11 @@ import asyncio
 import ipaddress
 import json
 import subprocess
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Query, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
@@ -35,7 +37,21 @@ SSE_HEADERS = {
 async def lifespan(app: FastAPI):
     hub.start(asyncio.get_running_loop())
     usage.start_worker()   # request journal + energy integration
-    yield
+    try:
+        yield
+    finally:
+        # stop the hub's collector thread on shutdown: every deploy restarts
+        # the process, and a thread that was never asked to stop kept
+        # collecting (and holding the engine poll) until the interpreter
+        # finally tore the daemon down. events.Hub.stop() is synchronous and
+        # idempotent; guarded with getattr so an older events.py (or a hub
+        # built without stop) never crashes the shutdown path
+        try:
+            stop = getattr(hub, "stop", None)
+            if stop is not None:
+                stop()
+        except Exception:
+            pass
 
 
 app = FastAPI(title="rig-web", lifespan=lifespan)
@@ -91,16 +107,30 @@ def api_history():
 
 
 # ---------------------------------------------------------------- statistics
+def _opt_float(value: str | None) -> float | None:
+    """Epoch seconds from a query string, None when the value is garbage.
+
+    Parsed by hand on purpose: a `float` type in the route signature made
+    FastAPI answer 422 before usage.get_stats could see the value, while
+    TASK.md promises a fallback to week for broken from/to."""
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
 @app.get("/api/stats")
 def api_stats(window: str = "week",
-              from_ts: float | None = Query(None, alias="from"),
-              to_ts: float | None = Query(None, alias="to")):
+              from_ts: str | None = Query(None, alias="from"),
+              to_ts: str | None = Query(None, alias="to")):
     """Usage & cost journal (collectors/usage.py): totals, time buckets and
     a per-model breakdown. window: day|week|month|all|custom; for custom the
     range comes from `from`/`to` (epoch seconds), the bucket follows the
-    span (hours up to 2 days, days beyond)."""
+    span (hours up to 2 days, days beyond). Garbage or missing range falls
+    back to week (usage.get_stats decides: None parses as float -> error)."""
     try:
-        return JSONResponse(usage.get_stats(window, from_ts, to_ts))
+        return JSONResponse(usage.get_stats(window, _opt_float(from_ts),
+                                            _opt_float(to_ts)))
     except Exception as exc:  # a broken db is a real server error, say so
         return JSONResponse({"error": f"stats unavailable: {exc}"}, status_code=500)
 
@@ -128,16 +158,41 @@ def api_stats_prices_put(req: PricesPatch):
         return JSONResponse({"error": f"не удалось сохранить цены: {exc}"}, status_code=400)
 
 
-class ResetRequest(BaseModel):
-    model: str | None = None
-
-
 @app.post("/api/stats/reset")
-def api_stats_reset(req: ResetRequest | None = None):
+async def api_stats_reset(request: Request):
     """Wipe the journal; the price settings stay. With {"model": "..."} only
-    that model's requests are deleted (energy is whole-rig and stays)."""
+    that model's requests are deleted (energy is whole-rig and stays).
+
+    The body is read by hand: FastAPI's optional BaseModel accepted a request
+    with NO body at all, and a body-less POST is exactly what a cross-site
+    HTML form produces (`<form action="http://rig:8090/api/stats/reset"
+    method=post>` needs no fields and no preflight) — the journal was wiped
+    by a single click on a foreign page. Requiring JSON also forces a
+    preflight from a browser. An empty body is still taken as {} for local
+    scripts (curl -X POST -H 'Content-Type: application/json')."""
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype != "application/json":
+        return JSONResponse({"ok": False,
+                             "error": "нужен Content-Type: application/json"},
+                            status_code=415)
+    raw = await request.body()
+    model = None
+    if raw.strip():
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            return JSONResponse({"ok": False, "error": "тело не JSON"},
+                                status_code=400)
+        if payload is not None and not isinstance(payload, dict):
+            return JSONResponse({"ok": False, "error": "ожидался объект {...}"},
+                                status_code=400)
+        if isinstance(payload, dict):
+            model = payload.get("model")
+            if model is not None and not isinstance(model, str):
+                return JSONResponse({"ok": False, "error": "model должен быть строкой"},
+                                    status_code=400)
     try:
-        return JSONResponse(usage.reset(req.model if req else None))
+        return JSONResponse(usage.reset(model))
     except Exception as exc:
         return JSONResponse({"error": f"сброс не удался: {exc}"}, status_code=500)
 
@@ -156,14 +211,27 @@ def _action_response(result: dict, default_code: int):
     return JSONResponse(result, status_code=code)
 
 
+def _model_action(fn, model_id: str, default_code: int):
+    """Run a start/stop action, turning any surprise into a JSON 500.
+
+    The action shells out to the starter scripts (setsid/nohup, engine
+    probes) — an unexpected OSError/Timeout there used to leave the client
+    with a bare traceback page instead of {ok:false,error}."""
+    try:
+        return _action_response(fn(model_id), default_code)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"действие не выполнено: {exc}"},
+                            status_code=500)
+
+
 @app.post("/api/models/{model_id}/start")
 def api_model_start(model_id: str):
-    return _action_response(models_ctl.start_model(model_id), 202)
+    return _model_action(models_ctl.start_model, model_id, 202)
 
 
 @app.post("/api/models/{model_id}/stop")
 def api_model_stop(model_id: str):
-    return _action_response(models_ctl.stop_model(model_id), 200)
+    return _model_action(models_ctl.stop_model, model_id, 200)
 
 
 # -------------------------------------------------------------- engine log
@@ -225,6 +293,33 @@ def api_model_log(model_id: str, offset: int = -1, max_bytes: int = _LOG_MAX_BYT
 
 
 # -------------------------------------------------- engine output stream (WS)
+# hard cap on concurrent viewers: each session holds a tailer subscription and
+# its own buffer; the UI opens one per model tab, so 4 is the working set and
+# a leaked session can neither exhaust memory nor keep the tailers talking
+_LOG_WS_MAX_SESSIONS = 4
+# per-connection budget for QUEUED output. The old queue held 2048 CHUNKS and
+# a chunk can be 400 KB (engine_stream.BACKLOG_BYTES) — up to ~800 MB pinned
+# by one stalled tab. Bytes are what costs memory, so the budget counts them.
+_LOG_WS_BUDGET_BYTES = 2 * 1024 * 1024
+_log_ws_sessions = 0
+_log_ws_lock = threading.Lock()
+
+
+def _log_ws_acquire() -> bool:
+    global _log_ws_sessions
+    with _log_ws_lock:
+        if _log_ws_sessions >= _LOG_WS_MAX_SESSIONS:
+            return False
+        _log_ws_sessions += 1
+        return True
+
+
+def _log_ws_release() -> None:
+    global _log_ws_sessions
+    with _log_ws_lock:
+        _log_ws_sessions -= 1
+
+
 @app.websocket("/ws/log")
 async def ws_engine_log(ws: WebSocket):
     """Terminal output of one model, streamed live from its output file.
@@ -235,54 +330,93 @@ async def ws_engine_log(ws: WebSocket):
     """
     model_id = (ws.query_params.get("model") or "").strip()
     await ws.accept()
-    # find_model on a cold cache scans the starter dir and polls the engine
-    # (timeout 1 s) — in the event loop that froze every other client
-    item = await run_in_threadpool(models_ctl.find_model, model_id)
-    if item is None:
-        await ws.send_text(json.dumps({"type": "meta", "model": model_id, "path": None,
-                                       "error": "model not found"}))
-        await ws.close()
-        return
-    path = _resolve_engine_log(item)
-    loop = asyncio.get_running_loop()
-    queue: asyncio.Queue = asyncio.Queue(maxsize=2048)
-
-    def offer(data: bytes) -> None:
-        # a slow client loses the oldest chunks; on reconnect it gets a fresh
-        # backlog anyway — the viewer must never block the tailer thread
-        if queue.full():
-            try:
-                queue.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
-        queue.put_nowait(data)
-
-    def on_chunk(data: bytes) -> None:
-        loop.call_soon_threadsafe(offer, data)
-
-    # meta BEFORE subscribing: even if attach raises, the client receives a
-    # frame and its reconnect loop (not a silent stuck socket) handles it
-    await ws.send_text(json.dumps({"type": "meta", "model": model_id,
-                                   "path": str(path) if path else None}))
-    try:
-        backlog, detach = engine_stream.stream.attach(model_id, path, on_chunk)
-    except Exception:
-        await ws.close()
+    if not _log_ws_acquire():
+        await ws.send_text(json.dumps(
+            {"type": "error", "error": f"too many log streams (max {_LOG_WS_MAX_SESSIONS})"}))
+        await ws.close(code=1013)
         return
     try:
-        if backlog:
-            await ws.send_bytes(backlog)
-        while True:
-            data = await queue.get()
-            await ws.send_bytes(data)
-    except Exception:
-        pass
-    finally:
-        detach()
-        try:
+        # find_model on a cold cache scans the starter dir and polls the engine
+        # (timeout 1 s) — in the event loop that froze every other client
+        item = await run_in_threadpool(models_ctl.find_model, model_id)
+        if item is None:
+            await ws.send_text(json.dumps({"type": "meta", "model": model_id, "path": None,
+                                           "error": "model not found"}))
             await ws.close()
+            return
+        path = _resolve_engine_log(item)
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue = asyncio.Queue()
+        queued = 0  # bytes sitting in the queue (see _LOG_WS_BUDGET_BYTES)
+
+        def offer(data: bytes) -> None:
+            # a slow client loses the OLDEST frames until the queue fits the
+            # budget; on reconnect it gets a fresh backlog anyway — the viewer
+            # must never block the tailer thread. Runs on the loop, so `queued`
+            # needs no lock.
+            nonlocal queued
+            queue.put_nowait(data)
+            queued += len(data)
+            while queued > _LOG_WS_BUDGET_BYTES and queue.qsize() > 1:
+                try:
+                    queued -= len(queue.get_nowait())
+                except asyncio.QueueEmpty:
+                    break
+
+        def on_chunk(data: bytes) -> None:
+            loop.call_soon_threadsafe(offer, data)
+
+        # meta BEFORE subscribing: even if attach raises, the client receives a
+        # frame and its reconnect loop (not a silent stuck socket) handles it
+        await ws.send_text(json.dumps({"type": "meta", "model": model_id,
+                                       "path": str(path) if path else None}))
+        try:
+            backlog, detach = engine_stream.stream.attach(model_id, path, on_chunk)
+        except Exception:
+            await ws.close()
+            return
+
+        async def _pump() -> None:
+            nonlocal queued
+            if backlog:
+                await ws.send_bytes(backlog)
+            while True:
+                data = await queue.get()
+                queued -= len(data)
+                await ws.send_bytes(data)
+
+        async def _drain_input() -> None:
+            # the socket has no client->server protocol, but it must still be
+            # READ: a client that closes the tab on a quiet log sends nothing
+            # and the writer never fails (no frame to send), so the old
+            # write-only loop sat in queue.get() forever and the tailer
+            # subscription was never released. receive() turns that close into
+            # a websocket.disconnect frame right away.
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    return
+
+        writer = asyncio.create_task(_pump())
+        reader = asyncio.create_task(_drain_input())
+        try:
+            # whichever side ends first (client gone, send failed) stops both
+            await asyncio.wait({writer, reader},
+                               return_when=asyncio.FIRST_COMPLETED)
         except Exception:
             pass
+        finally:
+            for task in (writer, reader):
+                task.cancel()
+            # awaited so no half-dead task outlives the handler
+            await asyncio.gather(writer, reader, return_exceptions=True)
+            detach()
+            try:
+                await ws.close()
+            except Exception:
+                pass
+    finally:
+        _log_ws_release()
 
 
 # ------------------------------------------------------------------- power
@@ -311,17 +445,24 @@ def api_power(req: PowerRequest):
     except subprocess.TimeoutExpired:
         return JSONResponse({"ok": False, "error": "sudo preflight timed out"},
                             status_code=502)
+    except OSError as exc:  # no sudo binary at all
+        return JSONResponse({"ok": False, "error": f"sudo nedostupen: {exc}"},
+                            status_code=502)
     if pre.returncode != 0:
         err = (pre.stderr or "").strip().replace("\n", " ")[:200]
         return JSONResponse({"ok": False, "error": f"sudo bez parolya nedostupen: {err}"}, status_code=502)
     # detached with a 1 s delay: the HTTP response must reach the client
     # before the network interface goes away
-    subprocess.Popen(
-        ["/bin/sh", "-c", f"sleep 1; {' '.join(cmd)}"],
-        start_new_session=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        subprocess.Popen(
+            ["/bin/sh", "-c", f"sleep 1; {' '.join(cmd)}"],
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:  # fork failed / no /bin/sh: say so, no traceback
+        return JSONResponse({"ok": False, "error": f"не удалось запустить: {exc}"},
+                            status_code=502)
     return JSONResponse({"ok": True, "action": req.action, "delay_s": 1})
 
 
@@ -438,7 +579,102 @@ class LocalNetOnly:
         await self.app(scope, receive, send)
 
 
-app = LocalNetOnly(app, _allowed_nets())
+# --------------------------------------------------- same-origin writes only
+_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_SAFE_FETCH_SITES = {"same-origin", "none"}
+
+
+def _host_and_port(value: str) -> tuple[str, int | None]:
+    """(lowercase host, explicit port) from an Origin URL or a Host header."""
+    raw = (value or "").strip()
+    if not raw:
+        return "", None
+    if "//" not in raw:  # a Host header carries no scheme
+        raw = "//" + raw
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:  # garbage like "host:port-here" matches nothing
+        return "", None
+    return (parts.hostname or "").lower(), port
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Is this host name/address the local machine?"""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class SameOriginWrites:
+    """ASGI middleware: refuse cross-site writes (CSRF / DNS rebinding).
+
+    LocalNetOnly only proves the TCP peer is on the LAN, and the browser is
+    the LAN's own client — a page fetched from anywhere can post to
+    http://192.168.1.6:8090 from that browser. A plain HTML form needs
+    neither a preflight nor a body: `POST /api/stats/reset` with no fields
+    wiped the journal, start/stop killed the model. Browsers label such
+    requests, so for POST/PUT/PATCH/DELETE:
+
+      * an `Origin` whose host differs from the request `Host` -> 403;
+      * a `Sec-Fetch-Site` outside {same-origin, none} -> 403.
+
+    No such headers at all (curl, smoke, local scripts) pass: they are not
+    browsers, the peer check already covers them, and requiring an Origin
+    would break every script in the repo.
+
+    A DNS-rebinding page reaches us under its OWN host name (Host and Origin
+    match), so this layer alone does not stop rebinding — it stops cross-site
+    forms and XHR, whose Origin names the foreign page. Blocking rebinding
+    needs a Host allowlist, which is out of scope here; the LAN bound stays as
+    LocalNetOnly sets it.
+
+    A loopback Origin is allowed on purpose: the Vite dev server (localhost:
+    5173) proxies /api with changeOrigin=true, so Host is rewritten to the
+    backend while the browser's Origin stays localhost — and no foreign page
+    can borrow a loopback Origin.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("method") in _MUTATING_METHODS:
+            headers = {}
+            for key, value in scope.get("headers") or ():
+                headers.setdefault(key.decode("latin-1").lower(),
+                                   value.decode("latin-1"))
+            error = None
+            origin = headers.get("origin")
+            if origin is not None:
+                o_host, o_port = _host_and_port(origin)
+                h_host, h_port = _host_and_port(headers.get("host", ""))
+                # an explicit port on both sides must agree; a missing one
+                # (Host "rig" vs Origin "http://rig") is not a mismatch
+                same = bool(o_host) and o_host == h_host and not (
+                    o_port is not None and h_port is not None and o_port != h_port)
+                # dev proxy: Vite (localhost:5173) forwards /api with
+                # changeOrigin=true, so Host is the backend address while the
+                # browser Origin stays localhost — and no foreign page can
+                # borrow a loopback Origin
+                dev_proxy = _is_loopback_host(o_host) and _is_loopback_host(h_host)
+                if not (same or dev_proxy):
+                    error = (f"cross-origin write refused: Origin {origin!r} "
+                             f"!= Host {headers.get('host', '')!r}")
+            site = headers.get("sec-fetch-site")
+            if error is None and site is not None and site.lower() not in _SAFE_FETCH_SITES:
+                error = f"cross-site write refused: Sec-Fetch-Site {site!r}"
+            if error is not None:
+                resp = JSONResponse({"ok": False, "error": error}, status_code=403)
+                await resp(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app = SameOriginWrites(LocalNetOnly(app, _allowed_nets()))
 
 
 if __name__ == "__main__":

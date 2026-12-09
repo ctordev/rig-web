@@ -21,11 +21,13 @@ SERVER_DIR = Path(__file__).resolve().parent.parent
 
 
 def _default_port() -> int:
-    """SMOKE_PORT wins; without it a free ephemeral port is picked so a
-    standalone run (`make test`) never collides with a dev backend on 8090
-    or with the check.sh backend (which passes SMOKE_PORT explicitly)."""
-    if os.environ.get("SMOKE_PORT"):
-        return int(os.environ["SMOKE_PORT"])
+    """SMOKE_PORT (or RIG_WEB_SMOKE_PORT) wins; without it a free ephemeral
+    port is picked so a standalone run (`make test`) never collides with a dev
+    backend on 8090 or with the check.sh backend (which passes SMOKE_PORT
+    explicitly)."""
+    for var in ("SMOKE_PORT", "RIG_WEB_SMOKE_PORT"):
+        if os.environ.get(var):
+            return int(os.environ[var])
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
@@ -48,11 +50,13 @@ def report(name: str, ok: bool, detail: str = "") -> None:
     print(f"[{status}] {name}" + (f" — {detail}" if detail else ""))
 
 
-def http(method: str, path: str, body=None):
+def http(method: str, path: str, body=None, headers=None):
     url = BASE + path
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method,
-                                 headers={"Content-Type": "application/json"})
+    hdrs = {"Content-Type": "application/json"}
+    if headers is not None:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
             return resp.status, json.loads(resp.read().decode())
@@ -262,6 +266,12 @@ def check_stats():
     status, body = http("GET", "/api/stats?window=custom")
     report("stats: custom without range falls back to week",
            status == 200 and isinstance(body, dict) and body.get("window") == "week")
+    # a float-typed signature answered 422 here before usage.get_stats could
+    # fall back; TASK.md promises week for broken from/to
+    status, body = http("GET", "/api/stats?window=custom&from=abc&to=def")
+    report("stats: broken custom from/to falls back to week",
+           status == 200 and isinstance(body, dict) and body.get("window") == "week",
+           f"status={status} body={body.get('window') if isinstance(body, dict) else body}")
     status, body = http("GET", f"/api/stats?window=custom&from={now - 5 * 3600:.0f}&to={now:.0f}")
     report("stats: custom 5 h -> hourly buckets",
            status == 200 and body.get("window") == "custom" and body.get("bucket_sec") == 3600,
@@ -282,9 +292,44 @@ def check_stats():
     report("POST reset(model) -> ok, deletes only that model",
            status == 200 and body.get("ok") is True and body.get("model") == "нет-такой-модели"
            and body.get("deleted", {}).get("requests") == 0, f"body={body}")
-    status, body = http("POST", "/api/stats/reset")
+    status, body = http("POST", "/api/stats/reset", {})
     report("POST /api/stats/reset -> ok+deleted",
            status == 200 and body.get("ok") is True and "deleted" in body, f"body={body}")
+
+
+def check_write_protection():
+    """Mutating routes must not be drivable from a foreign page.
+
+    A cross-site HTML form posts with no body and no preflight: it wiped the
+    journal (POST /api/stats/reset) and could start/stop models. The server
+    now requires JSON on reset (415 otherwise) and refuses an Origin that does
+    not match Host or a cross-site Sec-Fetch-Site; header-less local callers
+    (this smoke, curl) keep working.
+    """
+    status, body = http("POST", "/api/stats/reset", {"model": None},
+                        headers={"Origin": "http://evil.example"})
+    report("reset with foreign Origin -> 403 json",
+           status == 403 and isinstance(body, dict) and body.get("ok") is False,
+           f"status={status} body={body}")
+    status, body = http("POST", "/api/stats/reset", {"model": None},
+                        headers={"Sec-Fetch-Site": "cross-site"})
+    report("reset with Sec-Fetch-Site: cross-site -> 403",
+           status == 403 and isinstance(body, dict) and body.get("ok") is False,
+           f"status={status} body={body}")
+    status, body = http("POST", "/api/stats/reset", {"model": None},
+                        headers={"Origin": BASE, "Sec-Fetch-Site": "same-origin"})
+    report("reset with same-origin Origin/Sec-Fetch-Site -> 200",
+           status == 200 and isinstance(body, dict) and body.get("ok") is True,
+           f"status={status} body={body}")
+    status, body = http("POST", "/api/stats/reset", {"model": None},
+                        headers={"Content-Type": "application/x-www-form-urlencoded"})
+    report("reset as a form post (no JSON) -> 415",
+           status == 415 and isinstance(body, dict) and body.get("ok") is False,
+           f"status={status} body={body}")
+    status, body = http("POST", "/api/stats/reset", None)
+    report("reset with an empty JSON body -> 200 ({} is assumed)",
+           status == 200 and isinstance(body, dict) and body.get("ok") is True,
+           f"status={status} body={body}")
 
 
 def check_root():
@@ -441,6 +486,7 @@ def main():
         check_starter_parser()
         check_start_stop()
         check_stats()
+        check_write_protection()
         check_usage_ledger()
         check_sse()
         check_root()
