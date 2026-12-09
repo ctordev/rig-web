@@ -70,14 +70,13 @@ export interface ChartProps {
   /** stretch to the flex container instead of a fixed pixel height: the wrap
    *  takes flex:1 (floored at `height` px) and the uPlot canvas plus overlay
    *  follow the measured wrap height. For cards the grid stretches, where the
-   *  charts should eat the free height instead of leaving a gap below them */
+   *  charts should eat the free height instead of leaving a gap below them.
+   *  The floor is exposed to the stylesheet as the --fill-min custom property
+   *  (value: `height`), so a layout can lower it per context: the dashboard
+   *  speed block shrinks its floor in the two-column row (the CPU card must
+   *  anchor the row height) and keeps the design height in the stack. There
+   *  is no separate prop: no caller ever passed one */
   fill?: boolean;
-  /** lower bound for the flex wrap in fill mode (defaults to `height`). The
-   *  floor is exposed as the --fill-min custom property so a stylesheet can
-   *  lower it per layout: the dashboard speed block shrinks its floor in the
-   *  two-column row (the CPU card must anchor the row height) and keeps the
-   *  design height in the single-column stack */
-  fillMin?: number;
   /** rolling window in seconds; null = show everything passed in */
   windowSec?: number | null;
   /** fixed left-axis range, e.g. [0, 100] for percent charts */
@@ -95,8 +94,6 @@ export interface ChartProps {
   yMinFixed?: number | null;
   /** fixed right-axis range */
   y2Range?: [number, number] | null;
-  /** format tick values on the left axis */
-  yTickFmt?: (v: number) => string;
   /** format legend values (default: fmtNum) */
   fmt?: (v: number | null) => string;
   /** hide the latest values in the legend (when the card's own Stats row
@@ -142,17 +139,57 @@ function lastNonNull(arr: (number | null)[] | undefined): number | null {
 // the per-value load ramp (0 % green -> 55 % amber -> 100 % red) lives in
 // heat.ts, shared with the per-core grid
 
-/** "rgb(...)" / "#rrggbb" -> "rgba(...,a)": the area fills reuse the line
- *  colours at 22 % alpha, same rule as the core cells */
+/** "rgb(...)" / "rgba(...)" / "#rrggbb" / "#rgb" -> "rgba(...,a)": the area
+ *  fills reuse the line colours at 22 % alpha, same rule as the core cells.
+ *  rgba() is REWRITTEN (the channel is replaced): the old version returned it
+ *  untouched, so an already-translucent colour kept its own alpha instead of
+ *  getting the fill's 22 %. Both the legacy comma form and the modern
+ *  space/slash form are parsed; the alpha component is always replaced. */
 function withAlpha(color: string, a: number): string {
-  if (color.startsWith("rgba")) return color;
-  if (color.startsWith("rgb(")) return color.replace("rgb(", "rgba(").replace(")", `,${a})`);
-  const m = /^#([0-9a-f]{6})$/i.exec(color);
-  if (m) {
-    const n = parseInt(m[1], 16);
+  const c = color.trim();
+  const fn = /^rgba?\(([^)]*)\)$/i.exec(c);
+  if (fn) {
+    const parts = fn[1].split(/[\s,/]+/).filter((p) => p.length > 0);
+    if (parts.length < 3) return c;
+    return `rgba(${parts[0]},${parts[1]},${parts[2]},${a})`;
+  }
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c);
+  if (hex) {
+    const h = hex[1].length === 3
+      ? hex[1].split("").map((ch) => ch + ch).join("")
+      : hex[1];
+    const n = parseInt(h, 16);
     return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
   }
   return color;
+}
+
+// identity ids for the spec callbacks (colorAt): the overlay cache signature
+// has to notice a new closure, and a function cannot be stringified
+const fnIds = new WeakMap<object, number>();
+let fnSeq = 0;
+function fnId(f: unknown): number {
+  if (typeof f !== "function") return 0;
+  let id = fnIds.get(f);
+  if (id === undefined) {
+    id = ++fnSeq;
+    fnIds.set(f, id);
+  }
+  return id;
+}
+
+/** first index i with xs[i] >= target — xs is time-ordered, so the sample
+ *  window is a contiguous slice and can be located in log(n) instead of
+ *  walking the whole buffer (see collect) */
+function lowerBound(xs: ArrayLike<number>, target: number): number {
+  let lo = 0;
+  let hi = xs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (xs[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 export function Chart({
@@ -161,14 +198,12 @@ export function Chart({
   specs,
   height = 150,
   fill = false,
-  fillMin,
   windowSec = null,
   yRange = null,
   yMaxAtLeast = null,
   yLowerAt = null,
   yMinFixed = null,
   y2Range = null,
-  yTickFmt,
   fmt,
   legendValues = true,
   legendNote,
@@ -182,6 +217,11 @@ export function Chart({
   // viewport clock in data-time seconds: advances with wall clock only,
   // corrected FORWARD and gradually (never snaps to a sample timestamp)
   const slideRef = useRef({ edge: 0, target: 0, at: 0 });
+  // revision of the data/host geometry: the overlay caches its paths and
+  // gradients per revision (see paintOverlay), so the 10 Hz ticker reuses
+  // them and only rebuilds when a new buffer arrives (~2 Hz) or the layout
+  // changes (resize)
+  const dataRevRef = useRef(0);
   const dataRef = useRef({ times, values });
   dataRef.current = { times, values };
   // collect() runs inside the chart-creation effect, which does not re-run
@@ -189,15 +229,12 @@ export function Chart({
   // follows the toolbar instead of freezing at the mount-time value
   const windowSecRef = useRef(windowSec);
   windowSecRef.current = windowSec;
-  // same rule for the series styling and the axis formatter: they are
-  // captured by the chart-creation effect, whose key below is structural —
-  // a style-only change (color, width, dash, fill, a new formatter
-  // closure) must repaint without a rebuild, so the overlay and the axis
-  // values read them through refs instead of the creation-time snapshot
+  // same rule for the series styling: it is captured by the chart-creation
+  // effect, whose key below is structural — a style-only change (color,
+  // width, dash, fill) must repaint without a rebuild, so the overlay reads
+  // the specs through this ref instead of the creation-time snapshot
   const specsRef = useRef(specs);
   specsRef.current = specs;
-  const yTickFmtRef = useRef(yTickFmt);
-  yTickFmtRef.current = yTickFmt;
 
   const yKey = yRange ? yRange.join(":") : `cap:${yMaxAtLeast ?? ""}|${yLowerAt ?? ""}|${yMinFixed ?? ""}`;
   const y2Key = y2Range ? y2Range.join(":") : "";
@@ -225,14 +262,6 @@ export function Chart({
             font: AXIS_FONT,
             size: 46,
             grid: { show: true, stroke: gridColor, width: 1 },
-            // the formatter is read through a ref: a new closure (same
-            // shape) applies from the next redraw, not only on a rebuild
-            values: yTickFmt
-              ? (_self: uPlot, splits: number[]) => {
-                  const f = yTickFmtRef.current;
-                  return splits.map((v) => (f != null ? f(v) : String(v)));
-                }
-              : undefined,
           },
           // uPlot's default side for the third axis is LEFT (side: 3), which
           // drew a second column of ticks next to the y axis; only create it
@@ -372,18 +401,46 @@ export function Chart({
       // showed it — a sample always sat inside the margin. The anchors are
       // farther than m from any kept point, hence outside every moving-
       // average window, so in-view values stay bit-identical.
-      const keep: number[] = [];
+      //
+      // Cost note: the buffer holds 1800-2400 samples (the full history) but
+      // only ~120-400 of them are inside the window (60 s..15 min at 2 Hz).
+      // xs ascends, so the window is a contiguous slice: lowerBound finds its
+      // left edge in log(n) instead of walking the whole buffer, and the scan
+      // STOPS at the first sample past xMax + m — that sample IS the right
+      // anchor, nothing after it can produce a vertex. Per paint and series
+      // this drops ~2000 loop iterations to ~window size (≈10-15x less work;
+      // with the overlay layer cache below the whole collect() now runs at
+      // the data rate, not at the 10 Hz ticker rate).
+      let start = lowerBound(xs, xMin - m);
+      // a buffer that is not ascending (timestamp jumped back after an engine
+      // restart) makes the binary search land anywhere: detect it with one
+      // comparison and fall back to the full scan the old code always did
+      if (start > 0 && start < xs.length && xs[start - 1] >= xMin - m) start = 0;
       let anchorL = -1;
+      for (let i = start - 1; i >= 0; i--) {
+        const v = ys[i];
+        if (v != null && !Number.isNaN(v)) {
+          anchorL = i; // nearest left-out sample with a real value
+          break;
+        }
+      }
       let anchorR = -1;
-      for (let i = 0; i < xs.length; i++) {
+      const keep: number[] = [];
+      for (let i = start; i < xs.length; i++) {
         const v = ys[i];
         if (v == null || Number.isNaN(v)) continue; // spanGaps: skip, keep line
         if (xs[i] < xMin - m) {
-          anchorL = i; // keep overwriting: xs is time-ordered, so the last
-          continue; // left-out point is the one closest to xMin
+          // only reachable in the non-ascending fallback (start reset to 0);
+          // with the binary-searched edge the loop starts inside the window
+          anchorL = i; // last left-out sample wins: xs is time-ordered
+          continue;
         }
         if (xs[i] > xMax + m) {
           if (anchorR < 0) anchorR = i; // first right-out point is closest to xMax
+          // ascending buffer: every later sample is further right, stop here.
+          // A non-ascending neighbour falls through to the full scan instead
+          // of cutting samples that are still visible.
+          if (i + 1 >= xs.length || xs[i + 1] >= xs[i]) break;
           continue;
         }
         keep.push(i);
@@ -470,6 +527,98 @@ export function Chart({
       return { pts, vals };
     };
 
+    // One cached layer per series: the traced Path2D outline (stroke) and
+    // area (fill) plus the paint styles. Building these costs the whole
+    // collect()/smoothing/decimation pass plus, for heat series, a gradient
+    // with one stop per point — several hundred stops. Nothing in them
+    // depends on the wall clock, only on the data revision, the y scales, the
+    // plot box and the styles; a sliding x-window of constant span is a pure
+    // translation of the same pixels, so between data ticks (data ~2 Hz,
+    // ticker 10 Hz) the ticker just shifts the cached paths. That is the
+    // whole point: 19 charts x 4 series were re-tessellated 10 times a
+    // second for data that changes twice a second.
+    type Layer = {
+      stroke: Path2D;
+      fill: Path2D | null;
+      strokeStyle: string | CanvasGradient;
+      fillStyle: string | CanvasGradient | null;
+      width: number;
+      dash: number[];
+    };
+    let layers: Layer[] = [];
+    let hasCache = false;
+    let layerSig = "";
+    let layerXMin = 0;
+    let layerSpan = 0;
+
+    /** styles are read through specsRef on every paint, so hash them into the
+     *  cache signature: a colour/width/dash/fill change repaints the cached
+     *  paths instead of being ignored until the next data tick */
+    const styleKey = (): string =>
+      specsRef.current
+        .map((s) =>
+          [
+            s.color,
+            s.width ?? 1.6,
+            s.dash ? s.dash.join(",") : "",
+            s.fill ?? "",
+            s.heat ? 1 : 0,
+            s.fillAuto ? 1 : 0,
+            s.scale ?? "y",
+            fnId(s.colorAt),
+          ].join("~"),
+        )
+        .join(";");
+
+    const rebuildLayers = (ctx: CanvasRenderingContext2D, bottom: number) => {
+      const collected: { pts: Array<[number, number]>; vals: number[] }[] = [];
+      for (let si = 1; si < chart.series.length; si++) collected.push(collect(si));
+      layers = [];
+      for (let k = 0; k < collected.length; k++) {
+        const spec = specsRef.current[k];
+        const { pts, vals } = collected[k];
+        if (!spec || pts.length < 2) continue;
+        // area fill under the spline — every series gets one, by the same
+        // rule as the core cells: the line colour at 22 % alpha, as a
+        // gradient where the line colour varies along x; explicit spec.fill
+        // wins
+        let fillPath: Path2D | null = null;
+        let fillStyle: string | CanvasGradient | null = null;
+        const wants = spec.fill || spec.heat || spec.colorAt || spec.fillAuto;
+        if (wants) {
+          const plain = spec.fill && !spec.heat && !spec.colorAt;
+          const colorAt = (i: number): string => {
+            if (spec.heat) return withAlpha(heatColor(vals[i]), 0.22);
+            if (spec.colorAt) return withAlpha(spec.colorAt(vals[i]), 0.22);
+            return withAlpha(spec.color, 0.22);
+          };
+          fillPath = new Path2D();
+          traceSmooth(fillPath, pts);
+          fillPath.lineTo(pts[pts.length - 1][0], bottom);
+          fillPath.lineTo(pts[0][0], bottom);
+          fillPath.closePath();
+          fillStyle = plain ? (spec.fill as string) : gradAlongX(ctx, pts, colorAt);
+        }
+        // the spline itself: heat series get a load-coloured gradient
+        // stroke, the rest their solid colour
+        const path = new Path2D();
+        traceSmooth(path, pts);
+        const strokeStyle: string | CanvasGradient = spec.heat
+          ? gradAlongX(ctx, pts, (i) => heatColor(vals[i]))
+          : spec.colorAt
+            ? gradAlongX(ctx, pts, (i) => spec.colorAt!(vals[i]))
+            : spec.color;
+        layers.push({
+          stroke: path,
+          fill: fillPath,
+          strokeStyle,
+          fillStyle,
+          width: spec.width ?? 1.6,
+          dash: spec.dash ?? [],
+        });
+      }
+    };
+
     const paintOverlay = () => {
       const c = overlay;
       const w = el.clientWidth;
@@ -493,57 +642,66 @@ export function Chart({
       const bbox = (chart as unknown as { bbox: { left: number; top: number; width: number; height: number } }).bbox;
       ox = bbox.left / dpr;
       oy = bbox.top / dpr;
+      const plotW = bbox.width / dpr;
+      const plotH = bbox.height / dpr;
+      const bottom = oy + plotH;
+      const xMin = chart.scales.x.min ?? 0;
+      const xMax = chart.scales.x.max ?? 0;
+      const span = xMax - xMin;
+      // Everything a cached path depends on EXCEPT the x-window offset: the
+      // y scales (uPlot re-ranges them with the data), the plot box (axis
+      // labels change the left/top inset), the canvas size and dpr (a window
+      // move to another screen), the styles, and the data revision (bumped by
+      // setData and by the ResizeObserver). Any of them => rebuild.
+      const sig = [
+        w,
+        h,
+        dpr,
+        bbox.left,
+        bbox.top,
+        bbox.width,
+        bbox.height,
+        chart.scales.y?.min,
+        chart.scales.y?.max,
+        chart.scales.y2?.min,
+        chart.scales.y2?.max,
+        dataRevRef.current,
+        styleKey(),
+      ].join("|");
+      if (!hasCache || sig !== layerSig || !(span > 0) || Math.abs(span - layerSpan) > 1e-6) {
+        rebuildLayers(ctx, bottom);
+        hasCache = true;
+        layerSig = sig;
+        layerXMin = xMin;
+        layerSpan = span;
+      }
+      // the window slid by d(edge) at a constant span: the same pixels move
+      // dx to the left, so the cached paths (and their gradients, which are
+      // painted in user space) are only translated
+      const dx = span > 0 && layerSpan > 0 ? -((xMin - layerXMin) / layerSpan) * plotW : 0;
       ctx.save();
       // clip() leaves the rect subpath in the current path — beginPath()
-      // before tracing, or stroke() paints the clip rect as a "frame"
+      // before tracing, or stroke() paints the clip rect as a "frame".
+      // Clipped BEFORE the translate so the frame stays the plot box.
       ctx.beginPath();
-      ctx.rect(ox, oy, bbox.width / dpr, bbox.height / dpr);
+      ctx.rect(ox, oy, plotW, plotH);
       ctx.clip();
-      const collected: { pts: Array<[number, number]>; vals: number[] }[] = [];
-      for (let si = 1; si < chart.series.length; si++) collected.push(collect(si));
-      const bottom = oy + bbox.height / dpr;
-      // pass 1: area fills under the splines — every series gets one, by the
-      // same rule as the core cells: the line colour at 22 % alpha, as a
-      // gradient where the line colour varies along x; explicit spec.fill wins
-      for (let k = 0; k < collected.length; k++) {
-        const spec = specsRef.current[k];
-        const { pts, vals } = collected[k];
-        if (!spec || pts.length < 2) continue;
-        const wants = spec.fill || spec.heat || spec.colorAt || spec.fillAuto;
-        if (!wants) continue;
-        const plain = spec.fill && !spec.heat && !spec.colorAt;
-        const colorAt = (i: number): string => {
-          if (spec.heat) return withAlpha(heatColor(vals[i]), 0.22);
-          if (spec.colorAt) return withAlpha(spec.colorAt(vals[i]), 0.22);
-          return withAlpha(spec.color, 0.22);
-        };
-        const fill = new Path2D();
-        traceSmooth(fill, pts);
-        fill.lineTo(pts[pts.length - 1][0], bottom);
-        fill.lineTo(pts[0][0], bottom);
-        fill.closePath();
-        ctx.fillStyle = plain ? (spec.fill as string) : gradAlongX(ctx, pts, colorAt);
-        ctx.fill(fill);
+      if (dx !== 0) ctx.translate(dx, 0);
+      // pass 1: the area fills
+      for (const L of layers) {
+        if (!L.fill || L.fillStyle == null) continue;
+        ctx.fillStyle = L.fillStyle;
+        ctx.fill(L.fill);
       }
-      // pass 2: the splines themselves; heat series get a load-coloured
-      // gradient stroke, the rest their solid colour
-      for (let k = 0; k < collected.length; k++) {
-        const spec = specsRef.current[k];
-        const { pts, vals } = collected[k];
-        if (!spec || pts.length < 2) continue;
-        const path = new Path2D();
-        traceSmooth(path, pts);
-        ctx.lineWidth = spec.width ?? 1.6;
+      // pass 2: the splines
+      for (const L of layers) {
+        ctx.lineWidth = L.width;
         ctx.lineJoin = "round";
-        ctx.setLineDash(spec.dash ?? []);
-        ctx.strokeStyle = spec.heat
-          ? gradAlongX(ctx, pts, (i) => heatColor(vals[i]))
-          : spec.colorAt
-            ? gradAlongX(ctx, pts, (i) => spec.colorAt!(vals[i]))
-            : spec.color;
-        ctx.stroke(path);
-        ctx.setLineDash([]);
+        ctx.setLineDash(L.dash);
+        ctx.strokeStyle = L.strokeStyle;
+        ctx.stroke(L.stroke);
       }
+      ctx.setLineDash([]);
       ctx.restore();
     };
     // an exception inside an effect unmounts the whole React root, so a paint
@@ -563,6 +721,9 @@ export function Chart({
       const h = fill ? (wrapRef.current?.clientHeight ?? 0) : height;
       if (w > 0 && h > 0) {
         chart.setSize({ width: w, height: h });
+        // the size/plot box already sits in the cache signature; the bump is
+        // belt and braces so a resize can never reuse a stale layer
+        dataRevRef.current++;
         safePaint();
       }
     });
@@ -584,6 +745,8 @@ export function Chart({
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
+    // new buffers: the overlay layer cache must rebuild (paths, gradients)
+    dataRevRef.current++;
     if (empty) {
       // non-empty -> empty: drop the last drawing instead of leaving it on
       // screen under the transparent "нет данных" hint. setData gets the
@@ -600,10 +763,19 @@ export function Chart({
     if (windowSec != null) {
       const s = slideRef.current;
       const target = times[times.length - 1] - VIEW_DELAY;
-      if (s.edge === 0 || target - s.edge > SNAP_AHEAD) {
-        s.edge = target; // first sync, or long data gap (hidden tab): snap
+      if (target < s.edge - SNAP_AHEAD) {
+        // the sample time went BACKWARDS (engine restart, a replaced buffer,
+        // a clock step): target used to be monotone, so a single such event
+        // parked the window ahead of the data for good and the chart froze.
+        // Re-anchor the whole clock on the new frontier.
+        s.edge = target;
+        s.target = target;
+      } else {
+        if (s.edge === 0 || target - s.edge > SNAP_AHEAD) {
+          s.edge = target; // first sync, or long data gap (hidden tab): snap
+        }
+        s.target = Math.max(s.target, target);
       }
-      s.target = Math.max(s.target, target);
       chart.setScale("x", { min: (s.edge - windowSec) * 1000, max: s.edge * 1000 });
     }
     heatPaintRef.current?.();
@@ -658,7 +830,7 @@ export function Chart({
       <div
         className="chart-canvas-wrap"
         ref={wrapRef}
-        style={fill ? ({ "--fill-min": `${fillMin ?? height}px` } as CSSProperties) : undefined}
+        style={fill ? ({ "--fill-min": `${height}px` } as CSSProperties) : undefined}
       >
         {empty && <div className="chart-empty">{emptyHint}</div>}
       </div>
