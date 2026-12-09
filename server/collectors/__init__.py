@@ -21,6 +21,7 @@ def collect_snapshot() -> dict:
             "load5": cpu_d["load5"],
             "load15": cpu_d["load15"],
             "cores_pct": cpu_d["cores_pct"],
+            "temp_c": cpu_d.get("temp_c"),
         },
         "gpus": gpu_d["gpus"],
         "mem": {

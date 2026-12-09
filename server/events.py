@@ -40,6 +40,7 @@ def _compact(snap: dict) -> dict:
             "load5": cpu.get("load5") or 0.0,
             "load15": cpu.get("load15") or 0.0,
             "cores_pct": cpu.get("cores_pct") or [],
+            "temp_c": cpu.get("temp_c"),
         },
         "gpus": [
             {

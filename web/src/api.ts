@@ -13,6 +13,8 @@ export interface CpuState {
   load15: number;
   /** per-core utilisation in %, one entry per logical core */
   cores_pct: number[];
+  /** CPU package temperature in °C (k10temp Tctl / coretemp Package), null when the host has no sensor */
+  temp_c?: number | null;
 }
 
 export interface GpuState {

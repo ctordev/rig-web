@@ -21,9 +21,13 @@ const GAP = 6;              // gap between cells
 const PAD = 4;              // inner padding
 const LABEL_H = 10;         // top row inside a cell (index / current value)
 const TOP_PAD = 6;          // gap between the label row and the history strip
-const ROWS = 6;             // fixed row count: the canvas height must not
-                            // depend on the container width, or every zoom
-                            // step reflows the grid and the card jumps
+const CELL_W = 44;          // minimum cell width: what does not fit wraps
+                            // downward into new rows (the way the Strata
+                            // task chips wrap) instead of squeezing into
+                            // overlapping cells
+const ROWS = 6;             // design row count at full width (48 cores ->
+                            // 8 columns); when the cells would squeeze under
+                            // CELL_W the grid keeps the width and grows rows
 const STEP_MS = 100;        // ticker step, matches Chart.tsx
 const SNAP_AHEAD = 5;       // long data gap (hidden tab): snap, not crawl
 
@@ -133,10 +137,17 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     return () => ro.disconnect();
   }, []);
 
-  // fixed rows, variable cell width: height stays constant across widths
-  const cols = hist.nCores > 0 ? Math.max(1, Math.ceil(hist.nCores / ROWS)) : 1;
+  // design grid: ROWS rows (48 cores -> 8 columns), cells fill the width.
+  // When the cells would squeeze under CELL_W the column count steps down
+  // and the grid grows rows downward instead — chips-wrap style, cells keep
+  // their minimum size and never overlap
+  const maxCols = width > 0
+    ? Math.max(1, Math.floor((width + GAP) / (CELL_W + GAP)))
+    : 1;
+  const designCols = hist.nCores > 0 ? Math.ceil(hist.nCores / ROWS) : 1;
+  const cols = Math.max(1, Math.min(designCols, maxCols, hist.nCores || 1));
   const colStep = width / cols;
-  const cellW = Math.max(24, colStep - GAP);
+  const cellW = Math.max(CELL_W, colStep - GAP);
   const rows = hist.nCores > 0 ? Math.ceil(hist.nCores / cols) : 0;
   const canvasH = rows > 0 ? rows * (CELL_H + GAP) - GAP : 0;
 

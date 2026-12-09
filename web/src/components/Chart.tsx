@@ -98,6 +98,11 @@ export interface ChartProps {
   yTickFmt?: (v: number) => string;
   /** format legend values (default: fmtNum) */
   fmt?: (v: number | null) => string;
+  /** hide the latest values in the legend (when the card's own Stats row
+   *  already shows them — otherwise the numbers read twice) */
+  legendValues?: boolean;
+  /** drop the legend entirely (the card labels its series elsewhere) */
+  legend?: boolean;
   /** sparkline mode: no axes, grid, legend or cursor */
   compact?: boolean;
   /** placeholder shown while there is no data */
@@ -178,6 +183,8 @@ export function Chart({
   y2Range = null,
   yTickFmt,
   fmt,
+  legendValues = true,
+  legend: showLegend = true,
   compact = false,
   emptyHint = "нет данных",
 }: ChartProps) {
@@ -606,7 +613,7 @@ export function Chart({
   }, [windowSec]);
 
   const legend = useMemo(() => {
-    if (compact) return null;
+    if (compact || !showLegend) return null;
     return (
       <div className="chart-legend">
         {specs.map((s, i) => {
@@ -615,13 +622,13 @@ export function Chart({
             <span className="legend-chip" key={s.label}>
               <i style={{ background: s.colorAt && v != null ? s.colorAt(v) : s.color }} />
               {s.label}
-              <b>{fmt ? fmt(v) : fmtNum(v, 1)}</b>
+              {legendValues && <b>{fmt ? fmt(v) : fmtNum(v, 1)}</b>}
             </span>
           );
         })}
       </div>
     );
-  }, [specs, values, fmt, compact]);
+  }, [specs, values, fmt, legendValues, showLegend, compact]);
 
   return (
     <div className={compact ? "chart chart-compact" : fill ? "chart chart-fill" : "chart"}>

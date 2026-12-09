@@ -69,8 +69,9 @@ def check_state():
     for key in ("ts", "cpu", "gpus", "mem", "disk", "net", "strata"):
         report(f"state has '{key}'", key in body)
     cpu = body.get("cpu", {})
-    report("cpu.load1/5/15 + cores_pct",
-           all(k in cpu for k in ("load1", "load5", "load15", "cores_pct")))
+    report("cpu.load1/5/15 + cores_pct + temp_c",
+           all(k in cpu for k in ("load1", "load5", "load15", "cores_pct", "temp_c")),
+           f"temp_c={cpu.get('temp_c')}")
     gpus = body.get("gpus", [])
     report("gpus: 2x V100 fake", len(gpus) == 2 and "V100" in str(gpus[0].get("name", "")),
            f"gpus={len(gpus)}")

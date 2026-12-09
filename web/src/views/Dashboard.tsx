@@ -49,6 +49,10 @@ const CPU_SPECS: SeriesSpec[] = [
   { label: "load 15", color: C.dim, dash: [2, 3] },
 ];
 
+const CPU_TEMP_SPEC: SeriesSpec[] = [
+  { label: "темп., °C", color: C.amber, colorAt: tempColor },
+];
+
 const MEM_SPECS: SeriesSpec[] = [
   { label: "занято, ГиБ", color: C.blue, fill: FILL.blue },
   { label: "доступно, ГиБ", color: C.green, fill: FILL.green },
@@ -103,6 +107,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
     const load1: (number | null)[] = [];
     const load5: (number | null)[] = [];
     const load15: (number | null)[] = [];
+    const cpuTemp: (number | null)[] = [];
     const memUsed: (number | null)[] = [];
     const memAvail: (number | null)[] = [];
     const hugeGiB: (number | null)[] = [];
@@ -121,6 +126,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
       load1.push(p.cpu?.load1 ?? null);
       load5.push(p.cpu?.load5 ?? null);
       load15.push(p.cpu?.load15 ?? null);
+      cpuTemp.push(p.cpu?.temp_c ?? null);
 
       memUsed.push(p.mem?.used_gib ?? null);
       memAvail.push(p.mem?.avail_gib ?? null);
@@ -149,7 +155,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
       });
     }
     return {
-      cpuAvg, load1, load5, load15,
+      cpuAvg, load1, load5, load15, cpuTemp,
       memUsed, memAvail, hugeGiB,
       dRead, dWrite, dIo,
       netRx, netTx,
@@ -202,6 +208,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
   };
   const strataAns = lastFinite(strataHist.ans);
   const strataAct = lastFinite(strataHist.act) ?? 0;
+  const cpuTempNow = lastFinite(d.cpuTemp);
 
   // engine state chips, duplicated from the Strata tab's progress card; a
   // slot-less (parallel=0) model names its phase in the /metrics `live` block
@@ -263,17 +270,46 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
 
       <div className="dash-grid">
         <Card title="ЦП" badge={<Badge tone={cores ? "info" : "dim"}>{cores} ядер</Badge>}>
+          {/* two columns: left = everything else (load stats + the small
+              package-temperature graph on one row, then the aggregate chart),
+              right = the per-core grid. The temperature graph never sits over
+              the cores */}
           <div className="cpu-split">
             <div className="cpu-col cpu-col-fill">
-              <Stats
-                items={[
-                  { label: "загрузка", value: `${fmtNum(cpuNow, 0)} %` },
-                  { label: "load 1", value: fmtNum(latest?.cpu?.load1, 2) },
-                  { label: "load 5", value: fmtNum(latest?.cpu?.load5, 2) },
-                  { label: "load 15", value: fmtNum(latest?.cpu?.load15, 2) },
-                ]}
-              />
-              <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={CPU_SPECS} height={140} fill windowSec={windowSec} yRange={PCT_RANGE} />
+              <div className="cpu-toprow">
+                <Stats
+                  items={[
+                    { label: "загрузка", value: `${fmtNum(cpuNow, 0)} %` },
+                    { label: "load 1", value: fmtNum(latest?.cpu?.load1, 2) },
+                    { label: "load 5", value: fmtNum(latest?.cpu?.load5, 2) },
+                    { label: "load 15", value: fmtNum(latest?.cpu?.load15, 2) },
+                  ]}
+                />
+                {/* temperature: no caption text (the label is a tooltip), the
+                    value sits on the graph, the graph is squeezed into a small
+                    frame; same y-bounds as the GPU temperature charts */}
+                <div className="cpu-temp" title="температура процессора (пакет)">
+                  <div className="cpu-temp-frame">
+                    <span
+                      className="cpu-temp-val"
+                      style={cpuTempNow != null ? { color: tempColor(cpuTempNow) } : undefined}
+                    >
+                      {cpuTempNow != null ? `${fmtNum(cpuTempNow, 0)} °C` : "—"}
+                    </span>
+                    <Chart
+                      times={times}
+                      values={[d.cpuTemp]}
+                      specs={CPU_TEMP_SPEC}
+                      height={40}
+                      windowSec={windowSec}
+                      yMaxAtLeast={75}
+                      yLowerAt={20}
+                      compact
+                    />
+                  </div>
+                </div>
+              </div>
+              <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={CPU_SPECS} height={140} fill windowSec={windowSec} yRange={PCT_RANGE} legend={false} />
             </div>
             <div className="cpu-col">
               <CpuCores points={points} />
@@ -320,9 +356,9 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
               the CPU's natural height and the charts stretch into it instead
               of stretching the CPU */}
           <div className="speed-mini-grid">
-            <Chart times={strataHist.times} values={[strataHist.ans0]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
-            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
-            <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.ans0]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} legendValues={false} />
+            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} legendValues={false} />
+            <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} legendValues={false} />
           </div>
         </Card>
 
@@ -340,6 +376,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
               height={130}
               windowSec={windowSec}
               yRange={PCT_RANGE}
+              legendValues={false}
             />
             {/* row 2: температура | мощность | память */}
             <div className="gpu-trio">
@@ -351,6 +388,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                 windowSec={windowSec}
                 yMaxAtLeast={75}
                 yLowerAt={20}
+                legendValues={false}
               />
               <Chart
                 times={times}
@@ -359,6 +397,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                 height={100}
                 windowSec={windowSec}
                 yRange={g.power_limit > 0 ? [0, g.power_limit] : null}
+                legendValues={false}
               />
               <Chart
                 times={times}
@@ -367,6 +406,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                 height={100}
                 windowSec={windowSec}
                 yRange={PCT_RANGE}
+                legendValues={false}
               />
             </div>
           </Card>
@@ -388,7 +428,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                 { label: "swap", value: `${fmtNum(latest?.mem?.swap_used_gib, 1)} ГиБ` },
               ]}
             />
-            <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={110} windowSec={windowSec} />
+            <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={110} windowSec={windowSec} legendValues={false} />
           </Card>
 
           <Card title="Сеть">
@@ -398,7 +438,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                 { label: "tx", value: `${fmtNum(latest?.net?.tx_mib_s, 2)} МиБ/с` },
               ]}
             />
-            <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={110} windowSec={windowSec} />
+            <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={110} windowSec={windowSec} legendValues={false} />
           </Card>
 
           <Card
@@ -416,7 +456,7 @@ export function Dashboard({ points }: { points: StateSnapshot[] }) {
                 { label: "%io", value: `${fmtNum(latest?.disk?.io_pct, 0)} %` },
               ]}
             />
-            <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={DISK_SPECS} height={110} windowSec={windowSec} y2Range={PCT_RANGE} />
+            <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={DISK_SPECS} height={110} windowSec={windowSec} y2Range={PCT_RANGE} legendValues={false} />
             <div className="table-wrap">
               <table className="table">
                 <thead>

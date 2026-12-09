@@ -1210,13 +1210,15 @@ a.btn {
   background: transparent;
 }
 
-/* ---- dashboard: CPU card split (aggregate chart | per-core grid) ---- */
-/* 30/70: the per-core grid is the wide one — CpuCores sizes its cells off
-   the container width, so the cores column gets the extra space; the
-   aggregate chart stays readable at 30 % */
+/* ---- dashboard: CPU card split (everything else | per-core grid) ---- */
+/* two columns: left = the load stats + the small package-temperature graph
+   (one row) and the aggregate chart below; right = the per-core grid. Equal
+   widths keep the cores column wide enough for its 8×6 design grid (8 cells
+   need ~400 px) while the left fits the stats and the small temperature
+   graph; on a narrow window the cores wrap (CpuCores) before squeezing */
 .cpu-split {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 7fr);
+  grid-template-columns: minmax(340px, 1fr) minmax(0, 1fr);
   gap: 12px;
   /* stretch: the columns share the card height so the aggregate chart can
      fill its column instead of ending early with a dead band below */
@@ -1224,16 +1226,51 @@ a.btn {
   margin-top: 2px;
 }
 
-/* the aggregate column is a flex column so its chart (fill mode, floor =
-   the 140 px design height) eats the leftover card height */
+/* the left column is a flex column so its chart (fill mode, floor = the
+   140 px design height) eats the leftover card height below the top row */
 .cpu-col-fill {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-.cpu-split .stats {
-  margin-bottom: 8px;
+/* top row of the left column: load stats on the left, the small package
+   temperature graph on the right */
+.cpu-toprow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+/* the temperature widget: a small bordered frame around a squeezed sparkline,
+   the current value overlaid on the graph; there is no caption text — the
+   name is the frame's tooltip */
+.cpu-temp {
+  flex: 0 0 auto;
+}
+
+.cpu-temp-frame {
+  position: relative;
+  width: 128px;
+  padding: 3px 5px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.cpu-temp-val {
+  position: absolute;
+  top: 4px;
+  right: 7px;
+  z-index: 2;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 4px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
 }
 
 @media (max-width: 700px) {
