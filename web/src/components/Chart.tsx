@@ -102,6 +102,12 @@ export interface ChartProps {
   /** hide the latest values in the legend (when the card's own Stats row
    *  already shows them — otherwise the numbers read twice) */
   legendValues?: boolean;
+  /** per-series parenthesised note right after the label in the legend:
+   *  live context from the snapshot (GPU memory used/free GiB). It is
+   *  deliberately NOT part of the series definition — a label change
+   *  feeds specsKey and rebuilds the uPlot instance, while the note only
+   *  re-renders the chip */
+  legendNote?: (seriesIdx: number) => string | null;
   /** drop the legend entirely (the card labels its series elsewhere) */
   legend?: boolean;
   /** sparkline mode: no axes, grid, legend or cursor */
@@ -165,6 +171,7 @@ export function Chart({
   yTickFmt,
   fmt,
   legendValues = true,
+  legendNote,
   legend: showLegend = true,
   compact = false,
   emptyHint = "нет данных",
@@ -631,17 +638,19 @@ export function Chart({
       <div className="chart-legend">
         {specs.map((s, i) => {
           const v = lastNonNull(values[i]);
+          const note = legendNote?.(i);
           return (
             <span className="legend-chip" key={s.label}>
               <i style={{ background: s.colorAt && v != null ? s.colorAt(v) : s.color }} />
               {s.label}
+              {note != null && ` (${note})`}
               {legendValues && <b>{fmt ? fmt(v) : fmtNum(v, 1)}</b>}
             </span>
           );
         })}
       </div>
     );
-  }, [specs, values, fmt, legendValues, showLegend, compact]);
+  }, [specs, values, fmt, legendValues, legendNote, showLegend, compact]);
 
   return (
     <div className={compact ? "chart chart-compact" : fill ? "chart chart-fill" : "chart"}>

@@ -446,6 +446,14 @@ export function Dashboard({
                 windowSec={windowSec}
                 yRange={PCT_RANGE}
                 fmt={(v) => fmtNum(v, 0)}
+                legendNote={() => {
+                  // narrowing must happen on locals: `g` is a closure
+                  // variable, TS will not keep the null-check narrowing
+                  const used = g.mem_used_mib;
+                  const total = g.mem_total_mib;
+                  if (used == null || total == null) return null;
+                  return `занято ${fmtNum(used / 1024, 1)} / свободно ${fmtNum(Math.max(0, total - used) / 1024, 1)} ГиБ`;
+                }}
               />
             </div>
           </Card>
