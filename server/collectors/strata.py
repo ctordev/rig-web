@@ -46,8 +46,12 @@ _ENGINE_LOCK = threading.Lock()
 _ENGINE_CACHE = {"ts": 0.0, "data": None}
 # `parallel` the model's starter config declares, keyed by model id:
 # /v1/models does not report it for slot-less models and the config JSON
-# sits on disk, so it is resolved once per model, not once per collect
+# sits on disk, so it is resolved once per model, not once per collect.
+# The entries expire though: a config edited on the rig (a new parallel,
+# a rewritten starter) must reach the Strata tab without a service restart —
+# the model list rescans every 3 s, this cache must not lag it forever.
 _PARALLEL_CACHE: dict = {}
+_PARALLEL_CACHE_SEC = 30.0
 
 
 def _fake():
@@ -171,15 +175,18 @@ def _declared_parallel(model_id: str) -> int:
     /v1/models reports no `parallel` for slot-less models, so collect() fills
     it in from the config JSON. The lookup walks the starter list and reads
     the file — cached per model id (ids come from the engine's own list, a
-    handful), it runs once per model instead of once per second."""
+    handful), it runs once per model per TTL window instead of once per
+    second, yet a config edit on the rig surfaces within _PARALLEL_CACHE_SEC."""
     if not model_id:
         return 0
+    now = time.monotonic()
     with _ENGINE_LOCK:
-        if model_id in _PARALLEL_CACHE:
-            return _PARALLEL_CACHE[model_id]
+        hit = _PARALLEL_CACHE.get(model_id)
+        if hit is not None and now - hit[0] < _PARALLEL_CACHE_SEC:
+            return hit[1]
     par = _config_field(_conf_for_model(model_id), "parallel")
     with _ENGINE_LOCK:
-        _PARALLEL_CACHE[model_id] = par
+        _PARALLEL_CACHE[model_id] = (now, par)
     return par
 
 

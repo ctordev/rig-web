@@ -283,8 +283,12 @@ export function Strata({
   const slotCount = work.slots_effective ?? engine.parallel ?? 16;
   // A model that declares no slots runs one request at a time and holds no slot
   // grid, so the «Слоты» card is an empty frame and «Живые запросы» repeats the
-  // progress card line for line; both are dropped there
-  const soloEngine = (engine.parallel ?? 0) <= 1;
+  // progress card line for line; both are dropped there. The engine's own live
+  // answer (work.slots_effective) keeps the grid when the declared parallel is
+  // unknown (0) while the engine did start slots: some engines report no
+  // parallel in /v1/models, and the config fallback can miss a starter form it
+  // does not parse — telemetry names the slots it actually runs.
+  const soloEngine = (engine.parallel ?? 0) <= 1 && (work.slots_effective ?? 0) <= 1;
   const byIndex = new Map<number, MonitorSlot>();
   slots.forEach((s, i) => {
     const key = typeof s.slot === "number" ? s.slot : i;

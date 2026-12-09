@@ -13,9 +13,12 @@ from pathlib import Path
 
 import config
 
-# Both spellings occur in the starters: `--config path` and `--config=path`
-# (the = form used to be missed, silently yielding context/parallel = 0).
-_CONFIG_RE = re.compile(r"""--config(?:\s+|\s*=\s*)["']?([^\s"']*strata-[^\s"']*\.json)""")
+# Every spelling that occurs in the starters: `--config path` and `--config=path`
+# (the = form used to be missed, silently yielding context/parallel = 0), plus
+# the setup-generated form that quotes every exec argument on its own —
+# `--config "path"` and `"--config" "path"` (the fully quoted flag kept the
+# config from being found at all, so inkling/ultra showed context/parallel 0).
+_CONFIG_RE = re.compile(r"""--config["']?\s*=?["']?\s*([^\s"']*strata-[^\s"']*\.json)""")
 
 # The events hub ticks at 2 Hz and _conf_for_model() resolves the running
 # model through find_model() -> list_models(); a 3 s cache keeps the starter
@@ -86,7 +89,11 @@ def _family_of(model_id: str) -> str:
 
 
 def _parse_config(path: Path) -> dict:
-    """Extract model_name, parallel, --max-context from a strata config JSON."""
+    """Extract model_name, parallel and the context flag from a strata config JSON.
+
+    The context flag is spelled --max-context on the GGUF builds (qwen4exp)
+    and --max-ctx on the .strata builds (strata-q4-lite: Compact/Balanced/
+    Ultra), so both spellings are accepted."""
     out = {"model_name": "", "parallel": 0, "context": 0}
     try:
         data = json.loads(path.read_text())
@@ -109,10 +116,10 @@ def _parse_config(path: Path) -> dict:
         out["parallel"] = int(par or 0)
         ctx = 0
         for i, a in enumerate(args):
-            if a == "--max-context" and i + 1 < len(args):
+            if a in ("--max-context", "--max-ctx") and i + 1 < len(args):
                 ctx = _to_int(args[i + 1])
                 break
-            if a.startswith("--max-context="):
+            if a.startswith(("--max-context=", "--max-ctx=")):
                 ctx = _to_int(a.split("=", 1)[1])
                 break
         if not ctx:

@@ -156,6 +156,51 @@ def check_models():
         report("model items have all contract fields", True)
 
 
+def check_starter_parser():
+    """In-process unit check of the starter/config parsing in strata.py.
+
+    The setup-generated starters quote every exec argument on its own
+    ("--config" "path"), and the .strata builds spell the context flag
+    --max-ctx — both used to leave context/parallel at 0, so the model
+    list showed no slots and the Strata tab dropped its slot cards."""
+    sys.path.insert(0, str(SERVER_DIR))
+    import strata as ctl
+    forms = [
+        ("bare", "exec x --config /opt/strata-m.json --port 8080",
+         "/opt/strata-m.json"),
+        ("equals", "exec x --config=/opt/strata-m.json",
+         "/opt/strata-m.json"),
+        ("quoted value", 'exec x --config "$D/strata-m.json" --port 8080',
+         "$D/strata-m.json"),
+        ("quoted flag (setup-generated)",
+         'exec x "--engine" "strata" "--config" "$D/strata-m.json" "--port" "8080"',
+         "$D/strata-m.json"),
+    ]
+    for label, text, want in forms:
+        m = ctl._CONFIG_RE.search(text)
+        report(f"starter parse: --config {label}",
+               m is not None and m.group(1) == want,
+               f"got={m.group(1)!r}" if m else "no match")
+    tmp = tempfile.mkdtemp(prefix="rigweb-smoke-parse-")
+    try:
+        cfg = Path(tmp) / "strata-m.json"
+        cfg.write_text(json.dumps({"model_name": "m", "parallel": 2,
+                                   "args": ["--model", "/m/Ultra.strata",
+                                            "--max-ctx", "262144"]}))
+        got = ctl._parse_config(cfg)
+        report("config parse: --max-ctx (the .strata spelling)",
+               got["context"] == 262144 and got["parallel"] == 2,
+               f"got={got}")
+        cfg.write_text(json.dumps({"model_name": "m", "parallel": 16,
+                                   "args": ["--max-context", "327680"]}))
+        got = ctl._parse_config(cfg)
+        report("config parse: --max-context (the GGUF spelling) still works",
+               got["context"] == 327680 and got["parallel"] == 16,
+               f"got={got}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def check_start_stop():
     # take the id from /api/models so the check survives fake-list changes;
     # the literal below is only a fallback for a degenerate empty list
@@ -393,6 +438,7 @@ def main():
         wait_ready(proc)
         check_state()
         check_models()
+        check_starter_parser()
         check_start_stop()
         check_stats()
         check_usage_ledger()
