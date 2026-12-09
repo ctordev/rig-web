@@ -1006,11 +1006,11 @@ a.btn {
 
 /* live-task rows: a wrapping flex line, not a grid. The basis (25% − a share
    of the gap) fits at most four rows across — five would always overflow —
-   and flex-grow stretches a line to the full card width. The component sets
-   flex-grow: 0 inline on a trailing partial line, so a request there keeps
-   its column width instead of becoming a full-width band after a full line.
-   The 330 px floor keeps the texts from squeezing together when the card
-   narrows; below it the line simply holds three, two or one row. */
+   and flex-grow stretches a line to the full card width. The component pins
+   a trailing partial line to the width of one column of a full line (inline
+   flex: 0 0 <w>px): its items match the rows above instead of stretching into
+   a full-width band. The 330 px floor keeps the texts from squeezing together
+   when the card narrows; below it the line simply holds three, two or one row. */
 .task-list {
   display: flex;
   flex-wrap: wrap;

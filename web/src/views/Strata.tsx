@@ -286,10 +286,16 @@ export function Strata({
 
   // rows across: items fit while k*natural + (k-1)*gap <= width, gap 18 px,
   // natural = max(330 px floor, 25% - 13.5 px) — the same numbers as the CSS
+  const LIST_GAP = 18;
   const perLine =
     listW > 0
-      ? Math.max(1, Math.min(4, Math.floor((listW + 18) / (Math.max(330, listW / 4 - 13.5) + 18))))
+      ? Math.max(1, Math.min(4, Math.floor((listW + LIST_GAP) / (Math.max(330, listW / 4 - 13.5) + LIST_GAP))))
       : 1;
+  // the width one item takes in a full line (the row stretches to the card, so
+  // this is what the rows above actually show); the trailing partial line gets
+  // exactly this width, not its narrower natural basis — otherwise its items
+  // read as a different size than the columns above
+  const colW = perLine > 0 ? (listW - (perLine - 1) * LIST_GAP) / perLine : 0;
   // index where the trailing partial line starts, -1 when every line is full
   // (an empty list never reaches the partial case: 0 > perLine is false)
   const tailFrom =
@@ -521,7 +527,7 @@ export function Strata({
                   <div
                     key={r.id}
                     className="task-row"
-                    style={tailFrom >= 0 && i >= tailFrom ? { flexGrow: 0 } : undefined}
+                    style={tailFrom >= 0 && i >= tailFrom ? { flex: `0 0 ${colW}px` } : undefined}
                   >
                     <Badge tone={state === "generating" || state === "decoding" ? "ok" : "info"}>{state}</Badge>
                     <div className="task-body">
