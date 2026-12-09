@@ -5,7 +5,6 @@ processes whose names match strata/engine are listed first, then the global
 top-5 by IO rate.
 """
 import math
-import os
 import time
 
 import psutil
@@ -99,8 +98,8 @@ def _process_rates_and_snapshot(now, prev_proc):
 
 
 def collect() -> dict:
-    if config.FAKE or not os.path.exists("/proc/diskstats"):
-        return _fake()
+    if config.FAKE:
+        return _fake()  # synthetic: dev/CI only
     try:
         now = time.monotonic()
         r, w, io_ms, data = _diskio_totals()
@@ -131,4 +130,5 @@ def collect() -> dict:
         _PREV["top"] = result["top"]
         return result
     except Exception:
-        return _fake()
+        # no reading: a zeroed tick, never the synthetic collector output
+        return {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0, "top": []}

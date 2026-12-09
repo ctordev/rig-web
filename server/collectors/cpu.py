@@ -1,5 +1,4 @@
 """CPU collector: loadavg from /proc/loadavg + per-core percent via psutil."""
-import os
 import time
 
 import psutil
@@ -50,13 +49,18 @@ def _fake():
 
 
 def collect() -> dict:
-    if config.FAKE or not os.path.exists("/proc/loadavg"):
-        return _fake()
-    load1, load5, load15 = _read_loadavg()
-    return {
-        "load1": load1,
-        "load5": load5,
-        "load15": load15,
-        "cores_pct": psutil.cpu_percent(percpu=True),
-        "temp_c": _cpu_temp(),
-    }
+    if config.FAKE:
+        return _fake()  # synthetic: dev/CI only
+    try:
+        load1, load5, load15 = _read_loadavg()
+        return {
+            "load1": load1,
+            "load5": load5,
+            "load15": load15,
+            "cores_pct": psutil.cpu_percent(percpu=True),
+            "temp_c": _cpu_temp(),
+        }
+    except Exception:
+        # no reading: neutral, never the synthetic profile
+        return {"load1": 0.0, "load5": 0.0, "load15": 0.0,
+                "cores_pct": [], "temp_c": None}

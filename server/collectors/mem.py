@@ -1,6 +1,5 @@
 """Memory collector: /proc/meminfo (total/used/avail/swap + AnonHugePages)."""
 import math
-import os
 import time
 
 import config
@@ -35,8 +34,8 @@ def _fake():
 
 
 def collect() -> dict:
-    if config.FAKE or not os.path.exists("/proc/meminfo"):
-        return _fake()
+    if config.FAKE:
+        return _fake()  # synthetic host profile: dev/CI only
     try:
         info = _parse_meminfo()
         total_kb = info.get("MemTotal", 0)
@@ -52,4 +51,7 @@ def collect() -> dict:
             "hugepages_mib": info.get("AnonHugePages", 0) // 1024,
         }
     except Exception:
-        return _fake()
+        # real mode never fabricates a reading: an unavailable value is 0,
+        # never the synthetic profile the fake collector would return
+        return {"total_gib": 0.0, "used_gib": 0.0, "avail_gib": 0.0,
+                "swap_used_gib": 0.0, "hugepages_mib": 0}

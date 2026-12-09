@@ -107,7 +107,7 @@ export default function App() {
           </div>
           <div className="brand-text">
             <div className="brand-title">Strata Rig</div>
-            <div className="brand-sub">192.168.1.6</div>
+            <div className="brand-sub">{window.location.hostname}</div>
           </div>
         </div>
 

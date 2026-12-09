@@ -1,6 +1,5 @@
 """Network collector: /proc/net/dev deltas -> rx/tx MiB/s summed over interfaces."""
 import math
-import os
 import time
 
 import config
@@ -34,8 +33,8 @@ def _fake():
 
 
 def collect() -> dict:
-    if config.FAKE or not os.path.exists("/proc/net/dev"):
-        return _fake()
+    if config.FAKE:
+        return _fake()  # synthetic: dev/CI only
     try:
         now = time.monotonic()
         rx, tx = _read_netdev()
@@ -48,4 +47,6 @@ def collect() -> dict:
         _PREV.update(ts=now, rx=rx, tx=tx)
         return result
     except Exception:
-        return _fake()
+        # no reading: 0 rate, and _PREV is left untouched so the next tick
+        # measures from the last good sample; real mode never returns fake
+        return {"rx_mib_s": 0.0, "tx_mib_s": 0.0}
