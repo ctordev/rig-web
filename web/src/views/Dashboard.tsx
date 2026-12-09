@@ -405,7 +405,9 @@ export function Dashboard({
             title={`GPU ${g.idx} · ${g.name}`}
             badge={<Badge tone={(g.util_pct ?? 0) > 50 ? "ok" : "dim"}>{fmtNum(g.util_pct, 0)} %</Badge>}
           >
-            {/* row 1: загрузка — цвет линии зависит от значения (зелёный->красный) */}
+            {/* row 1: загрузка — цвет линии зависит от значения (зелёный->красный).
+                legendValues: у GPU-карточки нет своей строки Stats, так что
+                текущее значение читается прямо в легенде графика */}
             <Chart
               times={times}
               values={[d.gpuUtil[i] ?? []]}
@@ -413,7 +415,7 @@ export function Dashboard({
               height={130}
               windowSec={windowSec}
               yRange={PCT_RANGE}
-              legendValues={false}
+              fmt={(v) => fmtNum(v, 0)}
             />
             {/* row 2: температура | мощность | память */}
             <div className="gpu-trio">
@@ -425,7 +427,7 @@ export function Dashboard({
                 windowSec={windowSec}
                 yMaxAtLeast={75}
                 yLowerAt={20}
-                legendValues={false}
+                fmt={(v) => fmtNum(v, 0)}
               />
               <Chart
                 times={times}
@@ -434,7 +436,7 @@ export function Dashboard({
                 height={100}
                 windowSec={windowSec}
                 yRange={(g.power_limit ?? 0) > 0 ? [0, g.power_limit as number] : null}
-                legendValues={false}
+                fmt={(v) => fmtNum(v, 0)}
               />
               <Chart
                 times={times}
@@ -443,7 +445,7 @@ export function Dashboard({
                 height={100}
                 windowSec={windowSec}
                 yRange={PCT_RANGE}
-                legendValues={false}
+                fmt={(v) => fmtNum(v, 0)}
               />
             </div>
           </Card>
@@ -456,44 +458,33 @@ export function Dashboard({
 
         {/* RAM | Сеть | Диск share one row to save vertical space */}
         <div className="dash-row3">
-          <Card title="RAM">
-            <Stats
-              items={[
-                { label: "занято", value: `${fmtNum(latest?.mem?.used_gib, 1)} / ${fmtNum(latest?.mem?.total_gib, 0)} ГиБ` },
-                { label: "доступно", value: `${fmtNum(latest?.mem?.avail_gib, 1)} ГиБ` },
-                { label: "hugepages", value: `${fmtNum((latest?.mem?.hugepages_mib ?? 0) / 1024, 1)} ГиБ` },
-                { label: "swap", value: `${fmtNum(latest?.mem?.swap_used_gib, 1)} ГиБ` },
-              ]}
-            />
-            <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={110} windowSec={windowSec} legendValues={false} />
-          </Card>
-
-          <Card title="Сеть">
-            <Stats
-              items={[
-                { label: "rx", value: `${fmtNum(latest?.net?.rx_mib_s, 2)} МиБ/с` },
-                { label: "tx", value: `${fmtNum(latest?.net?.tx_mib_s, 2)} МиБ/с` },
-              ]}
-            />
-            <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={110} windowSec={windowSec} legendValues={false} />
-          </Card>
-
+          {/* the live numbers live in the chart legends only; the badge keeps
+              what no legend shows — the total (the scale for the used/avail
+              values), and the swap, which surfaces only when actually used */}
           <Card
-            title="Диск"
+            title="RAM"
             badge={
-              <Badge tone={(latest?.disk?.read_mib_s ?? 0) > 50 ? "warn" : "dim"}>
-                чтение {fmtNum(latest?.disk?.read_mib_s, 1)} · запись {fmtNum(latest?.disk?.write_mib_s, 1)} МиБ/с
-              </Badge>
+              (latest?.mem?.swap_used_gib ?? 0) > 0.1 ? (
+                <Badge tone="warn">swap {fmtNum(latest?.mem?.swap_used_gib, 1)} ГиБ</Badge>
+              ) : (
+                <Badge tone="dim">всего {fmtNum(latest?.mem?.total_gib, 0)} ГиБ</Badge>
+              )
             }
           >
-            <Stats
-              items={[
-                { label: "чтение", value: `${fmtNum(latest?.disk?.read_mib_s, 1)} МиБ/с` },
-                { label: "запись", value: `${fmtNum(latest?.disk?.write_mib_s, 1)} МиБ/с` },
-                { label: "%io", value: `${fmtNum(latest?.disk?.io_pct, 0)} %` },
-              ]}
-            />
-            <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={DISK_SPECS} height={110} windowSec={windowSec} y2Range={PCT_RANGE} legendValues={false} />
+            <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
+          </Card>
+
+          {/* the numbers live in the chart legend only; the Stats row was
+              its exact duplicate (rx/tx) */}
+          <Card title="Сеть">
+            <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} />
+          </Card>
+
+          {/* same story: чтение/запись/%io all have a legend series, so the
+              Stats row and the rates badge were duplicates; the per-process
+              table below stays — it shows what no legend can */}
+          <Card title="Диск">
+            <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={DISK_SPECS} height={110} windowSec={windowSec} y2Range={PCT_RANGE} fmt={(v) => fmtNum(v, 1)} />
             <div className="table-wrap">
               <table className="table">
                 <thead>
