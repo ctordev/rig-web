@@ -315,7 +315,9 @@ export interface ModelsResponse {
  *  hostname is the host. */
 export function monitorUrl(port: number | null | undefined): string {
   const p = port && port > 0 ? port : 8080;
-  return `http://${window.location.hostname}:${p}/#monitor`;
+  // same scheme as the page itself: an https-served rig-web must not send the
+  // browser to a plain-http engine (mixed content is blocked)
+  return `${window.location.protocol}//${window.location.hostname}:${p}/#monitor`;
 }
 
 export interface StartStopResponse {
@@ -338,21 +340,51 @@ export interface ModelLogChunk {
 // REST calls
 // ---------------------------------------------------------------------------
 
-async function jsonOrThrow<T>(res: Response): Promise<T> {
-  if (!res.ok) {
-    let detail = "";
-    try {
-      const body = (await res.json()) as { detail?: string; message?: string; error?: string };
-      detail = body.detail ?? body.message ?? body.error ?? "";
-    } catch {
-      /* body is not JSON — ignore */
+export interface RequestOptions {
+  /** caller-owned cancellation (unmount, a superseded poll); combined with the deadline */
+  signal?: AbortSignal | null;
+  /** hard deadline in ms, counted up to the end of the body read (default 8000) */
+  timeoutMs?: number;
+}
+
+export interface TimeoutSignal {
+  signal: AbortSignal;
+  /** drop the timer and the parent listener; call once the response is parsed */
+  cancel: () => void;
+}
+
+/**
+ * `AbortController` + `setTimeout` instead of `AbortSignal.timeout` (not in
+ * every browser we target), merged with an optional caller signal.
+ *
+ * A polling view can keep its own controller and pass `signal` to any of the
+ * `fetch*` helpers below: cancelling it aborts the request, the deadline still
+ * bounds it either way. Every REST call in this module is wrapped this way, so
+ * a hung backend cannot accumulate requests forever.
+ */
+export function withTimeout(signal?: AbortSignal | null, timeoutMs = 8000): TimeoutSignal {
+  const ctl = new AbortController();
+  let timer: number | undefined;
+  const onParentAbort = () => ctl.abort();
+  const cancel = () => {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
     }
-    throw new ApiError(res.status, detail || `HTTP ${res.status}`);
+    signal?.removeEventListener("abort", onParentAbort);
+  };
+  if (signal) {
+    if (signal.aborted) ctl.abort();
+    else signal.addEventListener("abort", onParentAbort, { once: true });
   }
-  return (await res.json()) as T;
+  if (timeoutMs > 0 && Number.isFinite(timeoutMs) && !ctl.signal.aborted) {
+    timer = window.setTimeout(() => ctl.abort(), timeoutMs);
+  }
+  return { signal: ctl.signal, cancel };
 }
 
 export class ApiError extends Error {
+  /** HTTP status, 0 when the request never produced a response (network/timeout/abort) */
   readonly status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -361,31 +393,129 @@ export class ApiError extends Error {
   }
 }
 
-export function fetchState(): Promise<StateSnapshot> {
-  return fetch("/api/state").then((r) => jsonOrThrow<StateSnapshot>(r));
+/** FastAPI `detail` is a string, an array of validation items (422) or an object. */
+function detailText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value)) {
+    return value
+      .map(itemText)
+      .filter((s) => s.length > 0)
+      .join("; ");
+  }
+  if (value !== null && typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    for (const key of ["detail", "msg", "message", "error"]) {
+      const text = detailText(rec[key]);
+      if (text) return text;
+    }
+  }
+  return "";
 }
 
-export function fetchModels(): Promise<ModelsResponse> {
-  return fetch("/api/models").then((r) => jsonOrThrow<ModelsResponse>(r));
+/** one entry of a FastAPI 422 `detail` array: `{loc: [...], msg: "..."}` */
+function itemText(item: unknown): string {
+  if (typeof item === "string") return item;
+  if (item !== null && typeof item === "object") {
+    const rec = item as Record<string, unknown>;
+    const msg = detailText(rec.msg ?? rec.message ?? rec.error);
+    if (!msg) return "";
+    const loc = Array.isArray(rec.loc)
+      ? rec.loc.filter((part) => typeof part === "string" || typeof part === "number").join(".")
+      : "";
+    return loc ? `${loc}: ${msg}` : msg;
+  }
+  return "";
 }
 
-export function startModel(id: string): Promise<StartStopResponse> {
-  return fetch(`/api/models/${encodeURIComponent(id)}/start`, { method: "POST" }).then((r) =>
-    jsonOrThrow<StartStopResponse>(r),
-  );
+async function errorDetail(res: Response): Promise<string> {
+  const fallback = `HTTP ${res.status}`;
+  let text: string;
+  try {
+    text = await res.text();
+  } catch {
+    return fallback;
+  }
+  const body = text.trim();
+  if (body === "") return fallback;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    const detail = detailText(parsed);
+    if (detail) return detail;
+  } catch {
+    /* plain-text error body — show it as is */
+  }
+  return body.length > 500 ? `${body.slice(0, 500)}…` : body;
 }
 
-export function stopModel(id: string): Promise<StartStopResponse> {
-  return fetch(`/api/models/${encodeURIComponent(id)}/stop`, { method: "POST" }).then((r) =>
-    jsonOrThrow<StartStopResponse>(r),
-  );
+async function jsonOrThrow<T>(res: Response): Promise<T> {
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
+  const text = await res.text();
+  const body = text.trim();
+  // 204 / empty body: no payload to parse (a bare `null` is easier for callers
+  // to reason about than a SyntaxError from res.json())
+  if (res.status === 204 || body === "") return null as unknown as T;
+  try {
+    return JSON.parse(body) as T;
+  } catch {
+    throw new ApiError(res.status, `некорректный JSON в ответе (${res.status})`);
+  }
+}
+
+async function request<T>(url: string, init: RequestInit = {}, opts: RequestOptions = {}): Promise<T> {
+  const { signal = null, timeoutMs = 8000 } = opts;
+  const guard = withTimeout(signal, timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: guard.signal });
+    return await jsonOrThrow<T>(res);
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (signal?.aborted) throw new ApiError(0, "запрос отменён");
+    if (guard.signal.aborted) throw new ApiError(0, `нет ответа за ${Math.round(timeoutMs / 1000)} с`);
+    throw new ApiError(0, err instanceof Error ? err.message : "сетевая ошибка");
+  } finally {
+    guard.cancel();
+  }
+}
+
+/**
+ * One in-flight request per key: a second click on Start/Stop joins the first
+ * promise instead of racing it (the loser would get 409 even though the action
+ * succeeded). The key includes the method and the body where it matters.
+ */
+const inflightMutations = new Map<string, Promise<unknown>>();
+
+function dedupe<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const running = inflightMutations.get(key);
+  if (running) return running as Promise<T>;
+  let tracked: Promise<T>;
+  tracked = run().finally(() => {
+    if (inflightMutations.get(key) === tracked) inflightMutations.delete(key);
+  });
+  inflightMutations.set(key, tracked);
+  return tracked;
+}
+
+export function fetchState(opts?: RequestOptions): Promise<StateSnapshot> {
+  return request<StateSnapshot>("/api/state", {}, opts);
+}
+
+export function fetchModels(opts?: RequestOptions): Promise<ModelsResponse> {
+  return request<ModelsResponse>("/api/models", {}, opts);
+}
+
+export function startModel(id: string, opts?: RequestOptions): Promise<StartStopResponse> {
+  const url = `/api/models/${encodeURIComponent(id)}/start`;
+  return dedupe(`POST ${url}`, () => request<StartStopResponse>(url, { method: "POST" }, opts));
+}
+
+export function stopModel(id: string, opts?: RequestOptions): Promise<StartStopResponse> {
+  const url = `/api/models/${encodeURIComponent(id)}/stop`;
+  return dedupe(`POST ${url}`, () => request<StartStopResponse>(url, { method: "POST" }, opts));
 }
 
 /** offset=-1 asks for the last chunk; afterwards pass the previous `offset`. */
-export function fetchModelLog(id: string, offset: number): Promise<ModelLogChunk> {
-  return fetch(`/api/models/${encodeURIComponent(id)}/log?offset=${offset}`).then((r) =>
-    jsonOrThrow<ModelLogChunk>(r),
-  );
+export function fetchModelLog(id: string, offset: number, opts?: RequestOptions): Promise<ModelLogChunk> {
+  return request<ModelLogChunk>(`/api/models/${encodeURIComponent(id)}/log?offset=${offset}`, {}, opts);
 }
 
 // ---------------------------------------------------------------------------
@@ -490,38 +620,61 @@ export interface StatsResponse {
   prices: Prices;
 }
 
-export function fetchStats(window: StatsWindow, range?: StatsRange | null): Promise<StatsResponse> {
-  const url =
-    window === "custom" && range
-      ? `/api/stats?window=custom&from=${Math.round(range.from)}&to=${Math.round(range.to)}`
-      : `/api/stats?window=${window}`;
-  return fetch(url).then((r) => jsonOrThrow<StatsResponse>(r));
+export function fetchStats(
+  window: StatsWindow,
+  range?: StatsRange | null,
+  opts?: RequestOptions,
+): Promise<StatsResponse> {
+  const params = new URLSearchParams();
+  const custom =
+    window === "custom" &&
+    !!range &&
+    Number.isFinite(range.from) &&
+    Number.isFinite(range.to) &&
+    range.to > range.from;
+  // the backend silently falls back to `week` for custom without from/to,
+  // while the UI would keep showing «custom» over week data — ask for `week`
+  // explicitly instead
+  params.set("window", custom ? "custom" : window === "custom" ? "week" : window);
+  if (custom && range) {
+    params.set("from", String(Math.round(range.from)));
+    params.set("to", String(Math.round(range.to)));
+  }
+  return request<StatsResponse>(`/api/stats?${params.toString()}`, {}, opts);
 }
 
-export function savePrices(patch: Partial<Prices>): Promise<Prices> {
-  return fetch("/api/stats/prices", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patch),
-  }).then((r) => jsonOrThrow<Prices>(r));
+export function savePrices(patch: Partial<Prices>, opts?: RequestOptions): Promise<Prices> {
+  const body = JSON.stringify(patch);
+  const url = "/api/stats/prices";
+  return dedupe(`PUT ${url} ${body}`, () =>
+    request<Prices>(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body }, opts),
+  );
 }
 
-export function resetStats(model?: string): Promise<{
+export function resetStats(
+  model?: string,
+  opts?: RequestOptions,
+): Promise<{
   ok: boolean;
   model: string | null;
   deleted: { requests: number; energy_rows: number };
 }> {
-  return fetch("/api/stats/reset", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(model ? { model } : {}),
-  }).then((r) =>
-    jsonOrThrow<{ ok: boolean; model: string | null; deleted: { requests: number; energy_rows: number } }>(r),
+  const url = "/api/stats/reset";
+  return dedupe(`POST ${url} ${model ?? ""}`, () =>
+    request<{ ok: boolean; model: string | null; deleted: { requests: number; energy_rows: number } }>(
+      url,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(model ? { model } : {}),
+      },
+      opts,
+    ),
   );
 }
 
 // ---------------------------------------------------------------------------
-// SSE hook
+// SSE transport: one EventSource per URL, shared by every hook instance
 // ---------------------------------------------------------------------------
 
 export interface UseSSEOptions {
@@ -532,7 +685,9 @@ export interface UseSSEOptions {
   /** base reconnect delay in ms, exponential backoff up to 10 s (default 1000) */
   reconnectMs?: number;
   /** one-shot URL returning {points: T[]}: server-side chart history that
-   *  pre-fills the buffer, so a freshly opened page starts with full graphs */
+   *  pre-fills the buffer, so a freshly opened page starts with full graphs.
+   *  Re-fetched on every (re)connect: a backend/proxy restart leaves a hole in
+   *  the ring buffer that only the server-side history can fill. */
   historyUrl?: string;
 }
 
@@ -545,10 +700,202 @@ export interface UseSSEResult<T> {
   lastError: string | null;
 }
 
+interface SseStatus {
+  connected: boolean;
+  lastError: string | null;
+}
+
+interface SseSubscriber {
+  /** named SSE event, undefined = plain "message" frames */
+  event: string | undefined;
+  reconnectMs: number;
+  onFrame: (data: unknown) => void;
+  /** fires on every (re)connect — the moment to refetch the server history */
+  onOpen: () => void;
+  onStatus: (status: SseStatus) => void;
+}
+
+const MAX_BACKOFF_MS = 10_000;
+
+/** every live socket, keyed by URL; App and Models share one `/api/events` */
+const channels = new Map<string, SseChannel>();
+
+/**
+ * One `EventSource` per URL with a subscriber registry per named event.
+ * Reconnects once (a single timer) with exponential backoff; the socket is
+ * closed as soon as the last subscriber leaves, so a remount cannot leave a
+ * second live connection behind (duplicate frames → duplicated chart points).
+ */
+class SseChannel {
+  private es: EventSource | null = null;
+  private timer: number | undefined;
+  private retry = 0;
+  /** bumped whenever the current socket is dropped: a handler firing late for
+   *  an already-dropped socket must not schedule a second reconnect */
+  private generation = 0;
+  private connected = false;
+  private lastError: string | null = null;
+  private readonly subs = new Set<SseSubscriber>();
+  /** event name ("" = plain message) → dispatch function */
+  private readonly listeners = new Map<string, EventListener>();
+
+  constructor(readonly url: string) {}
+
+  get isConnected(): boolean {
+    return this.connected;
+  }
+
+  add(sub: SseSubscriber): void {
+    this.subs.add(sub);
+    sub.onStatus({ connected: this.connected, lastError: this.lastError });
+    this.start();
+  }
+
+  remove(sub: SseSubscriber): void {
+    this.subs.delete(sub);
+    if (this.subs.size > 0) {
+      this.syncListeners();
+      return;
+    }
+    this.stop();
+    if (channels.get(this.url) === this) channels.delete(this.url);
+  }
+
+  private start(): void {
+    if (this.subs.size === 0) return;
+    if (this.es !== null || this.timer !== undefined) return; // exactly one socket / timer
+    const gen = ++this.generation;
+    const es = new EventSource(this.url);
+    this.es = es;
+
+    es.onopen = () => {
+      if (gen !== this.generation) return; // stale socket
+      this.retry = 0;
+      this.connected = true;
+      this.lastError = null;
+      this.notifyStatus();
+      for (const sub of [...this.subs]) sub.onOpen();
+    };
+
+    es.onerror = () => {
+      if (gen !== this.generation) return; // stale socket
+      this.generation += 1;
+      this.closeSocket();
+      if (this.subs.size === 0) return;
+      if (this.timer !== undefined) return; // one error → one timer
+      const delay = Math.min(this.baseDelay() * 2 ** this.retry, MAX_BACKOFF_MS);
+      this.retry += 1;
+      this.connected = false;
+      this.lastError = `соединение потеряно, переподключение через ${Math.round(delay / 1000)} с`;
+      this.notifyStatus();
+      this.timer = window.setTimeout(() => {
+        this.timer = undefined;
+        this.start();
+      }, delay);
+    };
+
+    this.syncListeners();
+  }
+
+  private stop(): void {
+    this.generation += 1;
+    if (this.timer !== undefined) {
+      window.clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    this.closeSocket();
+    this.connected = false;
+    this.lastError = null;
+    this.retry = 0;
+  }
+
+  private closeSocket(): void {
+    const es = this.es;
+    this.es = null;
+    if (es === null) return;
+    es.onopen = null;
+    es.onerror = null;
+    es.onmessage = null;
+    es.close();
+  }
+
+  /** attach the dispatch functions the current subscribers need, drop the rest */
+  private syncListeners(): void {
+    const needed = new Set<string>();
+    for (const sub of this.subs) needed.add(sub.event ?? "");
+    for (const [name, fn] of [...this.listeners]) {
+      if (needed.has(name)) continue;
+      if (this.es !== null) {
+        if (name === "") this.es.onmessage = null;
+        else this.es.removeEventListener(name, fn);
+      }
+      this.listeners.delete(name);
+    }
+    if (this.es === null) return;
+    for (const name of needed) {
+      const fn = this.listenerFor(name);
+      if (name === "") this.es.onmessage = fn;
+      else this.es.addEventListener(name, fn); // same fn twice is a no-op
+    }
+  }
+
+  private listenerFor(name: string): EventListener {
+    const known = this.listeners.get(name);
+    if (known) return known;
+    const fn = ((e: MessageEvent<string>) => {
+      let data: unknown;
+      try {
+        data = JSON.parse(e.data) as unknown;
+      } catch {
+        return; // malformed frame — skip
+      }
+      for (const sub of [...this.subs]) {
+        if ((sub.event ?? "") === name) sub.onFrame(data);
+      }
+    }) as EventListener;
+    this.listeners.set(name, fn);
+    return fn;
+  }
+
+  private baseDelay(): number {
+    let min = MAX_BACKOFF_MS;
+    for (const sub of this.subs) min = Math.min(min, sub.reconnectMs);
+    return min;
+  }
+
+  private notifyStatus(): void {
+    const status: SseStatus = { connected: this.connected, lastError: this.lastError };
+    for (const sub of [...this.subs]) sub.onStatus(status);
+  }
+}
+
+function subscribeSse(url: string, sub: SseSubscriber): { stop: () => void; connected: boolean } {
+  let channel = channels.get(url);
+  if (!channel) {
+    channel = new SseChannel(url);
+    channels.set(url, channel);
+  }
+  const target = channel;
+  target.add(sub);
+  const connected = target.isConnected;
+  return { stop: () => target.remove(sub), connected };
+}
+
+/** epoch seconds of a buffered point; 0 when the payload carries no `ts` */
+function pointTs(point: unknown): number {
+  if (point === null || typeof point !== "object") return 0;
+  const ts = (point as { ts?: unknown }).ts;
+  return typeof ts === "number" && Number.isFinite(ts) ? ts : 0;
+}
+
 /**
  * EventSource with manual reconnect (exponential backoff) and a ring buffer of
- * the most recent parsed points. Reconnects automatically after a drop.
+ * the most recent parsed points. The socket is shared: all hooks pointed at the
+ * same URL subscribe to a single connection and filter by event name.
  */
+export function useSSE<T extends { ts: number }>(url: string, options?: UseSSEOptions): UseSSEResult<T>;
+/** non-snapshot payloads (e.g. the `models` event) carry no `ts` */
+export function useSSE<T>(url: string, options?: UseSSEOptions): UseSSEResult<T>;
 export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResult<T> {
   const { event, bufferSize = 1800, reconnectMs = 1000, historyUrl } = options;
   const [points, setPoints] = useState<T[]>([]);
@@ -556,79 +903,102 @@ export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResul
   const [connected, setConnected] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
   const bufRef = useRef<T[]>([]);
+  const keyRef = useRef<string>("");
 
   useEffect(() => {
-    let es: EventSource | null = null;
-    let timer: number | undefined;
-    let retry = 0;
+    // another URL or event type → the old buffer means nothing
+    const key = `${event ?? ""}\u0000${url}`;
+    if (keyRef.current !== key) {
+      const first = keyRef.current === "";
+      keyRef.current = key;
+      if (!first) {
+        bufRef.current = [];
+        setPoints([]);
+        setLive(null);
+      }
+    }
+
     let disposed = false;
+    let seedCtl: AbortController | null = null;
+    let opens = 0;
 
-    const tsOf = (p: T): number => (p as unknown as { ts?: number }).ts ?? 0;
+    const trim = (buf: T[]): T[] => {
+      if (buf.length > bufferSize) buf.splice(0, buf.length - bufferSize);
+      return buf;
+    };
 
-    // seed the buffer from the server-side history (if configured); merged by
-    // ts so points that already arrived over SSE during the fetch are not
-    // duplicated. `latest` stays driven by live frames only — history records
-    // are a chart-only projection and may lack full-state fields.
-    if (historyUrl) {
-      fetch(historyUrl)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d: { points?: T[] } | null) => {
-          if (disposed || !d || !Array.isArray(d.points) || d.points.length === 0) return;
-          const seen = new Set(bufRef.current.map(tsOf));
-          const seeded = d.points.filter((p) => !seen.has(tsOf(p)));
-          const buf = seeded.concat(bufRef.current);
-          if (buf.length > bufferSize) buf.splice(0, buf.length - bufferSize);
-          bufRef.current = buf;
-          setPoints(buf);
+    const push = (data: T) => {
+      if (disposed) return;
+      const buf = trim(bufRef.current.concat([data]));
+      bufRef.current = buf;
+      setPoints(buf);
+      setLive(data);
+    };
+
+    // seed the buffer from the server-side history; merged by ts so points
+    // that already arrived over SSE are not duplicated. `latest` stays driven
+    // by live frames only — history records are a chart-only projection and
+    // may lack full-state fields.
+    const merge = (history: T[]) => {
+      const seen = new Set<number>();
+      for (const p of bufRef.current) {
+        const ts = pointTs(p);
+        if (ts > 0) seen.add(ts);
+      }
+      const fresh = history.filter((p) => {
+        const ts = pointTs(p);
+        return ts <= 0 || !seen.has(ts);
+      });
+      if (fresh.length === 0) return;
+      const buf = trim(fresh.concat(bufRef.current));
+      bufRef.current = buf;
+      if (!disposed) setPoints(buf);
+    };
+
+    const seed = () => {
+      if (!historyUrl || disposed) return;
+      seedCtl?.abort();
+      const ctl = new AbortController();
+      seedCtl = ctl;
+      const timer = window.setTimeout(() => ctl.abort(), 8000);
+      fetch(historyUrl, { signal: ctl.signal })
+        .then((r) => (r.ok ? (r.json() as Promise<{ points?: T[] }>) : null))
+        .then((d) => {
+          if (disposed || ctl.signal.aborted || !d || !Array.isArray(d.points)) return;
+          merge(d.points);
         })
         .catch(() => {
           /* no history (or old server) — charts fill from the live stream */
-        });
-    }
-
-    const connect = () => {
-      if (disposed) return;
-      es = new EventSource(url);
-
-      const handle = (e: MessageEvent<string>) => {
-        try {
-          const data = JSON.parse(e.data) as T;
-          const buf = bufRef.current.concat([data]);
-          if (buf.length > bufferSize) buf.splice(0, buf.length - bufferSize);
-          bufRef.current = buf;
-          setPoints(buf);
-          setLive(data);
-        } catch {
-          /* malformed frame — skip */
-        }
-      };
-
-      if (event) es.addEventListener(event, handle as EventListener);
-      else es.onmessage = handle;
-
-      es.onopen = () => {
-        retry = 0;
-        setConnected(true);
-        setLastError(null);
-      };
-
-      es.onerror = () => {
-        setConnected(false);
-        es?.close();
-        es = null;
-        if (disposed) return;
-        const delay = Math.min(reconnectMs * 2 ** retry, 10_000);
-        retry += 1;
-        setLastError(`соединение потеряно, переподключение через ${Math.round(delay / 1000)} с`);
-        timer = window.setTimeout(connect, delay);
-      };
+        })
+        .finally(() => window.clearTimeout(timer));
     };
 
-    connect();
+    const { stop, connected: joinedOpen } = subscribeSse(url, {
+      event,
+      reconnectMs,
+      onFrame: (data) => push(data as T),
+      // The first open of a socket this hook was waiting for is already covered
+      // by the mount seed below; every later open is a reconnect (the backend
+      // or a proxy restarted) and may have left a hole in the buffer. A hook
+      // that joined an already-open socket sees its first open as a reconnect.
+      onOpen: () => {
+        opens += 1;
+        if (joinedOpen || opens > 1) seed();
+      },
+      onStatus: (status) => {
+        if (disposed) return;
+        setConnected(status.connected);
+        setLastError(status.lastError);
+      },
+    });
+
+    seed();
+
     return () => {
       disposed = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-      es?.close();
+      seedCtl?.abort();
+      seedCtl = null;
+      stop();
     };
   }, [url, event, bufferSize, reconnectMs, historyUrl]);
 
@@ -647,12 +1017,6 @@ export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResul
 export function fmtNum(v: number | null | undefined, digits = 1): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
   return v.toFixed(digits);
-}
-
-export function fmtBytesMib(mib: number | null | undefined): string {
-  if (mib === null || mib === undefined || Number.isNaN(mib)) return "—";
-  if (mib >= 1024) return `${(mib / 1024).toFixed(1)} GiB`;
-  return `${mib.toFixed(0)} MiB`;
 }
 
 export function fmtContext(ctx: number | null | undefined): string {
