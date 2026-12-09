@@ -294,7 +294,11 @@ function buildModels() {
       ...m,
       family: m.id.split("-")[0], // family = first token of the id (TASK.md)
       running: current === m.id,
-    })),
+      // mirrors server/strata.py list_models: slots ascending, then context ascending
+    })).sort((a, b) =>
+      a.parallel - b.parallel ||
+      a.context - b.context ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
   };
 }
 

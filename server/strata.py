@@ -228,8 +228,9 @@ def list_models() -> dict:
     for it in items:
         it["running"] = bool(current) and it["id"] == current
         it.setdefault("family", _family_of(it["id"]))
-    # grouped listing: family first, then the biggest context within a family
-    items.sort(key=lambda it: (it.get("family", ""), -it.get("context", 0), it["id"]))
+    # streams first (ascending), ties broken by context (ascending):
+    # fewer slots = a lighter interactive model, more slots = throughput
+    items.sort(key=lambda it: (it.get("parallel", 0), it.get("context", 0), it["id"]))
     result = {"current": current, "items": items}
     _LIST_CACHE.update(ts=now, data=result)
     return result

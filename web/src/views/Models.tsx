@@ -257,7 +257,9 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   // the load progress is visible there too; clicks in the list do not move it
   const logModelId = pending?.id ?? currentId ?? null;
 
-  // family groups, keeping the backend order (family, then context desc)
+  // family groups over the backend order (slots asc, ties by context asc):
+  // the Map seats each family at its first occurrence, so a family never
+  // fragments even when its models interleave with others in the sort
   const groups = useMemo(() => {
     const map = new Map<string, ModelItem[]>();
     for (const m of models?.items ?? []) {
