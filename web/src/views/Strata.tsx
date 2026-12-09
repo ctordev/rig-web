@@ -4,7 +4,7 @@
 // activity event log. Every number refreshes with the SSE stream; the
 // monitor snapshot itself is refreshed by a background thread at 1 Hz.
 
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   fmtClock,
   fmtContext,
@@ -161,6 +161,18 @@ export function Strata({
     return () => ro.disconnect();
   }, [listMounted]);
 
+  /* the engine's reasoning phase can be shorter than the monitor's 1 Hz
+     sampling (measured on the rig: thinking lasted ~1.1 s between reading and
+     answering), so a sample that does catch it renders a flash no human sees.
+     The Thinking chip holds the state for two seconds after the last thinking
+     sample — the hook sits here, above the early returns, reading the raw
+     snapshot so the hook order never changes. */
+  const phaseThinking = (snapshot?.strata?.monitor?.live?.phase ?? "") === "thinking";
+  const [thinkSeenAt, setThinkSeenAt] = useState(0);
+  useEffect(() => {
+    if (phaseThinking) setThinkSeenAt(Date.now());
+  }, [phaseThinking]);
+
   if (!snapshot) {
     return (
       <Card title="Strata">
@@ -262,6 +274,9 @@ export function Strata({
   // state of "thinking" is kept as a fallback in case a path ever reports it.
   const thinkingReqs = liveReqs.filter((r) => r.state === "thinking");
   const thinkingNow = thinkingReqs.length > 0 || (liveOp?.phase ?? "") === "thinking";
+  // the 2 s hold from the hook above: without it a ~1 s phase caught by one
+  // 1 Hz sample lights the chip for a single render no human can see
+  const thinkingShown = thinkingNow || Date.now() - thinkSeenAt < 2000;
   const decodingReqs = liveReqs.filter((r) => r.state === "decoding" || (r.slot == null && liveOp?.state === "generating"));
   const errRecent = recent.filter((r) => r.finish === "error" && snapshot.ts - (r.time ?? 0) < 120).length;
   const idleNow = !opActive && liveReqs.length === 0 && (work.queued ?? 0) === 0;
@@ -434,7 +449,7 @@ export function Strata({
             <span className={`state-chip reading${readingReqs.length > 0 ? " on" : ""}`}>
               <i />Reading{readingReqs.length > 1 ? ` ×${readingReqs.length}` : ""}
             </span>
-            <span className={`state-chip thinking${thinkingNow ? " on" : ""}`}>
+            <span className={`state-chip thinking${thinkingShown ? " on" : ""}`}>
               <i />Thinking
             </span>
             <span className={`state-chip generating${decodingReqs.length > 0 ? " on" : ""}`}>
