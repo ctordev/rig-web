@@ -14,6 +14,13 @@ import strata as models_ctl
 
 _log = logging.getLogger("rig-web.hub")
 _last_err_log = 0.0
+_last_models_err_log = 0.0
+
+# Subscriber queue depth. 30 slots at 2 Hz was a ~15 s backlog for a slow
+# client, i.e. a client that never reached the live edge again; snapshots
+# coalesce now (see Hub._offer), so a handful of slots is enough to ride out
+# one slow byte write and still leave room for edge events.
+_QUEUE_MAX = 4
 
 # server-side chart history: a compact projection of every snapshot, so a
 # freshly opened page draws full charts instead of waiting for the buffer to
@@ -22,6 +29,10 @@ _last_err_log = 0.0
 # 15-min charts short on the left after a reload.
 _HISTORY_MAX = 2400
 _HISTORY: collections.deque = collections.deque(maxlen=_HISTORY_MAX)
+
+# every frame starts with its event name; the backpressure code tells a
+# coalescable snapshot from a must-deliver edge event by this prefix
+_SNAPSHOT_PREFIX = "event: snapshot\n"
 
 
 def _compact(snap: dict) -> dict:
@@ -46,12 +57,17 @@ def _compact(snap: dict) -> dict:
             {
                 "idx": g.get("idx") or 0,
                 "name": g.get("name") or "",
-                "util_pct": g.get("util_pct") or 0,
-                "mem_used_mib": g.get("mem_used_mib") or 0,
-                "mem_total_mib": g.get("mem_total_mib") or 0,
-                "temp_c": g.get("temp_c") or 0,
-                "power_w": g.get("power_w") or 0,
-                "power_limit": g.get("power_limit") or 0,
+                # a missing sensor reading stays None: `or 0` flattened the
+                # fields collected while nvidia-smi had no answer (engine
+                # loading, driver hiccup) into real zeroes, so the left half of
+                # the charts after a reload read "0 °C / 0 Вт" instead of a gap
+                # — the frontend already breaks the line on null
+                "util_pct": g.get("util_pct"),
+                "mem_used_mib": g.get("mem_used_mib"),
+                "mem_total_mib": g.get("mem_total_mib"),
+                "temp_c": g.get("temp_c"),
+                "power_w": g.get("power_w"),
+                "power_limit": g.get("power_limit"),
             }
             for g in (snap.get("gpus") or [])
         ],
@@ -123,7 +139,12 @@ class Hub:
         self._lock = threading.Lock()
         self._last_models = None
         self._thread: threading.Thread | None = None
+        self._models_thread: threading.Thread | None = None
         self._last_snap = None
+        # per-start stop event shared by both collector threads; a new
+        # generation gets a fresh event, so a thread left over from a timed-out
+        # stop can never be resurrected by the next start()
+        self._stop: threading.Event | None = None
 
     # -- last snapshot ---------------------------------------------------
     def last_snapshot(self) -> dict | None:
@@ -134,15 +155,26 @@ class Hub:
 
     # -- subscription --------------------------------------------------
     def subscribe(self) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxsize=30)
-        self._subscribers.append(q)
-        # seed a fresh subscriber with the latest models dump so clients do
-        # not have to wait for the next change event
-        if self._last_models is not None:
+        q: asyncio.Queue = asyncio.Queue(maxsize=_QUEUE_MAX)
+        # the same lock as unsubscribe(): a subscriber is either registered and
+        # seeded or not registered at all, never half-way. (Both calls come
+        # from the event loop, but the lock keeps that independent of the
+        # caller's threading.)
+        with self._lock:
+            self._subscribers.append(q)
+            seeds = (("snapshot", self._last_snap),
+                     ("models", self._last_models))
+        # seed a fresh subscriber with the newest snapshot and the latest model
+        # dump: the snapshot so the UI does not sit on "подключение…" for half
+        # a second until the next tick, the models dump so clients do not have
+        # to wait for the next change event
+        for event, data in seeds:
+            if data is None:
+                continue
             try:
-                q.put_nowait(_sse_frame("models", self._last_models))
+                q.put_nowait(_sse_frame(event, data))
             except asyncio.QueueFull:
-                pass
+                break
         return q
 
     def unsubscribe(self, q: asyncio.Queue) -> None:
@@ -150,19 +182,73 @@ class Hub:
             if q in self._subscribers:
                 self._subscribers.remove(q)
 
-    # -- background loop -----------------------------------------------
+    # -- background loops -----------------------------------------------
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._loop = loop
-        self._thread = threading.Thread(target=self._run, daemon=True,
-                                        name="rig-web-events")
-        self._thread.start()
+        """Start the collector threads; idempotent.
 
-    def _run(self) -> None:
+        A second lifespan (a dev reload, a test that builds the app twice) used
+        to spawn a second collector thread: two nvidia-smi forks per tick and
+        every snapshot appended to _HISTORY twice."""
+        to_start: list[threading.Thread] = []
+        with self._lock:
+            self._loop = loop
+            running = self._stop is not None and not self._stop.is_set()
+            tick_alive = running and self._thread is not None and self._thread.is_alive()
+            models_alive = running and self._models_thread is not None \
+                and self._models_thread.is_alive()
+            if tick_alive and models_alive:
+                return
+            if not tick_alive:
+                # a fresh generation: new stop event, fresh chart history.
+                # What was collected before a (re)start belongs to another
+                # process state (uptime, engine) and would draw a jump into
+                # the new charts.
+                self._stop = threading.Event()
+                _HISTORY.clear()
+                self._thread = threading.Thread(
+                    target=self._run, args=(self._stop,), daemon=True,
+                    name="rig-web-events")
+                self._models_thread = threading.Thread(
+                    target=self._run_models, args=(self._stop,), daemon=True,
+                    name="rig-web-models")
+                to_start = [self._thread, self._models_thread]
+            elif not models_alive:
+                # the tick survived a crash of the poller: bring just that
+                # thread back, keep the history and the current stop event
+                self._models_thread = threading.Thread(
+                    target=self._run_models, args=(self._stop,), daemon=True,
+                    name="rig-web-models")
+                to_start = [self._models_thread]
+        for t in to_start:
+            t.start()
+
+    def stop(self) -> None:
+        """Stop the collector threads; idempotent and safe on a hub that was
+        never started.
+
+        Synchronous on purpose: the lifespan teardown calls it from the event
+        loop and must not hand back a half-dead hub. The stop event wakes both
+        loops out of their waits (they never sleep blindly), the join gives a
+        slow collector up to 2 s to finish, and a thread that overruns is left
+        as a daemon — it sees the event on its next loop and exits by itself.
+        """
+        with self._lock:
+            stop = self._stop
+            threads = [t for t in (self._thread, self._models_thread)
+                       if t is not None]
+            self._loop = None
+        if stop is None:
+            return  # never started
+        stop.set()
+        current = threading.current_thread()
+        for t in threads:
+            if t is not current:
+                t.join(2.0)
+
+    def _run(self, stop: threading.Event) -> None:
         global _last_err_log
-        tick = 0.5          # seconds between snapshots (2 Hz)
-        models_every = 5.0  # seconds between model-list polls
-        last_models_poll = 0.0
-        while True:
+        tick = 0.5  # seconds between snapshots (2 Hz)
+        while not stop.is_set():
             t0 = time.monotonic()
             try:
                 snap = collectors.collect_snapshot()
@@ -179,49 +265,101 @@ class Hub:
                 if now - _last_err_log > 10.0:
                     _last_err_log = now
                     _log.exception("snapshot collection failed")
-            now = time.monotonic()
-            if now - last_models_poll >= models_every:
-                last_models_poll = now
-                try:
-                    dump = models_ctl.list_models()
-                    if dump != self._last_models:
-                        self._last_models = dump
-                        self._broadcast("models", dump)
-                except Exception:
-                    # same throttle as the snapshot errors: a silently
-                    # swallowed failure here left the `models` SSE stream
-                    # stale with no trace in the log at all
-                    err_now = time.monotonic()
-                    if err_now - _last_err_log > 10.0:
-                        _last_err_log = err_now
-                        _log.exception("model list poll failed")
-            # keep the 500 ms cadence even if a collector was slow
-            time.sleep(max(0.05, tick - (time.monotonic() - t0)))
+            # keep the 500 ms cadence even if a collector was slow; waiting on
+            # the stop event instead of sleeping keeps shutdown immediate
+            stop.wait(max(0.05, tick - (time.monotonic() - t0)))
+
+    def _run_models(self, stop: threading.Event) -> None:
+        """Model-list poller on its own thread.
+
+        The poll is an HTTP call to the engine (~1 s timeout) plus a starter
+        directory scan; inline on the tick thread it punched holes into the
+        2 Hz snapshot row whenever the engine was slow or down, and the charts
+        showed the gap. The event shape is unchanged — only the cadence lives
+        in a thread of its own now.
+        """
+        global _last_models_err_log
+        poll_every = 5.0  # seconds between model-list polls
+        while not stop.is_set():
+            try:
+                dump = models_ctl.list_models()
+                if dump != self._last_models:
+                    self._last_models = dump
+                    self._broadcast("models", dump)
+            except Exception:
+                # same throttle as the snapshot errors, but a separate timer:
+                # one shared timer let a snapshot error mask a poll error
+                err_now = time.monotonic()
+                if err_now - _last_models_err_log > 10.0:
+                    _last_models_err_log = err_now
+                    _log.exception("model list poll failed")
+            stop.wait(poll_every)
 
     def _broadcast(self, event: str, data) -> None:
         loop = self._loop
         if loop is None or loop.is_closed():
             return
+        # call_soon_threadsafe instead of run_coroutine_threadsafe: _put has no
+        # awaits, so it is handed to the loop directly — no coroutine object,
+        # no future. run_coroutine_threadsafe's future was dropped on the
+        # floor, so a broadcast piled up one more pending task per tick on a
+        # stalled loop, and on shutdown the never-awaited coroutine surfaced as
+        # a RuntimeWarning. FIFO order inside the loop is the same either way;
+        # a raising _put now reaches the loop's exception handler instead of
+        # vanishing.
         try:
-            asyncio.run_coroutine_threadsafe(self._put(event, data), loop)
+            loop.call_soon_threadsafe(self._put, event, data)
         except RuntimeError:
-            pass
+            pass  # the loop closed between the is_closed() check and the call
 
-    async def _put(self, event: str, data) -> None:
+    def _put(self, event: str, data) -> None:
         payload = _sse_frame(event, data)
         for q in list(self._subscribers):
+            self._offer(q, payload, event)
+
+    def _offer(self, q: asyncio.Queue, payload: str, event: str) -> None:
+        """Enqueue with backpressure that keeps a slow client's view usable.
+
+        * `snapshot` coalesces: on a full queue the OLDEST queued snapshot goes,
+          so the client always holds the newest frames instead of chewing a
+          stale backlog;
+        * edge events (`models`) are never silently lost: they evict an oldest
+          snapshot first, and when the queue holds nothing but edge events the
+          oldest of those is replaced by the newest.
+        """
+        try:
+            q.put_nowait(payload)
+            return
+        except asyncio.QueueFull:
+            pass
+        # no awaits below, and only the event loop touches this queue: draining,
+        # editing and refilling cannot race another producer
+        frames: list[str] = []
+        while True:
             try:
-                q.put_nowait(payload)
-            except asyncio.QueueFull:
-                # slow consumer: drop the OLDEST frame and enqueue the new
-                # one — dropping the fresh frame (the old behaviour) left a
-                # slow client chewing 30 stale snapshots (~15 s) behind
-                # the live edge and it never caught up
-                try:
-                    q.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
-                q.put_nowait(payload)
+                frames.append(q.get_nowait())
+            except asyncio.QueueEmpty:
+                break
+        if event == "snapshot":
+            for i, frame in enumerate(frames):
+                if frame.startswith(_SNAPSHOT_PREFIX):
+                    del frames[i]           # drop the stalest snapshot
+                    frames.append(payload)
+                    break
+            # else: the queue is full of edge events only — this snapshot is
+            # the one to lose, the next one is 500 ms away
+        else:
+            made_room = False
+            for i, frame in enumerate(frames):
+                if frame.startswith(_SNAPSHOT_PREFIX):
+                    del frames[i]           # make room for the edge event
+                    made_room = True
+                    break
+            if not made_room and frames:
+                frames.pop(0)               # oldest edge event, newest wins
+            frames.append(payload)
+        for frame in frames:
+            q.put_nowait(frame)
 
 
 hub = Hub()
