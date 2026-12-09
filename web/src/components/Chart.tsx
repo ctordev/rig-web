@@ -317,6 +317,12 @@ export function Chart({
           scale: s.scale ?? "y",
           spanGaps: true,
           pxAlign: 0,
+          // uPlot's built-in rule shows a white marker at every sample once
+          // their x-gap passes ~7 px — which the hub's stalled ticks during
+          // a model load produce (snapshots every few seconds), leaving a
+          // row of dots over the smoothed spline the overlay paints. The
+          // overlay draws every visible pixel; raw markers are never wanted
+          points: { show: false },
         })),
       ],
     };
