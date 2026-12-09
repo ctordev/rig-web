@@ -21,6 +21,11 @@ RestartSec=3
 # control-group mode would kill the running engine on every `systemctl restart
 # rig-web` (i.e. every deploy) — only the main process may be killed here.
 KillMode=process
+# engines started from this UI inherit the service's limits. The q4-lite host
+# locks its PLE n-gram table (20+ GiB for Qwen4-Ultra) into RAM with mlock;
+# systemd's default LimitMEMLOCK (64 MiB) makes that lock fail and the table
+# is then read row-by-row from the drive (up to 6% slower decode, #4671).
+LimitMEMLOCK=infinity
 # NOTE: no NoNewPrivileges/ProtectSystem hardening here on purpose — the
 # "Питание" tab runs `sudo -n reboot|shutdown` from this process, and
 # setuid-sudo needs privilege elevation to keep working.
