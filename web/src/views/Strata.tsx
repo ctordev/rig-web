@@ -168,10 +168,27 @@ export function Strata({
      sample — the hook sits here, above the early returns, reading the raw
      snapshot so the hook order never changes. */
   const phaseThinking = (snapshot?.strata?.monitor?.live?.phase ?? "") === "thinking";
+  /* the /metrics `live` block carries the phase of the newest admitted request
+     only — the engine merges live_reqs[-1] into it (server.py metrics()), and
+     no endpoint exposes the phase of the other streams (slots and telemetry
+     carry the coarse reading/decoding state, the activity events whitelist has
+     no phase). So the chip can name the one stream it actually tracks: the
+     live request with the largest admitted_at is the one the live block
+     describes, and its slot is what the chip shows next to «Thinking». */
+  const reqsNow = snapshot?.strata?.monitor?.work?.requests ?? [];
+  const newestReq =
+    reqsNow.length > 0
+      ? reqsNow.reduce((best, r) => ((r.admitted_at ?? 0) > (best.admitted_at ?? -1) ? r : best))
+      : null;
+  const trackedSlot = newestReq?.slot ?? null;
   const [thinkSeenAt, setThinkSeenAt] = useState(0);
+  const [thinkSlot, setThinkSlot] = useState<number | null>(null);
   useEffect(() => {
-    if (phaseThinking) setThinkSeenAt(Date.now());
-  }, [phaseThinking]);
+    if (phaseThinking) {
+      setThinkSeenAt(Date.now());
+      setThinkSlot(trackedSlot);
+    }
+  }, [phaseThinking, trackedSlot]);
 
   if (!snapshot) {
     return (
@@ -456,7 +473,7 @@ export function Strata({
               <i />Reading{readingReqs.length > 1 ? ` ×${readingReqs.length}` : ""}
             </span>
             <span className={`state-chip thinking${thinkingShown ? " on" : ""}`}>
-              <i />Thinking
+              <i />Thinking{thinkingShown && thinkSlot != null ? ` · S${thinkSlot}` : ""}
             </span>
             <span className={`state-chip generating${decodingReqs.length > 0 ? " on" : ""}`}>
               <i />Generating{decodingReqs.length > 1 ? ` ×${decodingReqs.length}` : ""}
