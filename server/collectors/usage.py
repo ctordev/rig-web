@@ -26,9 +26,19 @@ keeps flowing; turbostat unavailable -> cpu_wh stays 0 (the UI shows "—").
 A turbostat sample that starts failing at runtime is bridged for at most
 30 s and beyond that integrates nothing — stale wattage must not pile up as
 fictitious energy over a long outage.
+
+Two details of the journal that the speed window depends on:
+
+  * the request's whole wall time is journaled too (`duration_s`): the setup
+    engines leave `decode_ms` null on requests they end by `length` (5 of 34
+    uses on the 336k run, 286 of 294 on inkling), and the window recovers
+    their decode span from the wall time instead of dropping the rows;
+  * raw rows older than 90 days are pruned by the worker in chunks — the hour
+    and model rollups are the long history and are never pruned.
 """
 import collections
 import json
+import logging
 import math
 import shutil
 import sqlite3
@@ -49,15 +59,28 @@ _CPU_HOLD_SEC = 30.0   # keep the last known CPU wattage for at most this gap
 # bridged with whatever wattage the next successful sample brings
 _CPU_MAX_GAP_SEC = 8 * _TICK_SEC * _CPU_EVERY
 # the speed window is the task's, per path: the last 1000 GEN uses AND the
-# last 1000 slot uses of each model, counted independently — the fetch takes
-# the model's last 2000 uses, enough to fill both windows
+# last 1000 slot uses of each model, counted independently — two indexed
+# queries fetch each path's own window, no shared row budget
 _WINDOW_USES = 1000
+# only the overlap fallback (models with no journaled slot at all) still
+# fetches one pool for both paths: 2000 rows are enough to fill two windows
 _FETCH_USES = 2 * _WINDOW_USES
+# retention: the raw journal keeps 90 days, pruned by the worker in chunks;
+# agg_hour/agg_model are the long history and are never touched
+_RETENTION_DAYS = 90
+_PRUNE_EVERY = 720              # ticks between prune runs (~1 h at a 5 s tick)
+_PRUNE_CHUNK = 5000             # rows per statement: the db lock is released between
+_PRUNE_MAX_CHUNKS = 4           # per run; a longer backlog waits for the next hour
+# a failing tick must leave a trace but not flood the log: one traceback per
+# 10 s, the same throttle events.py uses
+_LOG_EVERY = 10.0
+_log = logging.getLogger("rig-web.usage")
+_last_err_log = 0.0
 # The worker asks for the engine's whole history deque every tick, so nearly
 # every poll re-offers ids that are already in the journal. This bounded
 # memory of recent ids lets the no-op INSERTs be skipped before sqlite;
 # the journal stays the source of truth — a miss only costs an extra
-# INSERT OR IGNORE, never a lost row.
+# INSERT ... ON CONFLICT DO NOTHING, never a lost row.
 _SEEN_IDS: collections.deque = collections.deque(maxlen=4000)
 _SEEN_SET: set = set()
 
@@ -70,14 +93,17 @@ CREATE TABLE IF NOT EXISTS requests(
   reused        INTEGER NOT NULL,
   output_tokens INTEGER NOT NULL,
   prompt_ms     REAL NOT NULL,
-  decode_ms     REAL NOT NULL,
+  decode_ms     REAL NOT NULL,      -- 0 when the engine reported none
+  -- the engine's whole-request wall time: recovers the decode span of rows
+  -- whose engine left decode_ms empty (see _spans). Added after the table
+  -- shipped; the ALTER in _connect() fills it in on an older journal.
+  duration_s    REAL NOT NULL DEFAULT 0,
   finish        TEXT NOT NULL,
   -- the slot the engine's telemetry showed this request running on; NULL
   -- when it was never seen on one (a GEN-path request, or one too brief to
   -- be sampled): the speed window then falls back to the overlap split
   slot          INTEGER
 );
-CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts);
 CREATE TABLE IF NOT EXISTS energy(
   hour   INTEGER PRIMARY KEY,       -- local-time hour start (epoch s)
   gpu_wh REAL NOT NULL DEFAULT 0,
@@ -113,9 +139,10 @@ CREATE TABLE IF NOT EXISTS agg_model(
 );
 -- rolling speed windows per model, one per execution path: the last 1000
 -- GEN-path uses AND the last 1000 slot-path uses of THAT model, each window
--- on its own — a journaled slot means the slot path, without one the
--- decode-interval overlap split decides — refreshed by the worker whenever
--- new requests land
+-- on its own — two indexed queries fetch them (requests_gen_ts/
+-- requests_slot_ts); a journaled slot is the engine's own proof of the slot
+-- path, and only rows with no slot fall back to the decode-interval overlap
+-- split — refreshed by the worker whenever new requests land
 CREATE TABLE IF NOT EXISTS agg_speed(
   model          TEXT PRIMARY KEY,
   requests       INTEGER NOT NULL DEFAULT 0,   -- uses inside both windows
@@ -127,6 +154,17 @@ CREATE TABLE IF NOT EXISTS agg_speed(
   multi_union_ms REAL NOT NULL DEFAULT 0       -- union of their decode intervals
 );
 CREATE INDEX IF NOT EXISTS requests_model_ts ON requests(model, ts);
+-- one index walk per execution path, so each window fills to 1000 uses of
+-- THAT path no matter how the traffic mixes (a single 2000-row model fetch
+-- starved the slot window on GEN-heavy traffic); the partial predicates match
+-- the window queries verbatim, and (ts, id) also serves their ORDER BY
+CREATE INDEX IF NOT EXISTS requests_gen_ts
+  ON requests(model, ts, id) WHERE slot IS NULL;
+CREATE INDEX IF NOT EXISTS requests_slot_ts
+  ON requests(model, ts, id) WHERE slot IS NOT NULL;
+-- by_model groups the window's hours by model: the (model, hour) primary key
+-- cannot serve a scan over an hour range, this can
+CREATE INDEX IF NOT EXISTS agg_model_hour ON agg_model(hour, model);
 """
 
 # $ per 1M tokens + money conversions — editable via the UI, applied
@@ -157,6 +195,14 @@ _worker_started = False
 # minute: the package may be installed long after the service started
 _turbostat: str | None = None
 _turbostat_ts = 0.0
+# `parallel` the model's starter declares, keyed by model id: the lookup walks
+# the run-*.sh directory and list_models() may poll the engine (/v1/models for
+# `current`), so it must never run under _db_lock. One TTL-cached map per
+# process (the same shape collectors/strata.py keeps in _PARALLEL_CACHE), so
+# a config edited on the rig reaches the speed split without a restart.
+_PAR_TTL_SEC = 60.0
+_PAR_LOCK = threading.Lock()
+_PAR_MAP: dict = {"ts": None, "map": {}}
 
 
 def _find_turbostat() -> str | None:
@@ -183,32 +229,64 @@ _WINDOWS = {
 _SCHEMA_READY = False
 
 
-def _connect() -> sqlite3.Connection:
+def _connect(par_map=None) -> sqlite3.Connection:
+    """Open the journal and, once per process, run the migrations.
+
+    `par_map` is the starter-declared slots ({model id: parallel}) resolved by
+    the caller BEFORE _db_lock: the migration's window rebuild needs it, and
+    the scan behind it walks the starter directory (and may poll the engine),
+    which has no business happening under the lock. Callers that may be the
+    first to open the db pass it; a cold fallback resolves it here."""
     global _SCHEMA_READY
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(config.USAGE_DB, timeout=5.0)
-    con.execute("PRAGMA journal_mode=WAL")
+    # per-connection settings (in-memory, no I/O): every stats poll, the
+    # worker and a price PUT open their own connection on one file, so wait
+    # for the other writer instead of failing with "database is locked";
+    # NORMAL is the WAL-recommended sync level, and the WAL itself is capped
+    con.execute("PRAGMA busy_timeout=5000")
+    con.execute("PRAGMA synchronous=NORMAL")
+    con.execute("PRAGMA journal_size_limit=67108864")   # 64 MiB
     if _SCHEMA_READY:
         return con
     try:
-        con.executescript(_SCHEMA)   # idempotent CREATE IF NOT EXISTS
-        for col in ("gpu_meas_s", "cpu_meas_s"):
-            try:  # pre-measured-time journals get the columns in place
-                con.execute(f"ALTER TABLE energy ADD COLUMN {col} REAL NOT NULL DEFAULT 0")
+        # WAL is a property of the database file, not of the connection: it
+        # survives closes, so it is set once here instead of on every connect
+        con.execute("PRAGMA journal_mode=WAL")
+        # columns added after a table shipped, applied BEFORE the indexes that
+        # name them (the partial window indexes use `slot`): on a fresh db the
+        # tables do not exist yet, every ALTER fails harmlessly and
+        # executescript below creates them whole; an older journal gains the
+        # columns here. Idempotent by failure.
+        for stmt in (
+            "ALTER TABLE energy ADD COLUMN gpu_meas_s REAL NOT NULL DEFAULT 0",
+            "ALTER TABLE energy ADD COLUMN cpu_meas_s REAL NOT NULL DEFAULT 0",
+            "ALTER TABLE requests ADD COLUMN slot INTEGER",
+            "ALTER TABLE requests ADD COLUMN duration_s REAL NOT NULL DEFAULT 0",
+        ):
+            try:
+                con.execute(stmt)
             except sqlite3.OperationalError:
                 pass
-        try:  # the slot a request ran on: NULL on rows journaled before it existed
-            con.execute("ALTER TABLE requests ADD COLUMN slot INTEGER")
-        except sqlite3.OperationalError:
-            pass
+        con.executescript(_SCHEMA)   # idempotent CREATE IF NOT EXISTS
+        # one-time: the request table's current shape — nothing ever queried
+        # the plain ts index (the read path sums agg_hour, the window queries
+        # walk (model, ts) or one of the partial per-path indexes), so it only
+        # cost write time and pages
+        if not con.execute("SELECT 1 FROM meta WHERE key='requests_v3'").fetchone():
+            con.execute("DROP INDEX IF EXISTS requests_ts")
+            con.execute("INSERT INTO meta(key, value) VALUES('requests_v3', '1') "
+                        "ON CONFLICT(key) DO UPDATE SET value='1'")
         # legacy rows carry Wh but no measured seconds — the service sampled the
         # whole hour, so assume full coverage once (after this, Wh and seconds
         # always grow together and the condition never matches again)
         con.execute("UPDATE energy SET gpu_meas_s=3600 WHERE gpu_meas_s=0 AND gpu_wh>0")
         con.execute("UPDATE energy SET cpu_meas_s=3600 WHERE cpu_meas_s=0 AND cpu_wh>0")
+        if par_map is None:
+            par_map = _parallel_map()   # a cold path: the caller skipped it
         # one-time: seed the hour rollups from the journals that predate them
         if not con.execute("SELECT 1 FROM meta WHERE key='agg_v1'").fetchone():
-            _rebuild_agg(con)
+            _rebuild_agg(con, par_map)
         # one-time: the speed window is rebuilt per execution path (GEN vs slots);
         # older shapes are dropped and recreated from the current schema. v5: spans
         # start after the prompt (admission time, not finish) and cancel/disconnect
@@ -218,7 +296,7 @@ def _connect() -> sqlite3.Connection:
             con.execute("DROP TABLE IF EXISTS agg_speed")
             con.executescript(_SCHEMA)
             for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-                _refresh_speed(con, mo, _parallel_of(mo))
+                _refresh_speed(con, mo, par_map.get(mo))
             con.execute("INSERT INTO meta(key, value) VALUES('speed_v6', '1') "
                         "ON CONFLICT(key) DO UPDATE SET value='1'")
         # one-time: v7 restores the task's window — the last 1000 uses per model
@@ -226,7 +304,7 @@ def _connect() -> sqlite3.Connection:
         # the stored figures are recomputed, the table shape is unchanged
         if not con.execute("SELECT 1 FROM meta WHERE key='speed_v7'").fetchone():
             for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-                _refresh_speed(con, mo, _parallel_of(mo))
+                _refresh_speed(con, mo, par_map.get(mo))
             con.execute("INSERT INTO meta(key, value) VALUES('speed_v7', '1') "
                         "ON CONFLICT(key) DO UPDATE SET value='1'")
         # one-time: v8 makes the window per path — the last 1000 GEN uses AND the
@@ -235,8 +313,19 @@ def _connect() -> sqlite3.Connection:
         # recomputed, the table shape is unchanged
         if not con.execute("SELECT 1 FROM meta WHERE key='speed_v8'").fetchone():
             for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-                _refresh_speed(con, mo, _parallel_of(mo))
+                _refresh_speed(con, mo, par_map.get(mo))
             con.execute("INSERT INTO meta(key, value) VALUES('speed_v8', '1') "
+                        "ON CONFLICT(key) DO UPDATE SET value='1'")
+        # one-time: v9 fills each path's window from its OWN indexed query (the
+        # v8 window was still cut by one 2000-row fetch of the model, so mixed
+        # traffic left the slot window short: 1500 GEN + 500 slot uses gave the
+        # slot path 500, not 1000) and recovers the decode span of rows whose
+        # engine left decode_ms empty from duration_s instead of dropping them.
+        # The table shape is unchanged; the stored figures are recomputed.
+        if not con.execute("SELECT 1 FROM meta WHERE key='speed_v9'").fetchone():
+            for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
+                _refresh_speed(con, mo, par_map.get(mo))
+            con.execute("INSERT INTO meta(key, value) VALUES('speed_v9', '1') "
                         "ON CONFLICT(key) DO UPDATE SET value='1'")
         _SCHEMA_READY = True
     except Exception:
@@ -246,10 +335,13 @@ def _connect() -> sqlite3.Connection:
 
 
 @contextmanager
-def _db():
+def _db(par_map=None):
     """Commit-on-success connection that is always closed (the worker runs on
-    a 5 s period: a leaked handle per tick would exhaust the process)."""
-    con = _connect()
+    a 5 s period: a leaked handle per tick would exhaust the process).
+
+    `par_map` is forwarded to the first (migrating) connect: resolve it before
+    _db_lock, see _connect()."""
+    con = _connect(par_map)
     try:
         with con:
             yield con
@@ -266,7 +358,8 @@ def _hour_start(ts: float) -> int:
 
 def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
                 gpu_s: float = 0.0, cpu_s: float = 0.0) -> None:
-    with _db_lock, _db() as con:
+    pars = _parallel_map()   # a cold first connect may need it: resolve before the lock
+    with _db_lock, _db(pars) as con:
         con.execute(
             "INSERT INTO energy(hour, gpu_wh, cpu_wh, gpu_meas_s, cpu_meas_s) "
             "VALUES(?,?,?,?,?) "
@@ -351,10 +444,11 @@ def _migrate_model_names() -> None:
     requests.id remains the dedup key, so engine ids re-offered after the
     rename still no-op. UPDATE OR REPLACE: agg_model/agg_speed key on the
     model, and if both spellings ever existed the id row is the one kept."""
+    pars = _parallel_map()   # the first connect may migrate: resolve before the lock
     for old, new in _model_aliases().items():
         if old == new:
             continue
-        with _db_lock, _db() as con:
+        with _db_lock, _db(pars) as con:
             hit = con.execute(
                 "SELECT 1 FROM requests WHERE model=? UNION ALL "
                 "SELECT 1 FROM agg_model WHERE model=? UNION ALL "
@@ -368,22 +462,115 @@ def _migrate_model_names() -> None:
                     (new, old))
 
 
-def _parallel_of(model: str) -> int | None:
-    """Parallel slots the model's starter declares, or None when unknown.
-    Solo engines (0/1 slot) cannot decode two requests at once, so any
-    interval overlap in their journal is a decode_ms artifact, not a batch."""
+def _parallel_map() -> dict[str, int]:
+    """{model id: the slots its starter config declares}, TTL-cached.
+
+    One starter-list scan per process (the list itself is cached for seconds
+    inside strata.list_models()), never a lookup per window refresh: the
+    scan walks run-*.sh and list_models() asks the engine for `current`, so
+    it is resolved BEFORE _db_lock everywhere it is needed — the migrations
+    take this map ready-made, and so does _record_requests()."""
+    now = time.monotonic()
+    with _PAR_LOCK:
+        if _PAR_MAP["ts"] is not None and now - _PAR_MAP["ts"] < _PAR_TTL_SEC:
+            return _PAR_MAP["map"]
+    out: dict[str, int] = {}
     try:
         import strata
 
-        m = strata.find_model(model)
-        p = m.get("parallel") if m else None
-        return int(p) if p is not None else None
+        for it in strata.list_models().get("items") or []:
+            try:
+                out[str(it.get("id"))] = int(it.get("parallel") or 0)
+            except (TypeError, ValueError):
+                continue   # a config with "parallel": "auto" and the like
+    except Exception:
+        pass   # an unreadable starter dir: unknown slots, the overlap split stays
+    with _PAR_LOCK:
+        _PAR_MAP.update(ts=now, map=out)
+    return out
+
+
+def _parallel_of(model: str) -> int | None:
+    """Parallel slots the model's starter declares, or None when the starter
+    list does not know the model.
+    Solo engines (0/1 slot) cannot decode two requests at once, so any
+    interval overlap in their journal is a decode_ms artifact, not a batch;
+    an unknown model keeps the overlap split. Never call this under _db_lock."""
+    try:
+        return _parallel_map().get(model)
     except Exception:
         return None
 
 
+# the request columns both window queries need
+_WIN_COLS = "ts, output_tokens, decode_ms, prompt_ms, duration_s, finish, slot"
+# a row is placeable in time only with one of the two decode timings; a
+# cancelled/disconnected request never reached the end — the engine stops
+# counting when the client goes away and its phase timings are placeholders
+# (prompt_ms measured in hours, spans landing in the future), so it stays out
+# of the window while its tokens remain in the ledger
+_WIN_USABLE = "(decode_ms>0 OR duration_s>0) AND finish NOT IN ('cancel','disconnect')"
+
+
+def _spans(rows) -> list:
+    """(start, end, output, slot) of each row's decode interval.
+
+    The engine's `time` is the admission instant and the phases run in order:
+    the prompt is read in [ts, ts + prompt_ms], then the tokens stream — that
+    second interval is the span. `decode_ms` makes it exact. Some engines
+    leave `decode_ms` null (or 0) on requests they end by `length`: 5 of the
+    336k run's 34 uses, 286 of inkling's 294. Only `duration_s` (the whole
+    request's wall time) and `prompt_ms` remain there, so the span is
+    recovered as [ts + prompt_ms, ts + duration_s]. Verified on the rig's
+    /metrics?requests=all: `duration_s` equals (prompt_ms + decode_ms)/1000 on
+    every row that carries both (27.9 s == 1.448 + 26.450 s and so on), i.e.
+    the same interval to the 0.1 s `duration_s` is rounded to. A row with
+    neither number cannot be placed in time and stays out of the window; its
+    tokens are still in the ledger."""
+    out = []
+    for ts, tok, dec, pms, dur, _fin, slot in rows:
+        start = ts + (pms or 0.0) / 1000.0
+        if dec and dec > 0:
+            end = start + dec / 1000.0
+        elif dur and dur > 0:
+            end = ts + dur
+        else:
+            continue
+        if end > start:
+            out.append((start, end, tok or 0, slot))
+    return out
+
+
+def _split_overlaps(spans: list) -> tuple[list, list]:
+    """(GEN pool, slot pool) by decoding-interval overlap.
+
+    Merging the intervals into components: a singleton component decoded
+    alone (GEN path), a component of 2+ overlapping uses is the slot path.
+    A journaled slot is stronger proof than the time split and wins
+    regardless (a slot-path request need not overlap another's interval
+    exactly). This is the fallback for rows the telemetry never caught on a
+    slot and for models journaled before the slot column existed."""
+    spans = sorted(spans, key=lambda m: (m[0], m[1]))
+    solo: list = []
+    multi: list = []
+    comps: list = []  # [start, end, [(start, end, output, slot), …]]
+    for m in spans:
+        if comps and m[0] <= comps[-1][1]:
+            comps[-1][1] = max(comps[-1][1], m[1])
+            comps[-1][2].append(m)
+        else:
+            comps.append([m[0], m[1], [m]])
+    for _cs, _ce, members in comps:
+        for m in members:
+            if m[3] is not None or len(members) > 1:
+                multi.append(m)
+            else:
+                solo.append(m)
+    return solo, multi
+
+
 def _refresh_speed(con, model: str, par: int | None) -> None:
-    """Recompute one model's rolling speed window, split by execution path.
+    """Recompute one model's rolling speed windows, split by execution path.
 
     `par` is the parallel slots the model's starter declares, resolved by
     the caller: the lookup walks the starter directory and may poll the
@@ -392,84 +579,71 @@ def _refresh_speed(con, model: str, par: int | None) -> None:
     The engine decodes a lone request on the GEN path and batches overlapping
     ones through slots — two different routes with different per-stream
     speeds, so one blended number lies about both. Which route a request took
-    is in the journal now: the worker records the slot the engine's telemetry
+    is in the journal: the worker records the slot the engine's telemetry
     showed the request running on, and a request seen on a slot went through
     the slot path even when its decode interval happens not to overlap
-    another's. Rows journaled without a slot (before the column existed, or
-    too briefly to be sampled) fall back to the time split: requests whose
-    decode intervals overlap another request's went through the slot path,
-    requests that decoded alone went through GEN. Merging the intervals into
-    components gives that split:
-      solo  = singleton components: output / their decode wall time;
-      multi = slot-path uses: output / the union of their intervals (the
-              engine's total throughput, overlapping streams counted once
-              in the denominator).
+    another's.
 
     The window is the task's, per path: the last 1000 GEN uses AND the last
-    1000 slot uses of this model, each counted on its own — a model used
-    heavily on both paths carries two full windows, not one pool cut in two.
-    The fetch takes the model's last 2000 uses (enough to fill both windows);
-    a path that cannot fill 1000 from that range keeps what is there.
+    1000 slot uses of this model, each counted on its own. Two indexed
+    queries fetch them (requests_gen_ts / requests_slot_ts), so the window is
+    1000 uses of THAT path whatever the traffic mix is — one 2000-row fetch
+    of the model used to starve the slot window on GEN-heavy traffic (1500
+    GEN + 500 slot uses left the slot path with 500 of the 1000 it deserves).
+    Rows with no journaled slot keep the time split inside the GEN pool: an
+    unsampled slot-path request still overlaps another, a lone one did go
+    through GEN. Models with no slot journaled at all (history from before
+    the column, telemetry that never caught a request) keep the plain
+    component split over their newest rows.
 
     A starter that declares 0/1 slots cannot decode two requests at once, so
-    for it any overlap is a decode_ms artifact and the whole window is one
-    GEN path (multi stays empty). Models the starter list does not know keep
-    the component split.
+    for it the whole window is one GEN path (multi stays empty) — its
+    telemetry still reports slot 0, which is no proof of a second path.
 
-    The engine's `time` is the admission instant, and the phases run in order:
-    the prompt is read in [ts, ts + prompt_ms], then the tokens stream in
-    [ts + prompt_ms, ts + prompt_ms + decode_ms] — that second interval is the
-    span. Cancelled/disconnected requests never reached the end: the engine
-    stops counting when the client goes away and their phase timings are
-    placeholders (prompt_ms measured in hours, spans landing in the future),
-    so they stay out of the window — their tokens remain in the ledger."""
-    rows = con.execute(
-        "SELECT ts, output_tokens, decode_ms, prompt_ms, finish, slot FROM requests"
-        " WHERE model=? ORDER BY ts DESC LIMIT ?", (model, _FETCH_USES)).fetchall()
-    if not rows:
-        con.execute("DELETE FROM agg_speed WHERE model=?", (model,))
-        return
-    spans = []
-    for ts, out, dec, pms, fin, slot in rows:
-        if fin in ("cancel", "disconnect"):
-            continue
-        dec_s = (dec or 0.0) / 1000.0
-        if dec_s <= 0:
-            continue
-        start = ts + (pms or 0.0) / 1000.0
-        spans.append((start, start + dec_s, out or 0, slot))
-    spans.sort(key=lambda m: (m[0], m[1]))
-    solo_pool: list = []   # (start, end, output, slot) of GEN-path uses
-    multi_pool: list = []  # (start, end, output, slot) of slot-path uses
+    Aggregates:
+      solo  = the GEN uses: output / their decode wall time;
+      multi = the slot uses: output / the union of their intervals (the
+              engine's total throughput, overlapping streams counted once
+              in the denominator)."""
     if par is not None and par <= 1:
-        solo_pool = spans
+        rows = con.execute(
+            f"SELECT {_WIN_COLS} FROM requests WHERE model=? AND {_WIN_USABLE}"
+            " ORDER BY ts DESC, id DESC LIMIT ?",
+            (model, _WINDOW_USES)).fetchall()
+        solo_pool = sorted(_spans(rows), key=lambda m: (m[0], m[1]))
+        multi_pool = []
+    elif con.execute("SELECT 1 FROM requests WHERE model=? AND slot IS NOT NULL"
+                     " LIMIT 1", (model,)).fetchone():
+        # both paths are journaled: one indexed query per path, its own bound
+        multi_pool = _spans(con.execute(
+            f"SELECT {_WIN_COLS} FROM requests WHERE model=? AND slot IS NOT NULL"
+            f" AND {_WIN_USABLE} ORDER BY ts DESC, id DESC LIMIT ?",
+            (model, _WINDOW_USES)).fetchall())
+        unsampled = _spans(con.execute(
+            f"SELECT {_WIN_COLS} FROM requests WHERE model=? AND slot IS NULL"
+            f" AND {_WIN_USABLE} ORDER BY ts DESC, id DESC LIMIT ?",
+            (model, _WINDOW_USES)).fetchall())
+        solo_pool, overlap = _split_overlaps(unsampled)
+        multi_pool = sorted(multi_pool + overlap, key=lambda m: (m[0], m[1]))
     else:
-        comps: list = []  # [start, end, [(start, end, output, slot), …]]
-        for s, e, o, slot in spans:
-            if comps and s <= comps[-1][1]:
-                comps[-1][1] = max(comps[-1][1], e)
-                comps[-1][2].append((s, e, o, slot))
-            else:
-                comps.append([s, e, [(s, e, o, slot)]])
-        for _cs, _ce, members in comps:
-            for m in members:
-                # a journaled slot is the engine's own answer: slot path, full
-                # stop. Without one the overlap split decides.
-                if m[3] is not None or len(members) > 1:
-                    multi_pool.append(m)
-                else:
-                    solo_pool.append(m)
+        rows = con.execute(
+            f"SELECT {_WIN_COLS} FROM requests WHERE model=? AND {_WIN_USABLE}"
+            " ORDER BY ts DESC, id DESC LIMIT ?",
+            (model, _FETCH_USES)).fetchall()
+        solo_pool, multi_pool = _split_overlaps(_spans(rows))
     # each path keeps its own window: the newest _WINDOW_USES uses of THAT
-    # path — the pools arrive oldest-first from the sorted spans, so the
-    # tail is the recent end — then the two aggregates
+    # path — the pools arrive in decode-start order from the sort above, so
+    # the tail is the recent end — then the two aggregates
     solo_pool = solo_pool[-_WINDOW_USES:]
     multi_pool = multi_pool[-_WINDOW_USES:]
+    if not solo_pool and not multi_pool:
+        con.execute("DELETE FROM agg_speed WHERE model=?", (model,))
+        return
     solo_n = len(solo_pool)
     solo_out = sum(o for _s, _e, o, _sl in solo_pool)
     solo_ms = sum(e - s for s, e, _o, _sl in solo_pool)
     # the slot path: the union of the decode intervals, overlaps counted
     # once — merge the uses into connected runs and sum their lengths
-    multi_pool.sort(key=lambda m: (m[0], m[1]))
     episodes: list = []  # [start, end] of the connected runs
     for s, e, _o, _sl in multi_pool:
         if episodes and s <= episodes[-1][1]:
@@ -493,10 +667,16 @@ def _refresh_speed(con, model: str, par: int | None) -> None:
          multi_n, multi_out, multi_ms * 1000))
 
 
-def _rebuild_agg(con) -> None:
+def _rebuild_agg(con, par_map=None) -> None:
     """Recompute the hour rollups from the raw journal. Runs on the one-time
     migration and after a reset only — neither the read path nor the 5 s
-    ingest ever needs it."""
+    ingest ever needs it.
+
+    `par_map` ({model id: declared slots}) is resolved by the caller, before
+    the db lock: the window refresh needs it and the starter scan behind it
+    must not run while the journal is locked."""
+    if par_map is None:
+        par_map = _parallel_map()
     con.execute("DELETE FROM agg_hour")
     con.execute("DELETE FROM agg_model")
     con.execute("DELETE FROM agg_speed")
@@ -531,7 +711,63 @@ def _rebuild_agg(con) -> None:
     con.execute("INSERT INTO meta(key, value) VALUES('agg_v1', '1') "
                 "ON CONFLICT(key) DO UPDATE SET value='1'")
     for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-        _refresh_speed(con, mo, _parallel_of(mo))
+        _refresh_speed(con, mo, par_map.get(mo))
+
+
+# a reset must outlive the poll that follows it: the engine keeps a deque of
+# finished requests (maxlen 500) and re-offers every id in it, so rows a reset
+# deleted came straight back on the next tick — the in-memory seen-set masked
+# them only until its own ring rotated them out. The ids the reset deleted are
+# remembered for the process lifetime and the worker skips them; the newest
+# _RESET_IDS_CAP are kept, a wide margin over the ~500 the engine can still
+# re-offer. This guard dies with the process: making it durable would need the
+# ids in the db, and a service restart long after a reset usually means the
+# engine was restarted too — its deque then holds the new session's requests,
+# not the wiped ones.
+_RESET_IDS_CAP = 10000
+_RESET_IDS: set = set()
+
+
+def _remember_reset_ids(con, model: str | None) -> None:
+    """Keep the ids a reset is about to delete out of the journal.
+
+    Runs BEFORE the DELETE: the rows are still there to be read. Each reset
+    replaces the guard with its own newest ids — the older batch has left the
+    engine's deque by then."""
+    sql = "SELECT id FROM requests"
+    args: tuple = ()
+    if model:
+        sql += " WHERE model=?"
+        args = (model,)
+    ids = {rid for (rid,) in con.execute(
+        sql + " ORDER BY ts DESC LIMIT ?", (*args, _RESET_IDS_CAP))}
+    _RESET_IDS.clear()
+    _RESET_IDS.update(ids)
+
+
+def _forget_seen() -> None:
+    """Drop the in-memory dedup memory.
+
+    A reset empties the journal under it; _RESET_IDS above is what keeps the
+    wipe in force, this only stops the set from claiming rows the journal no
+    longer has."""
+    _SEEN_IDS.clear()
+    _SEEN_SET.clear()
+    # the slot map belongs to the strata collector (1 Hz telemetry); clear it
+    # too so a request seen before the reset cannot re-enter with a stale path.
+    # Best effort: its lock and dict are that module's private state (an
+    # import-time guard keeps a rename there from breaking the reset).
+    slot_map = getattr(strata_col, "_SLOT_MAP", None)
+    slot_lock = getattr(strata_col, "_SLOT_MAP_LOCK", None)
+    try:
+        if isinstance(slot_map, dict):
+            if slot_lock is not None:
+                with slot_lock:
+                    slot_map.clear()
+            else:
+                slot_map.clear()
+    except Exception:
+        pass   # a foreign lock/absent map: the reset itself already committed
 
 
 def _mark_seen(rid: str) -> None:
@@ -543,11 +779,19 @@ def _mark_seen(rid: str) -> None:
 
 
 def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple[int, list]:
-    """INSERT OR IGNORE every finished request; ids dedup across polls.
+    """Journal every finished request; ids dedup across polls.
+
+    The insert is `ON CONFLICT(id) DO NOTHING`, not `INSERT OR IGNORE`: only
+    the dedup key may be an expected conflict, any other constraint error has
+    to surface (a NOT NULL or datatype slip used to vanish silently and leave
+    a hole in the journal).
+
     `slots` maps a request id to the slot the engine's telemetry showed it
     running on — the journal's proof it took the slot path. Rows that
     actually landed are added to the hour rollups as deltas in the same
     transaction, so reads sum the rollups instead of the journal.
+    Rows with no usable admission time (ts <= 0) are dropped: an epoch-0 row
+    would become the journal's first_ts and drag window=all back to 1970.
     Returns (landed rows, the [(model, hour), …] the rollups grew by)."""
     if not reqs:
         return 0, []
@@ -556,16 +800,20 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
     for r in reqs:
         try:
             rid = str(r["id"])
+            ts = float(r.get("time") or 0.0)
+            if ts <= 0:
+                continue
             slot = slots.get(rid)
             rows.append((
                 rid,
-                float(r.get("time") or 0.0),
+                ts,
                 model or "",
                 max(0, int(r.get("prompt_tokens") or 0)),
                 max(0, int(r.get("reused") or 0)),
                 max(0, int(r.get("output_tokens") or 0)),
                 max(0.0, float(r.get("prompt_ms") or 0.0)),
                 max(0.0, float(r.get("decode_ms") or 0.0)),
+                max(0.0, float(r.get("duration_s") or 0.0)),
                 str(r.get("finish") or ""),
                 int(slot) if isinstance(slot, int) and slot >= 0 else None,
             ))
@@ -576,8 +824,9 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
     # starter metadata walks the run-*.sh directory and may poll the engine
     # (1 s timeout): resolve it before the db lock so a hung engine cannot
     # stall every stats read
-    par = _parallel_of(model)
-    with _db_lock, _db() as con:
+    pars = _parallel_map()
+    par = pars.get(model)
+    with _db_lock, _db(pars) as con:
         hour_d: dict = {}
         model_d: dict = {}
         for row in rows:
@@ -585,10 +834,15 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
             # in the journal are skipped before sqlite touches them
             if row[0] in _SEEN_SET:
                 continue
+            if row[0] in _RESET_IDS:
+                # a reset wiped this id: the engine's deque still re-offers
+                # it, the wipe must stay in force
+                continue
             if con.execute(
-                    "INSERT OR IGNORE INTO requests(id, ts, model,"
-                    " prompt_tokens, reused, output_tokens, prompt_ms,"
-                    " decode_ms, finish, slot) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO requests(id, ts, model, prompt_tokens, reused,"
+                    " output_tokens, prompt_ms, decode_ms, duration_s, finish, slot)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+                    " ON CONFLICT(id) DO NOTHING",
                     row).rowcount != 1:
                 # already journaled — the in-memory set does not survive a
                 # restart; remember it anyway so the next ticks stop
@@ -596,7 +850,7 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
                 _mark_seen(row[0])
                 continue
             _mark_seen(row[0])
-            _rid, ts, mo, p, ru, out, pms, dms, _fin, _slot = row
+            _rid, ts, mo, p, ru, out, pms, dms, _dur, _fin, _slot = row
             h = _hour_start(ts)
             a = hour_d.setdefault(h, [0, 0, 0, 0, 0.0, 0.0])
             a[0] += 1
@@ -713,7 +967,32 @@ def _fake_metrics(now: float):
     }
 
 
+def _prune_old_rows(par_map=None) -> int:
+    """Delete raw request rows older than the retention window, in chunks.
+
+    The hour and model rollups are the long history (they are what the reads
+    sum) and stay untouched: window=all keeps reporting the whole lifetime
+    while the raw table stops growing. Chunked so the db lock is released
+    between statements; a backlog larger than _PRUNE_MAX_CHUNKS waits for the
+    next hour instead of stalling a stats read behind one long delete. No
+    index covers a bare ts range (requests_ts was dropped — the windows walk
+    (model, ts)), so the subquery scans; once an hour that is cheap."""
+    cut = time.time() - _RETENTION_DAYS * 86400
+    deleted = 0
+    for _ in range(_PRUNE_MAX_CHUNKS):
+        with _db_lock, _db(par_map) as con:
+            n = con.execute(
+                "DELETE FROM requests WHERE rowid IN"
+                " (SELECT rowid FROM requests WHERE ts<? LIMIT ?)",
+                (cut, _PRUNE_CHUNK)).rowcount
+        deleted += n
+        if n < _PRUNE_CHUNK:
+            break
+    return deleted
+
+
 def _worker_loop():
+    global _last_err_log
     _migrate_model_names()   # once per start: engine spellings -> starter ids
     last_gpu: float | None = None
     last_cpu: float | None = None     # integration cursor: energy is added up to here
@@ -770,8 +1049,19 @@ def _worker_loop():
                     last_meas = now
                     last_cpu_w = w
             tick += 1
+            # 4. retention: the raw journal keeps _RETENTION_DAYS days; the
+            #    aggregates above are the long history and are never pruned
+            if tick % _PRUNE_EVERY == 0:
+                _prune_old_rows(_parallel_map())
         except Exception:
-            pass
+            # never let one bad tick kill the ledger thread — but never
+            # swallow it either: a bare `pass` here cost a silent hole in the
+            # journal (a whole tick's requests gone with no trace at all).
+            # One traceback per _LOG_EVERY seconds, the events.py throttle.
+            err_now = time.monotonic()
+            if err_now - _last_err_log > _LOG_EVERY:
+                _last_err_log = err_now
+                _log.exception("usage ledger tick failed")
         time.sleep(max(0.05, _TICK_SEC - (time.monotonic() - t0)))
 
 
@@ -812,8 +1102,9 @@ def _read_prices(con) -> dict:
 
 
 def get_prices() -> dict:
+    pars = _parallel_map()   # a cold first connect migrates: resolve before the lock
     try:
-        with _db_lock, _db() as con:
+        with _db_lock, _db(pars) as con:
             return _read_prices(con)
     except Exception:
         return dict(DEFAULT_PRICES)
@@ -822,7 +1113,8 @@ def get_prices() -> dict:
 def set_prices(patch: dict) -> dict:
     # read-modify-write under one lock: two overlapping PUTs must not lose
     # each other's fields (single-admin LAN, but it costs nothing)
-    with _db_lock, _db() as con:
+    pars = _parallel_map()   # a cold first connect migrates: resolve before the lock
+    with _db_lock, _db(pars) as con:
         try:
             prices = _read_prices(con)
         except Exception:
@@ -876,7 +1168,8 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
     if window not in _WINDOWS and window != "custom":
         window = "week"
 
-    with _db_lock, _db() as con:
+    pars = _parallel_map()   # a cold first connect migrates: resolve before the lock
+    with _db_lock, _db(pars) as con:
         # the read path sums the hour rollups, never the raw journal: ~24 rows
         # a day no matter how many requests piled up, and the window aligns to
         # the same hour boundaries the buckets use
@@ -1025,20 +1318,31 @@ def reset(model: str | None = None) -> dict:
     Without a model: everything (requests + energy). With one: only that
     model's request rows — energy is a whole-rig measurement and cannot be
     attributed to a model, so it stays untouched. The hour rollups are
-    rebuilt from what is left (resets are rare; reads never rebuild)."""
-    with _db_lock, _db() as con:
+    rebuilt from what is left (resets are rare; reads never rebuild).
+
+    The wipe holds against the engine's own history: it keeps a deque of
+    finished requests and re-offers every id in it, so a reset that only
+    deleted rows came back on the next poll. The deleted ids are remembered
+    for the process lifetime (_remember_reset_ids) and _record_requests skips
+    them; the in-memory seen-set and the telemetry slot map are dropped with
+    the rows."""
+    pars = _parallel_map()   # a cold first connect migrates: resolve before the lock
+    with _db_lock, _db(pars) as con:
         if model:
+            _remember_reset_ids(con, model)
             rq = con.execute("DELETE FROM requests WHERE model=?",
                              (model,)).rowcount
-            _rebuild_agg(con)
+            _rebuild_agg(con, pars)
             out = {"ok": True, "model": model,
                    "deleted": {"requests": rq or 0, "energy_rows": 0}}
         else:
             rq = con.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
             en = con.execute("SELECT COUNT(*) FROM energy").fetchone()[0]
+            _remember_reset_ids(con, None)
             con.execute("DELETE FROM requests")
             con.execute("DELETE FROM energy")
-            _rebuild_agg(con)
+            _rebuild_agg(con, pars)
             out = {"ok": True, "model": None,
                    "deleted": {"requests": rq, "energy_rows": en}}
+    _forget_seen()
     return out
