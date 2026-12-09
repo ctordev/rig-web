@@ -276,10 +276,10 @@ def check_usage_ledger():
     report("usage ledger: the slot a request ran on is journaled",
            slots.get("b") == 3 and slots.get("c") == 4 and slots.get("a") is None,
            f"slots={slots}")
-    # the slot path keeps its newest episode whole: p+q overlap (one episode
-    # of two slot-less uses), r ran alone on a slot but finished later — the
-    # window must show r's episode (600 tok / 6 s = 100 t/s), not a
-    # count-cut blend of all three
+    # the task's window has no cuts: every slot-path use in the 1000-use pool
+    # counts — p+q overlap into one 15 s run ([now-100,now-90] ∪ [now-95,now-85]),
+    # r ran alone on a slot (a second 6 s run); the union counts each run
+    # once: 900 tok / 21 s ≈ 42.9 t/s
     usage._record_requests("m-test2", [
         {"id": "p", "time": now - 100, "prompt_tokens": 10, "reused": 0,
          "output_tokens": 100, "decode_ms": 10000, "finish": "stop"},
@@ -289,10 +289,10 @@ def check_usage_ledger():
          "output_tokens": 600, "decode_ms": 6000, "finish": "stop"},
     ], {"r": 9})
     sp2 = {x["model"]: x for x in usage.get_stats("day").get("speeds", [])}
-    report("usage ledger: the slot window is the newest episode, kept whole",
-           sp2.get("m-test2", {}).get("multi_requests") == 1
+    report("usage ledger: the slot path unions every run in the window",
+           sp2.get("m-test2", {}).get("multi_requests") == 3
            and sp2.get("m-test2", {}).get("solo_requests") == 0
-           and abs(sp2.get("m-test2", {}).get("tps", 0) - 100) < 0.3,
+           and abs(sp2.get("m-test2", {}).get("tps", 0) - 900 / 21) < 0.3,
            f"speeds={sp2}")
     # the hour rollups must mirror the raw journal (they are what get_stats reads)
     with usage._db_lock, usage._db() as con:

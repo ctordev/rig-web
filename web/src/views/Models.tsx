@@ -287,7 +287,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {u.tps_stream > 0 && (
                                   <span
                                     className="model-usage mono"
-                                    title={`путь GEN: один поток · окно последних ${u.solo} использований`}
+                                    title={`путь GEN: один поток · окно — последние 1000 использований модели · соло: ${u.solo}`}
                                     style={{ color: speedColor(u.tps_stream), borderColor: speedColor(u.tps_stream) }}
                                   >
                                     {u.tps_stream.toFixed(0)} t/s
@@ -296,7 +296,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {u.tps > 0 && (
                                   <span
                                     className="model-usage mono"
-                                    title={`MT · путь слотов: много потоков, суммарная скорость · последняя серия: ${u.multi} запросов`}
+                                    title={`MT · путь слотов: много потоков, суммарная скорость · окно — последние 1000 использований модели · слот: ${u.multi}`}
                                     style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
                                   >
                                     {u.tps.toFixed(0)} t/s

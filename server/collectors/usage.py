@@ -38,12 +38,9 @@ from . import strata as strata_col
 _TICK_SEC = 5.0        # worker period: metrics + GPU energy
 _CPU_EVERY = 2         # turbostat fork is heavy (~1 s): sample every 10 s
 _CPU_HOLD_SEC = 30.0   # keep the last known CPU wattage for at most this gap
-# the GEN window is sized to the path's cadence: solo requests arrive with
-# every chat turn, so the last 200 stay fresh. The slot path has no count
-# window: its figure is the newest episode, kept whole however many requests
-# it holds — a 20-use cut kept the tokens but most of the wall time and halved
-# the aggregate of a 100+ request load test
-_SOLO_WINDOW = 200
+# the speed window is the task's: the last 1000 uses of each model (the pool
+# query below), no per-path cuts inside it — GEN over its solo uses, slots
+# over the union of their intervals
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests(
@@ -95,11 +92,10 @@ CREATE TABLE IF NOT EXISTS agg_model(
   last_ts   REAL NOT NULL DEFAULT 0,
   PRIMARY KEY(model, hour)
 );
--- rolling speed window per model: the last 1000 uses are fetched and split by
--- execution path (a journaled slot means the slot path; without one the
--- decode-interval overlap split decides), then GEN keeps its last 200 uses
--- and the slot path its newest episode whole, refreshed by the worker
--- whenever new requests land
+-- rolling speed window per model: the last 1000 uses of THAT model (the
+-- task's window, no per-path cuts) split by execution path — a journaled
+-- slot means the slot path, without one the decode-interval overlap split
+-- decides — refreshed by the worker whenever new requests land
 CREATE TABLE IF NOT EXISTS agg_speed(
   model          TEXT PRIMARY KEY,
   requests       INTEGER NOT NULL DEFAULT 0,   -- window size (last 1000 uses)
@@ -183,6 +179,14 @@ def _connect() -> sqlite3.Connection:
             _refresh_speed(con, mo)
         con.execute("INSERT INTO meta(key, value) VALUES('speed_v6', '1') "
                     "ON CONFLICT(key) DO UPDATE SET value='1'")
+    # one-time: v7 restores the task's window — the last 1000 uses per model
+    # with no per-path cuts (v6 had shrunk them to 200 GEN / 20 slot uses);
+    # the stored figures are recomputed, the table shape is unchanged
+    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v7'").fetchone():
+        for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
+            _refresh_speed(con, mo)
+        con.execute("INSERT INTO meta(key, value) VALUES('speed_v7', '1') "
+                    "ON CONFLICT(key) DO UPDATE SET value='1'")
     return con
 
 
@@ -248,15 +252,16 @@ def _refresh_speed(con, model: str) -> None:
     requests that decoded alone went through GEN. Merging the intervals into
     components gives that split:
       solo  = singleton components: output / their decode wall time;
-      multi = slot-path runs, counted per episode — one connected run of
-              overlapping slot-path uses: output / the episode's wall time
-              (the engine's total throughput while it batched).
+      multi = slot-path uses: output / the union of their intervals (the
+              engine's total throughput, overlapping streams counted once
+              in the denominator).
 
-    Each path keeps its own recent window, sized to its cadence: GEN uses
-    arrive with every chat turn (last 200), slot uses come in episodes — and
-    an episode is kept whole, however many requests it holds, so a load test
-    of any size owns the MT figure instead of being cut at the last 20 uses
-    (the cut kept the tokens but most of the wall time, halving the number).
+    The window is the task's: the last 1000 uses of this model, one pool
+    per model, no per-path cuts inside it. (An earlier 20-use cut truncated
+    a 132-request load test — it kept the tokens but dropped most of the
+    wall time, halving the figure; the "newest episode" window that
+    replaced it answered that complaint by throwing the rest of the window
+    away.)
 
     A starter that declares 0/1 slots cannot decode two requests at once, so
     for it any overlap is a decode_ms artifact and the whole window is one
@@ -307,31 +312,23 @@ def _refresh_speed(con, model: str) -> None:
                     multi_pool.append(m)
                 else:
                     solo_pool.append(m)
-    # recency windows, then the two aggregates
-    solo_pool = sorted(solo_pool, key=lambda m: -m[1])[:_SOLO_WINDOW]
+    # the window is the whole pool — the last 1000 uses of this model — then
+    # the two aggregates
     solo_n = len(solo_pool)
     solo_out = sum(o for _s, _e, o, _sl in solo_pool)
     solo_ms = sum(e - s for s, e, _o, _sl in solo_pool)
-    # the slot path keeps its newest episode whole: merge the slot-path uses
-    # into connected runs and take the last one — a load test's requests
-    # overlap in chains, so one run is the whole test
+    # the slot path: the union of the decode intervals, overlaps counted
+    # once — merge the uses into connected runs and sum their lengths
     multi_pool.sort(key=lambda m: (m[0], m[1]))
-    episodes: list = []  # [start, end, [(start, end, output, slot), …]]
-    for s, e, o, slot in multi_pool:
+    episodes: list = []  # [start, end] of the connected runs
+    for s, e, _o, _sl in multi_pool:
         if episodes and s <= episodes[-1][1]:
             episodes[-1][1] = max(episodes[-1][1], e)
-            episodes[-1][2].append((s, e, o, slot))
         else:
-            episodes.append([s, e, [(s, e, o, slot)]])
-    if episodes:
-        _es, _ee, members = episodes[-1]
-        multi_n = len(members)
-        multi_out = sum(o for _s, _e, o, _sl in members)
-        # the episode's wall time: overlaps counted once
-        multi_ms = _ee - _es
-    else:
-        multi_n = multi_out = 0
-        multi_ms = 0.0
+            episodes.append([s, e])
+    multi_n = len(multi_pool)
+    multi_out = sum(o for _s, _e, o, _sl in multi_pool)
+    multi_ms = sum(e - s for s, e in episodes)
     con.execute(
         "INSERT INTO agg_speed(model, requests, solo_requests, solo_output,"
         " solo_ms, multi_requests, multi_output, multi_union_ms)"
