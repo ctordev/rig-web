@@ -12,10 +12,15 @@ import psutil
 
 import config
 
-_PREV = {"ts": 0.0, "sectors": {}, "proc": {}}
+_PREV = {"ts": 0.0, "sectors": {}, "proc": {}, "top": []}
 _MIB = 512.0 * 1024.0  # sectors (512 B) -> MiB
 _PROC_FILTER = ("strata", "engine")
 _TOP_N = 5
+# below this total disk rate the per-process walk is skipped: it answers one
+# question — which processes move data — and on an idle disk the answer is
+# nobody (measured: one walk over this host's ~600 processes costs ~27 ms,
+# and two of them ran per 500 ms tick)
+_IDLE_MIB_S = 1.0
 
 
 def _read_diskstats():
@@ -58,35 +63,39 @@ def _fake():
     }
 
 
-def _process_rates(now, prev_proc):
-    """Return (filtered_top, all_top) as lists of dicts."""
+def _process_rates_and_snapshot(now, prev_proc):
+    """One walk over the processes: rates against `prev_proc` for this tick
+    and the io snapshot for the next. Two walks used to run per tick — both
+    loops read the same counters, so one pass serves both."""
     rows = []
+    proc_map = {}
     for proc in psutil.process_iter(["pid", "name"]):
         try:
             pid = proc.info["pid"]
             name = proc.info["name"] or ""
             io = proc.io_counters()
-            read_bytes, write_bytes = io.read_bytes, io.write_bytes
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
         key = f"{pid}:{name}"
+        proc_map[key] = {"ts": now, "r": io.read_bytes, "w": io.write_bytes}
         prev = prev_proc.get(key)
         if prev is None:
             continue
         dt = now - prev["ts"]
         if dt <= 0:
             continue
-        r = (read_bytes - prev["r"]) / dt / (1024 * 1024)
-        w = (write_bytes - prev["w"]) / dt / (1024 * 1024)
+        r = (io.read_bytes - prev["r"]) / dt / (1024 * 1024)
+        w = (io.write_bytes - prev["w"]) / dt / (1024 * 1024)
         if r < 0.01 and w < 0.01:
             continue
         rows.append({"pid": pid, "cmd": name, "read_mib_s": round(r, 1),
                      "write_mib_s": round(w, 1)})
     rows.sort(key=lambda x: -(x["read_mib_s"] + x["write_mib_s"]))
-    filtered = [r for r in rows if any(k in r["cmd"].lower() for k in _PROC_FILTER)]
+    filtered = [row for row in rows if any(k in row["cmd"].lower() for k in _PROC_FILTER)]
     filtered = filtered[:_TOP_N]
-    others = [r for r in rows if r not in filtered][: _TOP_N]
-    return filtered + others
+    shown = {row["pid"] for row in filtered}
+    others = [row for row in rows if row["pid"] not in shown][:_TOP_N]
+    return filtered + others, proc_map
 
 
 def collect() -> dict:
@@ -105,19 +114,21 @@ def collect() -> dict:
             result["read_mib_s"] = round(max(0.0, dr), 1)
             result["write_mib_s"] = round(max(0.0, dw), 1)
             result["io_pct"] = round(min(100.0, max(0.0, dio)), 1)
-            result["top"] = _process_rates(now, _PREV["proc"])
+            # idle gate: on a quiet disk with nothing to show last tick, skip
+            # the process walk entirely and drop the snapshot — a stale one
+            # would average the next burst over the idle gap. The first tick
+            # after IO resumes then has no rates (the walk runs, the snapshot
+            # is new); the tick after that is exact. A load test lasts
+            # minutes; one blank tick at its start is invisible.
+            if dr + dw < _IDLE_MIB_S and not _PREV["top"]:
+                result["top"] = []
+                _PREV["proc"] = {}
+            else:
+                top, proc_map = _process_rates_and_snapshot(now, _PREV["proc"])
+                result["top"] = top
+                _PREV["proc"] = proc_map
         _PREV.update(ts=now, r=r, w=w, io_ms=io_ms, sectors=data)
-        # per-process snapshot for the next tick
-        proc_map = {}
-        for proc in psutil.process_iter(["pid", "name"]):
-            try:
-                io = proc.io_counters()
-                proc_map[f"{proc.info['pid']}:{proc.info['name'] or ''}"] = {
-                    "ts": now, "r": io.read_bytes, "w": io.write_bytes,
-                }
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                continue
-        _PREV["proc"] = proc_map
+        _PREV["top"] = result["top"]
         return result
     except Exception:
         return _fake()

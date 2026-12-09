@@ -122,6 +122,14 @@ class Hub:
         self._lock = threading.Lock()
         self._last_models = None
         self._thread: threading.Thread | None = None
+        self._last_snap = None
+
+    # -- last snapshot ---------------------------------------------------
+    def last_snapshot(self) -> dict | None:
+        """The newest broadcast snapshot — the same body the SSE `snapshot`
+        event carries, at most one tick old. /api/state serves it instead of
+        collecting a second time."""
+        return self._last_snap
 
     # -- subscription --------------------------------------------------
     def subscribe(self) -> asyncio.Queue:
@@ -158,6 +166,7 @@ class Hub:
             try:
                 snap = collectors.collect_snapshot()
                 snap = {"ts": time.time(), **snap}
+                self._last_snap = snap
                 _HISTORY.append(_compact(snap))
                 self._broadcast("snapshot", snap)
             except Exception:

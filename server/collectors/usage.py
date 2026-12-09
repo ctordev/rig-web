@@ -24,6 +24,7 @@ table, so editing a price recomputes the whole history retroactively.
 Everything degrades quietly: engine down -> no new requests, GPU/CPU energy
 keeps flowing; turbostat unavailable -> cpu_wh stays 0 (the UI shows "—").
 """
+import collections
 import json
 import math
 import shutil
@@ -45,6 +46,13 @@ _CPU_HOLD_SEC = 30.0   # keep the last known CPU wattage for at most this gap
 # the model's last 2000 uses, enough to fill both windows
 _WINDOW_USES = 1000
 _FETCH_USES = 2 * _WINDOW_USES
+# The worker asks for the engine's whole history deque every tick, so nearly
+# every poll re-offers ids that are already in the journal. This bounded
+# memory of recent ids lets the no-op INSERTs be skipped before sqlite;
+# the journal stays the source of truth — a miss only costs an extra
+# INSERT OR IGNORE, never a lost row.
+_SEEN_IDS: collections.deque = collections.deque(maxlen=4000)
+_SEEN_SET: set = set()
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests(
@@ -150,57 +158,72 @@ _WINDOWS = {
 
 
 # ------------------------------------------------------------------ storage
+# the schema and the one-time migrations run once per process, not per
+# connection: _db() opens a connection for every stats poll and every
+# energy/request write, and each connect used to re-run ~16 DDL statements,
+# two ALTERs that always fail, and two full scans of the energy table
+_SCHEMA_READY = False
+
+
 def _connect() -> sqlite3.Connection:
+    global _SCHEMA_READY
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(config.USAGE_DB, timeout=5.0)
     con.execute("PRAGMA journal_mode=WAL")
-    con.executescript(_SCHEMA)   # idempotent CREATE IF NOT EXISTS
-    for col in ("gpu_meas_s", "cpu_meas_s"):
-        try:  # pre-measured-time journals get the columns in place
-            con.execute(f"ALTER TABLE energy ADD COLUMN {col} REAL NOT NULL DEFAULT 0")
+    if _SCHEMA_READY:
+        return con
+    try:
+        con.executescript(_SCHEMA)   # idempotent CREATE IF NOT EXISTS
+        for col in ("gpu_meas_s", "cpu_meas_s"):
+            try:  # pre-measured-time journals get the columns in place
+                con.execute(f"ALTER TABLE energy ADD COLUMN {col} REAL NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+        try:  # the slot a request ran on: NULL on rows journaled before it existed
+            con.execute("ALTER TABLE requests ADD COLUMN slot INTEGER")
         except sqlite3.OperationalError:
             pass
-    try:  # the slot a request ran on: NULL on rows journaled before it existed
-        con.execute("ALTER TABLE requests ADD COLUMN slot INTEGER")
-    except sqlite3.OperationalError:
-        pass
-    # legacy rows carry Wh but no measured seconds — the service sampled the
-    # whole hour, so assume full coverage once (after this, Wh and seconds
-    # always grow together and the condition never matches again)
-    con.execute("UPDATE energy SET gpu_meas_s=3600 WHERE gpu_meas_s=0 AND gpu_wh>0")
-    con.execute("UPDATE energy SET cpu_meas_s=3600 WHERE cpu_meas_s=0 AND cpu_wh>0")
-    # one-time: seed the hour rollups from the journals that predate them
-    if not con.execute("SELECT 1 FROM meta WHERE key='agg_v1'").fetchone():
-        _rebuild_agg(con)
-    # one-time: the speed window is rebuilt per execution path (GEN vs slots);
-    # older shapes are dropped and recreated from the current schema. v5: spans
-    # start after the prompt (admission time, not finish) and cancel/disconnect
-    # rows leave the window. v6: per-path recency windows (200 GEN / 20 slots)
-    # — a 1000-use pool never let a new load test move the MT figure
-    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v6'").fetchone():
-        con.execute("DROP TABLE IF EXISTS agg_speed")
-        con.executescript(_SCHEMA)
-        for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-            _refresh_speed(con, mo)
-        con.execute("INSERT INTO meta(key, value) VALUES('speed_v6', '1') "
-                    "ON CONFLICT(key) DO UPDATE SET value='1'")
-    # one-time: v7 restores the task's window — the last 1000 uses per model
-    # with no per-path cuts (v6 had shrunk them to 200 GEN / 20 slot uses);
-    # the stored figures are recomputed, the table shape is unchanged
-    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v7'").fetchone():
-        for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-            _refresh_speed(con, mo)
-        con.execute("INSERT INTO meta(key, value) VALUES('speed_v7', '1') "
-                    "ON CONFLICT(key) DO UPDATE SET value='1'")
-    # one-time: v8 makes the window per path — the last 1000 GEN uses AND the
-    # last 1000 slot uses of the model, each on its own (v7 kept a single pool
-    # of 1000 uses and split the paths inside it); stored figures are
-    # recomputed, the table shape is unchanged
-    if not con.execute("SELECT 1 FROM meta WHERE key='speed_v8'").fetchone():
-        for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-            _refresh_speed(con, mo)
-        con.execute("INSERT INTO meta(key, value) VALUES('speed_v8', '1') "
-                    "ON CONFLICT(key) DO UPDATE SET value='1'")
+        # legacy rows carry Wh but no measured seconds — the service sampled the
+        # whole hour, so assume full coverage once (after this, Wh and seconds
+        # always grow together and the condition never matches again)
+        con.execute("UPDATE energy SET gpu_meas_s=3600 WHERE gpu_meas_s=0 AND gpu_wh>0")
+        con.execute("UPDATE energy SET cpu_meas_s=3600 WHERE cpu_meas_s=0 AND cpu_wh>0")
+        # one-time: seed the hour rollups from the journals that predate them
+        if not con.execute("SELECT 1 FROM meta WHERE key='agg_v1'").fetchone():
+            _rebuild_agg(con)
+        # one-time: the speed window is rebuilt per execution path (GEN vs slots);
+        # older shapes are dropped and recreated from the current schema. v5: spans
+        # start after the prompt (admission time, not finish) and cancel/disconnect
+        # rows leave the window. v6: per-path recency windows (200 GEN / 20 slots)
+        # — a 1000-use pool never let a new load test move the MT figure
+        if not con.execute("SELECT 1 FROM meta WHERE key='speed_v6'").fetchone():
+            con.execute("DROP TABLE IF EXISTS agg_speed")
+            con.executescript(_SCHEMA)
+            for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
+                _refresh_speed(con, mo)
+            con.execute("INSERT INTO meta(key, value) VALUES('speed_v6', '1') "
+                        "ON CONFLICT(key) DO UPDATE SET value='1'")
+        # one-time: v7 restores the task's window — the last 1000 uses per model
+        # with no per-path cuts (v6 had shrunk them to 200 GEN / 20 slot uses);
+        # the stored figures are recomputed, the table shape is unchanged
+        if not con.execute("SELECT 1 FROM meta WHERE key='speed_v7'").fetchone():
+            for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
+                _refresh_speed(con, mo)
+            con.execute("INSERT INTO meta(key, value) VALUES('speed_v7', '1') "
+                        "ON CONFLICT(key) DO UPDATE SET value='1'")
+        # one-time: v8 makes the window per path — the last 1000 GEN uses AND the
+        # last 1000 slot uses of the model, each on its own (v7 kept a single pool
+        # of 1000 uses and split the paths inside it); stored figures are
+        # recomputed, the table shape is unchanged
+        if not con.execute("SELECT 1 FROM meta WHERE key='speed_v8'").fetchone():
+            for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
+                _refresh_speed(con, mo)
+            con.execute("INSERT INTO meta(key, value) VALUES('speed_v8', '1') "
+                        "ON CONFLICT(key) DO UPDATE SET value='1'")
+        _SCHEMA_READY = True
+    except Exception:
+        con.close()
+        raise
     return con
 
 
@@ -434,6 +457,10 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> int:
         hour_d: dict = {}
         model_d: dict = {}
         for row in rows:
+            # the engine re-delivers its whole deque every poll; ids already
+            # in the journal are skipped before sqlite touches them
+            if row[0] in _SEEN_SET:
+                continue
             if con.execute(
                     "INSERT OR IGNORE INTO requests(id, ts, model,"
                     " prompt_tokens, reused, output_tokens, prompt_ms,"
@@ -441,6 +468,10 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> int:
                     row).rowcount != 1:
                 continue
             _rid, ts, mo, p, ru, out, pms, dms, _fin, _slot = row
+            if len(_SEEN_IDS) == _SEEN_IDS.maxlen:
+                _SEEN_SET.discard(_SEEN_IDS[0])
+            _SEEN_IDS.append(_rid)
+            _SEEN_SET.add(_rid)
             h = _hour_start(ts)
             a = hour_d.setdefault(h, [0, 0, 0, 0, 0.0, 0.0])
             a[0] += 1

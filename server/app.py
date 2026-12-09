@@ -43,11 +43,20 @@ app = FastAPI(title="rig-web", lifespan=lifespan)
 # ---------------------------------------------------------------- api state
 @app.get("/api/state")
 def api_state():
-    try:
-        snap = collectors.collect_snapshot()
-    except Exception as exc:  # degrade, never 500
-        snap = {}
-    return JSONResponse({"ts": time.time(), **snap})
+    """The hub's newest snapshot — the same body as the SSE `snapshot` event,
+    at most one tick (0.5 s) old. Collecting fresh here duplicated the whole
+    collection on every poll (nvidia-smi fork, two /proc walks) and raced the
+    hub on the collectors' shared state; during a model load the UI polls
+    this every 2 s, doubling the work in the most IO-heavy phase. A fresh
+    collect remains as the fallback for when the hub has produced nothing
+    (startup race, test harness without the hub)."""
+    snap = hub.last_snapshot()
+    if snap is None:
+        try:
+            snap = {"ts": time.time(), **collectors.collect_snapshot()}
+        except Exception:  # degrade, never 500
+            snap = {}
+    return JSONResponse(snap)
 
 
 # ------------------------------------------------------------------ history
