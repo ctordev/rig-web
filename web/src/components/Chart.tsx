@@ -643,8 +643,8 @@ export function Chart({
             <span className="legend-chip" key={s.label}>
               <i style={{ background: s.colorAt && v != null ? s.colorAt(v) : s.color }} />
               {s.label}
-              {note != null && ` (${note})`}
               {legendValues && <b>{fmt ? fmt(v) : fmtNum(v, 1)}</b>}
+              {note != null && ` (${note})`}
             </span>
           );
         })}
