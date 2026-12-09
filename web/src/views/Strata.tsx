@@ -48,6 +48,12 @@ const FINISH: Record<string, { label: string; tone: BadgeTone }> = {
   timeout: { label: "Timeout", tone: "warn" },
 };
 
+// the engine's own state words arrive lowercase; the UI's status labels are
+// capitalised («Done», «Thinking», «Stopped»), so every state word the view
+// prints takes the same shape — otherwise the same word shows up in two
+// cases side by side (the «Thinking» chip above a «thinking» badge)
+const cap = (s?: string | null): string => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
+
 function slotStateClass(state: string | null | undefined): string {
   switch (state) {
     case "idle":
@@ -506,7 +512,7 @@ export function Strata({
                so the card does not change height when a request starts */
             <div className="task-list">
               <div className="task-row task-row-idle">
-                <Badge tone="dim">idle</Badge>
+                <Badge tone="dim">Idle</Badge>
                 <div className="task-body">
                   {/* no text: the dim badge and the Idle chip already carry the
                       state, and Russian words next to the English badges were
@@ -570,7 +576,7 @@ export function Strata({
                     className="task-row"
                     style={tailFrom >= 0 && i >= tailFrom ? { flex: `0 0 ${colW}px` } : undefined}
                   >
-                    <Badge tone={state === "generating" || state === "decoding" ? "ok" : "info"}>{state}</Badge>
+                    <Badge tone={state === "generating" || state === "decoding" ? "ok" : "info"}>{cap(state)}</Badge>
                     <div className="task-body">
                       <div className="task-line">
                         {/* the coloured badge is the status; a Russian phrase
@@ -605,13 +611,13 @@ export function Strata({
                 <Badge tone="info">solo: {num(soloCount)} вне слотов</Badge>
               )}
               <span className="legend-chip">
-                <i style={{ background: "#7c8698" }} />idle
+                <i style={{ background: "#7c8698" }} />Idle
               </span>
               <span className="legend-chip">
-                <i style={{ background: "#5b9dff" }} />reading
+                <i style={{ background: "#5b9dff" }} />Reading
               </span>
               <span className="legend-chip">
-                <i style={{ background: "#34d399" }} />decoding
+                <i style={{ background: "#34d399" }} />Decoding
               </span>
               <span className="legend-chip">
                 <i style={{ background: "#a78bfa" }} />кэш {fmtTok(cacheTokens)} tok
@@ -630,7 +636,7 @@ export function Strata({
                   <div className="slot-head">
                     <span className="slot-num">#{typeof c.slot === "number" ? c.slot : i}</span>
                     <span className="slot-grp">G{c.group ?? "–"}</span>
-                    <span className="slot-state">{state}</span>
+                    <span className="slot-state">{cap(state)}</span>
                   </div>
                   {active ? (
                     <div className="slot-body">
@@ -743,7 +749,7 @@ export function Strata({
                     <tr key={r.id ?? ""}>
                       <td className="mono">{r.id}</td>
                       <td className={`mono ${r.state === "decoding" || lv?.state === "generating" ? "tone-ok" : r.state === "reading" || lv?.state === "reading" ? "tone-warn" : ""}`}>
-                        {r.state}
+                        {cap(r.state)}
                       </td>
                       <td className="mono">
                         {route}
