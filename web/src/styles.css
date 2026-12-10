@@ -747,10 +747,11 @@ body {
   min-width: 0;
 }
 
-/* temperature | power | memory | pcie row inside each GPU card */
+/* temperature | pcie row inside each GPU card; memory and power live in the
+   side bars (.gpu-bars) instead of charts */
 .gpu-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   margin-top: 6px;
 }
@@ -765,8 +766,58 @@ body {
 
 @media (max-width: 900px) {
   .gpu-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* GPU card body: charts on the left, memory/power as full-height vertical
+   bars on the right edge (bars instead of charts, icons instead of text) */
+.gpu-card-body {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.gpu-charts {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.gpu-bars {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+.gpu-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 20px;
+}
+
+.gpu-bar-icon {
+  display: inline-flex;
+  line-height: 0;
+}
+
+.gpu-bar-track {
+  position: relative;
+  flex: 1 1 auto;
+  width: 8px;
+  border-radius: 4px;
+  background: var(--bg-soft, #1f2735);
+  overflow: hidden;
+}
+
+.gpu-bar-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  border-radius: 4px;
+  transition: height 0.25s ease-out;
 }
 
 .log-view {
