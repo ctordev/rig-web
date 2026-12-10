@@ -106,7 +106,8 @@ def _pcie_counters(lib, cards: list[dict]) -> None:
 # A GPU model string is static per PCI slot: resolve the lspci name once.
 _NAME_LOCK = threading.Lock()
 _NAME_CACHE: dict = {}
-_LSPCI = shutil.which("lspci")
+# an explicit path wins (RIG_WEB_LSPCI); empty = find on PATH
+_LSPCI = config.LSPCI or shutil.which("lspci")
 
 # nvidia-smi is the one collector that can wedge: a driver hiccup makes it
 # exit non-zero, a wedged one hangs until the timeout expires. Both used to
@@ -144,7 +145,7 @@ def _amd_model_name(pci_slot: str) -> str:
         if pci_slot in _NAME_CACHE:
             return _NAME_CACHE[pci_slot]
     if _LSPCI is None:
-        _LSPCI = shutil.which("lspci")  # may have been installed since import
+        _LSPCI = config.LSPCI or shutil.which("lspci")  # may have been installed since import
     name = f"AMD GPU ({pci_slot})"
     if _LSPCI:
         try:
@@ -168,6 +169,8 @@ def _amd_model_name(pci_slot: str) -> str:
 
 def _smi_path():
     """nvidia-smi path, cached; a miss is re-probed once a minute."""
+    if config.NVIDIA_SMI:
+        return config.NVIDIA_SMI  # explicit path: no probing, no caching
     if _SMI["path"]:
         return _SMI["path"]
     now = time.monotonic()
@@ -381,9 +384,14 @@ def _collect_amd() -> list[dict]:
 
 def _detect(now: float) -> dict:
     """All physical GPUs, NVIDIA first then AMD, renumbered 0..N-1."""
+    backend = config.GPU_BACKEND
+    if backend == "off":
+        return {"gpus": []}
     gpus: list[dict] = []
     for vendor, source in (("nvidia", lambda: _collect_nvidia(now)),
                            ("amd", _collect_amd)):
+        if backend != "auto" and backend != vendor:
+            continue  # RIG_WEB_GPU_BACKEND pins one vendor
         try:
             gpus += source()
         except Exception:

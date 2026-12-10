@@ -19,7 +19,7 @@ import config
 _PREV = {"ts": 0.0, "r": 0, "w": 0, "io": {},
          "proc_ts": 0.0, "proc": {}, "top": []}
 _MIB = 2048.0  # 512-byte sectors per MiB (diskstats fields 5/9 are sectors)
-_PROC_FILTER = ("strata", "engine")
+_PROC_FILTER = config.proc_filters()  # RIG_WEB_PROC_FILTER, default "strata,engine"
 _TOP_N = 5
 # below this total disk rate the per-process walk is skipped: it answers one
 # question — which processes move data — and on an idle disk the answer is
@@ -132,10 +132,14 @@ def _process_rates_and_snapshot(now, prev_proc):
     loops read the same counters, so one pass serves both."""
     rows = []
     proc_map = {}
-    for proc in psutil.process_iter(["pid", "name"]):
+    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
         try:
             pid = proc.info["pid"]
             name = proc.info["name"] or ""
+            # comm is truncated to 15 chars and a venv engine can show as
+            # python3.x — the full cmdline carries the venv path with the
+            # product name, so the filter matches both spellings
+            cmdline = " ".join(proc.info["cmdline"] or [])
             io = proc.io_counters()
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
@@ -154,13 +158,17 @@ def _process_rates_and_snapshot(now, prev_proc):
         if r < 0.01 and w < 0.01:
             continue
         rows.append({"pid": pid, "cmd": name, "read_mib_s": round(r, 1),
-                     "write_mib_s": round(w, 1)})
+                     "write_mib_s": round(w, 1),
+                     "_match": f"{name} {cmdline}".lower()})
     rows.sort(key=lambda x: -(x["read_mib_s"] + x["write_mib_s"]))
-    filtered = [row for row in rows if any(k in row["cmd"].lower() for k in _PROC_FILTER)]
+    filtered = [row for row in rows if any(k in row["_match"] for k in _PROC_FILTER)]
     filtered = filtered[:_TOP_N]
     shown = {row["pid"] for row in filtered}
     others = [row for row in rows if row["pid"] not in shown][:_TOP_N]
-    return filtered + others, proc_map
+    out = filtered + others
+    for row in out:
+        row.pop("_match", None)  # the API shape stays {pid, cmd, rates}
+    return out, proc_map
 
 
 def _refresh_top(now: float, result: dict, total_rate: float) -> None:

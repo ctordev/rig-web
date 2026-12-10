@@ -1,6 +1,6 @@
 """Strata model management: list starters, start/stop, engine state.
 
-Read-only towards /home/ashirin/Strata (starters, configs, rig-stop.sh).
+Read-only towards the Strata directory (starters, configs, the stop script).
 In fake mode start/stop do nothing and answer {"ok": true, "fake": true}.
 """
 import json
@@ -42,19 +42,21 @@ _ctl_lock = threading.Lock()
 # model_id -> monotonic ts of the accepted start request; cleared by the
 # watcher when the load resolves, by stop_model, or by the TTL below
 _starting: dict[str, float] = {}
-# A load takes 40-120 s; the TTL only bounds an entry whose starter died
-# silently — stop_model clears the entry explicitly, it is not a timer.
-_STARTING_TTL_SEC = 300.0
+# A load takes 40-120 s on the reference rig; the TTL only bounds an entry
+# whose starter died silently — stop_model clears the entry explicitly, it
+# is not a timer. RIG_WEB_STARTING_TTL_SEC raises it for slower hardware.
+_STARTING_TTL_SEC = config.STARTING_TTL_SEC
 # model_id -> monotonic ts of the rig-stop.sh run in flight. The guard is
 # installed under the lock BEFORE the script starts and dropped in finally:
 # with the lock released for the run, a failing rig-stop.sh used to leave
 # neither a load guard nor a running script guard, so a parallel start could
 # launch a starter into a half-killed engine.
 _stopping: dict[str, float] = {}
-# rig-stop.sh kills the engine and waits for it to go; 90 s is the script's
-# budget, the TTL only bounds an entry whose process died without its finally
-# (service killed mid-stop), it is not a timer.
-_STOP_TIMEOUT_SEC = 90.0
+# the stop script kills the engine and waits for it to go; 90 s is its
+# budget on the reference rig (RIG_WEB_STOP_TIMEOUT_SEC adapts), the TTL
+# only bounds an entry whose process died without its finally (service
+# killed mid-stop), it is not a timer.
+_STOP_TIMEOUT_SEC = config.STOP_TIMEOUT_SEC
 _STOPPING_TTL_SEC = 120.0
 
 # The fake-mode fixtures (_FAKE_MODELS, _FAKE_CURRENT) live in fakes.py —
@@ -132,12 +134,13 @@ def _to_int(x):
 
 
 def _scan_starters() -> list[dict]:
-    """Walk run-*.sh in STRATA_DIR, parse --config and the config itself."""
+    """Walk the starters (config.STARTER_GLOB) in STRATA_DIR, parse --config
+    and the config itself."""
     items = []
     directory = Path(config.STRATA_DIR)
     if not directory.is_dir():
         return items
-    for starter in sorted(directory.glob("run-*.sh")):
+    for starter in sorted(directory.glob(config.STARTER_GLOB)):
         try:
             text = starter.read_text(errors="replace")
         except OSError:
@@ -318,7 +321,7 @@ def start_model(model_id: str) -> dict:
         # make the engine survive every rig-web restart — the UI must NEVER
         # stop the running model (a pty here was tried and rejected: closing
         # its master at restart SIGHUPs the engine).
-        log_path = config.LOG_DIR / f"rig-web-{model_id}.log"
+        log_path = config.log_path_for(model_id)
         try:
             # "wb", not "ab": a new run is a new terminal — the previous
             # run's output must not leak into this one's viewer, and the
@@ -351,13 +354,16 @@ def start_model(model_id: str) -> dict:
 
 
 def stop_model(model_id: str) -> dict:
-    """Stop the engine via rig-stop.sh."""
+    """Stop the engine via the configured stop script."""
     item = find_model(model_id)
     if item is None:
         return {"ok": False, "code": 404, "error": "unknown model"}
     if config.FAKE:
         return {"ok": True, "fake": True}
-    stop_script = Path(config.STRATA_DIR) / "rig-stop.sh"
+    # a bare name resolves against STRATA_DIR, an absolute path is used as-is
+    stop_script = Path(config.STOP_SCRIPT)
+    if not stop_script.is_absolute():
+        stop_script = Path(config.STRATA_DIR) / stop_script
     if not stop_script.is_file():
         return {"ok": False, "code": 500, "error": f"stop script missing: {stop_script}"}
     with _ctl_lock:

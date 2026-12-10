@@ -5,6 +5,7 @@ Run:  RIG_WEB_FAKE=1 RIG_WEB_PORT=18090 python server/app.py
 import asyncio
 import ipaddress
 import json
+import shlex
 import subprocess
 import threading
 import time
@@ -244,7 +245,7 @@ def _resolve_engine_log(item: dict) -> Path | None:
     or the terminal-dir tee of a by-hand launch; newest mtime wins. When
     neither exists yet, prefer the UI path if the model is running now (the
     file appears with the first output line)."""
-    candidates = [config.LOG_DIR / f"rig-web-{item['id']}.log"]
+    candidates = [config.log_path_for(item["id"])]
     if item.get("config"):
         stem = Path(item["config"]).stem  # strata-<name>.json -> strata-<name>.log
         candidates.append(config.STRATA_DIR / f"{stem}.log")
@@ -296,7 +297,8 @@ def api_model_log(model_id: str, offset: int = -1, max_bytes: int = _LOG_MAX_BYT
 # hard cap on concurrent viewers: each session holds a tailer subscription and
 # its own buffer; the UI opens one per model tab, so 4 is the working set and
 # a leaked session can neither exhaust memory nor keep the tailers talking
-_LOG_WS_MAX_SESSIONS = 4
+# (RIG_WEB_MAX_LOG_SESSIONS)
+_LOG_WS_MAX_SESSIONS = config.MAX_LOG_SESSIONS
 # per-connection budget for QUEUED output. The old queue held 2048 CHUNKS and
 # a chunk can be 400 KB (engine_stream.BACKLOG_BYTES) — up to ~800 MB pinned
 # by one stalled tab. Bytes are what costs memory, so the budget counts them.
@@ -420,10 +422,23 @@ async def ws_engine_log(ws: WebSocket):
 
 
 # ------------------------------------------------------------------- power
-POWER_CMDS = {
+# The defaults elevate through passwordless sudo (the rig's NOPASSWD rule);
+# RIG_WEB_POWER_REBOOT_CMD / RIG_WEB_POWER_SHUTDOWN_CMD replace either one
+# wholesale (a shell-quoted command string), and RIG_WEB_POWER_ENABLED=0
+# answers 403 — for a machine where the power tab must not exist at all.
+_DEFAULT_POWER_CMDS = {
     "reboot": ["sudo", "-n", "/sbin/reboot"],
     "shutdown": ["sudo", "-n", "/sbin/shutdown", "-h", "now"],
 }
+
+
+def _power_cmds() -> dict[str, list[str]]:
+    cmds = dict(_DEFAULT_POWER_CMDS)
+    if config.POWER_REBOOT_CMD:
+        cmds["reboot"] = shlex.split(config.POWER_REBOOT_CMD)
+    if config.POWER_SHUTDOWN_CMD:
+        cmds["shutdown"] = shlex.split(config.POWER_SHUTDOWN_CMD)
+    return cmds
 
 
 class PowerRequest(BaseModel):
@@ -432,30 +447,38 @@ class PowerRequest(BaseModel):
 
 @app.post("/api/power")
 def api_power(req: PowerRequest):
-    cmd = POWER_CMDS.get(req.action)
+    if config.POWER_ENABLED != "1":
+        return JSONResponse(
+            {"ok": False, "error": "действия питания отключены (RIG_WEB_POWER_ENABLED=0)"},
+            status_code=403)
+    cmd = _power_cmds().get(req.action)
     if cmd is None:
         return JSONResponse({"ok": False, "error": f"неизвестное действие: {req.action}"}, status_code=400)
     if config.fake_flag():
         return JSONResponse({"ok": True, "fake": True, "action": req.action})
-    # preflight: passwordless sudo must not prompt (the rig has NOPASSWD: ALL);
-    # a timeout too — a hung sudo (NSS/LDAP stall) used to pin this thread
-    try:
-        pre = subprocess.run(["sudo", "-n", "true"], capture_output=True,
-                             text=True, timeout=5)
-    except subprocess.TimeoutExpired:
-        return JSONResponse({"ok": False, "error": "sudo preflight timed out"},
-                            status_code=502)
-    except OSError as exc:  # no sudo binary at all
-        return JSONResponse({"ok": False, "error": f"sudo без пароля недоступен: {exc}"},
-                            status_code=502)
-    if pre.returncode != 0:
-        err = (pre.stderr or "").strip().replace("\n", " ")[:200]
-        return JSONResponse({"ok": False, "error": f"sudo без пароля недоступен: {err}"}, status_code=502)
+    # preflight only when the command itself elevates: an explicit
+    # RIG_WEB_POWER_*_CMD may run as root or through another mechanism, and
+    # a sudo probe would veto it for the wrong reason. Passwordless sudo
+    # must not prompt (the rig has NOPASSWD: ALL); a timeout too — a hung
+    # sudo (NSS/LDAP stall) used to pin this thread
+    if cmd and cmd[0] == "sudo":
+        try:
+            pre = subprocess.run(["sudo", "-n", "true"], capture_output=True,
+                                 text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            return JSONResponse({"ok": False, "error": "sudo preflight timed out"},
+                                status_code=502)
+        except OSError as exc:  # no sudo binary at all
+            return JSONResponse({"ok": False, "error": f"sudo без пароля недоступен: {exc}"},
+                                status_code=502)
+        if pre.returncode != 0:
+            err = (pre.stderr or "").strip().replace("\n", " ")[:200]
+            return JSONResponse({"ok": False, "error": f"sudo без пароля недоступен: {err}"}, status_code=502)
     # detached with a 1 s delay: the HTTP response must reach the client
     # before the network interface goes away
     try:
         subprocess.Popen(
-            ["/bin/sh", "-c", f"sleep 1; {' '.join(cmd)}"],
+            ["/bin/sh", "-c", f"sleep 1; {shlex.join(cmd)}"],
             start_new_session=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

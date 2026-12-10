@@ -41,6 +41,7 @@ import json
 import logging
 import math
 import shutil
+import shlex
 import sqlite3
 import subprocess
 import threading
@@ -67,7 +68,7 @@ _WINDOW_USES = 1000
 _FETCH_USES = 2 * _WINDOW_USES
 # retention: the raw journal keeps 90 days, pruned by the worker in chunks;
 # agg_hour/agg_model are the long history and are never touched
-_RETENTION_DAYS = 90
+_RETENTION_DAYS = config.RETENTION_DAYS  # RIG_WEB_RETENTION_DAYS
 _PRUNE_EVERY = 720              # ticks between prune runs (~1 h at a 5 s tick)
 _PRUNE_CHUNK = 5000             # rows per statement: the db lock is released between
 _PRUNE_MAX_CHUNKS = 4           # per run; a longer backlog waits for the next hour
@@ -915,17 +916,22 @@ def _fetch_metrics():
 
 
 def _cpu_power_w(now: float):
-    """CPU package watts via turbostat (reads the AMD energy MSR as root)."""
+    """CPU package watts via turbostat (reads the AMD energy MSR as root).
+
+    RIG_WEB_CPU_POWER_CMD replaces the whole command: another machine may
+    read package power through a different tool or without sudo.
+    """
     if config.FAKE:
         return 60.0 + 40.0 * (0.5 + 0.5 * math.sin(now / 17.0))
-    ts = _find_turbostat()
-    if not ts:
-        return None
+    if config.CPU_POWER_CMD:
+        argv = shlex.split(config.CPU_POWER_CMD)
+    else:
+        ts = _find_turbostat()
+        if not ts:
+            return None
+        argv = ["sudo", "-n", ts, "-q", "-n", "1", "-i", "1", "-s", "PkgWatt"]
     try:
-        out = subprocess.run(
-            ["sudo", "-n", ts, "-q", "-n", "1", "-i", "1", "-s", "PkgWatt"],
-            capture_output=True, text=True, timeout=5.0,
-        )
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=5.0)
         if out.returncode != 0:
             return None
         vals = []
@@ -1092,10 +1098,31 @@ def _migrate_prices(prices: dict) -> dict:
     return prices
 
 
+def _default_prices() -> dict:
+    """DEFAULT_PRICES with the RIG_WEB_USD_RUB / RIG_WEB_TARIFF_RUB_KWH seeds
+    applied — a fresh install on another currency or tariff starts from the
+    machine's numbers. Stored prices (the meta row) still win over both, and
+    a malformed env value dies with the variable named, like every config."""
+    prices = dict(DEFAULT_PRICES)
+    if config.USD_RUB:
+        try:
+            prices["usd_rub"] = float(config.USD_RUB)
+        except ValueError:
+            raise SystemExit(
+                f"RIG_WEB_USD_RUB: expected a number, got {config.USD_RUB!r}") from None
+    if config.TARIFF_RUB_KWH:
+        try:
+            prices["tariff_rub_kwh"] = float(config.TARIFF_RUB_KWH)
+        except ValueError:
+            raise SystemExit(
+                f"RIG_WEB_TARIFF_RUB_KWH: expected a number, got {config.TARIFF_RUB_KWH!r}") from None
+    return prices
+
+
 def _read_prices(con) -> dict:
     """Stored prices over the defaults; raises nothing a caller must handle
     beyond sqlite/json errors (get_prices turns those into the defaults)."""
-    prices = dict(DEFAULT_PRICES)
+    prices = _default_prices()
     row = con.execute("SELECT value FROM meta WHERE key='prices'").fetchone()
     if row:
         stored = json.loads(row[0])
@@ -1112,7 +1139,7 @@ def get_prices() -> dict:
         with _db_lock, _db(pars) as con:
             return _read_prices(con)
     except Exception:
-        return dict(DEFAULT_PRICES)
+        return _default_prices()
 
 
 def set_prices(patch: dict) -> dict:
@@ -1123,7 +1150,7 @@ def set_prices(patch: dict) -> dict:
         try:
             prices = _read_prices(con)
         except Exception:
-            prices = dict(DEFAULT_PRICES)  # unreadable settings: start over
+            prices = _default_prices()  # unreadable settings: start over
         for key, (lo, hi) in _PRICE_LIMITS.items():
             if key in patch and patch[key] is not None:
                 prices[key] = min(hi, max(lo, float(patch[key])))

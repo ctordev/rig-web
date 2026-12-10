@@ -42,6 +42,8 @@ import time
 
 from fastapi import WebSocket
 
+import config
+
 _log = logging.getLogger("rig-web.term")
 
 # pidfd_send_signal addresses one process by an fd pinned to it: unlike
@@ -51,7 +53,8 @@ _pidfd_open = getattr(os, "pidfd_open", None)
 _pidfd_send = getattr(signal, "pidfd_send_signal", None)
 
 # hard cap so a leaky client cannot exhaust fds/processes
-MAX_SESSIONS = 4
+# (RIG_WEB_MAX_TERM_SESSIONS)
+MAX_SESSIONS = config.MAX_TERM_SESSIONS
 _sessions = 0
 _sessions_lock = threading.Lock()
 

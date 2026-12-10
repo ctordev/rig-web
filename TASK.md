@@ -179,9 +179,12 @@ REST-снимок хвоста с дельтой по `offset` отдаёт `GET
 Вкладка «Сервер» (таб `server`, ленивый бандл с xterm.js):
 
 `POST /api/power` `{"action": "reboot"|"shutdown"}` → `200 {"ok": true, "delay_s": 1}`
-— на риге уходит `sudo -n /sbin/reboot` или `sudo -n /sbin/shutdown -h now`
+— по умолчанию на риге уходит `sudo -n /sbin/reboot` или `sudo -n /sbin/shutdown -h now`
 (отдельным процессом с задержкой 1 с, чтобы HTTP-ответ успел уйти клиенту до
-остановки сети). Preflight `sudo -n true`; при отсутствии passwordless sudo —
+остановки сети). `RIG_WEB_POWER_ENABLED=0` — эндпоинт отвечает `403`;
+`RIG_WEB_POWER_REBOOT_CMD`/`RIG_WEB_POWER_SHUTDOWN_CMD` заменяют команды
+полностью. Preflight `sudo -n true` выполняется только когда команда сама
+использует sudo; при отсутствии passwordless sudo —
 `502 {"ok": false, "error": ...}`. В fake-режиме — `{ok: true, fake: true}`.
 UI требует второго нажатия в течение 5 с (защита от случайного клика).
 
