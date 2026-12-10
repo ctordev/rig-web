@@ -122,30 +122,43 @@ export function trailingMean(
 
 /** Rate / active-request / PCIe history for the two «Скорость» blocks (the
  *  Strata tab and the dashboard): these were verbatim copies in both views,
- *  so every formula fix had to be made twice. Chart semantics: the plots
- *  zero-fill (`ans0`, `pre0`, `act0`) so an idle period reads as a line at
- *  the bottom, while the mean that skips gaps (`pcieMean`) keeps nulls — a
- *  missing reading is not zero traffic. */
+ *  so every formula fix had to be made twice. Chart semantics: while the
+ *  engine runs (a monitor exists) the plots zero-fill (`ans0`, `pre0`,
+ *  `act0`) so a loaded-but-idle moment reads as a line at the bottom; a
+ *  point WITHOUT a monitor means the engine is not running (the model is not
+ *  loaded) and stays a gap — the plot is empty, because nothing measured
+ *  anything. The means skip gaps (a missing reading is not zero traffic) and
+ *  blank at once when the engine stops. */
 export function speedHist(points: StateSnapshot[]) {
   const times: number[] = [];
   const ans: (number | null)[] = [];
   const pre: (number | null)[] = [];
   const act: (number | null)[] = [];
+  const ans0: (number | null)[] = [];
+  const pre0: (number | null)[] = [];
+  const act0: (number | null)[] = [];
   const pcieTotal: (number | null)[] = [];
   for (const p of points) {
     times.push(p.ts);
-    const r = p.strata?.monitor?.rates ?? null;
-    ans.push(r?.answer_tok_s ?? null);
-    pre.push(r?.prefill_tok_s ?? null);
-    act.push(p.strata?.monitor?.work?.active ?? null);
+    const mon = p.strata?.monitor ?? null;
+    const r = mon?.rates ?? null;
+    const a = r?.answer_tok_s ?? null;
+    const pr = r?.prefill_tok_s ?? null;
+    const ac = mon?.work?.active ?? null;
+    ans.push(a);
+    pre.push(pr);
+    act.push(ac);
+    // no monitor: the engine is stopped — keep the gap (empty chart)
+    ans0.push(mon ? a ?? 0 : null);
+    pre0.push(mon ? pr ?? 0 : null);
+    act0.push(mon ? ac ?? 0 : null);
     // PCIe link traffic over the GPUs the engine runs (the «Устройства
     // движка» set): a second card the model does not use carries traffic
     // that is not the model's; no monitor data at all falls back to the
     // whole host
-    const pc = pcieSum(p.gpus, engineDeviceIndices(p.strata?.monitor));
+    const pc = pcieSum(p.gpus, engineDeviceIndices(mon));
     pcieTotal.push(pc.rx == null && pc.tx == null ? null : (pc.rx ?? 0) + (pc.tx ?? 0));
   }
-  const ans0 = ans.map((v) => v ?? 0);
   return {
     times,
     ans,
@@ -153,10 +166,12 @@ export function speedHist(points: StateSnapshot[]) {
     act,
     ans0,
     // the mean of the PLOTTED series: idle periods (zero-filled) drag it
-    // down — the average of what the chart shows, not of active samples
-    ansMean: trailingMean(times, ans0, 30),
-    pre0: pre.map((v) => v ?? 0),
-    act0: act.map((v) => v ?? 0),
+    // down — the average of what the chart shows, not of active samples.
+    // A gap blanks it at once: a mean trailing a stopped engine would be a
+    // line nothing measured
+    ansMean: trailingMean(times, ans0, 30).map((m, i) => (ans0[i] == null ? null : m)),
+    pre0,
+    act0,
     // rx+tx sum: the one number the PCI chart shows (both null = gap)
     pcieTotal,
     pcieMean: trailingMean(times, pcieTotal, 30),
