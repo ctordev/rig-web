@@ -1294,6 +1294,11 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
                 "multi_requests": s[5],
                 # slot path: total throughput of the overlapping runs
                 "tps": round(s[6] / (s[7] / 1000), 1) if s[7] > 0 else 0.0,
+                # the journal outlives the config: a model whose starter is
+                # gone from the rig is marked inactive (pars is resolved
+                # above; an empty map means an unreadable starter dir, and
+                # then nobody is blamed)
+                "active": (s[0] in pars) if pars else True,
             }
             for s in speeds
         ],
@@ -1305,6 +1310,9 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
                 "output": mrow[4], "decode_ms": mrow[5], "last_ts": mrow[6],
                 "api_cost_usd": round(_usd_for(mrow[2], min(mrow[3], mrow[2]), mrow[4], prices), 6),
                 "saved_usd": round(_saved_usd_for(min(mrow[3], mrow[2]), prices), 6),
+                # false when the model has no starter on the rig anymore; an
+                # unnamed journal row ("—") is not accused of anything
+                "active": ((not mrow[0] or mrow[0] in pars) if pars else True),
             }
             for mrow in models
         ],

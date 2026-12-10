@@ -17,7 +17,7 @@ import {
   type StatsResponse,
   type StatsWindow,
 } from "../api";
-import { Card, Stats as StatRow } from "../components/ui";
+import { Badge, Card, Stats as StatRow } from "../components/ui";
 
 const WINDOWS: { id: StatsWindow; label: string }[] = [
   { id: "day", label: "Сутки" },
@@ -767,9 +767,23 @@ export function Stats() {
                 <tbody>
                   {data.by_model.map((m) => {
                     const sp = speedBy.get(m.model);
+                    // the config's starter is gone from the rig: the journal
+                    // row stays, but reads as archived (dimmed + badge)
+                    const inactive = m.active === false;
                     return (
-                    <tr key={m.model}>
-                      <td className="cmd">{m.model}</td>
+                    <tr key={m.model} className={inactive ? "row-inactive" : undefined}>
+                      <td className={inactive ? "cmd cmd-cell" : "cmd"}>
+                        {inactive ? (
+                          <>
+                            <span className="cmd-name" title={m.model}>{m.model}</span>
+                            <Badge tone="warn" title="стартер удалён с рига — конфигурация неактивна; строка живёт только в журнале">
+                              неактивна
+                            </Badge>
+                          </>
+                        ) : (
+                          m.model
+                        )}
+                      </td>
                       <td className="num">{plain.format(m.requests)}</td>
                       <td className="num">{compact.format(m.fresh)}</td>
                       {reusedOn && <td className="num">{compact.format(m.reused)}</td>}

@@ -104,6 +104,9 @@ def check_state():
     report("gpus: fake V100 entries present",
            len(gpus) >= 1 and "V100" in str(gpus[0].get("name", "")),
            f"gpus={len(gpus)}")
+    report("gpus: pcie rx/tx counters present",
+           all("pcie_rx_mib_s" in g and "pcie_tx_mib_s" in g for g in gpus),
+           f"gpu0 rx={gpus[0].get('pcie_rx_mib_s') if gpus else None}")
     mem = body.get("mem", {})
     report("mem.total/used/avail/swap/hugepages",
            all(k in mem for k in ("total_gib", "used_gib", "avail_gib",
@@ -354,6 +357,15 @@ def check_stats():
         return
     for key in ("window", "bucket_sec", "totals", "buckets", "by_model", "prices"):
         report(f"stats has '{key}'", key in body)
+    # the inactive marker: every by_model/speeds row carries a boolean `active`
+    # (the fake-mode journal may still be empty this early — vacuous pass then;
+    # the value semantics are checked in check_usage_ledger below)
+    bm0 = body.get("by_model") or []
+    report("stats: by_model rows carry the active flag",
+           all(isinstance(r.get("active"), bool) for r in bm0), f"by_model={bm0[:1]}")
+    sp0 = body.get("speeds") or []
+    report("stats: speeds rows carry the active flag",
+           all(isinstance(r.get("active"), bool) for r in sp0), f"speeds={sp0[:1]}")
     report("stats: day buckets are hourly", body.get("bucket_sec") == 3600)
     totals = body.get("totals", {})
     report("stats totals has cost/energy fields",
@@ -542,6 +554,27 @@ def check_usage_ledger():
                and spw.get("m-win", {}).get("requests") == 1000
                and abs(spw.get("m-win", {}).get("tps_stream", 0) - 100) < 0.3,
                f"m-win={spw.get('m-win')}")
+        # the inactive marker: `active` is decided by the starter list, so the
+        # check patches the map instead of depending on the host's Strata dir
+        orig_par = usage._parallel_map
+        usage._parallel_map = lambda: {"swift-1.5-iq3_s": 1}
+        try:
+            usage._record_requests("swift-1.5-iq3_s", [
+                {"id": "s1", "time": now - 10, "prompt_tokens": 10, "reused": 0,
+                 "output_tokens": 10, "decode_ms": 1000, "finish": "stop"},
+            ])
+            d3 = usage.get_stats("day")
+            act = {r["model"]: r.get("active") for r in d3["by_model"]}
+            report("usage ledger: active=false for a model outside the starter list",
+                   act.get("m-test") is False and act.get("swift-1.5-iq3_s") is True,
+                   f"active={act}")
+            act_sp = {x["model"]: x.get("active") for x in d3.get("speeds", [])}
+            report("usage ledger: speeds carry the same active flag",
+                   all(isinstance(v, bool) for v in act_sp.values())
+                   and act_sp.get("m-win") is False and act_sp.get("swift-1.5-iq3_s") is True,
+                   f"speeds={d3.get('speeds')}")
+        finally:
+            usage._parallel_map = orig_par
         # the hour rollups must mirror the raw journal (they are what get_stats reads)
         with usage._db_lock, usage._db() as con:
             raw = con.execute("SELECT COUNT(*), SUM(output_tokens), SUM(prompt_tokens)"
@@ -555,6 +588,7 @@ def check_usage_ledger():
         usage.reset("m-test2")
         usage.reset("m-test")  # per-model resets rebuild the rollups
         usage.reset("m-win")
+        usage.reset("swift-1.5-iq3_s")
         d2 = usage.get_stats("all")
         report("usage ledger: per-model reset clears the rollups",
                d2["totals"]["requests"] == 0 and d2["by_model"] == []

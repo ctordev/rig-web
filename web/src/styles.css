@@ -586,6 +586,39 @@ body {
   color: var(--text);
 }
 
+/* journal-only rows: the config's starter is gone from the rig — the row
+   stays (the journal outlives it) but reads as archived */
+.table tr.row-inactive {
+  opacity: 0.72;
+}
+
+.table tr.row-inactive:hover {
+  opacity: 0.9;
+}
+
+.table tr.row-inactive td.cmd {
+  color: var(--text-faint);
+}
+
+/* the inactive cell shares one nowrap width between the name (ellipsis)
+   and the badge — a plain .cmd would clip the badge */
+.table .cmd-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.table .cmd-cell .cmd-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.table .cmd-cell .badge {
+  flex: none;
+}
+
 /* ---------------------------------------------------------------- models -- */
 
 /* two-column layout: compact list left, engine log right */

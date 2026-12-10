@@ -95,7 +95,8 @@ rig-web/
   "cpu": {"load1": 0.5, "load5": 1.2, "load15": 0.9, "cores_pct": [12.0, 8.0]},
   "gpus": [{"idx": 0, "name": "V100-SXM2-32GB", "util_pct": 83.0,
             "mem_used_mib": 21000, "mem_total_mib": 32768,
-            "temp_c": 74, "power_w": 210.0}],
+            "temp_c": 74, "power_w": 210.0,
+            "pcie_rx_mib_s": 211.1, "pcie_tx_mib_s": 30.7}],
   "mem": {"total_gib": 125.0, "used_gib": 74.0, "avail_gib": 51.0,
           "swap_used_gib": 0.0, "hugepages_mib": 47964},
   "disk": {"read_mib_s": 120.5, "write_mib_s": 3.2, "io_pct": 45.0,
@@ -236,14 +237,23 @@ UI требует второго нажатия в течение 5 с (защи
               "measured_sec": 3600.0, "api_cost_usd": 0.03, "saved_usd": 0.016}],
  "speeds": [{"model": "qwen3.8-flash-next-unsloth-ud-q4_k_xl", "requests": 1000,
              "solo_requests": 400, "tps_stream": 83.2,
-             "multi_requests": 600, "tps": 97.9}],
+             "multi_requests": 600, "tps": 97.9, "active": true}],
  "by_model": [{"model": "qwen3.8-flash-next-unsloth-ud-q4_k_xl", "requests": 21,
                "prompt": 1200000, "fresh": 300000, "reused": 900000,
                "output": 20000, "decode_ms": 238000.0, "last_ts": 1796700000.0,
-               "api_cost_usd": 0.42, "saved_usd": 0.18}],
+               "api_cost_usd": 0.42, "saved_usd": 0.18, "active": true}],
  "prices": {"label": "deepseek-v3", "price_in_usd": 0.27, "price_cached_usd": 0.07,
             "price_out_usd": 1.1, "usd_rub": 90.0, "tariff_rub_kwh": 6.0}}
 ```
+
+Каждая строка `by_model`/`speeds` несёт флаг `active`: `false` — стартер этой
+модели удалён с рига (журнал переживает конфигурацию); в таблице «По моделям»
+такая строка приглушается с янтарным бейджем «неактивна», а вкладка «Модели»
+показывает алерт, если движок обслуживает модель вне списка стартеров. Флаг
+считается на чтении по уже готовому списку стартеров (TTL 60 с); если каталог
+стартеров нечитаем, признак не выставляется (все строки считаются активными —
+ложных обвинений нет). Строкам журнала без имени модели («—») флаг не
+выставляется.
 
 Неизвестный `window` → fallback `week`. Корзины: час для `day`, сутки для остальных,
 выровнены по локальной полуночи/часу рига.

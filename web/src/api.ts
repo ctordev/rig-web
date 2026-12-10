@@ -27,6 +27,27 @@ export interface GpuState {
   temp_c: number | null;
   power_w: number | null;
   power_limit: number | null;
+  /** PCIe link throughput (NVML): rx = host -> GPU, tx = GPU -> host.
+   *  Null when the vendor/driver does not report the counters (AMD sysfs
+   *  has none; consumer NVIDIA cards may refuse them too). */
+  pcie_rx_mib_s?: number | null;
+  pcie_tx_mib_s?: number | null;
+}
+
+/** Summed PCIe link throughput across the host's GPUs; null when no card
+ *  reported the counters in that snapshot — a missing collector reading is
+ *  a gap, not zero traffic. */
+export function pcieSum(
+  gpus: GpuState[] | null | undefined,
+): { rx: number | null; tx: number | null } {
+  if (!gpus || gpus.length === 0) return { rx: null, tx: null };
+  let rx: number | null = null;
+  let tx: number | null = null;
+  for (const g of gpus) {
+    if (g.pcie_rx_mib_s != null) rx = (rx ?? 0) + g.pcie_rx_mib_s;
+    if (g.pcie_tx_mib_s != null) tx = (tx ?? 0) + g.pcie_tx_mib_s;
+  }
+  return { rx, tx };
 }
 
 export interface MemState {
@@ -560,6 +581,9 @@ export interface StatsModel {
   last_ts: number;
   api_cost_usd: number;
   saved_usd: number;
+  /** false when the model has no starter on the rig anymore — the journal
+   *  outlives the config; absent when the backend is older */
+  active?: boolean;
 }
 
 export interface StatsSpeed {
@@ -576,6 +600,8 @@ export interface StatsSpeed {
   solo_requests: number;
   /** slot window size — uses of the multi-stream path (≤ 1000) */
   multi_requests: number;
+  /** false when the model has no starter on the rig anymore */
+  active?: boolean;
 }
 
 export interface Prices {

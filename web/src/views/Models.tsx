@@ -247,6 +247,12 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const engineUp = snapshot?.strata?.engine?.up ?? false;
   const currentId = (engineUp && snapshot?.strata?.engine?.model_id) || models?.current || null;
 
+  // the engine serves a model whose starter is not in the list (deleted from
+  // the rig): start/stop over the API would 404 for it, so the UI says so
+  // instead of silently dropping the current id
+  const orphanCurrent =
+    currentId != null && models != null && !models.items.some((m) => m.id === currentId);
+
   // usage by journal model id: the journal records what the engine reports as
   // its model_id; the list ids (m.name) match it in practice, fall back to
   // the family-less suffix so a renamed starter still hits
@@ -280,6 +286,13 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
         </div>
       )}
       {notice && <div className="alert alert-ok">{notice}</div>}
+
+      {orphanCurrent && (
+        <div className="alert alert-err">
+          движок обслуживает модель «{currentId}», стартер которой не найден в списке — возможно,
+          конфигурация удалена с рига; остановка только через rig-stop.sh в веб-терминале
+        </div>
+      )}
 
       <div className="models-split">
         <Card
