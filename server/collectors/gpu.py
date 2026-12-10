@@ -304,7 +304,11 @@ def _collect_nvidia(now: float) -> list[dict]:
 def _collect_amd() -> list[dict]:
     """amdgpu cards from sysfs, ordered by their card number (stable)."""
     gpus = []
-    for card in sorted(Path("/sys/class/drm").glob("card[0-9]*")):
+    # by the card NUMBER, not lexicographically: ten or more cards would
+    # otherwise sort card10 before card2 and the renumbered idx would stop
+    # matching the physical slot order
+    for card in sorted(Path("/sys/class/drm").glob("card[0-9]*"),
+                       key=lambda p: int(re.match(r"card(\d+)", p.name).group(1))):
         # only the device nodes (card0, card1, …): renderD128 and the display
         # connectors (card0-DP-1) have a device that may resolve back to the
         # card and would double-count it
@@ -323,7 +327,14 @@ def _collect_amd() -> list[dict]:
         total = _read_int(dev / "mem_info_vram_total")
 
         temp = power = cap = None
-        for hwmon in sorted((dev / "hwmon").glob("hwmon[0-9]*")):
+        # a card whose hwmon dir cannot be scanned (permissions, an exotic
+        # driver) must not take the whole AMD backend down: _detect catches
+        # per source, and one bad card would otherwise hide every good one
+        try:
+            hwmons = sorted((dev / "hwmon").glob("hwmon[0-9]*"))
+        except OSError:
+            hwmons = []
+        for hwmon in hwmons:
             if temp is None:
                 t = _read_int(hwmon / "temp1_input")
                 if t is not None:
