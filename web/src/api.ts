@@ -154,10 +154,12 @@ export function speedHist(points: StateSnapshot[]) {
     act0.push(mon ? ac ?? 0 : null);
     // PCIe link traffic over the GPUs the engine runs (the «Устройства
     // движка» set): a second card the model does not use carries traffic
-    // that is not the model's; no monitor data at all falls back to the
-    // whole host
+    // that is not the model's. With no monitor the engine is not running:
+    // the chart stays EMPTY (the whole-host fallback would draw link
+    // traffic of a model that is not loaded — exactly the report)
     const pc = pcieSum(p.gpus, engineDeviceIndices(mon));
-    pcieTotal.push(pc.rx == null && pc.tx == null ? null : (pc.rx ?? 0) + (pc.tx ?? 0));
+    const pcie = pc.rx == null && pc.tx == null ? null : (pc.rx ?? 0) + (pc.tx ?? 0);
+    pcieTotal.push(mon ? pcie : null);
   }
   return {
     times,
