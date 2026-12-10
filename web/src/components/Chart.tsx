@@ -126,39 +126,6 @@ function toAligned(times: number[], values: (number | null)[][]): uPlot.AlignedD
   return [ms, ...values] as uPlot.AlignedData;
 }
 
-/** Trailing mean of a series over `sec` seconds of sample time (not a
- *  fixed sample count: it survives a stalled feed). Used for the averaged
- *  line over a bouncing rate — the answer tok/s series. O(n) via a sliding
- *  sum; nulls do not count toward the mean. */
-export function trailingMean(
-  times: number[],
-  vals: (number | null)[],
-  sec: number,
-): (number | null)[] {
-  const out: (number | null)[] = [];
-  let sum = 0;
-  let cnt = 0;
-  let j = 0;
-  for (let i = 0; i < vals.length; i++) {
-    const v = vals[i];
-    if (v != null && !Number.isNaN(v)) {
-      sum += v;
-      cnt++;
-    }
-    const t0 = times[i] - sec;
-    while (j < i && times[j] < t0) {
-      const w = vals[j];
-      if (w != null && !Number.isNaN(w)) {
-        sum -= w;
-        cnt--;
-      }
-      j++;
-    }
-    out.push(cnt > 0 ? sum / cnt : null);
-  }
-  return out;
-}
-
 function lastNonNull(arr: (number | null)[] | undefined): number | null {
   if (!arr) return null;
   for (let i = arr.length - 1; i >= 0; i--) {
@@ -848,10 +815,13 @@ export function Chart({
   // advance the x-window on wall clock between ticks (see ticker)
   useEffect(() => {
     if (windowSec == null) return;
-    let lastStep = 0;
+    // per-chart phase: every chart stepping on the same frame made ~19 uPlot
+    // redraws land in one frame; a random offset spreads them across the step
+    let nextFire = -1;
     return subscribeTick((now) => {
-      if (now - lastStep < STEP_MS) return;
-      lastStep = now;
+      if (nextFire < 0) nextFire = now + Math.random() * STEP_MS;
+      if (now < nextFire) return;
+      nextFire += STEP_MS;
       const chart = chartRef.current;
       const s = slideRef.current;
       if (!chart || s.edge === 0) return;
@@ -862,7 +832,11 @@ export function Chart({
       // the edge never runs ahead of real data (no point is ever cut off at
       // the right edge), and a stalled stream simply pauses it (invisible,
       // one step is 0.4 px)
-      if (s.edge < s.target) s.edge = Math.min(s.edge + dt, s.target);
+      const moved = s.edge < s.target;
+      if (moved) s.edge = Math.min(s.edge + dt, s.target);
+      // a stalled stream leaves the edge parked at the target: setScale and
+      // the overlay repaint would be a no-op redraw on every step
+      if (!moved) return;
       chart.setScale("x", { min: (s.edge - windowSec) * 1000, max: s.edge * 1000 });
       heatPaintRef.current?.();
     });

@@ -259,8 +259,17 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   // usage by journal model id: the journal records what the engine reports as
   // its model_id; the list ids (m.name) match it in practice, fall back to
   // the family-less suffix so a renamed starter still hits
-  const usageFor = (m: ModelItem) =>
-    usage[m.name] ?? usage[m.id] ?? Object.entries(usage).find(([k]) => m.name && k.endsWith(m.name))?.[1];
+  // the suffix fallback only on a UNIQUE match: «qwen4-35b» and
+  // «big-qwen4-35b» both end with the first name, and the first key found
+  // would attribute one model's ledger to the other
+  const usageFor = (m: ModelItem) => {
+    const direct = usage[m.name] ?? usage[m.id];
+    if (direct !== undefined) return direct;
+    const suffix = Object.entries(usage).filter(
+      ([k]) => m.name && k.endsWith(m.name),
+    );
+    return suffix.length === 1 ? suffix[0][1] : undefined;
+  };
 
   // the log always shows the engine's model — or the one being started, so
   // the load progress is visible there too; clicks in the list do not move it

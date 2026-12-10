@@ -88,6 +88,81 @@ export function pcieSum(
   return { rx, tx };
 }
 
+/** Trailing mean of a series over `sec` seconds of sample time (not a fixed
+ *  sample count: it survives a stalled feed). O(n) via a sliding sum; nulls
+ *  do not count toward the mean. */
+export function trailingMean(
+  times: number[],
+  vals: (number | null)[],
+  sec: number,
+): (number | null)[] {
+  const out: (number | null)[] = [];
+  let sum = 0;
+  let cnt = 0;
+  let j = 0;
+  for (let i = 0; i < vals.length; i++) {
+    const v = vals[i];
+    if (v != null && !Number.isNaN(v)) {
+      sum += v;
+      cnt++;
+    }
+    const t0 = times[i] - sec;
+    while (j < i && times[j] < t0) {
+      const w = vals[j];
+      if (w != null && !Number.isNaN(w)) {
+        sum -= w;
+        cnt--;
+      }
+      j++;
+    }
+    out.push(cnt > 0 ? sum / cnt : null);
+  }
+  return out;
+}
+
+/** Rate / active-request / PCIe history for the two «Скорость» blocks (the
+ *  Strata tab and the dashboard): these were verbatim copies in both views,
+ *  so every formula fix had to be made twice. Chart semantics: the plots
+ *  zero-fill (`ans0`, `pre0`, `act0`) so an idle period reads as a line at
+ *  the bottom, while the mean that skips gaps (`pcieMean`) keeps nulls — a
+ *  missing reading is not zero traffic. */
+export function speedHist(points: StateSnapshot[]) {
+  const times: number[] = [];
+  const ans: (number | null)[] = [];
+  const pre: (number | null)[] = [];
+  const act: (number | null)[] = [];
+  const pcieTotal: (number | null)[] = [];
+  for (const p of points) {
+    times.push(p.ts);
+    const r = p.strata?.monitor?.rates ?? null;
+    ans.push(r?.answer_tok_s ?? null);
+    pre.push(r?.prefill_tok_s ?? null);
+    act.push(p.strata?.monitor?.work?.active ?? null);
+    // PCIe link traffic over the GPUs the engine runs (the «Устройства
+    // движка» set): a second card the model does not use carries traffic
+    // that is not the model's; no monitor data at all falls back to the
+    // whole host
+    const pc = pcieSum(p.gpus, engineDeviceIndices(p.strata?.monitor));
+    pcieTotal.push(pc.rx == null && pc.tx == null ? null : (pc.rx ?? 0) + (pc.tx ?? 0));
+  }
+  const ans0 = ans.map((v) => v ?? 0);
+  return {
+    times,
+    ans,
+    pre,
+    act,
+    ans0,
+    // the mean of the PLOTTED series: idle periods (zero-filled) drag it
+    // down — the average of what the chart shows, not of active samples
+    ansMean: trailingMean(times, ans0, 30),
+    pre0: pre.map((v) => v ?? 0),
+    act0: act.map((v) => v ?? 0),
+    // rx+tx sum: the one number the PCI chart shows (both null = gap)
+    pcieTotal,
+    pcieMean: trailingMean(times, pcieTotal, 30),
+  };
+}
+
 export interface MemState {
   total_gib: number;
   used_gib: number;
@@ -537,9 +612,12 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
   if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
   const text = await res.text();
   const body = text.trim();
-  // 204 / empty body: no payload to parse (a bare `null` is easier for callers
-  // to reason about than a SyntaxError from res.json())
-  if (res.status === 204 || body === "") return null as unknown as T;
+  if (res.status === 204 || body === "") {
+    // every endpoint of this API answers with a body; a silent empty one is
+    // a proxy or gateway failure, and handing `null` to a caller typed as T
+    // turns it into a TypeError far from the cause
+    throw new ApiError(res.status, `пустой ответ сервера (${res.status})`);
+  }
   try {
     return JSON.parse(body) as T;
   } catch {
@@ -807,6 +885,12 @@ interface SseSubscriber {
 }
 
 const MAX_BACKOFF_MS = 10_000;
+/** The server ticks at 2 Hz: a socket that delivers nothing for this long is
+ *  dead even though EventSource still calls it open (half-open TCP, wedged
+ *  loop). MIN_LIVE_MS is the connection age after which a drop counts as a
+ *  failure worth resetting the backoff for. */
+const SILENCE_MS = 15_000;
+const MIN_LIVE_MS = 5_000;
 
 /** every live socket, keyed by URL; App and Models share one `/api/events` */
 const channels = new Map<string, SseChannel>();
@@ -821,6 +905,12 @@ class SseChannel {
   private es: EventSource | null = null;
   private timer: number | undefined;
   private retry = 0;
+  /** when the current socket opened and last delivered a frame: the backoff
+   *  resets only after a connection that LIVED (a crash-loop socket must not
+   *  keep resetting it), and the silence watchdog needs the frame time */
+  private openedAt = 0;
+  private lastFrameAt = 0;
+  private watchdog: number | undefined;
   /** bumped whenever the current socket is dropped: a handler firing late for
    *  an already-dropped socket must not schedule a second reconnect */
   private generation = 0;
@@ -861,7 +951,8 @@ class SseChannel {
 
     es.onopen = () => {
       if (gen !== this.generation) return; // stale socket
-      this.retry = 0;
+      this.openedAt = Date.now();
+      this.lastFrameAt = this.openedAt;
       this.connected = true;
       this.lastError = null;
       this.notifyStatus();
@@ -870,26 +961,55 @@ class SseChannel {
 
     es.onerror = () => {
       if (gen !== this.generation) return; // stale socket
-      this.generation += 1;
-      this.closeSocket();
-      if (this.subs.size === 0) return;
-      if (this.timer !== undefined) return; // one error → one timer
-      const delay = Math.min(this.baseDelay() * 2 ** this.retry, MAX_BACKOFF_MS);
-      this.retry += 1;
-      this.connected = false;
-      this.lastError = `соединение потеряно, переподключение через ${Math.round(delay / 1000)} с`;
-      this.notifyStatus();
-      this.timer = window.setTimeout(() => {
-        this.timer = undefined;
-        this.start();
-      }, delay);
+      this.fail("соединение потеряно");
     };
 
+    if (this.watchdog === undefined) {
+      this.watchdog = window.setInterval(() => this.checkSilence(), 5000);
+    }
     this.syncListeners();
+  }
+
+  /** One place drops the socket and schedules the next attempt: the network
+   *  error path and the silence watchdog share it, so the backoff
+   *  bookkeeping (generation guard, single timer, retry counter) cannot
+   *  drift between them. A socket that died right after opening (crash-loop:
+   *  a proxy that accepts and hangs up, a half-dead backend) must not keep
+   *  resetting the backoff — only a connection that lived a while counts as
+   *  a success. */
+  private fail(reason: string): void {
+    this.generation += 1;
+    this.closeSocket();
+    if (this.subs.size === 0) return;
+    if (this.timer !== undefined) return; // one error → one timer
+    if (Date.now() - this.openedAt >= MIN_LIVE_MS) this.retry = 0;
+    const delay = Math.min(this.baseDelay() * 2 ** this.retry, MAX_BACKOFF_MS);
+    this.retry += 1;
+    this.connected = false;
+    this.lastError = `${reason}, переподключение через ${Math.round(delay / 1000)} с`;
+    this.notifyStatus();
+    this.timer = window.setTimeout(() => {
+      this.timer = undefined;
+      this.start();
+    }, delay);
+  }
+
+  /** A half-open TCP (laptop sleep, a drop without FIN) or a wedged server
+   *  loop leaves EventSource «open» with nothing flowing: the green
+   *  «поток данных» chip would sit over frozen charts. Silence past
+   *  SILENCE_MS is a dead stream — drop it and reconnect via the backoff. */
+  private checkSilence(): void {
+    if (!this.connected || this.es === null) return;
+    if (Date.now() - this.lastFrameAt <= SILENCE_MS) return;
+    this.fail(`нет кадров более ${Math.round(SILENCE_MS / 1000)} с`);
   }
 
   private stop(): void {
     this.generation += 1;
+    if (this.watchdog !== undefined) {
+      window.clearInterval(this.watchdog);
+      this.watchdog = undefined;
+    }
     if (this.timer !== undefined) {
       window.clearTimeout(this.timer);
       this.timer = undefined;
@@ -940,6 +1060,7 @@ class SseChannel {
       } catch {
         return; // malformed frame — skip
       }
+      this.lastFrameAt = Date.now();
       for (const sub of [...this.subs]) {
         if ((sub.event ?? "") === name) sub.onFrame(data);
       }
@@ -1011,7 +1132,6 @@ export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResul
 
     let disposed = false;
     let seedCtl: AbortController | null = null;
-    let opens = 0;
 
     const trim = (buf: T[]): T[] => {
       if (buf.length > bufferSize) buf.splice(0, buf.length - bufferSize);
@@ -1079,18 +1199,16 @@ export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResul
         .finally(() => window.clearTimeout(timer));
     };
 
-    const { stop, connected: joinedOpen } = subscribeSse(url, {
+    const { stop } = subscribeSse(url, {
       event,
       reconnectMs,
       onFrame: (data) => push(data as T),
-      // The first open of a socket this hook was waiting for is already covered
-      // by the mount seed below; every later open is a reconnect (the backend
-      // or a proxy restarted) and may have left a hole in the buffer. A hook
-      // that joined an already-open socket sees its first open as a reconnect.
-      onOpen: () => {
-        opens += 1;
-        if (joinedOpen || opens > 1) seed();
-      },
+      // Seed on EVERY open: the mount seed above can race a backend that was
+      // not up yet (deploy, restart), and skipping the first open left the
+      // history empty until the next reconnect — exactly the scenario the
+      // seed exists for. merge() dedupes by ts, so a redundant seed costs
+      // one fetch and never a duplicate point.
+      onOpen: () => seed(),
       onStatus: (status) => {
         if (disposed) return;
         setConnected(status.connected);

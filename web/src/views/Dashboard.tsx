@@ -3,8 +3,8 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { MonitorRequest, StateSnapshot } from "../api";
-import { effRequestState, engineDeviceIndices, fmtNum, liveActive, pcieSum } from "../api";
-import { Chart, trailingMean, type SeriesSpec } from "../components/Chart";
+import { effRequestState, fmtNum, liveActive, speedHist } from "../api";
+import { Chart, type SeriesSpec } from "../components/Chart";
 import { CpuCores } from "../components/CpuCores";
 import { heatGradient } from "../components/heat";
 import { Badge, Card, Disclosure, Stats } from "../components/ui";
@@ -96,9 +96,11 @@ function GpuBar({
 
 const CPU_SPECS: SeriesSpec[] = [
   { label: "загрузка, %", color: C.blue, fill: FILL.blue },
-  { label: "load 1", color: C.cyan },
-  { label: "load 5", color: C.violet, dash: [5, 3] },
-  { label: "load 15", color: C.dim, dash: [2, 3] },
+  // load1/5/15 live on their own axis: a busy box runs load past 100 and the
+  // fixed 0-100 % axis clipped them flat against the ceiling
+  { label: "load 1", color: C.cyan, scale: "y2" },
+  { label: "load 5", color: C.violet, scale: "y2", dash: [5, 3] },
+  { label: "load 15", color: C.dim, scale: "y2", dash: [2, 3] },
 ];
 
 const CPU_TEMP_SPEC: SeriesSpec[] = [
@@ -264,47 +266,9 @@ export function Dashboard({
   const cores = latest?.cpu?.cores_pct?.length ?? 0;
   const cpuNow = avg(latest?.cpu?.cores_pct);
 
-  // Strata rates duplicated from the Strata tab (same SSE stream, 1 Hz cache)
-  const strataHist = useMemo(() => {
-    const times: number[] = [];
-    const ans: (number | null)[] = [];
-    const pre: (number | null)[] = [];
-    const act: (number | null)[] = [];
-    const pcieTotal: (number | null)[] = [];
-    for (const p of points) {
-      times.push(p.ts);
-      const r = p.strata?.monitor?.rates ?? null;
-      ans.push(r?.answer_tok_s ?? null);
-      pre.push(r?.prefill_tok_s ?? null);
-      act.push(p.strata?.monitor?.work?.active ?? null);
-      // PCIe link traffic over the GPUs the engine runs (the «Устройства
-      // движка» set) — the same series the Strata tab's «Скорость» block
-      // charts; no monitor data at all falls back to the whole host
-      const pc = pcieSum(p.gpus, engineDeviceIndices(p.strata?.monitor));
-      pcieTotal.push(pc.rx == null && pc.tx == null ? null : (pc.rx ?? 0) + (pc.tx ?? 0));
-    }
-    const ans0 = ans.map((v) => v ?? 0);
-    return {
-      times,
-      ans,
-      pre,
-      act,
-      // charts plot 0 where the monitor has no rate, so an idle period reads
-      // as a line at the bottom instead of an empty graph; the badge/tiles
-      // keep the nulls and NAME the state instead — "движок простаивает"
-      // while the engine is up, "движок остановлен" when it is down
-      ans0,
-      // the mean of the PLOTTED series: idle periods (zero-filled) drag it
-      // down — the average of what the chart shows, not of active samples
-      ansMean: trailingMean(times, ans0, 30),
-      pre0: pre.map((v) => v ?? 0),
-      act0: act.map((v) => v ?? 0),
-      // rx+tx sum: the one number the PCI chart shows (both null = gap);
-      // the mean skips the gaps (nulls are missing readings, not zeroes)
-      pcieTotal,
-      pcieMean: trailingMean(times, pcieTotal, 30),
-    };
-  }, [points]);
+  // rates/active/PCIe history, shared with the Strata tab's copy (speedHist
+  // in api.ts): the two used to be verbatim duplicates
+  const strataHist = useMemo(() => speedHist(points), [points]);
   const lastFinite = (arr: (number | null)[]): number | null => {
     for (let i = arr.length - 1; i >= 0; i--) {
       const v = arr[i];
@@ -357,10 +321,12 @@ export function Dashboard({
   const dashErr = (mon?.recent ?? []).filter(
     (r) => r.finish === "error" && (latest?.ts ?? 0) - (r.time ?? 0) < 120,
   ).length;
-  // "stopped" is not "idle": with the engine down the Idle chip must stay
-  // dark — the card names the stop through its badge instead of imitating
-  // an idle-but-running engine
-  const dashIdle = engineUp && !dashOp && dashLive.length === 0 && dashQueued === 0;
+  // "stopped" is not "idle", and a dead monitor is not "idle" either: with
+  // the engine down the Idle chip must stay dark, and with the monitor
+  // silent every counter is empty while the Strata tab honestly says
+  // «Монитор недоступен» — the Idle lamp would lie over it
+  const dashIdle =
+    engineUp && mon != null && !dashOp && dashLive.length === 0 && dashQueued === 0;
 
   // speed-card badge, three states: engine down (warn), up and producing
   // (ok), up and idle (dim). latest===null (the first ~500 ms after page
@@ -371,9 +337,11 @@ export function Dashboard({
       ? { tone: "dim", text: "подключение…" }
       : !engineUp
         ? { tone: "warn", text: "движок остановлен" }
-        : strataAns != null
-          ? { tone: "ok", text: `ответ: ${fmtNum(strataAns, 1)} tok/s` }
-          : { tone: "dim", text: "движок простаивает" };
+        : mon == null
+          ? { tone: "warn", text: "монитор недоступен" }
+          : strataAns != null
+            ? { tone: "ok", text: `ответ: ${fmtNum(strataAns, 1)} tok/s` }
+            : { tone: "dim", text: "движок простаивает" };
 
   return (
     <div className="dash">

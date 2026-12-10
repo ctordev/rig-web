@@ -13,17 +13,16 @@ import {
   fmtNum,
   fmtUptime,
   effRequestState,
-  engineDeviceIndices,
   liveActive,
   monitorUrl,
-  pcieSum,
+  speedHist,
   type MonitorLive,
   type MonitorRequest,
   type MonitorSlot,
   type MonitorWork,
   type StateSnapshot,
 } from "../api";
-import { Chart, Sparkline, trailingMean, type SeriesSpec } from "../components/Chart";
+import { Chart, Sparkline, type SeriesSpec } from "../components/Chart";
 import { Badge, Card, Disclosure, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { C, FILL } from "../palette";
 
@@ -113,46 +112,9 @@ export function Strata({
   snapshot: StateSnapshot | null;
   points: StateSnapshot[];
 }) {
-  // live history of rates / active slots for the chart (500 ms ticks)
-  const hist = useMemo(() => {
-    const times: number[] = [];
-    const ans: (number | null)[] = [];
-    const pre: (number | null)[] = [];
-    const act: (number | null)[] = [];
-    const pcieTotal: (number | null)[] = [];
-    for (const p of points) {
-      times.push(p.ts);
-      const r = p.strata?.monitor?.rates ?? null;
-      ans.push(r?.answer_tok_s ?? null);
-      pre.push(r?.prefill_tok_s ?? null);
-      act.push(p.strata?.monitor?.work?.active ?? null);
-      // only the GPUs the engine runs (the «Устройства движка» set): a
-      // second card the model does not use carries traffic that is not the
-      // model's; no monitor data at all falls back to the whole host
-      const pc = pcieSum(p.gpus, engineDeviceIndices(p.strata?.monitor));
-      pcieTotal.push(pc.rx == null && pc.tx == null ? null : (pc.rx ?? 0) + (pc.tx ?? 0));
-    }
-    const ans0 = ans.map((v) => v ?? 0);
-    return {
-      times,
-      ans,
-      pre,
-      act,
-      // charts plot 0 where the monitor has no rate, so an idle period reads
-      // as a line at the bottom instead of an empty graph; stats/badge keep
-      // the nulls ("движок простаивает")
-      ans0,
-      // the mean of the PLOTTED series: idle periods (zero-filled) drag it
-      // down — the average of what the chart shows, not of active samples
-      ansMean: trailingMean(times, ans0, 30),
-      pre0: pre.map((v) => v ?? 0),
-      act0: act.map((v) => v ?? 0),
-      // rx+tx sum: the one number the PCI chart shows (both null = gap);
-      // the mean skips the gaps (nulls are missing readings, not zeroes)
-      pcieTotal,
-      pcieMean: trailingMean(times, pcieTotal, 30),
-    };
-  }, [points]);
+  // live history of rates / active slots for the chart (500 ms ticks),
+  // shared with the dashboard's copy (speedHist in api.ts)
+  const hist = useMemo(() => speedHist(points), [points]);
 
   // per-slot decode speed history (60 s) from the SSE points; the monitor
   // cache behind it refreshes every 1 s, so the grid steps at that rate
