@@ -137,7 +137,7 @@ def check_models():
     if status != 200 or not isinstance(body, dict):
         return
     items = body.get("items", [])
-    # the expected list lives in server/strata.py (_FAKE_MODELS) and may
+    # the expected list lives in server/fakes.py (_FAKE_MODELS) and may
     # evolve, so the smoke asserts structure, not exact contents (importing
     # server/strata.py here would also bind config.DATA_DIR before
     # check_usage_ledger can point it at a throwaway db)
@@ -215,11 +215,13 @@ def check_starter_parser():
 
 def check_start_stop():
     # take the id from /api/models so the check survives fake-list changes;
-    # the literal below is only a fallback for a degenerate empty list
+    # the fallback reads the shared fake fixtures (server/fakes.py)
+    sys.path.insert(0, str(SERVER_DIR))
+    import fakes
     body = http("GET", "/api/models")[1]
     items = body.get("items") if isinstance(body, dict) else None
     mid = (items[0].get("id") if items and items[0].get("id")
-           else "qwen4-35b-a3b-ud-q4_k_xl-p16-256k")
+           else fakes._FAKE_CURRENT)
     status, body = http("POST", f"/api/models/{mid}/start")
     report("POST start (fake) -> 202 {ok,fake}",
            status == 202 and isinstance(body, dict)
