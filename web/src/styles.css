@@ -1042,6 +1042,10 @@ a.btn {
 }
 
 .legend-chip b {
+  /* the chip used to be an inline-flex with gap: 6px, which spaced the
+     label from the value; as a block (for the ellipsis) the gap is gone,
+     so the margin carries it — without it the legend read «чтение, МиБ/с0.0» */
+  margin-left: 6px;
   color: var(--text);
   font-weight: 620;
   font-variant-numeric: tabular-nums;
