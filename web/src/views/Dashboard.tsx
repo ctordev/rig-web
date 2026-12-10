@@ -75,9 +75,8 @@ const NET_SPECS: SeriesSpec[] = [
 const STRATA_ANSWER_SPEC: SeriesSpec[] = [
   { label: "answer, tok/s", color: C.green, fill: FILL.green },
   // the averaged line the bouncing per-request rate is read against: the
-  // trailing 30 s mean of the plotted series, in the same tok/s; it has no
-  // Stats-row twin, so its number lives in the chip
-  { label: "среднее, tok/s", color: C.amber, legendValue: true },
+  // trailing 30 s mean of the plotted series, in the same tok/s
+  { label: "среднее, tok/s", color: C.amber },
 ];
 const STRATA_PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const STRATA_ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
@@ -427,10 +426,10 @@ export function Dashboard({
               the CPU's natural height and the charts stretch into it instead
               of stretching the CPU */}
           <div className="speed-mini-grid">
-            <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} legendValues={false} />
-            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} legendValues={false} />
-            <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} legendValues={false} />
-            <Chart times={strataHist.times} values={[strataHist.pcieRx, strataHist.pcieTx]} specs={PCIE_SPECS} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} legendValues={false} />
+            <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.pcieRx, strataHist.pcieTx]} specs={PCIE_SPECS} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
           </div>
         </Card>
 
