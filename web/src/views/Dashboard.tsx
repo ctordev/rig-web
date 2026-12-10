@@ -3,7 +3,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { MonitorRequest, StateSnapshot } from "../api";
-import { fmtNum, liveActive, pcieSum } from "../api";
+import { effRequestState, fmtNum, liveActive, pcieSum } from "../api";
 import { Chart, trailingMean, type SeriesSpec } from "../components/Chart";
 import { CpuCores } from "../components/CpuCores";
 import { heatGradient } from "../components/heat";
@@ -87,6 +87,12 @@ const PCIE_SPECS: SeriesSpec[] = [
   { label: "rx, МиБ/с", color: C.cyan, fill: FILL.cyan },
   { label: "tx, МиБ/с", color: C.pink, fill: FILL.pink },
 ];
+
+// a counter, not a rate: no fraction, and digit separators like the Strata
+// tab's «output всего» (the old fmtNum(..., 1) printed "12345.0")
+function fmtCount(v: number | null | undefined): string {
+  return v == null ? "—" : Math.round(v).toLocaleString("ru-RU");
+}
 
 function avg(arr: number[] | undefined): number | null {
   if (!arr || arr.length === 0) return null;
@@ -235,6 +241,8 @@ export function Dashboard({
       // keep the nulls and NAME the state instead — "движок простаивает"
       // while the engine is up, "движок остановлен" when it is down
       ans0,
+      // the mean of the PLOTTED series: idle periods (zero-filled) drag it
+      // down — the average of what the chart shows, not of active samples
       ansMean: trailingMean(times, ans0, 30),
       pre0: pre.map((v) => v ?? 0),
       act0: act.map((v) => v ?? 0),
@@ -259,11 +267,6 @@ export function Dashboard({
   const engineUp = latest?.strata?.engine?.up ?? false;
   const liveRates = engineUp ? (latest?.strata?.monitor?.rates ?? null) : null;
   const strataAns = liveRates?.answer_tok_s ?? null;
-  const strataPref = liveRates?.prefill_tok_s ?? null;
-  const strataAct = engineUp ? (latest?.strata?.monitor?.work?.active ?? 0) : 0;
-  // host-wide PCIe link traffic for the Stats row: the speed block's charts
-  // hide their legend values, so the row is the block's place for numbers
-  const pcieNow = pcieSum(latest?.gpus);
 
   // engine state chips, duplicated from the Strata tab's progress card; a
   // slot-less (parallel=0) model names its phase in the /metrics `live` block
@@ -271,22 +274,16 @@ export function Dashboard({
   const dashLive = mon?.work?.requests ?? [];
   const dashLiveOp = mon?.live ?? null;
   const dashOp = liveActive(dashLiveOp);
-  /* the same effective state the Strata tab's chips and rows use: the tracked
-     request (the one the /metrics `live` block describes — the newest admitted)
-     reads the engine's own phase, «thinking» while it reasons although
-     live.state stays «generating»; a slot-less request reads the live block's
-     coarse state instead of telemetry's stale «reading»; every other stream
-     keeps its telemetry state */
+  /* the same effective state the Strata tab's chips and rows use — the rules
+     live in effRequestState (api.ts); the hand-copied version this replaced
+     lacked the queued guard and lent the live block's state to every
+     slot-less row, so the two blocks' chips disagreed on the same snapshot */
   const dashNewest =
     dashLive.length > 0
       ? dashLive.reduce((best, r) => ((r.admitted_at ?? 0) > (best.admitted_at ?? -1) ? r : best))
       : null;
   const dashTrackedId = dashNewest?.id ?? null;
-  const dashEff = (r: MonitorRequest): string => {
-    if (dashTrackedId != null && r.id === dashTrackedId && (dashLiveOp?.phase ?? "") === "thinking") return "thinking";
-    if (r.slot == null && dashOp) return dashLiveOp?.state ?? r.state ?? "";
-    return r.state ?? "";
-  };
+  const dashEff = (r: MonitorRequest): string => effRequestState(r, dashTrackedId, dashLiveOp);
   /* the thinking phase can be shorter than the 1 Hz monitor: the chip holds
      the state for two seconds after the last thinking sample, as on the
      Strata tab */
@@ -320,7 +317,7 @@ export function Dashboard({
       : !engineUp
         ? { tone: "warn", text: "движок остановлен" }
         : strataAns != null
-          ? { tone: "ok", text: `ответ: ${fmtNum(strataAns, 0)} tok/s` }
+          ? { tone: "ok", text: `ответ: ${fmtNum(strataAns, 1)} tok/s` }
           : { tone: "dim", text: "движок простаивает" };
 
   return (
@@ -411,13 +408,12 @@ export function Dashboard({
             </span>
             <span className={`state-chip error${dashErr > 0 ? " on" : ""}`}><i />Error</span>
           </div>
+          {/* the live values live in the chart legends now (every chip of
+              the block carries them); the row keeps the one number no
+              chart draws */}
           <Stats
             items={[
-              { label: "answer, tok/s", value: fmtNum(strataAns, 1) },
-              { label: "prefill, tok/s", value: fmtNum(strataPref, 1) },
-              { label: "активных запросов", value: fmtNum(strataAct, 0) },
-              { label: "output всего", value: fmtNum(latest?.strata?.monitor?.rates?.output_tokens_server_counter) },
-              { label: "PCI rx/tx, МиБ/с", value: `${fmtNum(pcieNow.rx, 0)} / ${fmtNum(pcieNow.tx, 0)}` },
+              { label: "output всего", value: fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter) },
             ]}
           />
           {/* The CPU card anchors the row height. The speed block no longer

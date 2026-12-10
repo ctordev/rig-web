@@ -36,7 +36,10 @@ export interface GpuState {
 
 /** Summed PCIe link throughput across the host's GPUs; null when no card
  *  reported the counters in that snapshot — a missing collector reading is
- *  a gap, not zero traffic. */
+ *  a gap, not zero traffic. A card whose NVML handle failed is silently
+ *  absent from the sum: an under-report by one card is still a real
+ *  reading of the link, and a blank chart for the whole host would be a
+ *  worse lie than a slightly low number. */
 export function pcieSum(
   gpus: GpuState[] | null | undefined,
 ): { rx: number | null; tx: number | null } {
@@ -290,6 +293,29 @@ export interface MonitorSnapshot {
 export function liveActive(live: MonitorLive | null | undefined): boolean {
   const s = live?.state;
   return !!s && s !== "idle" && s !== "unloaded";
+}
+
+/** One effective state per live request, shared by the Strata tab and the
+ *  dashboard's speed block (they had hand-copied versions that drifted
+ *  apart). Three sources disagree without it: the telemetry state, the
+ *  /metrics `live` block — which tracks the newest admitted request only,
+ *  and whose `phase` is the engine's own word for that stream («thinking»
+ *  while `live.state` stays «generating») — and the row's own slot. Rules:
+ *  a queued request keeps its own state (the live block follows a different
+ *  request); the live block's phase and coarse state are lent only to the
+ *  row being tracked, and only while it actually runs — telemetry keeps a
+ *  slot-less request at «reading» for its whole life. */
+export function effRequestState(
+  r: MonitorRequest,
+  trackedId: string | null | undefined,
+  liveOp: MonitorLive | null | undefined,
+): string {
+  if (r.state === "queued") return "queued";
+  if (trackedId != null && r.id === trackedId) {
+    if ((liveOp?.phase ?? "") === "thinking") return "thinking";
+    if (r.slot == null && liveActive(liveOp)) return liveOp?.state ?? r.state ?? "";
+  }
+  return r.state ?? "";
 }
 
 export interface StrataState {
@@ -966,17 +992,32 @@ export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResul
     // by live frames only — history records are a chart-only projection and
     // may lack full-state fields.
     const merge = (history: T[]) => {
-      const seen = new Set<number>();
+      // Chronological merge, not a concatenation: after a reconnect the
+      // server ring is FRESHER than the buffer (which only holds what
+      // arrived before the disconnect), and windowed() scans from the
+      // newest point backwards — a mis-ordered buffer would hide the
+      // freshly fetched history until live frames refilled the window.
+      // The buffer wins ts ties: live frames carry the full state, history
+      // records are a compact projection. Records without a ts (none
+      // should exist) stay at the head as the anomaly they are.
+      const byTs = new Map<number, T>();
+      const loose: T[] = [];
       for (const p of bufRef.current) {
         const ts = pointTs(p);
-        if (ts > 0) seen.add(ts);
+        if (ts > 0) byTs.set(ts, p);
+        else loose.push(p);
       }
-      const fresh = history.filter((p) => {
+      let added = 0;
+      for (const p of history) {
         const ts = pointTs(p);
-        return ts <= 0 || !seen.has(ts);
-      });
-      if (fresh.length === 0) return;
-      const buf = trim(fresh.concat(bufRef.current));
+        if (ts <= 0 || byTs.has(ts)) continue;
+        byTs.set(ts, p);
+        added++;
+      }
+      if (added === 0) return;
+      const buf = trim(
+        loose.concat([...byTs.entries()].sort((a, b) => a[0] - b[0]).map((e) => e[1])),
+      );
       bufRef.current = buf;
       if (!disposed) setPoints(buf);
     };

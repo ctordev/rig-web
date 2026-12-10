@@ -11,6 +11,7 @@ import {
   fmtNum,
   fmtUptime,
   liveActive,
+  effRequestState,
   monitorUrl,
   pcieSum,
   type MonitorLive,
@@ -133,6 +134,8 @@ export function Strata({
       // as a line at the bottom instead of an empty graph; stats/badge keep
       // the nulls ("движок простаивает")
       ans0,
+      // the mean of the PLOTTED series: idle periods (zero-filled) drag it
+      // down — the average of what the chart shows, not of active samples
       ansMean: trailingMean(times, ans0, 30),
       pre0: pre.map((v) => v ?? 0),
       act0: act.map((v) => v ?? 0),
@@ -331,29 +334,10 @@ export function Strata({
   const liveOp: MonitorLive | null = monitor.live ?? null;
   const opActive = liveActive(liveOp);
   /* one effective state per live request, read by the chips and the rows
-     alike — three sources disagree without it. The /metrics `live` block
-     tracks the newest admitted request only, and its phase is the engine's
-     own word for that stream: «thinking» while it reasons, although
-     live.state stays «generating» (measured). Telemetry keeps a slot-less
-     request at «reading» for its whole life (measured), so a slot-less row
-     takes the live block's coarse state instead; every other stream keeps
-     its telemetry state, the only word the engine gives for them. */
-  const effState = (r: MonitorRequest): string => {
-    // a queued request has no slot yet, and the live block follows a
-    // different (admitted) request: without this guard the queued row
-    // borrows the live block's state and lights «Generating» over a row
-    // that is merely waiting — its own state is the engine's only word
-    if (r.state === "queued") return "queued";
-    if (trackedId != null && r.id === trackedId && (liveOp?.phase ?? "") === "thinking") return "thinking";
-    // the live block's coarse state stands in only for the row it tracks
-    // (telemetry keeps a slot-less request at «reading» for its whole
-    // life); it must not be lent to every slot-less row — queued ones
-    // included — because its counters describe that tracked request alone
-    if (trackedId != null && r.id === trackedId && r.slot == null && opActive) {
-      return liveOp?.state ?? r.state ?? "";
-    }
-    return r.state ?? "";
-  };
+     alike — the rules live in effRequestState (api.ts) and are shared with
+     the dashboard's speed block, whose hand-copied version had drifted
+     from this one (no queued guard, live state lent to every slot-less row) */
+  const effState = (r: MonitorRequest): string => effRequestState(r, trackedId, liveOp);
   const readingReqs = liveReqs.filter((r) => effState(r) === "reading");
   // reasoning shows up as the engine's phase, not its state: live.state stays
   // "generating" while live.phase reads "thinking" (measured on the rig with a
