@@ -1,8 +1,10 @@
 // Strata: a read-only mirror of the engine's /v1/telemetry snapshot — instance, model,
 // queue, rates (with live history), slot grid with conversation-cache
-// occupancy, engine-side GPUs, layer topology, recent requests and the
-// activity event log. Every number refreshes with the SSE stream; the
-// monitor snapshot itself is refreshed by a background thread at 1 Hz.
+// occupancy, engine-side GPUs, layer topology and recent requests. Every
+// number refreshes with the SSE stream; the monitor snapshot itself is
+// refreshed by a background thread at 1 Hz. The engine's activity event log
+// used to render here and was removed: a table of seq/outcome rows told the
+// operator nothing the progress card does not, and it ate a full-width card.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -223,8 +225,8 @@ export function Strata({
   /* the /metrics `live` block carries the phase of the newest admitted request
      only — the engine merges live_reqs[-1] into it (server.py metrics()), and
      no endpoint exposes the phase of the other streams (slots and telemetry
-     carry the coarse reading/decoding state, the activity events whitelist has
-     no phase). So the chip can name the one stream it actually tracks: the
+     carry the coarse reading/decoding state). So the chip can name the one
+     stream it actually tracks: the
      live request with the largest admitted_at is the one the live block
      describes, and its slot is what the chip shows next to «Thinking». */
   const reqsNow = snapshot?.strata?.monitor?.work?.requests ?? [];
@@ -309,7 +311,6 @@ export function Strata({
   const devices = monitor.devices ?? [];
   const recent = monitor.recent ?? [];
   const totals = monitor.totals ?? {};
-  const activity = monitor.activity ?? null;
   const slots: MonitorSlot[] = work.slots ?? [];
   const liveReqs = work.requests ?? [];
 
@@ -364,7 +365,6 @@ export function Strata({
   const idleNow = !opActive && liveReqs.length === 0 && (work.queued ?? 0) === 0;
   const uptime = fmtUptime(inst.boot_time ?? null, snapshot.ts);
   const cacheTokens = slots.reduce((s, c) => s + (c.held_tokens ?? 0), 0);
-  const evRows = (activity?.events ?? []).slice(-12).reverse();
 
   // rows across: items fit while k*natural + (k-1)*gap <= width, gap 18 px,
   // natural = max(330 px floor, 25% - 13.5 px) — the same numbers as the CSS
@@ -890,44 +890,6 @@ export function Strata({
             </table>
           </div>
           <div className="hint">кэш-повтор — доля prompt-токенов, переиспользованных из prompt cache</div>
-        </Card>
-
-        <Card
-          wide
-          title="События движка"
-          badge={
-            activity?.available === false
-              ? <Badge tone="warn">недоступны</Badge>
-              : <Badge tone="dim">seq {activity?.last_seq ?? "—"}</Badge>
-          }
-        >
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th className="num">seq</th>
-                  <th>время</th>
-                  <th>request</th>
-                  <th>событие</th>
-                  <th>outcome</th>
-                </tr>
-              </thead>
-              <tbody>
-                {evRows.length === 0 && (
-                  <tr><td colSpan={5} className="muted">событий нет</td></tr>
-                )}
-                {evRows.map((e, i) => (
-                  <tr key={e.seq ?? i}>
-                    <td className="num mono">{e.seq}</td>
-                    <td className="mono">{fmtClock(e.at ?? null)}</td>
-                    <td className="mono">{e.request_id ?? "—"}</td>
-                    <td className="mono">{e.event}</td>
-                    <td className="mono">{e.outcome ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         </Card>
       </div>
     </div>
