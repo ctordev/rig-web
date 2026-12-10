@@ -41,6 +41,9 @@ const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов",
 // gap, not zero traffic
 const PCIE_SPEC: SeriesSpec[] = [
   { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
+  // the averaged line, like the answer chart's: a trailing 30 s mean of the
+  // plotted series, solid amber so it reads as the same quantity averaged
+  { label: "среднее, МиБ/с", color: C.amber },
 ];
 
 // the live-requests table caps its rows; the badge above still counts every
@@ -142,8 +145,10 @@ export function Strata({
       ansMean: trailingMean(times, ans0, 30),
       pre0: pre.map((v) => v ?? 0),
       act0: act.map((v) => v ?? 0),
-      // rx+tx sum: the one number the PCI chart shows (both null = gap)
+      // rx+tx sum: the one number the PCI chart shows (both null = gap);
+      // the mean skips the gaps (nulls are missing readings, not zeroes)
       pcieTotal,
+      pcieMean: trailingMean(times, pcieTotal, 30),
     };
   }, [points]);
 
@@ -517,7 +522,7 @@ export function Strata({
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">pcie io, МиБ/с</div>
-              <Chart times={hist.times} values={[hist.pcieTotal]} specs={PCIE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
+              <Chart times={hist.times} values={[hist.pcieTotal, hist.pcieMean]} specs={PCIE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
             </div>
           </div>
         </Card>
