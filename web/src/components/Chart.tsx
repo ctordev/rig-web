@@ -79,11 +79,6 @@ export interface ChartProps {
   fill?: boolean;
   /** rolling window in seconds; null = show everything passed in */
   windowSec?: number | null;
-  /** the series are cumulative (series k is the sum of 0..k): series k's area
-   *  fills the band BETWEEN its line and the previous series' line instead of
-   *  reaching down to the bottom — the rx band above the tx band in the PCI
-   *  charts. Series 0 fills to the bottom as usual. */
-  stacked?: boolean;
   /** fixed left-axis range, e.g. [0, 100] for percent charts */
   yRange?: [number, number] | null;
   /** keep the auto range at least this wide on top: the axis never shows
@@ -236,7 +231,6 @@ export function Chart({
   specs,
   height = 150,
   fill = false,
-  stacked = false,
   windowSec = null,
   yRange = null,
   yMaxAtLeast = null,
@@ -637,19 +631,8 @@ export function Chart({
           };
           fillPath = new Path2D();
           traceSmooth(fillPath, pts);
-          const below = stacked && k > 0 ? collected[k - 1].pts : null;
-          if (below && below.length >= 2) {
-            // stacked band: close along the previous series' line — the area
-            // between the two curves is this series' contribution (the rx band
-            // above the tx band); a missing series below falls back to the
-            // bottom fill so the band never hangs in mid-air
-            for (let i = below.length - 1; i >= 0; i--) {
-              fillPath.lineTo(below[i][0], below[i][1]);
-            }
-          } else {
-            fillPath.lineTo(pts[pts.length - 1][0], bottom);
-            fillPath.lineTo(pts[0][0], bottom);
-          }
+          fillPath.lineTo(pts[pts.length - 1][0], bottom);
+          fillPath.lineTo(pts[0][0], bottom);
           fillPath.closePath();
           fillStyle = plain ? (spec.fill as string) : gradAlongX(ctx, pts, colorAt);
         }
@@ -793,7 +776,7 @@ export function Chart({
       chartRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [compact, height, fill, stacked, specsKey, yKey, y2Key]);
+  }, [compact, height, fill, specsKey, yKey, y2Key]);
 
   // push new data on every tick
   useEffect(() => {

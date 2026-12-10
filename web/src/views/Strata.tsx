@@ -33,13 +33,12 @@ const ANSWER_SPEC: SeriesSpec[] = [
 ];
 const PREFILL_LIVE_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
-// host-wide PCIe link traffic (all GPUs summed) as a stacked pair: the tx
-// band at the bottom, the rx band above it (series 1 is the cumulative
-// rx+tx — its line is the total, the band between the lines is rx); a host
-// whose cards do not report the NVML counters keeps nulls — a gap, not zero
-// traffic
+// host-wide PCIe link traffic (all GPUs summed) as a single aggregate
+// line: the rx+tx sum — the load of the link, the way %io on the disk card
+// is the load of the disk. The separate rx/tx numbers are deliberately not
+// shown; a host whose cards do not report the NVML counters keeps nulls — a
+// gap, not zero traffic
 const PCIE_SPEC: SeriesSpec[] = [
-  { label: "tx, МиБ/с", color: C.pink, fill: FILL.pink },
   { label: "rx+tx, МиБ/с", color: C.cyan, fill: FILL.cyan },
 ];
 
@@ -114,8 +113,7 @@ export function Strata({
     const ans: (number | null)[] = [];
     const pre: (number | null)[] = [];
     const act: (number | null)[] = [];
-    const pcieRx: (number | null)[] = [];
-    const pcieTx: (number | null)[] = [];
+    const pcieTotal: (number | null)[] = [];
     for (const p of points) {
       times.push(p.ts);
       const r = p.strata?.monitor?.rates ?? null;
@@ -123,8 +121,7 @@ export function Strata({
       pre.push(r?.prefill_tok_s ?? null);
       act.push(p.strata?.monitor?.work?.active ?? null);
       const pc = pcieSum(p.gpus);
-      pcieRx.push(pc.rx);
-      pcieTx.push(pc.tx);
+      pcieTotal.push(pc.rx == null && pc.tx == null ? null : (pc.rx ?? 0) + (pc.tx ?? 0));
     }
     const ans0 = ans.map((v) => v ?? 0);
     return {
@@ -141,25 +138,10 @@ export function Strata({
       ansMean: trailingMean(times, ans0, 30),
       pre0: pre.map((v) => v ?? 0),
       act0: act.map((v) => v ?? 0),
-      pcieRx,
-      pcieTx,
-      // cumulative rx+tx for the stacked PCI chart (both null = gap)
-      pcieSum: pcieRx.map((v, j) =>
-        v == null && pcieTx[j] == null ? null : (v ?? 0) + (pcieTx[j] ?? 0)),
+      // rx+tx sum: the one number the PCI chart shows (both null = gap)
+      pcieTotal,
     };
   }, [points]);
-
-  // legend note for the stacked PCI chart: the rx band's own number (the
-  // chip's main value is the rx+tx total, written as text)
-  const pcieRxNote = (i: number): string | null => {
-    if (i !== 1) return null;
-    const arr = hist.pcieRx;
-    for (let j = arr.length - 1; j >= 0; j--) {
-      const v = arr[j];
-      if (v != null && !Number.isNaN(v)) return `rx ${num(v, 0)}`;
-    }
-    return null;
-  };
 
   // per-slot decode speed history (60 s) from the SSE points; the monitor
   // cache behind it refreshes every 1 s, so the grid steps at that rate
@@ -531,7 +513,7 @@ export function Strata({
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">PCI, МиБ/с</div>
-              <Chart times={hist.times} values={[hist.pcieTx, hist.pcieSum]} specs={PCIE_SPEC} stacked height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} legendNote={pcieRxNote} />
+              <Chart times={hist.times} values={[hist.pcieTotal]} specs={PCIE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
             </div>
           </div>
         </Card>
