@@ -110,8 +110,29 @@ def _compact(snap: dict) -> dict:
     if mon:
         work = mon.get("work") or {}
         rates = mon.get("rates") or {}
+        # the frontend sums pcie io over the GPUs the engine runs (the
+        # «Устройства движка» set); the compact history must carry the same
+        # set per point, or the series changes meaning at the history/live
+        # boundary: a history point without the set falls back to the whole
+        # host while a live point falls back to the engine's devices. Same
+        # precedence as the frontend's engineDeviceIndices()
+        topo = mon.get("topology") or {}
+        sel = topo.get("selected_devices") or []
+        if sel:
+            engine_devs = [int(d) for d in sel]
+        else:
+            engine_devs = [
+                int(s["device_index"])
+                for s in (topo.get("stages") or [])
+                if s.get("device_index") is not None
+            ] or [
+                int(d["index"])
+                for d in (mon.get("devices") or [])
+                if d.get("index") is not None
+            ]
         record["strata"]["monitor"] = {
             "sampled_at": mon.get("sampled_at"),
+            "engine_devs": engine_devs or None,
             "rates": {
                 "answer_tok_s": rates.get("answer_tok_s"),
                 "prefill_tok_s": rates.get("prefill_tok_s"),

@@ -329,7 +329,15 @@ export function Strata({
     byIndex.set(key, s);
   });
   const cells: MonitorSlot[] = [];
-  for (let i = 0; i < slotCount; i++) cells.push(byIndex.get(i) ?? { slot: i, state: "idle" });
+  // the grid spans the slots' own numbering, not 0..slotCount-1: slotHist
+  // keys its columns by the slot number and its comment allows sparse
+  // 1-based numbering with gaps — building from zero would show a phantom
+  // slot #0 and hide the real last one. An empty snapshot keeps the dense
+  // 0-based fallback (there is nothing to key by)
+  const keys = [...byIndex.keys()];
+  const lo = keys.length > 0 ? Math.min(...keys) : 0;
+  const hi = keys.length > 0 ? Math.max(...keys, lo + slotCount - 1) : slotCount - 1;
+  for (let i = lo; i <= hi; i++) cells.push(byIndex.get(i) ?? { slot: i, state: "idle" });
 
   const activeCount = cells.filter((c) => c.state && c.state !== "idle").length;
   // a lone request runs on the engine's solo GEN path and holds no slot, so

@@ -43,6 +43,11 @@ export interface GpuState {
 export function engineDeviceIndices(
   monitor: MonitorSnapshot | null | undefined,
 ): Set<number> | null {
+  // the compact history carries the set per point (events.py _compact):
+  // without it the pcie series would mean «whole host» on history points
+  // and «engine devices» on live ones, switching meaning mid-chart
+  const carried = monitor?.engine_devs ?? null;
+  if (carried && carried.length > 0) return new Set(carried);
   const topo = monitor?.topology ?? null;
   const sel = topo?.selected_devices ?? null;
   if (sel && sel.length > 0) return new Set(sel);
@@ -313,6 +318,10 @@ export interface MonitorSnapshot {
   rates?: MonitorRates | null;
   topology?: MonitorTopology | null;
   devices?: MonitorDevice[] | null;
+  /** The engine's device indices (host idx), carried in the compact SSE
+   *  history so the pcie series keeps its meaning across the history/live
+   *  boundary; live frames lack it and fall through to topology */
+  engine_devs?: number[] | null;
   ram?: { used?: number | null; total?: number | null } | null;
   recent?: MonitorRecentRequest[] | null;
   totals?: MonitorTotals | null;
