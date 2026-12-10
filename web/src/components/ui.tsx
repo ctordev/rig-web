@@ -44,7 +44,14 @@ export function Stats({ items }: { items: { label: string; value: ReactNode; ton
 export type BadgeTone = "ok" | "warn" | "err" | "info" | "dim" | "accent";
 
 export function Badge({ tone = "dim", children, title }: { tone?: BadgeTone; children: ReactNode; title?: string }) {
-  return <span className={`badge badge-${tone}`} title={title}>{children}</span>;
+  // the text sits in its own span: the badge itself caps at max-width: 100 %
+  // so a long model id cannot push the card head wider, and text-overflow
+  // ellipsis only works on the block that actually holds the text
+  return (
+    <span className={`badge badge-${tone}`} title={title}>
+      <span className="badge-text">{children}</span>
+    </span>
+  );
 }
 
 export function EmptyState({ icon, title, hint }: { icon?: ReactNode; title: string; hint?: ReactNode }) {

@@ -67,15 +67,20 @@ function GpuBar({
   color,
   pct,
   title,
+  value,
 }: {
   icon: ReactNode;
   color: string;
   pct: number | null;
   title: string;
+  /** compact number printed under the icon on narrow screens, where the
+   *  tooltip is unreachable; the exact figures stay in `title` */
+  value?: string | null;
 }) {
   return (
     <div className="gpu-bar" title={title}>
       <span className="gpu-bar-icon" style={{ color }}>{icon}</span>
+      {value != null && <span className="gpu-bar-val">{value}</span>}
       <span className="gpu-bar-track">
         <span
           className="gpu-bar-fill"
@@ -493,6 +498,14 @@ export function Dashboard({
             : powLimit > 0
               ? `мощность: ${fmtNum(g.power_w, 0)} / ${fmtNum(powLimit, 0)} Вт (${fmtNum(powPct, 0)} %)`
               : `мощность: ${fmtNum(g.power_w, 0)} Вт (предел неизвестен)`;
+          const memVal = memUsed == null || memTotal == null
+            ? null
+            : `${fmtNum(memUsed / 1024, 0)}/${fmtNum(memTotal / 1024, 0)}`;
+          const powVal = g.power_w == null
+            ? null
+            : powLimit > 0
+              ? `${fmtNum(g.power_w, 0)}/${fmtNum(powLimit, 0)}`
+              : `${fmtNum(g.power_w, 0)}`;
           return (
             <Card
               key={g.idx}
@@ -540,8 +553,8 @@ export function Dashboard({
                   </div>
                 </div>
                 <div className="gpu-bars">
-                  <GpuBar icon={CHIP_ICON} color={C.violet} pct={memPct} title={memTitle} />
-                  <GpuBar icon={BOLT_ICON} color={C.pink} pct={powPct} title={powTitle} />
+                  <GpuBar icon={CHIP_ICON} color={C.violet} pct={memPct} title={memTitle} value={memVal} />
+                  <GpuBar icon={BOLT_ICON} color={C.pink} pct={powPct} title={powTitle} value={powVal} />
                 </div>
               </div>
             </Card>

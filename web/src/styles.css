@@ -192,8 +192,19 @@ body {
   align-items: center;
   gap: 8px;
   flex: none;
+  /* a disconnect error like «WebSocket connection to 'ws://…' failed»
+     must not stretch the header off the screen: the text span ellipsises
+     inside this cap */
+  max-width: 45vw;
   color: var(--text-faint);
   font-size: 13.5px;
+}
+
+.conn-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dot {
@@ -318,6 +329,7 @@ body {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 /* dashboard grid */
@@ -325,7 +337,9 @@ body {
 .dash-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  row-gap: 8px;
   margin-bottom: 8px;
 }
 
@@ -388,7 +402,7 @@ body {
   gap: 10px;
 }
 
-@media (max-width: 1150px) {
+@media (max-width: 880px) {
   .dash-row3 {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -417,6 +431,9 @@ body {
   font-weight: 620;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  /* a long model id must not stretch the card into a page-wide h-scroll;
+     phones let the value wrap (below), elsewhere it stays on one line */
+  min-width: 0;
 }
 
 .tone-ok { color: var(--green); }
@@ -430,6 +447,10 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  /* a long model id must not push the card head wider than the card:
+     the badge caps at its container and the text span ellipsises */
+  max-width: 100%;
+  min-width: 0;
   /* a tight line box (the font's own "normal" is ~1.45 and puts the ink ~1 px
      below the pill's centre, visible as a lopsided badge) and padding shifted
      down, which lifts the ink back to the middle */
@@ -441,6 +462,12 @@ body {
   letter-spacing: 0.02em;
   border: 1px solid transparent;
   white-space: nowrap;
+}
+
+.badge-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .badge-ok {
@@ -543,6 +570,9 @@ body {
 .table .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+  /* «12,3 млн» must not break at the space before the unit — the row
+     would double in height instead of the table-wrap scrolling */
+  white-space: nowrap;
 }
 
 .table th.num {
@@ -764,7 +794,7 @@ body {
   pointer-events: none;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 640px) {
   .gpu-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -800,6 +830,13 @@ body {
 .gpu-bar-icon {
   display: inline-flex;
   line-height: 0;
+}
+
+/* the compact value («23/24») under the icon: hidden on wide screens where
+   the bar's tooltip carries the exact numbers, printed on narrow ones
+   where touch has no hover (≤880 px, below) */
+.gpu-bar-val {
+  display: none;
 }
 
 .gpu-bar-track {
@@ -1253,8 +1290,7 @@ a.btn {
 /* ----------------------------------------------------------- responsive -- */
 
 @media (max-width: 1150px) {
-  .dash-grid,
-  .strata-grid {
+  .dash-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -1276,6 +1312,100 @@ a.btn {
 
   .engine-pill {
     max-width: 30vw;
+  }
+
+  /* iOS Safari zooms the page into any input whose font is under 16 px */
+  .field,
+  select.field {
+    font-size: 16px;
+  }
+
+  /* the GPU side bars print their compact values: memory/power numbers
+     live only in the bar tooltip, and a tablet has no hover. The bar takes
+     the value's width («221/300» is wider than «17/32») instead of a fixed
+     column, so nothing overflows the strip */
+  .gpu-bar {
+    width: auto;
+    min-width: 36px;
+  }
+
+  .gpu-bar-val {
+    display: block;
+    font-family: var(--mono);
+    font-size: 10px;
+    line-height: 1.2;
+    color: var(--text-faint);
+    text-align: center;
+    white-space: nowrap;
+  }
+}
+
+/* two-row header up to tablet width: the status block (connection dot,
+   engine pill, clock) takes ~200-300 px and squeezes the five tabs into a
+   scrollless strip; from here down the tabs get a full-width second row */
+@media (max-width: 1100px) {
+  .topbar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .nav {
+    order: 3;
+    flex: 1 1 100%;
+  }
+}
+
+/* the models table is the widest one; its command column gives width
+   back to the other columns on tablet-sized screens */
+@media (max-width: 900px) {
+  .table .cmd {
+    max-width: 200px;
+  }
+
+  /* the two-column strata layout still fits a tablet portrait (316/632 px
+     at 1024); only a phone collapses it to one column */
+  .strata-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* phones: five labelled tabs (~530 px) do not fit even the full-width
+   second row; icons alone do. The label stays available as the button's
+   title (App.tsx) */
+@media (max-width: 480px) {
+  .nav-label {
+    display: none;
+  }
+
+  .nav-item {
+    padding: 6px 16px;
+  }
+}
+
+/* finger-sized targets on tablets and phones: tabs, period chips, row
+   buttons and the power bar were all below the ~44 px touch minimum */
+@media (pointer: coarse) {
+  .nav-item {
+    min-height: 44px;
+  }
+
+  .chip {
+    min-height: 40px;
+    padding: 8px 14px;
+  }
+
+  .btn-sm {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+
+  .power-bar .btn {
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+
+  .switch {
+    padding: 8px 0;
   }
 }
 
@@ -1365,6 +1495,60 @@ a.btn {
 @media (max-width: 700px) {
   .cpu-split {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* sixteen slot plates in one column would be ~1600 px of card; two
+     across halve it — the 176 px floor was designed for the full line
+     «prompt 262 144 tok», at ~146 px it wraps, which is fine */
+  .slots-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .slot-cell {
+    padding: 7px 8px;
+    min-height: 0;
+  }
+
+  .slot-line {
+    font-size: 12px;
+  }
+
+  /* the ten-column request tables get tighter instead of wider */
+  .table {
+    font-size: 13px;
+  }
+
+  .table th,
+  .table td {
+    padding: 3px 6px;
+  }
+
+  /* a model id like «qwen4-35b-a3b-ud-q5_k_xl-p16-336k» (~285 px) barely
+     fits a 302 px card; wrapping beats a page-wide h-scroll */
+  .stat-value {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .legend-chip {
+    font-size: 12px;
+  }
+}
+
+/* very narrow phones: the cpu top row stacks, the temperature frame owns
+   the full width; the engine log gives up its 420 px floor */
+@media (max-width: 560px) {
+  .cpu-toprow {
+    flex-direction: column;
+  }
+
+  .cpu-temp-frame {
+    width: 100%;
+  }
+
+  .log-body {
+    min-height: 45vh;
+    height: 45vh;
   }
 }
 
@@ -1504,6 +1688,10 @@ a.btn {
   /* header (~45 px) + view padding-top (14) + main bottom padding (24)
      + a little slack */
   height: calc(100vh - 86px);
+  /* mobile browsers: 100vh is the "large" viewport and the terminal's
+     bottom hides under the browser chrome — dvh tracks the visible one;
+     the vh line above stays as the fallback */
+  height: calc(100dvh - 86px);
   min-height: 420px;
 }
 
@@ -2018,11 +2206,14 @@ select.field {
 .range-edit {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  row-gap: 8px;
 }
 
 .field-date {
   width: auto;
+  min-width: 0;
 }
 
 .range-arrow {
@@ -2035,7 +2226,9 @@ select.field {
   border-top: 1px solid var(--border-soft);
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
+  row-gap: 8px;
 }
 
 .price-msg {

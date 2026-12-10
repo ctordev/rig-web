@@ -133,6 +133,14 @@ export default function App() {
   const latest = sse.latest;
   const engine = latest?.strata?.engine;
   const engineUp = engine?.up ?? false;
+  // the pill ellipsises the model name on narrow screens where touch has
+  // no hover to reveal it — the same text goes into the title attribute
+  const enginePillText =
+    latest == null
+      ? "подключение…"
+      : engineUp
+        ? `движок: ${engine?.model_id ?? "—"}`
+        : "движок остановлен";
 
   return (
     <div className="app">
@@ -158,9 +166,12 @@ export default function App() {
               type="button"
               className={`nav-item${tab === t.id ? " nav-item-active" : ""}`}
               onClick={() => setTab(t.id)}
+              title={t.label}
             >
               <span className="nav-icon">{t.icon}</span>
-              {t.label}
+              {/* phones drop the label (icons only, ≤480 px); the title
+                  above keeps the name available either way */}
+              <span className="nav-label">{t.label}</span>
             </button>
           ))}
         </nav>
@@ -173,7 +184,9 @@ export default function App() {
             title={sse.connected ? "поток данных" : sse.lastError ?? "подключение…"}
           >
             <span className="dot" />
-            {!sse.connected && (sse.lastError ?? "подключение…")}
+            {!sse.connected && (
+              <span className="conn-text">{sse.lastError ?? "подключение…"}</span>
+            )}
           </span>
           {/* while no live frame has arrived yet (the hub seeds `models` at
               subscribe and sends the first snapshot on its next tick, up to
@@ -181,13 +194,10 @@ export default function App() {
               the red "stopped" state on every load */}
           <span
             className={`engine-pill${latest == null ? "" : engineUp ? " engine-on" : " engine-off"}`}
+            title={enginePillText}
           >
             <span className="dot" />
-            {latest == null
-              ? "подключение…"
-              : engineUp
-                ? `движок: ${engine?.model_id ?? "—"}`
-                : "движок остановлен"}
+            {enginePillText}
           </span>
           <Clock />
         </div>
