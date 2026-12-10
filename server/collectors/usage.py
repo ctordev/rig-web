@@ -999,7 +999,14 @@ def _prune_old_rows(par_map=None) -> int:
 
 def _worker_loop():
     global _last_err_log
-    _migrate_model_names()   # once per start: engine spellings -> starter ids
+    # once per start: engine spellings -> starter ids. A broken journal must
+    # not kill the worker before the loop starts (start_worker() would not
+    # restart it): the stats API keeps answering from the old db, and the
+    # failure lands in the log instead of taking the thread down silently
+    try:
+        _migrate_model_names()
+    except Exception:
+        _log.exception("usage: model-name migration failed")
     last_gpu: float | None = None
     last_cpu: float | None = None     # integration cursor: energy is added up to here
     last_meas: float | None = None    # ts of the last real turbostat sample
@@ -1104,18 +1111,20 @@ def _default_prices() -> dict:
     machine's numbers. Stored prices (the meta row) still win over both, and
     a malformed env value dies with the variable named, like every config."""
     prices = dict(DEFAULT_PRICES)
+    # config validated both variables at import time; a malformed value that
+    # still slips through keeps the default instead of raising SystemExit per
+    # request — SystemExit is not an Exception and would kill the handler
+    # thread instead of degrading
     if config.USD_RUB:
         try:
             prices["usd_rub"] = float(config.USD_RUB)
         except ValueError:
-            raise SystemExit(
-                f"RIG_WEB_USD_RUB: expected a number, got {config.USD_RUB!r}") from None
+            pass
     if config.TARIFF_RUB_KWH:
         try:
             prices["tariff_rub_kwh"] = float(config.TARIFF_RUB_KWH)
         except ValueError:
-            raise SystemExit(
-                f"RIG_WEB_TARIFF_RUB_KWH: expected a number, got {config.TARIFF_RUB_KWH!r}") from None
+            pass
     return prices
 
 
@@ -1330,7 +1339,9 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
                 # gone from the rig is marked inactive (pars is resolved
                 # above; an empty map means an unreadable starter dir, and
                 # then nobody is blamed)
-                "active": (s[0] in pars) if pars else True,
+                # same exemption as by_model: an unnamed journal row ("") is
+                # not accused of a missing starter
+                "active": ((not s[0] or s[0] in pars) if pars else True),
             }
             for s in speeds
         ],

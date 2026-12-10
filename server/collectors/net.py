@@ -82,10 +82,17 @@ def collect() -> dict:
         # measures from the last good sample
         return {"rx_mib_s": 0.0, "tx_mib_s": 0.0}
     now = time.monotonic()
-    dt = now - _PREV["ts"] if _PREV["ts"] else 0.0
+    if not _PREV["ts"]:
+        # first sample: establish the baseline, no rate yet. Without this
+        # branch _PREV["ts"] stays 0.0 forever and every tick returns early
+        # below — the real-mode net block would read zero traffic for the
+        # lifetime of the service (the smoke runs in fake mode and missed it)
+        _PREV.update(ts=now, rx=rx, tx=tx)
+        return {"rx_mib_s": 0.0, "tx_mib_s": 0.0}
+    dt = now - _PREV["ts"]
     if dt < _MIN_DT:
-        # first sample, or a duplicate tick: no delta, and the baseline stays
-        # where it was so the next tick averages over the gap
+        # duplicate tick: no delta, and the baseline stays where it was so
+        # the next tick averages over the gap
         return {"rx_mib_s": 0.0, "tx_mib_s": 0.0}
     result = {
         "rx_mib_s": round(max(0.0, (rx - _PREV["rx"]) / dt / 1048576.0), 2),

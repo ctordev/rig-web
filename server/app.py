@@ -5,6 +5,7 @@ Run:  RIG_WEB_FAKE=1 RIG_WEB_PORT=18090 python server/app.py
 import asyncio
 import ipaddress
 import json
+import logging
 import shlex
 import subprocess
 import threading
@@ -57,6 +58,20 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="rig-web", lifespan=lifespan)
 
+_log = logging.getLogger("rig-web.app")
+_MODEL_LIST_ERR_SEC = 30.0
+_model_list_err_ts = 0.0
+
+
+def _log_model_list_failure(exc: BaseException) -> None:
+    """Throttled: a broken starter dir or engine would otherwise log once per
+    poll (2 Hz) and drown the journal."""
+    global _model_list_err_ts
+    now = time.time()
+    if now - _model_list_err_ts >= _MODEL_LIST_ERR_SEC:
+        _model_list_err_ts = now
+        _log.exception("model list failed: %r", exc)
+
 
 # ---------------------------------------------------------------- api state
 def _degraded_state() -> dict:
@@ -76,7 +91,7 @@ def _degraded_state() -> dict:
         "net": {"rx_mib_s": 0.0, "tx_mib_s": 0.0},
         "strata": {
             "engine": {"up": False, "model_id": "", "state": "down",
-                       "context": 0, "parallel": 0},
+                       "context": 0, "parallel": 0, "port": config.ENGINE_PORT},
             "monitor": None,
         },
     }
@@ -193,7 +208,10 @@ async def api_stats_reset(request: Request):
                 return JSONResponse({"ok": False, "error": "model должен быть строкой"},
                                     status_code=400)
     try:
-        return JSONResponse(usage.reset(model))
+        # usage.reset walks the starter dir, may poll the engine and rebuilds
+        # the rollups: blocking work that must not freeze the event loop
+        # (SSE clients included) — threadpool, as /ws/log runs find_model
+        return JSONResponse(await run_in_threadpool(usage.reset, model))
     except Exception as exc:
         return JSONResponse({"error": f"сброс не удался: {exc}"}, status_code=500)
 
@@ -203,7 +221,9 @@ async def api_stats_reset(request: Request):
 def api_models():
     try:
         return JSONResponse(models_ctl.list_models())
-    except Exception:
+    except Exception as exc:
+        # a broken list must not look like "no models" without a trace
+        _log_model_list_failure(exc)
         return JSONResponse({"current": "", "items": []})
 
 
@@ -249,9 +269,16 @@ def _resolve_engine_log(item: dict) -> Path | None:
     if item.get("config"):
         stem = Path(item["config"]).stem  # strata-<name>.json -> strata-<name>.log
         candidates.append(config.STRATA_DIR / f"{stem}.log")
+    def _mtime(p: Path) -> float:
+        try:
+            return p.stat().st_mtime
+        except OSError:
+            # vanished between is_file() and stat(): sort last, don't crash
+            return -1.0
+
     existing = [p for p in candidates if p.is_file()]
     if existing:
-        return max(existing, key=lambda p: p.stat().st_mtime)
+        return max(existing, key=_mtime)
     return candidates[0] if item.get("running") else None
 
 
@@ -434,10 +461,15 @@ _DEFAULT_POWER_CMDS = {
 
 def _power_cmds() -> dict[str, list[str]]:
     cmds = dict(_DEFAULT_POWER_CMDS)
-    if config.POWER_REBOOT_CMD:
-        cmds["reboot"] = shlex.split(config.POWER_REBOOT_CMD)
-    if config.POWER_SHUTDOWN_CMD:
-        cmds["shutdown"] = shlex.split(config.POWER_SHUTDOWN_CMD)
+    # a whitespace-only override shlex.split()s to [] and Popen would run
+    # "sleep 1; " — a shell syntax error answered back as ok:true; an override
+    # that splits to nothing keeps the default instead
+    reboot = shlex.split(config.POWER_REBOOT_CMD) if config.POWER_REBOOT_CMD.strip() else []
+    shutdown = shlex.split(config.POWER_SHUTDOWN_CMD) if config.POWER_SHUTDOWN_CMD.strip() else []
+    if reboot:
+        cmds["reboot"] = reboot
+    if shutdown:
+        cmds["shutdown"] = shutdown
     return cmds
 
 
@@ -659,13 +691,18 @@ class SameOriginWrites:
     5173) proxies /api with changeOrigin=true, so Host is rewritten to the
     backend while the browser's Origin stays localhost — and no foreign page
     can borrow a loopback Origin.
+
+    WebSocket handshakes get the same check: a browser sends Origin on a WS
+    upgrade just like on a form post, and /ws/term is an interactive shell —
+    the one endpoint that must not be reachable cross-site.
     """
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope.get("method") in _MUTATING_METHODS:
+        mutating = scope["type"] == "http" and scope.get("method") in _MUTATING_METHODS
+        if mutating or scope["type"] == "websocket":
             headers = {}
             for key, value in scope.get("headers") or ():
                 headers.setdefault(key.decode("latin-1").lower(),

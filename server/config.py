@@ -29,6 +29,16 @@ def _env_float(name: str, default: float) -> float:
         raise SystemExit(f"{name}: expected a number, got {raw!r}") from None
 
 
+def _env_positive_float(name: str, default: float) -> float:
+    """_env_float with a positivity floor: TICK_SEC=0 divides by zero in
+    events.py's ring size at import time (a systemd restart loop with a
+    traceback), and a non-positive poll interval is a busy loop."""
+    v = _env_float(name, default)
+    if v <= 0:
+        raise SystemExit(f"{name}: expected a positive number, got {v!r}")
+    return v
+
+
 HOST = os.environ.get("RIG_WEB_HOST", "0.0.0.0")
 PORT = _env_int("RIG_WEB_PORT", 8090)
 # Strata starters and configs live in the terminal directory. The default
@@ -82,12 +92,12 @@ USAGE_DB = DATA_DIR / "usage.db"
 # -- timings and limits (defaults keep the historical behaviour) ------------
 
 # Seconds between collected snapshots (the SSE `snapshot` cadence, 2 Hz).
-TICK_SEC = _env_float("RIG_WEB_TICK_SEC", 0.5)
+TICK_SEC = _env_positive_float("RIG_WEB_TICK_SEC", 0.5)
 # Seconds of chart history kept server-side. The ring buffer holds
 # HISTORY_SEC / TICK_SEC points (defaults: 1200 / 0.5 = 2400 points).
-HISTORY_SEC = _env_float("RIG_WEB_HISTORY_SEC", 1200)
+HISTORY_SEC = _env_positive_float("RIG_WEB_HISTORY_SEC", 1200)
 # Seconds between model-list polls (their own thread, see events.py).
-MODELS_POLL_SEC = _env_float("RIG_WEB_MODELS_POLL_SEC", 5.0)
+MODELS_POLL_SEC = _env_positive_float("RIG_WEB_MODELS_POLL_SEC", 5.0)
 # Seconds a stop may wait for the engine before it is declared failed.
 STOP_TIMEOUT_SEC = _env_float("RIG_WEB_STOP_TIMEOUT_SEC", 90.0)
 # Seconds after which a model still reported as "starting" is considered
@@ -124,6 +134,18 @@ CPU_POWER_CMD = os.environ.get("RIG_WEB_CPU_POWER_CMD", "")
 # edited in the UI (usage.db) still win over both.
 USD_RUB = os.environ.get("RIG_WEB_USD_RUB", "")
 TARIFF_RUB_KWH = os.environ.get("RIG_WEB_TARIFF_RUB_KWH", "")
+# validated here, at import, and not in usage._default_prices: that runs per
+# request, and SystemExit is not an Exception — except Exception in the
+# handler would not catch it, so the service would start "healthy" and every
+# stats poll would die in its thread
+for _price_name, _price_raw in (("RIG_WEB_USD_RUB", USD_RUB),
+                                ("RIG_WEB_TARIFF_RUB_KWH", TARIFF_RUB_KWH)):
+    if _price_raw:
+        try:
+            float(_price_raw)
+        except ValueError:
+            raise SystemExit(
+                f"{_price_name}: expected a number, got {_price_raw!r}") from None
 
 # -- start/stop helpers -----------------------------------------------------------
 
