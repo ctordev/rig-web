@@ -1656,15 +1656,22 @@ a.btn {
   }
 }
 
-/* two columns again on the widest screens: the card sits beside the CPU
-   card and stretches to its height (the core grid), so four narrow cells
-   would leave half the card empty under their height-capped charts — a
-   2×2 grid of ~300 px cells fills the row the way it always did */
-@media (min-width: 1201px) {
+/* two columns in the 1201-1599 band: the card sits beside the CPU card
+   and stretches to its height (the core grid is still three rows of
+   cells there), and four narrow cells would leave a quarter of the card
+   empty under their height-capped charts — a 2×2 grid of ~300 px cells
+   fills the row the way it always did */
+@media (min-width: 1201px) and (max-width: 1599px) {
   .speed-mini-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* from 1600 up the base four columns return: the core grid has folded to
+   two rows by then, the card no longer stretches past its natural height
+   and the capped charts fill a single row of four (measured: 26 px slack
+   at 1600, none from 1920 up — four 926 px columns at 4K were two rows
+   of strips, which is what the user saw on a 4K screen) */
 
 .speed-mini-title {
   font-size: 12.5px;
