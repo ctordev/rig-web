@@ -147,8 +147,14 @@ ssh 192.168.1.6 'sudo -n systemctl stop rig-web; \
   rm -rf /home/ashirin/rig-web && mv /home/ashirin/rig-web.prev /home/ashirin/rig-web; \
   if [ -d /home/ashirin/rig-web.data-keep ]; then rm -rf /home/ashirin/rig-web/data; \
     mv /home/ashirin/rig-web.data-keep /home/ashirin/rig-web/data; fi; \
+  cd /home/ashirin/rig-web && { [ -x .venv/bin/python ] || python3 -m venv .venv; } \
+    && .venv/bin/pip install -q --upgrade -r server/requirements.txt; \
   sudo -n systemctl start rig-web'
 ```
+
+`.venv` в `.prev` нет (бэкап его исключает), поэтому откат пересоздаёт venv и
+доливает зависимости: юнит стартует с `ExecStart=<RIG_DIR>/.venv/bin/python`, и
+без этого шага он ушёл бы в crash-loop на отсутствующем интерпретаторе.
 
 ## Журнал статистики
 

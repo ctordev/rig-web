@@ -50,8 +50,9 @@ rig-web/
 │   ├── config.py         # пути и порт из переменных окружения
 │   ├── collectors/       # плагины метрик: каждый — свой файл, collect() -> dict
 │   │   ├── cpu.py        # loadavg, psutil.cpu_percent(percore)
-│   │   ├── gpu.py        # nvidia-smi --query-gpu (util, mem, temp, power);
-│   │   │                 #   pcie rx/tx — NVML через ctypes, без зависимостей
+│   │   ├── gpu.py        # NVIDIA: nvidia-smi --query-gpu (util, mem, temp,
+│   │   │                 #   power) + pcie rx/tx через NVML/ctypes; AMD:
+│   │   │                 #   sysfs/hwmon + lspci; без зависимостей
 │   │   ├── mem.py        # /proc/meminfo + AnonHugePages
 │   │   ├── diskio.py     # /proc/diskstats + скорость чтения процессов strata
 │   │   │                 #   (/proc/<pid>/io) — это «скорость загрузки модели»
@@ -106,7 +107,7 @@ rig-web/
   "net": {"rx_mib_s": 1.2, "tx_mib_s": 0.3},
   "strata": {
     "engine": {"up": true, "model_id": "qwen4-35b-a3b-ud-q4_k_xl-p16-256k",
-               "state": "loaded", "context": 262144, "parallel": 16},
+               "state": "loaded", "context": 262144, "parallel": 16, "port": 8080},
     "monitor": null
   }
 }
@@ -150,7 +151,7 @@ rig-web/
 `--max-context` из args. `current`/`running` — сверка с `/v1/models` на 8080.
 `family` — первый токен id (qwen4/hy4/swift/qwen3.8); список отсортирован по
 количеству слотов (`parallel`) по возрастанию, при равенстве — по контексту по
-возрастанию; UI группирует по `family` (группа встаёт по первому вхождению,
+возрастанию, затем по `id`; UI группирует по `family` (группа встаёт по первому вхождению,
 внутри группы порядок сортировки сохраняется).
 
 `POST /api/models/{id}/start` → `202 {"ok": true}` (запуск стартера в фоне через
@@ -169,8 +170,8 @@ rig-web/
 REST-снимок хвоста с дельтой по `offset` отдаёт `GET /api/models/{id}/log`.
 
 `GET /api/history` → `{"points": [...]}` — серверная история точек для графиков:
-компактная проекция снимков (cpu/gpus/mem/disk/net/strata-rates, без таблиц слотов
-и колец), до 2400 точек (20 мин при 2 Гц — 15-мин окно с запасом на левый край)
+компактная проекция снимков (cpu/gpus/mem/disk/net/strata-rates; в
+`monitor.work.slots` — только slot/state/tok_s, без полных таблиц слотов и колец), до 2400 точек (20 мин при 2 Гц — 15-мин окно с запасом на левый край)
 в ring-буфере hub'а. Фронт подмешивает её
 в ring buffer хука `useSSE` при открытии страницы (`historyUrl`), поэтому графики
 заполнены сразу, без накопления с нуля; `latest` при этом формируется только из

@@ -14,7 +14,7 @@ if [ ! -f server/app.py ]; then bad "server/app.py не найден"; exit 1; f
 if [ ! -x server/.venv/bin/python ]; then
   echo "== создаю server/.venv"
   python3 -m venv server/.venv || bad "создание venv"
-  server/.venv/bin/pip install -q -r server/requirements.txt || bad "pip install"
+  server/.venv/bin/pip install -q -r server/requirements.txt || { bad "pip install"; exit 1; }
 fi
 PY=server/.venv/bin/python
 [ -x "$PY" ] || { bad "нет python в server/.venv"; exit 1; }

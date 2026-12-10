@@ -19,7 +19,10 @@ RIG_DIR=${RIG_DIR:-/home/ashirin/rig-web}
 RIG_HOME=${RIG_HOME:-}
 RIG_WEB_PORT=${RIG_WEB_PORT:-8090}
 RIG_PYTHON=${RIG_PYTHON:-python3}
-SSH_OPTS=${SSH_OPTS:--o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4}
+# BatchMode: при отвалившейся ключевой авторизации ssh висел бы на интерактивном
+# запросе пароля (ConnectTimeout покрывает только установку соединения), и
+# деплой повис бы без вывода
+SSH_OPTS=${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4}
 
 # RIG_USER: the user part of user@host, or determined once via ssh whoami
 if [ -z "$RIG_USER" ]; then
@@ -61,14 +64,17 @@ echo "== frontend: npm ci && npm run build"
 
 echo "== бэкап прежней версии на риге -> $RIG_DIR.prev"
 # rsync, а не cp -a: копия .venv рига (сотни мегабайт) в бэкапе не нужна,
-# её всё равно пересоздаёт/доливает шаг зависимостей ниже
-ssh $SSH_OPTS "$RIG_HOST" "if [ -d \"$RIG_DIR\" ] && [ -n \"\$(ls -A \"$RIG_DIR\" 2>/dev/null)\" ]; then rm -rf \"$RIG_DIR.prev\"; mkdir -p \"$RIG_DIR.prev\"; rsync -a --exclude .venv \"$RIG_DIR/\" \"$RIG_DIR.prev/\"; fi"
+# её всё равно пересоздаёт/доливает шаг зависимостей ниже. data/ тоже нет:
+# бэкап снимается до остановки юнита, и rsync живой SQLite в WAL-режиме утащил
+# бы порванный дамп; откат (README) отодвигает рабочий data/ в сторону и
+# возвращает его, так что копия журнала в .prev не нужна вовсе
+ssh $SSH_OPTS "$RIG_HOST" "if [ -d \"$RIG_DIR\" ] && [ -n \"\$(ls -A \"$RIG_DIR\" 2>/dev/null)\" ]; then rm -rf \"$RIG_DIR.prev\"; mkdir -p \"$RIG_DIR.prev\"; rsync -a --exclude .venv --exclude data \"$RIG_DIR/\" \"$RIG_DIR.prev/\"; fi"
 
 echo "== rsync -> $RIG_HOST:$RIG_DIR"
 ssh $SSH_OPTS "$RIG_HOST" "mkdir -p \"$RIG_DIR\""
 rsync -a --delete -e "ssh $SSH_OPTS" \
   --exclude .git --exclude node_modules --exclude .venv --exclude __pycache__ --exclude '*.log' \
-  --exclude data \
+  --exclude data --exclude .dev-data --exclude .env --exclude deploy/deploy.conf \
   "$HERE/" "$RIG_HOST:$RIG_DIR/"
 
 echo "== venv и зависимости на риге"
@@ -112,19 +118,30 @@ ssh $SSH_OPTS "$RIG_HOST" "pkill -f \"$_dir_re/[.]venv/bin/python\" 2>/dev/null 
 
 echo "== рестарт через systemd"
 if ! ssh $SSH_OPTS "$RIG_HOST" "sudo -n systemctl restart rig-web.service"; then
-  # страховка: юнит не поднялся — старый способ, чтобы приложение точно жило.
-  # Абсолютные пути, чтобы суженный паттерн pkill выше покрывал и фолбэк.
-  echo "WARN: systemctl restart не сработал, откат на nohup"
-  ssh $SSH_OPTS "$RIG_HOST" "cd \"$RIG_DIR\" && setsid nohup \"$RIG_DIR/.venv/bin/python\" \"$RIG_DIR/server/app.py\" > /tmp/rig-web.log 2>&1 < /dev/null & echo started"
+  # pkill выше мог снять юнит вместе с процессом, и systemd (Restart=on-failure)
+  # поднимет его сам уже с новым кодом: если порт отвечает, nohup-фолбэк умер бы
+  # на EADDRINUSE, оставив в логе пустой файл и панику в health-check
+  if ssh $SSH_OPTS "$RIG_HOST" "curl -sf -m 2 http://127.0.0.1:$RIG_WEB_PORT/api/state" > /dev/null 2>&1; then
+    echo "OK: юнит поднялся сам после pkill — nohup-фолбэк не нужен"
+  else
+    # страховка: юнит не поднялся — старый способ, чтобы приложение точно жило.
+    # Абсолютные пути, чтобы суженный паттерн pkill выше покрывал и фолбэк.
+    echo "WARN: systemctl restart не сработал, откат на nohup"
+    ssh $SSH_OPTS "$RIG_HOST" "cd \"$RIG_DIR\" && setsid nohup \"$RIG_DIR/.venv/bin/python\" \"$RIG_DIR/server/app.py\" > /tmp/rig-web.log 2>&1 < /dev/null & echo started"
+  fi
 fi
 
-echo "== health-check /api/state (до 30 с)"
+echo "== health-check /api/state (до 60 с)"
+# дедлайн по часам: одна итерация может стоить ~16 с (ssh ConnectTimeout 10 +
+# curl 5 + sleep 1), так что 30 итераций — это не 30 секунд на плохой связи
+_hc_deadline=$((SECONDS + 60))
 for _ in $(seq 1 30); do
   if ssh $SSH_OPTS "$RIG_HOST" "curl -sf -m 5 http://127.0.0.1:$RIG_WEB_PORT/api/state" > /dev/null 2>&1; then
     echo "OK: rig-web отвечает на http://$RIG_HOST:$RIG_WEB_PORT"
     exit 0
   fi
   sleep 1
+  [ "$SECONDS" -ge "$_hc_deadline" ] && break
 done
-echo "FAIL: rig-web не ответил за 30 с. Лог: ssh $RIG_HOST 'journalctl -u rig-web -n 50 --no-pager' (или /tmp/rig-web.log при откате на nohup)"
+echo "FAIL: rig-web не ответил за 60 с. Лог: ssh $RIG_HOST 'journalctl -u rig-web -n 50 --no-pager' (или /tmp/rig-web.log при откате на nohup)"
 exit 1
