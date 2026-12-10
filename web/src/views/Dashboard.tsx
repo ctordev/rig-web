@@ -132,6 +132,12 @@ const STRATA_ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запро�
 const PCIE_SPECS: SeriesSpec[] = [
   { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
 ];
+// the speed block's copy carries the averaged line too (as on the Strata
+// tab); the per-GPU charts stay single-series
+const PCIE_AVG_SPECS: SeriesSpec[] = [
+  { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
+  { label: "среднее, МиБ/с", color: C.amber },
+];
 
 // a counter, not a rate: no fraction, and digit separators like the Strata
 // tab's «output всего» (the old fmtNum(..., 1) printed "12345.0")
@@ -288,8 +294,10 @@ export function Dashboard({
       ansMean: trailingMean(times, ans0, 30),
       pre0: pre.map((v) => v ?? 0),
       act0: act.map((v) => v ?? 0),
-      // rx+tx sum: the one number the PCI chart shows (both null = gap)
+      // rx+tx sum: the one number the PCI chart shows (both null = gap);
+      // the mean skips the gaps (nulls are missing readings, not zeroes)
       pcieTotal,
+      pcieMean: trailingMean(times, pcieTotal, 30),
     };
   }, [points]);
   const lastFinite = (arr: (number | null)[]): number | null => {
@@ -467,7 +475,7 @@ export function Dashboard({
             <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
             <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
-            <Chart times={strataHist.times} values={[strataHist.pcieTotal]} specs={PCIE_SPECS} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.pcieTotal, strataHist.pcieMean]} specs={PCIE_AVG_SPECS} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
           </div>
         </Card>
 
