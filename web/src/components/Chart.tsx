@@ -266,6 +266,16 @@ export function Chart({
             font: AXIS_FONT,
             size: narrowAxis ? 34 : 46,
             grid: { show: true, stroke: gridColor, width: 1 },
+            // adaptive decimals: an axis spanning a tiny range (idle after a
+            // burst: ~0.05 tok/s) rounded every tick to the same «0», and a
+            // chart whose whole axis reads «0 0 0 0 0» looks like it lies
+            // about where its lines are; scale the decimals to the tick step
+            values: (u: uPlot, vs: number[]) => {
+              const r = u.scales.y;
+              const span = (r?.max ?? 0) - (r?.min ?? 0);
+              const dec = span > 0 ? Math.max(0, Math.min(6, Math.ceil(-Math.log10(span / 4)))) : 0;
+              return vs.map((v) => fmtNum(v, dec));
+            },
           },
           // uPlot's default side for the third axis is LEFT (side: 3), which
           // drew a second column of ticks next to the y axis; only create it
