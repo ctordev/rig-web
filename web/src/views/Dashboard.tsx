@@ -75,8 +75,9 @@ const NET_SPECS: SeriesSpec[] = [
 const STRATA_ANSWER_SPEC: SeriesSpec[] = [
   { label: "answer, tok/s", color: C.green, fill: FILL.green },
   // the averaged line the bouncing per-request rate is read against: the
-  // trailing 30 s mean of the plotted series, in the same tok/s
-  { label: "среднее 30с, tok/s", color: C.amber },
+  // trailing 30 s mean of the plotted series, in the same tok/s; it has no
+  // Stats-row twin, so its number lives in the chip
+  { label: "среднее, tok/s", color: C.amber, legendValue: true },
 ];
 const STRATA_PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const STRATA_ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];

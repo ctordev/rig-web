@@ -28,7 +28,7 @@ const ANSWER_SPEC: SeriesSpec[] = [
   { label: "answer, tok/s", color: C.green, fill: FILL.green },
   // the averaged line the bouncing per-request rate is read against: the
   // trailing 30 s mean of the plotted series, in the same tok/s
-  { label: "среднее 30с, tok/s", color: C.amber },
+  { label: "среднее, tok/s", color: C.amber },
 ];
 const PREFILL_LIVE_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];

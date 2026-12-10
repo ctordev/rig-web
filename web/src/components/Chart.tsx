@@ -57,6 +57,10 @@ export interface SeriesSpec {
   /** ask for the standard area fill (line colour at 22 % alpha) even when
    *  the series has no explicit fill — GPU power / memory use it */
   fillAuto?: boolean;
+  /** show this series' latest value in the legend even when the chart hides
+   *  them (legendValues={false}): the averaged line has no Stats-row twin,
+   *  so its number must live in the chip */
+  legendValue?: boolean;
 }
 
 export interface ChartProps {
@@ -848,7 +852,7 @@ export function Chart({
             <span className="legend-chip" key={s.label}>
               <i style={{ background: s.colorAt && v != null ? s.colorAt(v) : s.color }} />
               {s.label}
-              {legendValues && <b>{fmt ? fmt(v) : fmtNum(v, 1)}</b>}
+              {(s.legendValue ?? legendValues) && <b>{fmt ? fmt(v) : fmtNum(v, 1)}</b>}
               {note != null && ` (${note})`}
             </span>
           );
