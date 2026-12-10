@@ -7,6 +7,7 @@ all pass.
 """
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -652,6 +653,20 @@ def check_usage_ledger():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_json_finite():
+    """json.loads accepts NaN/Infinity literals, so every other check would
+    pass on a body no browser can parse; scan the raw text of the endpoints
+    the dashboard lives on."""
+    bad = []
+    for path in ("/api/state", "/api/models"):
+        with urllib.request.urlopen(BASE + path, timeout=5) as resp:
+            text = resp.read().decode()
+        if re.search(r"(?<![A-Za-z_\"])(NaN|-?Infinity)(?![A-Za-z_\"])", text):
+            bad.append(path)
+    report("REST bodies free of NaN/Infinity literals", not bad,
+           "non-finite literal in " + ", ".join(bad) if bad else "clean")
+
+
 def main():
     # throwaway data dir for the server: the stats checks below PUT prices and
     # POST /api/stats/reset — without this they would write into (and wipe)
@@ -671,6 +686,7 @@ def main():
     try:
         wait_ready(proc)
         check_state()
+        check_json_finite()
         check_models()
         check_starter_parser()
         check_start_stop()

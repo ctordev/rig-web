@@ -57,7 +57,11 @@ def _read_netdev(path="/proc/net/dev"):
                 rows.append((iface, int(parts[0]), int(parts[8])))
             except ValueError:
                 continue
-    physical = [row for row in rows if _is_physical(row[0])]
+    # the name filter always applies: on a hybrid host (physical NIC plus
+    # docker/vnet/tap bridges with a device link) the sysfs check alone would
+    # sum container traffic into the link
+    physical = [row for row in rows
+                if _is_physical(row[0]) and not _SKIP.match(row[0])]
     # no device link at all (container, unmounted sysfs): fall back to the
     # name filter, which is then the only signal left
     kept = physical or [row for row in rows if not _SKIP.match(row[0])]

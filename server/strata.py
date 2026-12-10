@@ -250,11 +250,19 @@ def _watch_start(model_id: str, preexisting: str = "") -> None:
         _starting.pop(model_id, None)
 
 
+def _public_list(result: dict) -> dict:
+    """A copy for the caller: the cache holds one object and handing it out
+    would let any caller mutate the shared items in place — the loop below
+    already does exactly that before publishing."""
+    return {"current": result["current"],
+            "items": [dict(it) for it in result["items"]]}
+
+
 def list_models() -> dict:
     """GET /api/models payload (cached for a few seconds)."""
     now = time.monotonic()
     if _LIST_CACHE["data"] is not None and now - _LIST_CACHE["ts"] < _LIST_CACHE_SEC:
-        return _LIST_CACHE["data"]
+        return _public_list(_LIST_CACHE["data"])
     items = _scan_starters()
     if config.FAKE and not items:
         items = [dict(m) for m in _FAKE_MODELS]
@@ -267,7 +275,7 @@ def list_models() -> dict:
     items.sort(key=lambda it: (it.get("parallel", 0), it.get("context", 0), it["id"]))
     result = {"current": current, "items": items}
     _LIST_CACHE.update(ts=now, data=result)
-    return result
+    return _public_list(result)
 
 
 def find_model(model_id: str) -> dict | None:

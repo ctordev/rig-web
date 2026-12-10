@@ -23,6 +23,11 @@ RIG_PYTHON=${RIG_PYTHON:-python3}
 # запросе пароля (ConnectTimeout покрывает только установку соединения), и
 # деплой повис бы без вывода
 SSH_OPTS=${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4}
+# a user-supplied SSH_OPTS replaces the default wholesale; re-add the two
+# options whose absence makes the deploy hang on an interactive password
+# prompt instead of failing fast
+case "$SSH_OPTS" in *BatchMode*) ;; *) SSH_OPTS="$SSH_OPTS -o BatchMode=yes" ;; esac
+case "$SSH_OPTS" in *ConnectTimeout*) ;; *) SSH_OPTS="$SSH_OPTS -o ConnectTimeout=10" ;; esac
 
 # RIG_USER: the user part of user@host, or determined once via ssh whoami
 if [ -z "$RIG_USER" ]; then
@@ -39,6 +44,19 @@ RIG_HOME=${RIG_HOME:-/home/$RIG_USER}
 # at a system path — "", "/" or "/home" (or exactly /home/<one level>) would
 # wipe the target directory wholesale; spaces only warn (commands quote it)
 RIG_DIR=${RIG_DIR%/}
+# system prefixes first: the old guard only knew "/", "/home" and
+# /home/<user>, so /etc, /usr, /var, /tmp or the Strata directory itself
+# sailed through into rsync --delete
+case "$RIG_DIR" in
+  /etc | /etc/* | /usr | /usr/* | /var | /var/* | /bin | /bin/* | /sbin | /sbin/* \
+  | /lib | /lib/* | /lib64 | /lib64/* | /boot | /boot/* | /root | /root/* \
+  | /srv | /srv/* | /tmp | /tmp/* | /dev | /dev/* | /proc | /proc/* | /sys | /sys/*)
+    echo "FAIL: RIG_DIR='$RIG_DIR' — системный путь: rsync --delete вычистил бы его целиком. Укажи каталог деплоя в deploy/deploy.conf." >&2
+    exit 1 ;;
+  "$RIG_HOME/Strata" | "$RIG_HOME/Strata/"*)
+    echo "FAIL: RIG_DIR='$RIG_DIR' — каталог Strata: rsync --delete вычистил бы стартеры и конфиги движка." >&2
+    exit 1 ;;
+esac
 case "$RIG_DIR" in
   "" | "/" | "/home" | /home/*)
     case "$RIG_DIR" in
@@ -61,6 +79,15 @@ echo "   каталог: $RIG_DIR, порт health-check: $RIG_WEB_PORT, python:
 # перед любым деплоем (AGENTS.md).
 echo "== frontend: npm ci && npm run build"
 (cd "$HERE/web" && npm ci && npm run build)
+
+echo "== backend: smoke (fake-режим, временные каталоги)"
+# гейтом деплоя был только tsc: регрессия бэкенда уезжала на риг, где
+# единственная проверка — 200 на /api/state. smoke быстрый и живёт на своём
+# venv репозитория
+"$HERE/server/.venv/bin/python" "$HERE/server/tests/smoke.py" || {
+  echo "FAIL: smoke-проверки не прошли — деплой отменён" >&2
+  exit 1
+}
 
 echo "== бэкап прежней версии на риге -> $RIG_DIR.prev"
 # rsync, а не cp -a: копия .venv рига (сотни мегабайт) в бэкапе не нужна,
@@ -144,4 +171,5 @@ for _ in $(seq 1 30); do
   [ "$SECONDS" -ge "$_hc_deadline" ] && break
 done
 echo "FAIL: rig-web не ответил за 60 с. Лог: ssh $RIG_HOST 'journalctl -u rig-web -n 50 --no-pager' (или /tmp/rig-web.log при откате на nohup)"
+echo "Откат: прежняя версия на риге в $RIG_DIR.prev — сценарий в deploy/README.md (раздел отката): отодвинуть data/, вернуть .prev, поднять юнит"
 exit 1

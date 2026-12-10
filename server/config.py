@@ -29,6 +29,16 @@ def _env_float(name: str, default: float) -> float:
         raise SystemExit(f"{name}: expected a number, got {raw!r}") from None
 
 
+def _env_int_min(name: str, default: int, minimum: int) -> int:
+    """_env_int with a lower bound: a negative session cap refuses every
+    session forever, and a negative retention puts the prune cut in the
+    future and wipes the whole journal — both silent misconfigurations."""
+    v = _env_int(name, default)
+    if v < minimum:
+        raise SystemExit(f"{name}: expected >= {minimum}, got {v!r}")
+    return v
+
+
 def _env_positive_float(name: str, default: float) -> float:
     """_env_float with a positivity floor: TICK_SEC=0 divides by zero in
     events.py's ring size at import time (a systemd restart loop with a
@@ -87,6 +97,11 @@ def log_path_for(model_id: str) -> Path:
 # Usage & cost journal (SQLite) + editable price settings. The rsync in
 # deploy.sh excludes this directory, so the ledger survives every deploy.
 DATA_DIR = Path(os.environ.get("RIG_WEB_DATA_DIR", REPO_ROOT / "data"))
+if FAKE and not os.environ.get("RIG_WEB_DATA_DIR"):
+    # fake mode writes synthetic journal rows every ~15 s; without an explicit
+    # dir they would land in the production journal the default points at (the
+    # app.py run example used to imply exactly that)
+    DATA_DIR = REPO_ROOT / "data-fake"
 USAGE_DB = DATA_DIR / "usage.db"
 
 # -- timings and limits (defaults keep the historical behaviour) ------------
@@ -99,16 +114,16 @@ HISTORY_SEC = _env_positive_float("RIG_WEB_HISTORY_SEC", 1200)
 # Seconds between model-list polls (their own thread, see events.py).
 MODELS_POLL_SEC = _env_positive_float("RIG_WEB_MODELS_POLL_SEC", 5.0)
 # Seconds a stop may wait for the engine before it is declared failed.
-STOP_TIMEOUT_SEC = _env_float("RIG_WEB_STOP_TIMEOUT_SEC", 90.0)
+STOP_TIMEOUT_SEC = _env_positive_float("RIG_WEB_STOP_TIMEOUT_SEC", 90.0)
 # Seconds after which a model still reported as "starting" is considered
 # stuck (a load that never finishes).
-STARTING_TTL_SEC = _env_float("RIG_WEB_STARTING_TTL_SEC", 300.0)
+STARTING_TTL_SEC = _env_positive_float("RIG_WEB_STARTING_TTL_SEC", 300.0)
 # Days the usage journal is kept before old rows are dropped.
-RETENTION_DAYS = _env_int("RIG_WEB_RETENTION_DAYS", 90)
+RETENTION_DAYS = _env_int_min("RIG_WEB_RETENTION_DAYS", 90, 1)
 # Concurrent web-terminal sessions; the next one gets an error and close 1013.
-MAX_TERM_SESSIONS = _env_int("RIG_WEB_MAX_TERM_SESSIONS", 4)
+MAX_TERM_SESSIONS = _env_int_min("RIG_WEB_MAX_TERM_SESSIONS", 4, 1)
 # Concurrent live-log sessions (WS /ws/log), same cap policy.
-MAX_LOG_SESSIONS = _env_int("RIG_WEB_MAX_LOG_SESSIONS", 4)
+MAX_LOG_SESSIONS = _env_int_min("RIG_WEB_MAX_LOG_SESSIONS", 4, 1)
 
 # -- GPU collector backend ------------------------------------------------------
 
@@ -162,6 +177,15 @@ POWER_ENABLED = os.environ.get("RIG_WEB_POWER_ENABLED", "1")
 if POWER_ENABLED not in ("1", "0"):
     raise SystemExit(
         f"RIG_WEB_POWER_ENABLED: expected 1 or 0, got {POWER_ENABLED!r}")
+
+# The web terminal hands out a shell as the service user, which on the rig
+# holds NOPASSWD sudo (power tab, turbostat) — effectively root for anyone in
+# the LAN. Deployments that do not trust their LAN switch it off here,
+# symmetrically to the power switch.
+TERM_ENABLED = os.environ.get("RIG_WEB_TERM_ENABLED", "1")
+if TERM_ENABLED not in ("1", "0"):
+    raise SystemExit(
+        f"RIG_WEB_TERM_ENABLED: expected 1 or 0, got {TERM_ENABLED!r}")
 
 # Explicit reboot/shutdown commands. Empty = the defaults in app.py
 # (sudo -n /sbin/reboot and sudo -n /sbin/shutdown -h now).

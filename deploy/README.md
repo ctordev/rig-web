@@ -31,7 +31,7 @@ make deploy        # = bash deploy/deploy.sh
 6. Останавливает юнит, добивает вне-systemd инстансы **только этого деплоя**
    (pkill по пути venv `$RIG_DIR/.venv/bin/python` — инстансы из других
    чекаутов не трогает), перезапускает юнит через `systemctl restart` и ждёт
-   `/api/state` до 30 секунд.
+   `/api/state` до 60 секунд.
 
 ## Перенос на другой риг
 

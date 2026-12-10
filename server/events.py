@@ -6,6 +6,7 @@ import asyncio
 import collections
 import json
 import logging
+import math
 import threading
 import time
 
@@ -157,8 +158,26 @@ def history_points() -> list:
     return list(_HISTORY)
 
 
+def _finite(obj):
+    """NaN/Inf must not reach the wire as JSON literals: a browser's
+    JSON.parse rejects them and the SSE channel dies silently. A collector
+    bug that produces one gets nulled and logged, not broadcast."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _finite(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_finite(v) for v in obj]
+    return obj
+
+
 def _sse_frame(event: str, data) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+    try:
+        payload = json.dumps(data, ensure_ascii=False, allow_nan=False)
+    except ValueError:
+        _log.warning("sse %s frame contained non-finite numbers, nulled", event)
+        payload = json.dumps(_finite(data), ensure_ascii=False)
+    return f"event: {event}\ndata: {payload}\n\n"
 
 
 class Hub:

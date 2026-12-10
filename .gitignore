@@ -6,5 +6,6 @@ dist/
 *.log
 .env
 data/
+data-fake/
 deploy/deploy.conf
 .dev-data/

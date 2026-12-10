@@ -1,18 +1,22 @@
 """FastAPI entrypoint: API routes per TASK.md contract + static web/dist.
 
-Run:  RIG_WEB_FAKE=1 RIG_WEB_PORT=18090 python server/app.py
+Run:  RIG_WEB_FAKE=1 RIG_WEB_PORT=18090 RIG_WEB_DATA_DIR=.dev-data python server/app.py
 """
 import asyncio
 import ipaddress
 import json
 import logging
+import os
 import shlex
+import socket
 import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import psutil
 
 from fastapi import FastAPI, Query, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
@@ -400,7 +404,10 @@ async def ws_engine_log(ws: WebSocket):
         await ws.send_text(json.dumps({"type": "meta", "model": model_id,
                                        "path": str(path) if path else None}))
         try:
-            backlog, detach = engine_stream.stream.attach(model_id, path, on_chunk)
+            # attach reads up to 400 KB of backlog under the pump's lock:
+            # blocking file IO must not hold the event loop
+            backlog, detach = await run_in_threadpool(
+                engine_stream.stream.attach, model_id, path, on_chunk)
         except Exception:
             await ws.close()
             return
@@ -524,6 +531,13 @@ def api_power(req: PowerRequest):
 # ---------------------------------------------------------------- terminal
 @app.websocket("/ws/term")
 async def ws_term(ws: WebSocket):
+    # the shell runs as the service user (NOPASSWD sudo on the rig): a
+    # deployment that does not trust its LAN switches it off; closing before
+    # accept rejects the upgrade instead of opening a session to shut it
+    if config.TERM_ENABLED != "1":
+        await ws.close(code=1008, reason="terminal disabled")
+        return
+    _log.info("term session open from %s", ws.client.host if ws.client else "?")
     await term.run_session(ws)
 
 
@@ -664,6 +678,32 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
+def _build_allowed_hosts() -> set:
+    """The Host values this machine answers on. DNS rebinding sends
+    Host == Origin == attacker.com from a page that resolved to the rig,
+    which slips the Origin check above; a Host allowlist closes that hole."""
+    hosts = {"localhost", "127.0.0.1", "::1"}
+    try:
+        hosts.add(socket.gethostname().lower())
+    except OSError:
+        pass
+    for raw in os.environ.get("RIG_WEB_ALLOWED_HOSTS", "").split(","):
+        h = raw.strip().lower()
+        if h:
+            hosts.add(h)
+    try:
+        for addrs in psutil.net_if_addrs().values():
+            for a in addrs:
+                if a.family == socket.AF_INET:
+                    hosts.add(a.address)
+    except Exception:
+        pass
+    return hosts
+
+
+_ALLOWED_HOSTS = _build_allowed_hosts()
+
+
 class SameOriginWrites:
     """ASGI middleware: refuse cross-site writes (CSRF / DNS rebinding).
 
@@ -724,6 +764,12 @@ class SameOriginWrites:
                 if not (same or dev_proxy):
                     error = (f"cross-origin write refused: Origin {origin!r} "
                              f"!= Host {headers.get('host', '')!r}")
+            # rebinding: Host == Origin on the attacker's own domain passes
+            # the check above; the Host must be one this machine answers on
+            h_host, _ = _host_and_port(headers.get("host", ""))
+            if error is None and h_host.lower() not in _ALLOWED_HOSTS:
+                error = (f"host not allowed: {headers.get('host', '')!r} "
+                         f"(DNS-rebinding guard)")
             site = headers.get("sec-fetch-site")
             if error is None and site is not None and site.lower() not in _SAFE_FETCH_SITES:
                 error = f"cross-site write refused: Sec-Fetch-Site {site!r}"

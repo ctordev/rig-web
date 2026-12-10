@@ -1171,7 +1171,7 @@ def set_prices(patch: dict) -> dict:
             prices["label"] = str(patch["label"])[:48]
         con.execute("INSERT INTO meta(key, value) VALUES('prices', ?) "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (json.dumps(prices),))
+                    (json.dumps(prices, allow_nan=False),))
         return prices
 
 

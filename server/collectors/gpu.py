@@ -52,25 +52,34 @@ _SMI: dict = {"path": None, "checked": float("-inf")}
 # KB/s. Consumer cards may not support the counters: that reads as a null
 # field, not as zero (the same rule as a missing temperature sensor).
 _NVML_LOCK = threading.Lock()
-_NVML: dict = {"lib": None, "tried": False}
+_NVML: dict = {"lib": None, "tried": False, "fail_at": 0.0}
+# a failed nvmlInit is not necessarily permanent (driver reload, module
+# unload): retry once a minute instead of keeping the pcie counters null for
+# the whole uptime, the way the nvidia-smi path already recovers
+_NVML_RETRY_SEC = 60.0
 
 
 def _nvml():
     """Initialised libnvidia-ml.so.1, or None when it is unavailable.
 
-    Probed at most once: a missing library is a fact about the host, not a
-    condition that changes between ticks. Only called on a host where
-    nvidia-smi already listed cards, so the driver is there to be found.
+    Only called on a host where nvidia-smi already listed cards, so the
+    driver is there to be found; a probe that fails is retried after
+    _NVML_RETRY_SEC rather than latched off forever.
     """
     with _NVML_LOCK:
-        if not _NVML["tried"]:
-            _NVML["tried"] = True
-            try:
-                lib = ctypes.CDLL("libnvidia-ml.so.1")
-                if lib.nvmlInit_v2() == 0:
-                    _NVML["lib"] = lib
-            except OSError:
-                _NVML["lib"] = None
+        if _NVML["lib"] is not None:
+            return _NVML["lib"]
+        now = time.monotonic()
+        if _NVML["tried"] and now - _NVML["fail_at"] < _NVML_RETRY_SEC:
+            return None
+        _NVML["tried"] = True
+        _NVML["fail_at"] = now
+        try:
+            lib = ctypes.CDLL("libnvidia-ml.so.1")
+            if lib.nvmlInit_v2() == 0:
+                _NVML["lib"] = lib
+        except OSError:
+            _NVML["lib"] = None
         return _NVML["lib"]
 
 
@@ -365,10 +374,12 @@ def _collect_amd() -> list[dict]:
 
         gpus.append({
             "idx": 0,  # renumbered by the caller across vendors
-            # amdgpu has no driver-side index (the card number is a discovery
-            # order artefact); NVIDIA's vendor index comes from nvidia-smi
-            "vendor_idx": None,
             "name": _amd_model_name(slot),
+            # amdgpu sysfs has no PCIe link counters: null (no reading), not
+            # a missing field — the live card and its history projection must
+            # agree by shape
+            "pcie_rx_mib_s": None,
+            "pcie_tx_mib_s": None,
             # absent sysfs files mean "no sensor", not a zero reading; the
             # frontend and the SSE history projection both render that as
             # a gap/«—», not as a number
@@ -399,6 +410,11 @@ def _detect(now: float) -> dict:
             _log.exception("gpu: %s backend failed", vendor)
     for i, g in enumerate(gpus):
         g["idx"] = i
+        # vendor_idx is an internal NVML descriptor index, consumed by
+        # _pcie_counters during collection; it is not in the API contract and
+        # the history projection does not carry it — leaking it would make
+        # live snapshots and history incompatible by shape
+        g.pop("vendor_idx", None)
     return {"gpus": gpus}
 
 
@@ -411,7 +427,6 @@ def _fake():
         mem_used = 16000 + 8000 * (0.5 + 0.5 * math.sin(t / 23.0 + i))
         gpus.append({
             "idx": i,
-            "vendor_idx": i,
             "name": "V100-SXM2-32GB",
             "util_pct": round(max(0.0, util), 1),
             "mem_used_mib": int(mem_used),

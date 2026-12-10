@@ -69,9 +69,12 @@ def _fake():
             "state": "loaded",
             "context": cur["context"],
             "parallel": cur["parallel"],
-            "port": 8080,
+            "port": config.ENGINE_PORT,
         },
         "monitor": {
+            # the real telemetry carries it and events._compact projects it
+            # into the history; the fake has to as well or the shape diverges
+            "sampled_at": t,
             "instance": {"state": "running", "uptime_s": int(t % 3600)},
             "model": {"id": cur["id"], "context": cur["context"],
                       "parallel": cur["parallel"]},
