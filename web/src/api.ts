@@ -683,6 +683,40 @@ export function fetchModelLog(id: string, offset: number, opts?: RequestOptions)
 }
 
 // ---------------------------------------------------------------------------
+// /api/term/sessions  (web-terminal registry, server/term.py)
+// ---------------------------------------------------------------------------
+
+/** one rig-side terminal session; the registry lists only live ones */
+export type TermSessionInfo = { id: number; alive: boolean };
+
+export function fetchTermSessions(opts?: RequestOptions): Promise<{ sessions: TermSessionInfo[] }> {
+  return request<{ sessions: TermSessionInfo[] }>("/api/term/sessions", {}, opts);
+}
+
+/** a new session on the rig; the UI attaches to it over /ws/term?sid=<id> */
+export function createTermSession(opts?: RequestOptions): Promise<{ ok: boolean; id: number }> {
+  return dedupe("POST /api/term/sessions", () =>
+    request<{ ok: boolean; id: number }>("/api/term/sessions", { method: "POST" }, opts));
+}
+
+/** end a session: its shell and job tree die, attached windows detach */
+export function killTermSession(id: number, opts?: RequestOptions): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/term/sessions/${id}/kill`, { method: "POST" }, opts);
+}
+
+/** kill a session (a hung process) and start a replacement; answers the new id */
+export function restartTermSession(
+  id: number,
+  opts?: RequestOptions,
+): Promise<{ ok: boolean; killed: number; id: number }> {
+  return request<{ ok: boolean; killed: number; id: number }>(
+    `/api/term/sessions/${id}/restart`,
+    { method: "POST" },
+    opts,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // /api/stats  (usage & cost journal, server/collectors/usage.py)
 // ---------------------------------------------------------------------------
 

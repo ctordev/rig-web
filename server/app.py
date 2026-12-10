@@ -529,6 +529,61 @@ def api_power(req: PowerRequest):
 
 
 # ---------------------------------------------------------------- terminal
+# A terminal is a SESSION on the server, not a websocket: the REST endpoints
+# below are the registry (list/create/kill/restart), the websocket attaches a
+# window to one session (?sid=N) or creates one when sid is omitted. Closing
+# or switching a window never ends a session; only its shell exiting, a
+# kill/restart call or the process itself does (server/term.py).
+_TERM_DISABLED = {"ok": False, "error": "терминал отключён (RIG_WEB_TERM_ENABLED=0)"}
+
+
+@app.get("/api/term/sessions")
+async def api_term_list():
+    if config.TERM_ENABLED != "1":
+        return JSONResponse(_TERM_DISABLED, status_code=403)
+    return {"sessions": term.list_sessions()}
+
+
+@app.post("/api/term/sessions")
+async def api_term_create():
+    if config.TERM_ENABLED != "1":
+        return JSONResponse(_TERM_DISABLED, status_code=403)
+    try:
+        sid = term.create_session(asyncio.get_running_loop())
+    except term.TermError as exc:
+        return JSONResponse({"ok": False, "error": f"не удалось запустить shell: {exc}"},
+                            status_code=500)
+    return {"ok": True, "id": sid}
+
+
+@app.post("/api/term/sessions/{sid}/kill")
+async def api_term_kill(sid: int):
+    if config.TERM_ENABLED != "1":
+        return JSONResponse(_TERM_DISABLED, status_code=403)
+    if not term.kill_session(sid):
+        return JSONResponse({"ok": False, "error": f"сессия {sid} не найдена"},
+                            status_code=404)
+    return {"ok": True}
+
+
+@app.post("/api/term/sessions/{sid}/restart")
+async def api_term_restart(sid: int):
+    # the kill half already ran when the replacement fails to start: answer
+    # with the error and let the UI refresh the registry (the old session is
+    # gone either way — that is what a restart of a hung shell means)
+    if config.TERM_ENABLED != "1":
+        return JSONResponse(_TERM_DISABLED, status_code=403)
+    if term.get_session(sid) is None:
+        return JSONResponse({"ok": False, "error": f"сессия {sid} не найдена"},
+                            status_code=404)
+    try:
+        new_sid = term.restart_session(sid, asyncio.get_running_loop())
+    except term.TermError as exc:
+        return JSONResponse({"ok": False, "error": f"не удалось запустить shell: {exc}"},
+                            status_code=500)
+    return {"ok": True, "killed": sid, "id": new_sid}
+
+
 @app.websocket("/ws/term")
 async def ws_term(ws: WebSocket):
     # the shell runs as the service user (NOPASSWD sudo on the rig): a
@@ -537,8 +592,23 @@ async def ws_term(ws: WebSocket):
     if config.TERM_ENABLED != "1":
         await ws.close(code=1008, reason="terminal disabled")
         return
-    _log.info("term session open from %s", ws.client.host if ws.client else "?")
-    await term.run_session(ws)
+    # sid attaches to an existing session (a late window replays its ring);
+    # a missing sid creates one. Parsed here rather than as a typed query
+    # param so garbage gets an error frame in the terminal instead of a bare
+    # 1008 close
+    raw_sid = ws.query_params.get("sid")
+    sid: int | None = None
+    if raw_sid is not None:
+        try:
+            sid = int(raw_sid)
+        except ValueError:
+            await ws.accept()
+            await ws.send_text(json.dumps(
+                {"type": "error", "error": f"неверный sid: {raw_sid!r}"}))
+            await ws.close()
+            return
+    _log.info("term ws open from %s (sid=%s)", ws.client.host if ws.client else "?", sid)
+    await term.run_session(ws, sid)
 
 
 # ------------------------------------------------------------------- SSE

@@ -120,8 +120,6 @@ STOP_TIMEOUT_SEC = _env_positive_float("RIG_WEB_STOP_TIMEOUT_SEC", 90.0)
 STARTING_TTL_SEC = _env_positive_float("RIG_WEB_STARTING_TTL_SEC", 300.0)
 # Days the usage journal is kept before old rows are dropped.
 RETENTION_DAYS = _env_int_min("RIG_WEB_RETENTION_DAYS", 90, 1)
-# Concurrent web-terminal sessions; the next one gets an error and close 1013.
-MAX_TERM_SESSIONS = _env_int_min("RIG_WEB_MAX_TERM_SESSIONS", 4, 1)
 # Concurrent live-log sessions (WS /ws/log), same cap policy.
 MAX_LOG_SESSIONS = _env_int_min("RIG_WEB_MAX_LOG_SESSIONS", 4, 1)
 

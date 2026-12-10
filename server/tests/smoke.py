@@ -344,6 +344,62 @@ def check_power():
            f"status={status} body={body}")
 
 
+def check_term_registry():
+    """Web-terminal session registry (server/term.py): sessions live on the
+    server and the REST endpoints create/list/kill/restart them. These are
+    real pty shells on the box running the smoke test; every session made
+    here is killed again below so none outlives the run."""
+    status, body = http("GET", "/api/term/sessions")
+    report("GET /api/term/sessions -> 200 {sessions:[…]}",
+           status == 200 and isinstance(body, dict) and isinstance(body.get("sessions"), list),
+           f"status={status} body={body}")
+
+    status, body = http("POST", "/api/term/sessions")
+    sid1 = body.get("id") if isinstance(body, dict) else None
+    report("POST /api/term/sessions -> 200 {ok,id}",
+           status == 200 and isinstance(body, dict)
+           and body.get("ok") is True and isinstance(sid1, int),
+           f"status={status} body={body}")
+    if sid1 is None:
+        return
+
+    status, body = http("GET", "/api/term/sessions")
+    ids = [s.get("id") for s in (body or {}).get("sessions", [])] if isinstance(body, dict) else []
+    report("created session appears in the registry", sid1 in ids, f"ids={ids}")
+
+    # several terminals: a second POST makes a second session
+    status, body2 = http("POST", "/api/term/sessions")
+    sid2 = body2.get("id") if isinstance(body2, dict) else None
+    report("second POST creates a second session",
+           status == 200 and isinstance(sid2, int) and sid2 != sid1,
+           f"status={status} body={body2}")
+
+    # restart: kills (the hung-process button) and starts a replacement
+    if isinstance(sid2, int):
+        status, body = http("POST", f"/api/term/sessions/{sid2}/restart")
+        new_id = body.get("id") if isinstance(body, dict) else None
+        report("POST restart -> 200 {ok,killed,id}",
+               status == 200 and isinstance(body, dict) and body.get("ok") is True
+               and body.get("killed") == sid2 and isinstance(new_id, int) and new_id != sid2,
+               f"status={status} body={body}")
+        if isinstance(new_id, int):
+            sid2 = new_id
+
+    status, body = http("POST", f"/api/term/sessions/{sid1}/kill")
+    report("POST kill -> 200 {ok}",
+           status == 200 and isinstance(body, dict) and body.get("ok") is True,
+           f"status={status} body={body}")
+    status, _ = http("POST", f"/api/term/sessions/{sid1}/kill")
+    report("kill of a dead session -> 404", status == 404, f"status={status}")
+    status, _ = http("POST", "/api/term/sessions/999999/restart")
+    report("restart of a missing session -> 404", status == 404, f"status={status}")
+
+    # cleanup: no shell may outlive the smoke run
+    status, body = http("GET", "/api/term/sessions")
+    for s in (body or {}).get("sessions", []) if isinstance(body, dict) else []:
+        http("POST", f"/api/term/sessions/{s.get('id')}/kill")
+
+
 def check_engine_down():
     """The task's core rule: engine down -> /api/state 200, engine.up=false.
 
@@ -693,6 +749,7 @@ def main():
         check_history()
         check_compact_nulls()
         check_power()
+        check_term_registry()
         check_stats()
         check_write_protection()
         check_usage_ledger()

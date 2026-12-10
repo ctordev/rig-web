@@ -1,14 +1,24 @@
-// Server tab: web terminal (interactive shell over WebSocket) + power buttons.
+// Server tab: web terminals + power buttons.
 //
-// The terminal bridges to a pty on the rig itself (server/term.py) — the same
-// shell an SSH login would give. Power actions go through POST /api/power
-// (sudo -n reboot / shutdown); both ask for a second click before firing.
+// A terminal is a SESSION on the rig (server/term.py): the strip below is the
+// registry, every tab attaches a window to one session over /ws/term?sid=N.
+// Switching or closing a tab never kills the shell — it survives until its
+// shell exits, a kill/restart call or the server process itself. ⟳ restarts a
+// session (the button for a hung process: it takes the whole job tree down),
+// × ends it; both confirm with a second click, like the power buttons.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { Badge, Card } from "../components/ui";
+import {
+  ApiError,
+  createTermSession,
+  fetchTermSessions,
+  killTermSession,
+  restartTermSession,
+} from "../api";
 
 type ConnState = "connecting" | "open" | "closed" | "exit";
 
@@ -36,14 +46,60 @@ const TERM_THEME = {
   brightWhite: "#ffffff",
 };
 
-function TerminalCard({ wide = false }: { wide?: boolean }) {
+/** Russian plural: 1 сессия / 2 сессии / 5 сессий */
+function pluralSessions(n: number): string {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return "сессия";
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return "сессии";
+  return "сессий";
+}
+
+function errText(e: unknown): string {
+  if (e instanceof ApiError) return e.message;
+  return e instanceof Error ? e.message : String(e);
+}
+
+// ---------------------------------------------------------------------------
+// one pane: the xterm + websocket attachment of a single session
+// ---------------------------------------------------------------------------
+
+function TermPane({
+  sid,
+  active,
+  onExit,
+  onConn,
+}: {
+  sid: number;
+  active: boolean;
+  /** the shell quit ({"type":"exit"} frame): the session is over */
+  onExit: (sid: number) => void;
+  onConn: (sid: number, conn: ConnState) => void;
+}) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<Terminal | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [conn, setConn] = useState<ConnState>("connecting");
   // last {"type":"error"} text from the backend: it is written to the
   // terminal too, but the closed overlay sits on top of it (~85 % opaque),
   // so without this state the reason a session died is invisible
   const [termError, setTermError] = useState<string | null>(null);
+  // callbacks and the active flag read through refs: the ws handlers below
+  // are created once per attempt and must not capture stale values
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+
+  useEffect(() => {
+    onConn(sid, conn);
+  }, [sid, conn, onConn]);
+
+  // the tab became visible/active: reclaim focus and re-fit (a hidden pane
+  // has no layout, its ResizeObserver fit was a no-op until now)
+  useEffect(() => {
+    if (active) termRef.current?.focus();
+  }, [active]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -57,13 +113,14 @@ function TerminalCard({ wide = false }: { wide?: boolean }) {
       scrollback: 4000,
       theme: TERM_THEME,
     });
+    termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
     fit.fit();
 
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${location.host}/ws/term`);
+    const ws = new WebSocket(`${proto}//${location.host}/ws/term?sid=${sid}`);
     ws.binaryType = "arraybuffer";
     let disposed = false;
 
@@ -73,14 +130,17 @@ function TerminalCard({ wide = false }: { wide?: boolean }) {
       if (disposed) return;
       setConn("open");
       ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-      term.focus();
+      if (activeRef.current) term.focus();
     };
     ws.onmessage = (e: MessageEvent) => {
       if (disposed) return;
       if (typeof e.data === "string") {
         try {
           const ctl = JSON.parse(e.data) as { type?: string; error?: string };
-          if (ctl.type === "exit") setConn("exit");
+          if (ctl.type === "exit") {
+            setConn("exit");
+            onExitRef.current(sid);
+          }
           if (ctl.type === "error") {
             const text = ctl.error ?? "?";
             setTermError(text);
@@ -105,12 +165,14 @@ function TerminalCard({ wide = false }: { wide?: boolean }) {
     });
     // xterm only receives keys while its hidden textarea has focus; a click
     // anywhere non-interactive (card title, hint, chart) used to strand the
-    // keystrokes, so reclaim focus for the terminal on every such click
+    // keystrokes, so reclaim focus for the terminal on every such click —
+    // but only for the ACTIVE pane: with several terminals mounted, every
+    // pane re-focusing would hand the keyboard to the last-mounted one
     const refocus = (ev: PointerEvent) => {
       const t = ev.target as HTMLElement | null;
       if (t && t.closest("button, a, input, select, textarea:not(.xterm-helper-textarea)")) return;
       window.setTimeout(() => {
-        if (disposed) return;
+        if (disposed || !activeRef.current) return;
         term.focus();
       }, 0);
     };
@@ -122,7 +184,7 @@ function TerminalCard({ wide = false }: { wide?: boolean }) {
       try {
         fit.fit();
       } catch {
-        /* host not laid out yet */
+        /* host not laid out yet (hidden pane) */
       }
     };
     const ro = new ResizeObserver(doFit);
@@ -131,48 +193,320 @@ function TerminalCard({ wide = false }: { wide?: boolean }) {
 
     return () => {
       disposed = true;
+      termRef.current = null;
       ro.disconnect();
       document.removeEventListener("pointerdown", refocus);
       window.removeEventListener("resize", doFit);
       onData.dispose();
       onResize.dispose();
-      ws.close();
+      ws.close(); // detach only: the session lives on the rig
       term.dispose();
     };
-  }, [attempt]);
+  }, [attempt, sid]);
 
   return (
-    <Card
-      wide={wide}
-      className="card-term"
-      title="Терминал"
-      badge={
-        <Badge tone={conn === "open" ? "ok" : conn === "connecting" ? "info" : "warn"}>
-          {conn === "open" ? "shell на риге" : conn === "connecting" ? "подключение…" : conn === "exit" ? "shell завершился" : "соединение закрыто"}
-        </Badge>
-      }
-    >
-      <div className="term-wrap">
-        <div ref={hostRef} className="term-host" />
-        {(conn === "closed" || conn === "exit") && (
-          <div className="term-overlay">
-            <span>
-              {conn === "exit" ? "shell завершился (exit)" : "соединение с терминалом закрыто"}
-              {termError && (
-                <span style={{ display: "block", marginTop: 6, color: "var(--amber)" }}>
-                  причина: {termError}
-                </span>
-              )}
-            </span>
+    <div className={`term-pane${active ? "" : " term-pane-hidden"}`}>
+      <div ref={hostRef} className="term-host" />
+      {(conn === "closed" || conn === "exit") && (
+        <div className="term-overlay">
+          <span>
+            {conn === "exit"
+              ? "shell завершился (exit)"
+              : "соединение с терминалом закрыто"}
+            {termError && (
+              <span style={{ display: "block", marginTop: 6, color: "var(--amber)" }}>
+                причина: {termError}
+              </span>
+            )}
+            {conn === "exit" && (
+              <span style={{ display: "block", marginTop: 6, fontSize: 12.5 }}>
+                ⟳ в заголовке вкладки — новый shell на месте этого
+              </span>
+            )}
+          </span>
+          {conn === "closed" && (
             <button type="button" className="btn btn-primary" onClick={() => setAttempt((a) => a + 1)}>
               переподключить
             </button>
-          </div>
-        )}
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// the registry: strip of sessions + panes
+// ---------------------------------------------------------------------------
+
+function TerminalManager({ wide = false }: { wide?: boolean }) {
+  const [tabs, setTabs] = useState<number[]>([]);
+  const [activeId, setActiveId] = useState<number | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  // the deployment switched the terminal off (RIG_WEB_TERM_ENABLED=0)
+  const [disabled, setDisabled] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  // tabs whose shell is known to be over: they stay in the strip (the last
+  // screen is still readable, ⟳/× act on them) until the user dismisses them
+  const [dead, setDead] = useState<number[]>([]);
+  const [conns, setConns] = useState<Record<number, ConnState>>({});
+  // second-click confirmation for the destructive strip buttons, like power
+  const [armed, setArmed] = useState<{ id: number; act: "kill" | "restart" } | null>(null);
+  const armTimer = useRef(0);
+  const deadRef = useRef(dead);
+  deadRef.current = dead;
+
+  useEffect(() => () => window.clearTimeout(armTimer.current), []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const d = await fetchTermSessions();
+      setDisabled(false);
+      setErr(null);
+      const reg = d.sessions.map((s) => s.id);
+      setTabs((prev) => {
+        // drop tabs the registry no longer knows (killed in another window,
+        // server restarted) — except locally-dead ones, which wait for the
+        // user; then append sessions created elsewhere
+        const kept = prev.filter((id) => reg.includes(id) || deadRef.current.includes(id));
+        return [...kept, ...reg.filter((id) => !kept.includes(id))];
+      });
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 403) setDisabled(true);
+      else setErr(errText(e));
+    }
+  }, []);
+
+  // first load: attach to whatever the rig already has, or start one
+  useEffect(() => {
+    let disposed = false;
+    (async () => {
+      try {
+        const d = await fetchTermSessions();
+        if (disposed) return;
+        const reg = d.sessions.map((s) => s.id);
+        if (reg.length > 0) {
+          setTabs(reg);
+          setActiveId(reg[reg.length - 1]);
+        } else {
+          const r = await createTermSession();
+          if (disposed) return;
+          setTabs([r.id]);
+          setActiveId(r.id);
+        }
+        setLoaded(true);
+      } catch (e) {
+        if (disposed) return;
+        if (e instanceof ApiError && e.status === 403) setDisabled(true);
+        else setErr(errText(e));
+        setLoaded(true);
+      }
+    })();
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
+  // keep the strip in sync with the rig registry (sessions started or killed
+  // in another window appear here too)
+  useEffect(() => {
+    if (!loaded || disabled) return;
+    const t = window.setInterval(() => {
+      void refresh();
+    }, 5000);
+    return () => window.clearInterval(t);
+  }, [loaded, disabled, refresh]);
+
+  // the active tab must exist: fall back to the last one
+  useEffect(() => {
+    if (activeId != null && tabs.includes(activeId)) return;
+    setActiveId(tabs.length > 0 ? tabs[tabs.length - 1] : null);
+  }, [tabs, activeId]);
+
+  const onExit = useCallback((sid: number) => {
+    setDead((prev) => (prev.includes(sid) ? prev : [...prev, sid]));
+  }, []);
+
+  const onConn = useCallback((sid: number, conn: ConnState) => {
+    setConns((prev) => (prev[sid] === conn ? prev : { ...prev, [sid]: conn }));
+  }, []);
+
+  const createNew = async () => {
+    try {
+      const r = await createTermSession();
+      setErr(null);
+      setTabs((prev) => [...prev, r.id]);
+      setActiveId(r.id);
+    } catch (e) {
+      setErr(errText(e));
+    }
+  };
+
+  const killTab = async (id: number) => {
+    try {
+      await killTermSession(id);
+      setErr(null);
+    } catch (e) {
+      setErr(errText(e));
+    }
+    setTabs((prev) => prev.filter((x) => x !== id));
+    setDead((prev) => prev.filter((x) => x !== id));
+  };
+
+  const restartTab = async (id: number) => {
+    try {
+      const r = await restartTermSession(id);
+      setErr(null);
+      setTabs((prev) => prev.map((x) => (x === id ? r.id : x)));
+      setActiveId(r.id);
+    } catch (e) {
+      // 404: the session is already gone — drop the tab and resync
+      setErr(errText(e));
+      setTabs((prev) => prev.filter((x) => x !== id));
+      void refresh();
+    }
+  };
+
+  /** ⟳ on a dead tab: the session is over, so this just starts a replacement */
+  const restartDeadTab = async (id: number) => {
+    try {
+      const r = await createTermSession();
+      setErr(null);
+      setTabs((prev) => prev.map((x) => (x === id ? r.id : x)));
+      setDead((prev) => prev.filter((x) => x !== id));
+      setActiveId(r.id);
+    } catch (e) {
+      setErr(errText(e));
+    }
+  };
+
+  const dismissDeadTab = (id: number) => {
+    setTabs((prev) => prev.filter((x) => x !== id));
+    setDead((prev) => prev.filter((x) => x !== id));
+  };
+
+  const arm = (id: number, act: "kill" | "restart") => {
+    if (armed && armed.id === id && armed.act === act) {
+      // second click within 5 s: fire
+      window.clearTimeout(armTimer.current);
+      setArmed(null);
+      if (act === "kill") void killTab(id);
+      else void restartTab(id);
+      return;
+    }
+    setArmed({ id, act });
+    window.clearTimeout(armTimer.current);
+    armTimer.current = window.setTimeout(() => setArmed(null), 5000);
+  };
+
+  const badge = disabled ? (
+    <Badge tone="warn">терминал отключён</Badge>
+  ) : (
+    <Badge tone={loaded ? "ok" : "info"}>
+      {loaded ? `${tabs.length} ${pluralSessions(tabs.length)} на риге` : "загрузка…"}
+    </Badge>
+  );
+
+  return (
+    <Card wide={wide} className="card-term" title="Терминал" badge={badge}>
+      <div className="term-strip">
+        {tabs.map((id) => {
+          const isDead = dead.includes(id);
+          const c = conns[id];
+          const dot =
+            isDead || c === "exit" ? "dead"
+            : c === "open" ? "open"
+            : c === "connecting" ? "wait"
+            : c === "closed" ? "closed"
+            : "wait";
+          const armedKill = armed?.id === id && armed.act === "kill";
+          const armedRestart = armed?.id === id && armed.act === "restart";
+          return (
+            <div
+              key={id}
+              className={`term-tab${id === activeId ? " term-tab-active" : ""}${isDead ? " term-tab-dead" : ""}`}
+              onClick={() => setActiveId(id)}
+            >
+              <span className={`term-dot term-dot-${dot}`} />
+              <span className="term-tab-label">терминал {id}</span>
+              {isDead ? (
+                <>
+                  <button
+                    type="button"
+                    className="term-tab-btn"
+                    title="новый shell на месте этого"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void restartDeadTab(id);
+                    }}
+                  >
+                    ⟳
+                  </button>
+                  <button
+                    type="button"
+                    className="term-tab-btn"
+                    title="закрыть вкладку"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      dismissDeadTab(id);
+                    }}
+                  >
+                    ×
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className={`term-tab-btn${armedRestart ? " term-tab-armed" : ""}`}
+                    title="перезапуск: убить shell и его процессы, начать новый (два клика)"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      arm(id, "restart");
+                    }}
+                  >
+                    {armedRestart ? "точно?" : "⟳"}
+                  </button>
+                  <button
+                    type="button"
+                    className={`term-tab-btn${armedKill ? " term-tab-armed" : ""}`}
+                    title="закрыть сессию: убить shell и его процессы (два клика)"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      arm(id, "kill");
+                    }}
+                  >
+                    {armedKill ? "точно?" : "×"}
+                  </button>
+                </>
+              )}
+            </div>
+          );
+        })}
+        <button
+          type="button"
+          className="term-tab term-tab-add"
+          title="новый терминал"
+          disabled={disabled || !loaded}
+          onClick={() => void createNew()}
+        >
+          + терминал
+        </button>
       </div>
+
+      <div className="term-wrap">
+        {tabs.map((id) => (
+          <TermPane key={id} sid={id} active={id === activeId} onExit={onExit} onConn={onConn} />
+        ))}
+        {!loaded && !disabled && <div className="term-overlay">подключение к терминалу…</div>}
+        {disabled && <div className="term-overlay">терминал отключён (RIG_WEB_TERM_ENABLED=0)</div>}
+      </div>
+
+      {err && <div className="hint power-msg power-err">ошибка терминала: {err}</div>}
       <div className="hint">
-        интерактивный shell пользователя rig-web на риге (pty-сессия, как SSH-логин на самом сервере);
-        вкладка открыта как весь UI — доверенная LAN
+        shell-сессии живут на риге: переключение и закрытие вкладки их не убивает, опоздавшее окно
+        видит последний экран; ⟳ — перезапуск для зависшего процесса, × — закрыть сессию, оба —
+        подтверждение вторым нажатием за 5 с
       </div>
     </Card>
   );
@@ -242,7 +576,7 @@ export default function Server() {
         </span>
       </div>
 
-      <TerminalCard wide />
+      <TerminalManager wide />
     </div>
   );
 }

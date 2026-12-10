@@ -1836,6 +1836,95 @@ a.btn {
   color: var(--text-dim);
 }
 
+/* server tab: the terminal strip — every tab is one rig-side session */
+.term-strip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 8px;
+  overflow-x: auto;
+}
+
+.term-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text-dim);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.term-tab-active {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.term-tab-dead {
+  opacity: 0.65;
+}
+
+.term-tab-add {
+  border-style: dashed;
+}
+
+.term-tab-add:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.term-tab-label {
+  line-height: 1;
+}
+
+.term-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  flex: 0 0 auto;
+}
+
+.term-dot-open { background: #98c379; }
+.term-dot-wait { background: #e5c07b; }
+.term-dot-closed { background: #e06c75; }
+.term-dot-dead { background: transparent; border: 1px solid #e06c75; }
+
+.term-tab-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.term-tab-btn:hover { background: #ffffff14; }
+
+.term-tab-armed {
+  color: #e06c75;
+  font-size: 11.5px;
+}
+
+/* one pane per session; hidden tabs stay mounted (scrollback + the ws
+   attachment survive), only the active one is laid out */
+.term-pane {
+  position: relative;
+  height: 100%;
+}
+
+.term-pane-hidden {
+  display: none;
+}
+
 /* current-task progress card */
 .task-chips {
   display: flex;
