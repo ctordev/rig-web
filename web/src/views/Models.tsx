@@ -14,6 +14,9 @@ import {
   fmtContext,
   startModel,
   stopModel,
+  storageGet,
+  storageRemove,
+  storageSet,
   useSSE,
   type ModelItem,
   type ModelsResponse,
@@ -45,7 +48,7 @@ const PENDING_TIMEOUT_MS = 5 * 60 * 1000;
 
 function loadPending(): PendingStart | null {
   try {
-    const p = JSON.parse(localStorage.getItem(PENDING_KEY) || "null");
+    const p = JSON.parse(storageGet(PENDING_KEY) || "null");
     if (p && typeof p.id === "string" && typeof p.startedAt === "number" &&
         Date.now() - p.startedAt < PENDING_MAX_AGE_MS) {
       return p;
@@ -145,7 +148,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const finishPending = useCallback(
     (id: string) => {
       if (pendingRef.current?.id !== id) return;
-      localStorage.removeItem(PENDING_KEY);
+      storageRemove(PENDING_KEY);
       setPending(null);
       setNotice(`модель «${id}» загружена и готова`);
       reload();
@@ -162,7 +165,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   // visible warning instead of holding them for PENDING_MAX_AGE_MS
   const expirePending = useCallback((id: string) => {
     if (pendingRef.current?.id !== id) return;
-    localStorage.removeItem(PENDING_KEY);
+    storageRemove(PENDING_KEY);
     setPending(null);
     setActionError(
       `модель «${id}» не появилась в движке за ${Math.round(PENDING_TIMEOUT_MS / 60000)} мин — ожидание снято; ` +
@@ -174,7 +177,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   // running either way — the button only stops this tab from waiting
   const cancelPending = useCallback(() => {
     if (pendingRef.current == null) return;
-    localStorage.removeItem(PENDING_KEY);
+    storageRemove(PENDING_KEY);
     setPending(null);
     setNotice("ожидание загрузки снято — процесс на риге продолжает работать");
   }, []);
@@ -219,7 +222,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
     try {
       await startModel(m.id);
       const p = { id: m.id, startedAt: Date.now() };
-      localStorage.setItem(PENDING_KEY, JSON.stringify(p));
+      storageSet(PENDING_KEY, JSON.stringify(p));
       setPending(p);
     } catch (e) {
       setActionError(errText(e));
@@ -231,7 +234,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
     setNotice(null);
     try {
       await stopModel(m.id);
-      localStorage.removeItem(PENDING_KEY);
+      storageRemove(PENDING_KEY);
       setPending(null);
       setNotice(`модель «${m.id}» остановлена`);
       reload();

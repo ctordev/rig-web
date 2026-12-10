@@ -12,6 +12,9 @@ import {
   fmtUsd,
   resetStats,
   savePrices,
+  storageGet,
+  storageRemove,
+  storageSet,
   type Prices,
   type StatsRange,
   type StatsResponse,
@@ -307,7 +310,7 @@ export function Stats() {
   // range survives a reload (localStorage)
   const [range, setRange] = useState<StatsRange | null>(() => {
     try {
-      const r = JSON.parse(localStorage.getItem("rigweb.statsRange") || "null");
+      const r = JSON.parse(storageGet("rigweb.statsRange") || "null");
       if (r && Number.isFinite(r.from) && Number.isFinite(r.to) && r.to > r.from) return r;
     } catch {
       /* nothing stored */
@@ -315,24 +318,24 @@ export function Stats() {
     return null;
   });
   const [win, setWin] = useState<StatsWindow>(() => {
-    const saved = localStorage.getItem("rigweb.statsWindow");
+    const saved = storageGet("rigweb.statsWindow");
     if (saved === "custom") return range ? "custom" : "week";
     return saved === "day" || saved === "month" || saved === "all" || saved === "week" ? saved : "week";
   });
   useEffect(() => {
-    localStorage.setItem("rigweb.statsWindow", win);
+    storageSet("rigweb.statsWindow", win);
   }, [win]);
   // cumulative charts: each bucket shows the running total over the period
-  const [cum, setCum] = useState(() => localStorage.getItem("rigweb.statsCum") === "1");
+  const [cum, setCum] = useState(() => storageGet("rigweb.statsCum") === "1");
   useEffect(() => {
-    localStorage.setItem("rigweb.statsCum", cum ? "1" : "0");
+    storageSet("rigweb.statsCum", cum ? "1" : "0");
   }, [cum]);
   // when off, reused (cache-hit) tokens drop out of the charts, the cost and
   // the table: fresh + output only. Display mode — the journal and the price
   // list stay untouched.
-  const [reusedOn, setReusedOn] = useState(() => localStorage.getItem("rigweb.statsReused") !== "0");
+  const [reusedOn, setReusedOn] = useState(() => storageGet("rigweb.statsReused") !== "0");
   useEffect(() => {
-    localStorage.setItem("rigweb.statsReused", reusedOn ? "1" : "0");
+    storageSet("rigweb.statsReused", reusedOn ? "1" : "0");
   }, [reusedOn]);
 
   // the <input type="date"> pair — kept in sync with the applied range
@@ -407,7 +410,7 @@ export function Stats() {
     setRange(r);
     setWin("custom");
     setBackTo(null);
-    localStorage.setItem("rigweb.statsRange", JSON.stringify(r));
+    storageSet("rigweb.statsRange", JSON.stringify(r));
   };
 
   const selectWindow = (id: StatsWindow) => {
@@ -418,7 +421,7 @@ export function Stats() {
     setWin(id);
     setRange(null);
     setBackTo(null);
-    localStorage.removeItem("rigweb.statsRange");
+    storageRemove("rigweb.statsRange");
   };
 
   // click on a day column: open that day hour by hour
@@ -429,7 +432,7 @@ export function Stats() {
     setWin("custom");
     setDraftFrom(ymd(t));
     setDraftTo(ymd(t + 86400 - 60));
-    localStorage.setItem("rigweb.statsRange", JSON.stringify(r));
+    storageSet("rigweb.statsRange", JSON.stringify(r));
   };
 
   const back = () => {
@@ -438,11 +441,11 @@ export function Stats() {
     setWin(p.win);
     setRange(p.range);
     if (p.range) {
-      localStorage.setItem("rigweb.statsRange", JSON.stringify(p.range));
+      storageSet("rigweb.statsRange", JSON.stringify(p.range));
       setDraftFrom(ymd(p.range.from));
       setDraftTo(ymd(p.range.to - 60));
     } else {
-      localStorage.removeItem("rigweb.statsRange");
+      storageRemove("rigweb.statsRange");
     }
     setBackTo(null);
   };

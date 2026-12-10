@@ -49,8 +49,8 @@ const sim = {
   cores: Array.from({ length: N_CORES }, () => 8 + Math.random() * 20),
   cpuTemp: 47,
   gpus: [
-    { idx: 0, name: "V100-SXM2-32GB", util: 12, memUsed: 21500, memTotal: 32768, temp: 66, power: 95, powerLimit: GPU_POWER_LIMIT },
-    { idx: 1, name: "V100-SXM2-32GB", util: 8, memUsed: 21000, memTotal: 32768, temp: 63, power: 88, powerLimit: GPU_POWER_LIMIT },
+    { idx: 0, name: "V100-SXM2-32GB", util: 12, memUsed: 21500, memTotal: 32768, temp: 66, power: 95, powerLimit: GPU_POWER_LIMIT, pcieRx: 40, pcieTx: 6 },
+    { idx: 1, name: "V100-SXM2-32GB", util: 8, memUsed: 21000, memTotal: 32768, temp: 63, power: 88, powerLimit: GPU_POWER_LIMIT, pcieRx: 35, pcieTx: 5 },
   ],
   memUsed: 71,
   diskRead: 2,
@@ -150,6 +150,11 @@ function tick() {
     g.util = walk(g.util, 0, loading ? 25 : 97, loading ? 5 : 9);
     g.temp = walk(g.temp, 55, loading ? 71 : 84, 0.7);
     g.power = walk(g.power, 60, loading ? 140 : 265, 6);
+    // PCIe link: rx (host -> GPU) dominates while the engine answers — the
+    // expert cache streams over the link, tx (KV / sampled tokens back) stays
+    // an order lower; the contract (TASK.md) carries both fields
+    g.pcieRx = walk(g.pcieRx, 5, loading ? 180 : 220, 18);
+    g.pcieTx = walk(g.pcieTx, 3, loading ? 30 : 40, 4);
     const targetMem = sim.engine.up ? 20500 + g.idx * 400 : 320;
     g.memUsed += (targetMem - g.memUsed) * 0.06 + (Math.random() - 0.5) * 120;
     g.memUsed = Math.max(200, Math.min(g.memTotal, g.memUsed));
@@ -267,6 +272,8 @@ function buildState() {
       temp_c: Math.round(g.temp),
       power_w: r1(g.power),
       power_limit: g.powerLimit,
+      pcie_rx_mib_s: r1(g.pcieRx),
+      pcie_tx_mib_s: r1(g.pcieTx),
     })),
     mem: {
       total_gib: MEM_TOTAL_GIB,

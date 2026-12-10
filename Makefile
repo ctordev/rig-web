@@ -5,16 +5,22 @@ REQ := $(CURDIR)/server/requirements.txt
 
 .PHONY: dev build test check deploy clean venv
 
-# touch: a re-run of venv on a ready directory does not update the mtime of
-# bin/python, and without this stamp make would re-run venv+pip on every call
-# while requirements stay fresh
-$(PY): $(REQ)
+# stamp file instead of bin/python itself: bin/python is a symlink to the
+# system python — make's mtime comparison follows symlinks (and touching the
+# link would touch the system file) — so a re-run on a ready directory never
+# updates the target's mtime and make re-ran venv+pip on every call
+VENV_STAMP := $(CURDIR)/server/.venv/.rigweb-stamp
+
+$(VENV_STAMP): $(REQ)
 	$(PYTHON) -m venv server/.venv
 	$(PY) -m pip install -q --upgrade pip
 	$(PY) -m pip install -q -r $(REQ)
-	@touch $(PY)
+	@touch $(VENV_STAMP)
 
-venv: $(PY)
+$(PY):
+	@test -x $(PY) || { $(RM) $(VENV_STAMP); $(MAKE) --no-print-directory $(VENV_STAMP); }
+
+venv: $(VENV_STAMP)
 
 # isolated dev data dir (.dev-data, git-ignored): the fake-mode usage worker
 # persists synthetic requests, and without this every `make dev` would pollute

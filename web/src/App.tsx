@@ -2,7 +2,7 @@
 // status), view switching below it.
 
 import { Component, Suspense, lazy, useEffect, useState, type ReactNode } from "react";
-import { useSSE, type StateSnapshot } from "./api";
+import { storageGet, storageSet, useSSE, type StateSnapshot } from "./api";
 import { Dashboard } from "./views/Dashboard";
 import { Models } from "./views/Models";
 import { Strata } from "./views/Strata";
@@ -112,38 +112,15 @@ function Clock() {
 
 const TAB_KEY = "rigweb.tab";
 
-// localStorage is not always usable: private windows and blocked site data
-// throw from the getter, an exhausted quota throws from setItem. Getting it
-// from a useState initialiser without a guard unmounts the whole tree.
-function safeStorage(): Storage | null {
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
-
 function loadTab(): TabId {
-  const ls = safeStorage();
-  if (ls === null) return "dashboard";
-  try {
-    const saved = ls.getItem(TAB_KEY);
-    return saved === "models" || saved === "strata" || saved === "stats" || saved === "server"
-      ? saved
-      : "dashboard";
-  } catch {
-    return "dashboard";
-  }
+  const saved = storageGet(TAB_KEY);
+  return saved === "models" || saved === "strata" || saved === "stats" || saved === "server"
+    ? saved
+    : "dashboard";
 }
 
 function saveTab(tab: TabId): void {
-  const ls = safeStorage();
-  if (ls === null) return;
-  try {
-    ls.setItem(TAB_KEY, tab);
-  } catch {
-    /* storage full or read-only — the tab choice just does not persist */
-  }
+  storageSet(TAB_KEY, tab);
 }
 
 export default function App() {

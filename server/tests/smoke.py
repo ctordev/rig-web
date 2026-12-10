@@ -107,6 +107,11 @@ def check_state():
     report("gpus: pcie rx/tx counters present",
            all("pcie_rx_mib_s" in g and "pcie_tx_mib_s" in g for g in gpus),
            f"gpu0 rx={gpus[0].get('pcie_rx_mib_s') if gpus else None}")
+    report("gpus: every contract field present on every card",
+           all({"idx", "name", "util_pct", "mem_used_mib", "mem_total_mib",
+                "temp_c", "power_w", "power_limit", "pcie_rx_mib_s",
+                "pcie_tx_mib_s"} <= set(g) for g in gpus),
+           f"gpu0 keys={sorted(gpus[0]) if gpus else []}")
     mem = body.get("mem", {})
     report("mem.total/used/avail/swap/hugepages",
            all(k in mem for k in ("total_gib", "used_gib", "avail_gib",
@@ -119,6 +124,9 @@ def check_state():
     st = body.get("strata", {})
     eng = st.get("engine", {})
     report("strata.engine.up=true (fake)", eng.get("up") is True)
+    report("strata.engine carries the contract fields",
+           {"up", "model_id", "state", "context", "parallel", "port"} <= set(eng),
+           f"keys={sorted(eng)}")
     report("strata.monitor present or null", "monitor" in st)
     # the /metrics `live` block rides along: it is the progress card's source for
     # a slot-less (parallel=0) model, whose telemetry requests have no counters
@@ -129,6 +137,32 @@ def check_state():
                        and {"state", "prompt_read", "prompt_total",
                             "generated", "max_tokens", "tok_s"} <= set(live)),
            f"keys={sorted(live)[:6] if isinstance(live, dict) else live}")
+
+
+def check_compact_nulls():
+    """events._compact must keep a missing sensor reading None, not 0: the
+    `or 0` flattening once painted «0 °C / 0 W» over a collector that had no
+    answer (a card without a power sensor, a CPU without a temp sensor), and
+    the rule is contract (TASK.md). An in-process guard on a synthetic
+    snapshot costs nothing and catches the regression at the source."""
+    sys.path.insert(0, str(SERVER_DIR))
+    import events
+    snap = {"ts": 1.0,
+            "cpu": {"load1": 0.0, "load5": 0.0, "load15": 0.0,
+                    "cores_pct": [], "temp_c": None},
+            "gpus": [{"idx": 0, "name": "X", "util_pct": None,
+                      "mem_used_mib": None, "mem_total_mib": None,
+                      "temp_c": None, "power_w": None, "power_limit": None,
+                      "pcie_rx_mib_s": None, "pcie_tx_mib_s": None}],
+            "mem": {}, "disk": {}, "net": {}, "strata": {}}
+    rec = events._compact(snap)
+    g = (rec.get("gpus") or [{}])[0]
+    keys = ("util_pct", "mem_used_mib", "mem_total_mib", "temp_c", "power_w",
+            "power_limit", "pcie_rx_mib_s", "pcie_tx_mib_s")
+    report("history projection keeps null sensor readings (not zeroes)",
+           all(g.get(k) is None for k in keys)
+           and rec.get("cpu", {}).get("temp_c") is None,
+           f"g={ {k: g.get(k) for k in keys[:3]} }")
 
 
 def check_models():
@@ -641,6 +675,7 @@ def main():
         check_starter_parser()
         check_start_stop()
         check_history()
+        check_compact_nulls()
         check_power()
         check_stats()
         check_write_protection()
