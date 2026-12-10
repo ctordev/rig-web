@@ -24,7 +24,7 @@ import {
   type StateSnapshot,
 } from "../api";
 import { Chart, Sparkline, trailingMean, type SeriesSpec } from "../components/Chart";
-import { Badge, Card, EmptyState, Stats, type BadgeTone } from "../components/ui";
+import { Badge, Card, Disclosure, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { C, FILL } from "../palette";
 
 
@@ -835,60 +835,62 @@ export function Strata({
         )}
 
         <Card wide title="Последние запросы" badge={<Badge tone="dim">{recent.length} в кольце</Badge>}>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>время</th>
-                  <th>id</th>
-                  <th>статус</th>
-                  <th className="num">длит.</th>
-                  <th className="num">prompt</th>
-                  <th className="num">кэш-повтор</th>
-                  <th className="num">output</th>
-                  <th className="num">prefill, t/s</th>
-                  <th className="num">decode, t/s</th>
-                  <th className="num">1-й токен</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recent.length === 0 && (
-                  <tr><td colSpan={10} className="muted">запросов ещё не было</td></tr>
-                )}
-                {recent.slice(0, 10).map((r) => {
-                  const reuse = r.prompt_tokens ? ((r.reused ?? 0) / r.prompt_tokens) * 100 : null;
-                  // the engine web app's numbers: fresh tokens over the prefill
-                  // window; decode over the decode window (the engine's own
-                  // decode_tok_s is output_tokens/(decode_ms/1000) too)
-                  const fresh = r.prompt_tokens != null ? Math.max(0, r.prompt_tokens - (r.reused ?? 0)) : 0;
-                  const prefillRate = fresh > 0 && r.prompt_ms ? fresh / (r.prompt_ms / 1000) : null;
-                  const decodeRate = r.output_tokens != null && r.decode_ms ? r.output_tokens / (r.decode_ms / 1000) : null;
-                  const fin = FINISH[r.finish ?? ""];
-                  return (
-                    <tr key={r.id ?? r.time}>
-                      <td className="mono">{fmtClock(r.time ?? null)}</td>
-                      <td className="mono">{r.id}</td>
-                      <td>
-                        {fin ? <Badge tone={fin.tone}>{fin.label}</Badge>
-                             : <Badge tone="dim">{r.finish ?? "—"}</Badge>}
-                      </td>
-                      <td className="num">{num(r.duration_s, 1)} с</td>
-                      <td className="num">{fmtTok(r.prompt_tokens)}</td>
-                      <td className="num">{reuse != null ? `${num(reuse, 0)} %` : "—"}</td>
-                      <td className="num">{fmtTok(r.output_tokens)}</td>
-                      <td className="num" title={r.prompt_ms != null ? `${num(r.prompt_ms, 0)} мс` : undefined}>
-                        {prefillRate != null ? num(prefillRate, 0) : "—"}
-                      </td>
-                      <td className="num" title={r.decode_ms != null ? `${num(r.decode_ms, 0)} мс` : undefined}>
-                        {decodeRate != null ? num(decodeRate, 1) : "—"}
-                      </td>
-                      <td className="num">{num(r.first_engine_token_s, 2)} с</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <Disclosure summary={`последние ${recent.length}`}>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>время</th>
+                    <th>id</th>
+                    <th>статус</th>
+                    <th className="num">длит.</th>
+                    <th className="num">prompt</th>
+                    <th className="num">кэш-повтор</th>
+                    <th className="num">output</th>
+                    <th className="num">prefill, t/s</th>
+                    <th className="num">decode, t/s</th>
+                    <th className="num">1-й токен</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recent.length === 0 && (
+                    <tr><td colSpan={10} className="muted">запросов ещё не было</td></tr>
+                  )}
+                  {recent.slice(0, 10).map((r) => {
+                    const reuse = r.prompt_tokens ? ((r.reused ?? 0) / r.prompt_tokens) * 100 : null;
+                    // the engine web app's numbers: fresh tokens over the prefill
+                    // window; decode over the decode window (the engine's own
+                    // decode_tok_s is output_tokens/(decode_ms/1000) too)
+                    const fresh = r.prompt_tokens != null ? Math.max(0, r.prompt_tokens - (r.reused ?? 0)) : 0;
+                    const prefillRate = fresh > 0 && r.prompt_ms ? fresh / (r.prompt_ms / 1000) : null;
+                    const decodeRate = r.output_tokens != null && r.decode_ms ? r.output_tokens / (r.decode_ms / 1000) : null;
+                    const fin = FINISH[r.finish ?? ""];
+                    return (
+                      <tr key={r.id ?? r.time}>
+                        <td className="mono">{fmtClock(r.time ?? null)}</td>
+                        <td className="mono">{r.id}</td>
+                        <td>
+                          {fin ? <Badge tone={fin.tone}>{fin.label}</Badge>
+                               : <Badge tone="dim">{r.finish ?? "—"}</Badge>}
+                        </td>
+                        <td className="num">{num(r.duration_s, 1)} с</td>
+                        <td className="num">{fmtTok(r.prompt_tokens)}</td>
+                        <td className="num">{reuse != null ? `${num(reuse, 0)} %` : "—"}</td>
+                        <td className="num">{fmtTok(r.output_tokens)}</td>
+                        <td className="num" title={r.prompt_ms != null ? `${num(r.prompt_ms, 0)} мс` : undefined}>
+                          {prefillRate != null ? num(prefillRate, 0) : "—"}
+                        </td>
+                        <td className="num" title={r.decode_ms != null ? `${num(r.decode_ms, 0)} мс` : undefined}>
+                          {decodeRate != null ? num(decodeRate, 1) : "—"}
+                        </td>
+                        <td className="num">{num(r.first_engine_token_s, 2)} с</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Disclosure>
           <div className="hint">кэш-повтор — доля prompt-токенов, переиспользованных из prompt cache</div>
         </Card>
       </div>

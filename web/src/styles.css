@@ -535,6 +535,47 @@ body {
   margin-top: 4px;
 }
 
+/* ---- collapsible tables (phones) ---- */
+
+/* the wide request/process tables eat the phone's vertical space: under
+   700 px they collapse into <details> (Disclosure in ui.tsx); above it
+   they start open and the summary hides, so desktop looks as before */
+.disclosure-summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  font-size: 13px;
+  padding: 6px 2px 4px;
+  list-style-position: inside;
+}
+
+.disclosure-summary:hover {
+  color: var(--text);
+}
+
+@media (min-width: 701px) {
+  details[open] > .disclosure-summary {
+    display: none;
+  }
+}
+
+/* phones: the wide tables scroll sideways — the first column (id, time,
+   command) pins to the scroller's left edge so swiped rows stay
+   identifiable, and a right-edge fade hints at more content. The fade is
+   the wrap's own background (attachment scroll by default), so it stays
+   at the visible edge instead of sliding with the content */
+@media (max-width: 700px) {
+  .table th:first-child,
+  .table td:first-child {
+    position: sticky;
+    left: 0;
+    background: var(--card);
+  }
+
+  .table-wrap {
+    background: linear-gradient(to left, var(--card), transparent) no-repeat right top / 18px 100%;
+  }
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;
@@ -1610,6 +1651,16 @@ a.btn {
 }
 
 @media (max-width: 900px) {
+  .speed-mini-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* two columns again on the widest screens: the card sits beside the CPU
+   card and stretches to its height (the core grid), so four narrow cells
+   would leave half the card empty under their height-capped charts — a
+   2×2 grid of ~300 px cells fills the row the way it always did */
+@media (min-width: 1201px) {
   .speed-mini-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

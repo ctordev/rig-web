@@ -7,7 +7,7 @@ import { effRequestState, engineDeviceIndices, fmtNum, liveActive, pcieSum } fro
 import { Chart, trailingMean, type SeriesSpec } from "../components/Chart";
 import { CpuCores } from "../components/CpuCores";
 import { heatGradient } from "../components/heat";
-import { Badge, Card, Stats } from "../components/ui";
+import { Badge, Card, Disclosure, Stats } from "../components/ui";
 import { C, FILL } from "../palette";
 
 const WINDOWS: { sec: number; label: string }[] = [
@@ -595,33 +595,35 @@ export function Dashboard({
               table below stays — it shows what no legend can */}
           <Card title="Диск">
             <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={DISK_SPECS} height={110} windowSec={windowSec} y2Range={PCT_RANGE} fmt={(v) => fmtNum(v, 1)} />
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>PID</th>
-                    <th>процесс</th>
-                    <th className="num">чтение, МиБ/с</th>
-                    <th className="num">запись, МиБ/с</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {topProcs.length === 0 && (
+            <Disclosure summary={`топ процессов · ${topProcs.length}`}>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
                     <tr>
-                      <td colSpan={4} className="muted">нет активных читателей/писателей</td>
+                      <th>PID</th>
+                      <th>процесс</th>
+                      <th className="num">чтение, МиБ/с</th>
+                      <th className="num">запись, МиБ/с</th>
                     </tr>
-                  )}
-                  {topProcs.map((p) => (
-                    <tr key={p.pid} className={p.cmd.toLowerCase().includes("strata") ? "hot" : ""}>
-                      <td className="mono">{p.pid}</td>
-                      <td className="mono cmd" title={p.cmd}>{p.cmd}</td>
-                      <td className="num">{fmtNum(p.read_mib_s, 1)}</td>
-                      <td className="num">{fmtNum(p.write_mib_s, 1)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {topProcs.length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="muted">нет активных читателей/писателей</td>
+                      </tr>
+                    )}
+                    {topProcs.map((p) => (
+                      <tr key={p.pid} className={p.cmd.toLowerCase().includes("strata") ? "hot" : ""}>
+                        <td className="mono">{p.pid}</td>
+                        <td className="mono cmd" title={p.cmd}>{p.cmd}</td>
+                        <td className="num">{fmtNum(p.read_mib_s, 1)}</td>
+                        <td className="num">{fmtNum(p.write_mib_s, 1)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Disclosure>
             <div className="hint">скорость чтения процессов strata — это скорость загрузки модели</div>
           </Card>
         </div>

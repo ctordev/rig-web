@@ -2,7 +2,7 @@
 // compact sparklines. Data flows in as aligned arrays; the chart instance
 // is created once and updated with setData() on every tick.
 
-import { useEffect, useMemo, useRef, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { fmtNum } from "../api";
@@ -245,6 +245,10 @@ export function Chart({
   emptyHint = "нет данных",
 }: ChartProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  // the y axis is a fixed 46 px column — a third of a 146 px mini chart.
+  // Narrow containers rebuild the chart with a slimmer axis (the uPlot
+  // axis size is a construction option, so it cannot be swapped in place)
+  const [narrowAxis, setNarrowAxis] = useState(false);
   const chartRef = useRef<uPlot | null>(null);
   const heatPaintRef = useRef<(() => void) | null>(null);
   // viewport clock in data-time seconds: advances with wall clock only,
@@ -293,7 +297,7 @@ export function Chart({
           {
             stroke: axisColor,
             font: AXIS_FONT,
-            size: 46,
+            size: narrowAxis ? 34 : 46,
             grid: { show: true, stroke: gridColor, width: 1 },
           },
           // uPlot's default side for the third axis is LEFT (side: 3), which
@@ -304,7 +308,7 @@ export function Chart({
                 {
                   stroke: axisColor,
                   font: AXIS_FONT,
-                  size: 46,
+                  size: narrowAxis ? 34 : 46,
                   scale: "y2",
                   side: 1,
                   grid: { show: false },
@@ -755,7 +759,24 @@ export function Chart({
 
     const ro = new ResizeObserver(() => {
       const w = wrapRef.current?.clientWidth ?? 0;
-      const h = fill ? (wrapRef.current?.clientHeight ?? 0) : height;
+      // only a threshold crossing re-renders; React bails on the same value
+      setNarrowAxis(w > 0 && w < 260);
+      // height cap: a chart is never taller than 3/4 of its width — narrow
+      // cards get short charts instead of tall thin columns. The cap pins
+      // both flex bounds: max-height stops the stretch into leftover row
+      // space (a wrapped legend's extra line would grow the wrap past it),
+      // and min-height only when the cap bites — otherwise the stylesheet's
+      // floor (var(--fill-min), or the low 120 px one in the dashboard's
+      // two-column row) keeps its say and wide screens stay as designed
+      const cap = Math.round(w * 0.75);
+      const wrap = wrapRef.current;
+      if (wrap && fill) {
+        wrap.style.maxHeight = `${cap}px`;
+        wrap.style.minHeight = cap < height ? `${cap}px` : "";
+      }
+      const h = fill
+        ? Math.min(wrap?.clientHeight ?? 0, cap)
+        : Math.min(height, cap);
       if (w > 0 && h > 0) {
         chart.setSize({ width: w, height: h });
         // the size/plot box already sits in the cache signature; the bump is
@@ -776,7 +797,7 @@ export function Chart({
       chartRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [compact, height, fill, specsKey, yKey, y2Key]);
+  }, [compact, height, fill, specsKey, yKey, y2Key, narrowAxis]);
 
   // push new data on every tick
   useEffect(() => {

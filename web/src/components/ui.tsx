@@ -1,6 +1,6 @@
 // Small shared presentational components: cards, stats, badges.
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 export function Card({
   title,
@@ -51,6 +51,27 @@ export function Badge({ tone = "dim", children, title }: { tone?: BadgeTone; chi
     <span className={`badge badge-${tone}`} title={title}>
       <span className="badge-text">{children}</span>
     </span>
+  );
+}
+
+/** A <details> for the wide tables: collapsed on phones, where the ten-
+ *  column request tables eat the page's vertical space, open on wide ones
+ *  (where the summary hides itself, CSS, so desktop looks as before). The
+ *  content stays in the DOM either way; the open state follows the
+ *  breakpoint until the user toggles it by hand. */
+export function Disclosure({ summary, children }: { summary: ReactNode; children: ReactNode }) {
+  const [open, setOpen] = useState(() => !window.matchMedia("(max-width: 700px)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 700px)");
+    const onChange = () => setOpen(!mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return (
+    <details className="disclosure" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="disclosure-summary">{summary}</summary>
+      {children}
+    </details>
   );
 }
 

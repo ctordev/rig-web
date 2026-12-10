@@ -141,7 +141,9 @@ function Bars({
   const n = Math.max(labels.length, 1);
   const bw = 100 / n;
   const pad = Math.min(bw * 0.15, 0.9);
-  const every = Math.max(1, Math.ceil(n / 8));
+  // eight labels across on desktop, six on phones — «05.12» at 12 px clips
+  // in a ~260 px plot; read at render, the chart re-renders on every tick
+  const every = Math.max(1, Math.ceil(n / (window.matchMedia("(max-width: 700px)").matches ? 6 : 8)));
   // average of the bucket sums over buckets that actually have data
   const activeN = totals.filter((t) => t > 0).length;
   const avg = showAvg && activeN > 0 ? totals.reduce((s, t) => s + t, 0) / activeN : 0;
@@ -207,7 +209,11 @@ function Bars({
                 height={100}
                 fill="transparent"
                 onMouseEnter={() => setHover(i)}
-                onClick={() => onBarClick?.(i)}
+                // touch has no hover: a tap shows the tooltip on charts
+                // without a drill-down, and a second tap hides it again
+                onClick={() =>
+                  onBarClick ? onBarClick(i) : setHover((h) => (h === i ? null : i))
+                }
               />
             ))}
           </svg>
