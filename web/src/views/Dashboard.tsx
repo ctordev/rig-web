@@ -125,12 +125,13 @@ const STRATA_ANSWER_SPEC: SeriesSpec[] = [
 ];
 const STRATA_PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const STRATA_ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
-// per-GPU PCIe link traffic: rx = host -> GPU (the expert streaming
-// direction), tx = GPU -> host; a card without NVML counters keeps nulls —
-// a gap, not zero traffic
+// PCIe link traffic as a stacked pair: the tx band at the bottom, the rx
+// band above it (series 1 is the cumulative rx+tx — its line is the total,
+// the band between the lines is rx); a card without NVML counters keeps
+// nulls — a gap, not zero traffic
 const PCIE_SPECS: SeriesSpec[] = [
-  { label: "rx, МиБ/с", color: C.cyan, fill: FILL.cyan },
   { label: "tx, МиБ/с", color: C.pink, fill: FILL.pink },
+  { label: "rx+tx, МиБ/с", color: C.cyan, fill: FILL.cyan },
 ];
 
 // a counter, not a rate: no fraction, and digit separators like the Strata
@@ -204,6 +205,7 @@ export function Dashboard({
     const gpuTemp: (number | null)[][] = Array.from({ length: nGpu }, () => []);
     const gpuPcieRx: (number | null)[][] = Array.from({ length: nGpu }, () => []);
     const gpuPcieTx: (number | null)[][] = Array.from({ length: nGpu }, () => []);
+    const gpuPcieSum: (number | null)[][] = Array.from({ length: nGpu }, () => []);
 
     for (const p of win) {
       cpuAvg.push(avg(p.cpu?.cores_pct));
@@ -230,6 +232,11 @@ export function Dashboard({
         gpuTemp[i].push(g ? (g.temp_c ?? null) : null);
         gpuPcieRx[i].push(g ? (g.pcie_rx_mib_s ?? null) : null);
         gpuPcieTx[i].push(g ? (g.pcie_tx_mib_s ?? null) : null);
+        gpuPcieSum[i].push(
+          g && (g.pcie_rx_mib_s != null || g.pcie_tx_mib_s != null)
+            ? (g.pcie_rx_mib_s ?? 0) + (g.pcie_tx_mib_s ?? 0)
+            : null,
+        );
       }
     }
     return {
@@ -237,7 +244,7 @@ export function Dashboard({
       memUsed, memAvail, hugeGiB,
       dRead, dWrite, dIo,
       netRx, netTx,
-      gpuUtil, gpuTemp, gpuPcieRx, gpuPcieTx,
+      gpuUtil, gpuTemp, gpuPcieRx, gpuPcieTx, gpuPcieSum,
     };
   }, [win]);
 
@@ -289,6 +296,9 @@ export function Dashboard({
       act0: act.map((v) => v ?? 0),
       pcieRx,
       pcieTx,
+      // cumulative rx+tx for the stacked PCI chart (both null = gap)
+      pcieSum: pcieRx.map((v, j) =>
+        v == null && pcieTx[j] == null ? null : (v ?? 0) + (pcieTx[j] ?? 0)),
     };
   }, [points]);
   const lastFinite = (arr: (number | null)[]): number | null => {
@@ -299,6 +309,16 @@ export function Dashboard({
     return null;
   };
   const cpuTempNow = lastFinite(d.cpuTemp);
+  // legend note for the stacked PCI chart: the rx band's own number (the
+  // chip's main value is the rx+tx total, written as text)
+  const pcieRxNote = (arr: (number | null)[]) => (i: number): string | null => {
+    if (i !== 1) return null;
+    for (let j = arr.length - 1; j >= 0; j--) {
+      const v = arr[j];
+      if (v != null && !Number.isNaN(v)) return `rx ${fmtNum(v, 0)}`;
+    }
+    return null;
+  };
 
   // The speed tiles read the newest live frame only. Once the engine stops,
   // every new snapshot carries monitor=null (rates=null), but the old
@@ -466,7 +486,7 @@ export function Dashboard({
             <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
             <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
-            <Chart times={strataHist.times} values={[strataHist.pcieRx, strataHist.pcieTx]} specs={PCIE_SPECS} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.pcieTx, strataHist.pcieSum]} specs={PCIE_SPECS} stacked height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} legendNote={pcieRxNote(strataHist.pcieRx)} />
           </div>
         </Card>
 
@@ -521,12 +541,14 @@ export function Dashboard({
                     />
                     <Chart
                       times={times}
-                      values={[d.gpuPcieRx[i] ?? [], d.gpuPcieTx[i] ?? []]}
+                      values={[d.gpuPcieTx[i] ?? [], d.gpuPcieSum[i] ?? []]}
                       specs={PCIE_SPECS}
+                      stacked
                       height={100}
                       windowSec={windowSec}
                       fmt={(v) => fmtNum(v, 0)}
                       yMinFixed={0}
+                      legendNote={pcieRxNote(d.gpuPcieRx[i] ?? [])}
                     />
                   </div>
                 </div>

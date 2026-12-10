@@ -33,12 +33,14 @@ const ANSWER_SPEC: SeriesSpec[] = [
 ];
 const PREFILL_LIVE_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
-// host-wide PCIe link traffic (all GPUs summed): rx = host -> GPU, the
-// direction the expert streaming dominates; a host whose cards do not
-// report the NVML counters keeps nulls — a gap, not zero traffic
+// host-wide PCIe link traffic (all GPUs summed) as a stacked pair: the tx
+// band at the bottom, the rx band above it (series 1 is the cumulative
+// rx+tx — its line is the total, the band between the lines is rx); a host
+// whose cards do not report the NVML counters keeps nulls — a gap, not zero
+// traffic
 const PCIE_SPEC: SeriesSpec[] = [
-  { label: "rx, МиБ/с", color: C.cyan, fill: FILL.cyan },
   { label: "tx, МиБ/с", color: C.pink, fill: FILL.pink },
+  { label: "rx+tx, МиБ/с", color: C.cyan, fill: FILL.cyan },
 ];
 
 // the live-requests table caps its rows; the badge above still counts every
@@ -141,8 +143,23 @@ export function Strata({
       act0: act.map((v) => v ?? 0),
       pcieRx,
       pcieTx,
+      // cumulative rx+tx for the stacked PCI chart (both null = gap)
+      pcieSum: pcieRx.map((v, j) =>
+        v == null && pcieTx[j] == null ? null : (v ?? 0) + (pcieTx[j] ?? 0)),
     };
   }, [points]);
+
+  // legend note for the stacked PCI chart: the rx band's own number (the
+  // chip's main value is the rx+tx total, written as text)
+  const pcieRxNote = (i: number): string | null => {
+    if (i !== 1) return null;
+    const arr = hist.pcieRx;
+    for (let j = arr.length - 1; j >= 0; j--) {
+      const v = arr[j];
+      if (v != null && !Number.isNaN(v)) return `rx ${num(v, 0)}`;
+    }
+    return null;
+  };
 
   // per-slot decode speed history (60 s) from the SSE points; the monitor
   // cache behind it refreshes every 1 s, so the grid steps at that rate
@@ -514,7 +531,7 @@ export function Strata({
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">PCI, МиБ/с</div>
-              <Chart times={hist.times} values={[hist.pcieRx, hist.pcieTx]} specs={PCIE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
+              <Chart times={hist.times} values={[hist.pcieTx, hist.pcieSum]} specs={PCIE_SPEC} stacked height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} legendNote={pcieRxNote} />
             </div>
           </div>
         </Card>
