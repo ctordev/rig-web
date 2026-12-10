@@ -40,3 +40,11 @@ export function heatRgba(pct: number, alpha: number): string {
   const [r, g, b] = ramp(pct);
   return `rgba(${r},${g},${b},${alpha})`;
 }
+
+/** CSS gradient matching the ramp — for legend chips (Dashboard). Derived
+ *  from STOPS with their percent positions, so the chip cannot drift from
+ *  the colours the heat line actually plots. */
+export function heatGradient(): string {
+  const parts = STOPS.map(([p, rgb]) => `rgb(${rgb.join(",")}) ${p}%`);
+  return `linear-gradient(90deg,${parts.join(",")})`;
+}

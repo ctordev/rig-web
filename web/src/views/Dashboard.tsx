@@ -6,6 +6,7 @@ import type { MonitorRequest, StateSnapshot } from "../api";
 import { fmtNum, liveActive, pcieSum } from "../api";
 import { Chart, trailingMean, type SeriesSpec } from "../components/Chart";
 import { CpuCores } from "../components/CpuCores";
+import { heatGradient } from "../components/heat";
 import { Badge, Card, Stats } from "../components/ui";
 import { C, FILL } from "../palette";
 
@@ -17,9 +18,9 @@ const WINDOWS: { sec: number; label: string }[] = [
 
 const PCT_RANGE: [number, number] = [0, 100];
 
-// the util line is coloured by load (heat); the per-GPU row charts use
-// flat colors
-const HEAT_GRADIENT = "linear-gradient(90deg,#4ade80,#fbbf24,#f87171)";
+// the util line is coloured by load (heat); the legend chip gradient is
+// derived from the same stops (heat.ts) so the two cannot drift apart
+const HEAT_GRADIENT = heatGradient();
 
 // temperature line colour: green below 40 °C, amber around 60, red at 80+
 const TEMP_STOPS: [number, [number, number, number]][] = [
