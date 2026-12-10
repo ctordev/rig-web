@@ -50,7 +50,8 @@ rig-web/
 │   ├── config.py         # пути и порт из переменных окружения
 │   ├── collectors/       # плагины метрик: каждый — свой файл, collect() -> dict
 │   │   ├── cpu.py        # loadavg, psutil.cpu_percent(percore)
-│   │   ├── gpu.py        # nvidia-smi --query-gpu (util, mem, temp, power)
+│   │   ├── gpu.py        # nvidia-smi --query-gpu (util, mem, temp, power);
+│   │   │                 #   pcie rx/tx — NVML через ctypes, без зависимостей
 │   │   ├── mem.py        # /proc/meminfo + AnonHugePages
 │   │   ├── diskio.py     # /proc/diskstats + скорость чтения процессов strata
 │   │   │                 #   (/proc/<pid>/io) — это «скорость загрузки модели»

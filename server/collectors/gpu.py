@@ -14,6 +14,7 @@ When neither source yields a card the collector returns an empty list and the
 UI shows "no GPUs"; it never invents cards. Synthetic values are produced only
 in fake mode (RIG_WEB_FAKE=1), for development and the smoke test.
 """
+import ctypes
 import logging
 import re
 import shutil
@@ -42,6 +43,65 @@ _GPU_CACHE: dict = {"ts": 0.0, "data": None}
 # missing a `which` twice a second is pure noise on the snapshot pipeline.
 _SMI_WHICH_SEC = 60.0
 _SMI: dict = {"path": None, "checked": float("-inf")}
+
+# PCIe link throughput (rx/tx) comes from NVML in-process: nvidia-smi
+# --query-gpu has no throughput field, and a dmon call would be a second
+# fork on every tick. ctypes keeps the venv dependency-free — the pynvml
+# package wraps the same calls. Counter ids from nvml.h:
+# NVML_PCIE_UTIL_TX_BYTES = 0, NVML_PCIE_UTIL_RX_BYTES = 1; the answer is
+# KB/s. Consumer cards may not support the counters: that reads as a null
+# field, not as zero (the same rule as a missing temperature sensor).
+_NVML_LOCK = threading.Lock()
+_NVML: dict = {"lib": None, "tried": False}
+
+
+def _nvml():
+    """Initialised libnvidia-ml.so.1, or None when it is unavailable.
+
+    Probed at most once: a missing library is a fact about the host, not a
+    condition that changes between ticks. Only called on a host where
+    nvidia-smi already listed cards, so the driver is there to be found.
+    """
+    with _NVML_LOCK:
+        if not _NVML["tried"]:
+            _NVML["tried"] = True
+            try:
+                lib = ctypes.CDLL("libnvidia-ml.so.1")
+                if lib.nvmlInit_v2() == 0:
+                    _NVML["lib"] = lib
+            except OSError:
+                _NVML["lib"] = None
+        return _NVML["lib"]
+
+
+def _pcie_counters(lib, cards: list[dict]) -> None:
+    """Add pcie_rx_mib_s / pcie_tx_mib_s to each NVIDIA card in place.
+
+    rx = host -> GPU (the engine streams experts from RAM over the link),
+    tx = GPU -> host. Best effort per card: a card that does not answer NVML
+    keeps nulls, and so does the whole list when NVML is unavailable —
+    rx=215917, tx=31396 KB/s is what a busy decode looks like on a V100
+    (rx dominates: the expert cache streams over the link).
+    """
+    for g in cards:
+        rx = tx = None
+        vendor_idx = g.get("vendor_idx")
+        if lib is not None and vendor_idx is not None:
+            try:
+                handle = ctypes.c_void_p()
+                if lib.nvmlDeviceGetHandleByIndex(vendor_idx, ctypes.byref(handle)) == 0:
+                    def counter(kind: int) -> float | None:
+                        val = ctypes.c_uint()
+                        if lib.nvmlDeviceGetPcieThroughput(handle, kind, ctypes.byref(val)) != 0:
+                            return None
+                        return round(val.value / 1024.0, 1)
+                    rx = counter(1)  # NVML_PCIE_UTIL_RX_BYTES
+                    tx = counter(0)  # NVML_PCIE_UTIL_TX_BYTES
+            except Exception:
+                rx = tx = None
+        g["pcie_rx_mib_s"] = rx
+        g["pcie_tx_mib_s"] = tx
+
 
 # A GPU model string is static per PCI slot: resolve the lspci name once.
 _NAME_LOCK = threading.Lock()
@@ -229,6 +289,9 @@ def _collect_nvidia(now: float) -> list[dict]:
         _nvidia_failed(now, why)
         return _nvidia_last_good(now)
     if cards:
+        # enrich before the good-cache update, so the grace window keeps
+        # serving the counters too
+        _pcie_counters(_nvml(), cards)
         with _NV_LOCK:
             _NV.update(fail_ts=0.0, good=cards, good_ts=time.monotonic())
         return [dict(g) for g in cards]
@@ -337,6 +400,10 @@ def _fake():
             "temp_c": int(65 + 12 * math.sin(t / 37.0 + i)),
             "power_w": round(180.0 + 90.0 * (0.5 + 0.5 * math.sin(t / 13.0 + i)), 1),
             "power_limit": 300,
+            # a busy decode: rx (host -> GPU, expert streaming) dominates,
+            # tx (KV / sampled tokens back) stays an order lower
+            "pcie_rx_mib_s": round(120.0 + 100.0 * (0.5 + 0.5 * math.sin(t / 7.0 + i)), 1),
+            "pcie_tx_mib_s": round(18.0 + 14.0 * (0.5 + 0.5 * math.sin(t / 5.0 + 1.7 * i)), 1),
         })
     return {"gpus": gpus}
 

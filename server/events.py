@@ -68,6 +68,11 @@ def _compact(snap: dict) -> dict:
                 "temp_c": g.get("temp_c"),
                 "power_w": g.get("power_w"),
                 "power_limit": g.get("power_limit"),
+                # NVML PCIe link counters, the same None-means-gap rule: a
+                # host whose cards do not report them (AMD, consumer NVIDIA)
+                # keeps nulls and the charts show a gap, not zero traffic
+                "pcie_rx_mib_s": g.get("pcie_rx_mib_s"),
+                "pcie_tx_mib_s": g.get("pcie_tx_mib_s"),
             }
             for g in (snap.get("gpus") or [])
         ],

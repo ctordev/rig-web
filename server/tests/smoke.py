@@ -273,6 +273,13 @@ def check_history():
            all(isinstance(p, dict) and isinstance(p.get("ts"), (int, float))
                and set(fields) <= set(p) for p in pts),
            f"points={len(pts)}")
+    # _compact projects every gpu field the charts read; the pcie counters
+    # must survive the projection or the fresh-page charts stay empty
+    report("history: gpus keep the pcie rx/tx projection fields",
+           all("pcie_rx_mib_s" in g and "pcie_tx_mib_s" in g
+               for p in pts if isinstance(p, dict)
+               for g in (p.get("gpus") or [])),
+           "rx/tx present on every gpu of every point")
     ts = [p.get("ts") for p in pts if isinstance(p, dict)]
     report("history: ts strictly ascending (oldest first)",
            all(b > a for a, b in zip(ts, ts[1:])), f"first={ts[:1]} last={ts[-1:]}")

@@ -764,10 +764,10 @@ body {
   min-width: 0;
 }
 
-/* temperature | power | memory row inside each GPU card */
-.gpu-trio {
+/* temperature | power | memory | pcie row inside each GPU card */
+.gpu-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin-top: 6px;
 }
@@ -781,8 +781,8 @@ body {
 }
 
 @media (max-width: 900px) {
-  .gpu-trio {
-    grid-template-columns: minmax(0, 1fr);
+  .gpu-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -1374,16 +1374,16 @@ a.btn {
 /* ---- strata view: per-slot speed cells ---- */
 .speed-mini-grid {
   display: grid;
-  /* always three equal columns stretched to the card width (auto-fit
-     wrapped 2+1 on narrower cards, leaving the block misaligned) */
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* always four equal columns stretched to the card width (auto-fit
+     wrapped 2+2 / 2+1 on narrower cards, leaving the block misaligned) */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin-top: 4px;
 }
 
 @media (max-width: 900px) {
   .speed-mini-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

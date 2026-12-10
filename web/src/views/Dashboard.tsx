@@ -3,8 +3,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { MonitorRequest, StateSnapshot } from "../api";
-import { fmtNum, liveActive } from "../api";
-import { Chart, type SeriesSpec } from "../components/Chart";
+import { fmtNum, liveActive, pcieSum } from "../api";
+import { Chart, trailingMean, type SeriesSpec } from "../components/Chart";
 import { CpuCores } from "../components/CpuCores";
 import { Badge, Card, Stats } from "../components/ui";
 import { C, FILL } from "../palette";
@@ -17,7 +17,8 @@ const WINDOWS: { sec: number; label: string }[] = [
 
 const PCT_RANGE: [number, number] = [0, 100];
 
-// the util line is coloured by load (heat); trio charts use flat colors
+// the util line is coloured by load (heat); the per-GPU row charts use
+// flat colors
 const HEAT_GRADIENT = "linear-gradient(90deg,#4ade80,#fbbf24,#f87171)";
 
 // temperature line colour: green below 40 °C, amber around 60, red at 80+
@@ -70,9 +71,22 @@ const NET_SPECS: SeriesSpec[] = [
   { label: "tx, МиБ/с", color: C.blue, fill: FILL.blue },
 ];
 
-const STRATA_ANSWER_SPEC: SeriesSpec[] = [{ label: "answer, tok/s", color: C.green, fill: FILL.green }];
+const STRATA_ANSWER_SPEC: SeriesSpec[] = [
+  { label: "answer, tok/s", color: C.green, fill: FILL.green },
+  // the averaged line the bouncing per-request rate is read against: a
+  // trailing 30 s mean of the plotted series, dashed so it never reads as
+  // a second measurement
+  { label: "среднее 30с", color: C.amber, dash: [4, 3] },
+];
 const STRATA_PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const STRATA_ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
+// per-GPU PCIe link traffic: rx = host -> GPU (the expert streaming
+// direction), tx = GPU -> host; a card without NVML counters keeps nulls —
+// a gap, not zero traffic
+const PCIE_SPECS: SeriesSpec[] = [
+  { label: "rx, МиБ/с", color: C.cyan, fill: FILL.cyan },
+  { label: "tx, МиБ/с", color: C.pink, fill: FILL.pink },
+];
 
 function avg(arr: number[] | undefined): number | null {
   if (!arr || arr.length === 0) return null;
@@ -139,6 +153,8 @@ export function Dashboard({
     const gpuMem: (number | null)[][] = Array.from({ length: nGpu }, () => []);
     const gpuTemp: (number | null)[][] = Array.from({ length: nGpu }, () => []);
     const gpuPower: (number | null)[][] = Array.from({ length: nGpu }, () => []);
+    const gpuPcieRx: (number | null)[][] = Array.from({ length: nGpu }, () => []);
+    const gpuPcieTx: (number | null)[][] = Array.from({ length: nGpu }, () => []);
 
     for (const p of win) {
       cpuAvg.push(avg(p.cpu?.cores_pct));
@@ -165,6 +181,8 @@ export function Dashboard({
         gpuMem[i].push(g && (g.mem_total_mib ?? 0) > 0 ? ((g.mem_used_mib ?? 0) / (g.mem_total_mib as number)) * 100 : null);
         gpuTemp[i].push(g ? (g.temp_c ?? null) : null);
         gpuPower[i].push(g ? (g.power_w ?? null) : null);
+        gpuPcieRx[i].push(g ? (g.pcie_rx_mib_s ?? null) : null);
+        gpuPcieTx[i].push(g ? (g.pcie_tx_mib_s ?? null) : null);
       }
     }
     return {
@@ -172,7 +190,7 @@ export function Dashboard({
       memUsed, memAvail, hugeGiB,
       dRead, dWrite, dIo,
       netRx, netTx,
-      gpuUtil, gpuMem, gpuTemp, gpuPower,
+      gpuUtil, gpuMem, gpuTemp, gpuPower, gpuPcieRx, gpuPcieTx,
     };
   }, [win]);
 
@@ -192,13 +210,21 @@ export function Dashboard({
     const ans: (number | null)[] = [];
     const pre: (number | null)[] = [];
     const act: (number | null)[] = [];
+    const pcieRx: (number | null)[] = [];
+    const pcieTx: (number | null)[] = [];
     for (const p of points) {
       times.push(p.ts);
       const r = p.strata?.monitor?.rates ?? null;
       ans.push(r?.answer_tok_s ?? null);
       pre.push(r?.prefill_tok_s ?? null);
       act.push(p.strata?.monitor?.work?.active ?? null);
+      // host-wide PCIe link traffic (all GPUs summed), the same series the
+      // Strata tab's «Скорость» block charts
+      const pc = pcieSum(p.gpus);
+      pcieRx.push(pc.rx);
+      pcieTx.push(pc.tx);
     }
+    const ans0 = ans.map((v) => v ?? 0);
     return {
       times,
       ans,
@@ -208,9 +234,12 @@ export function Dashboard({
       // as a line at the bottom instead of an empty graph; the badge/tiles
       // keep the nulls and NAME the state instead — "движок простаивает"
       // while the engine is up, "движок остановлен" when it is down
-      ans0: ans.map((v) => v ?? 0),
+      ans0,
+      ansMean: trailingMean(times, ans0, 30),
       pre0: pre.map((v) => v ?? 0),
       act0: act.map((v) => v ?? 0),
+      pcieRx,
+      pcieTx,
     };
   }, [points]);
   const lastFinite = (arr: (number | null)[]): number | null => {
@@ -232,6 +261,9 @@ export function Dashboard({
   const strataAns = liveRates?.answer_tok_s ?? null;
   const strataPref = liveRates?.prefill_tok_s ?? null;
   const strataAct = engineUp ? (latest?.strata?.monitor?.work?.active ?? 0) : 0;
+  // host-wide PCIe link traffic for the Stats row: the speed block's charts
+  // hide their legend values, so the row is the block's place for numbers
+  const pcieNow = pcieSum(latest?.gpus);
 
   // engine state chips, duplicated from the Strata tab's progress card; a
   // slot-less (parallel=0) model names its phase in the /metrics `live` block
@@ -385,6 +417,7 @@ export function Dashboard({
               { label: "prefill, tok/s", value: fmtNum(strataPref, 1) },
               { label: "активных запросов", value: fmtNum(strataAct, 0) },
               { label: "output всего", value: fmtNum(latest?.strata?.monitor?.rates?.output_tokens_server_counter) },
+              { label: "PCI rx/tx, МиБ/с", value: `${fmtNum(pcieNow.rx, 0)} / ${fmtNum(pcieNow.tx, 0)}` },
             ]}
           />
           {/* The CPU card anchors the row height. The speed block no longer
@@ -393,9 +426,10 @@ export function Dashboard({
               the CPU's natural height and the charts stretch into it instead
               of stretching the CPU */}
           <div className="speed-mini-grid">
-            <Chart times={strataHist.times} values={[strataHist.ans0]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} legendValues={false} />
+            <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} legendValues={false} />
             <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} legendValues={false} />
             <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} legendValues={false} />
+            <Chart times={strataHist.times} values={[strataHist.pcieRx, strataHist.pcieTx]} specs={PCIE_SPECS} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} legendValues={false} />
           </div>
         </Card>
 
@@ -417,8 +451,8 @@ export function Dashboard({
               yRange={PCT_RANGE}
               fmt={(v) => fmtNum(v, 0)}
             />
-            {/* row 2: температура | мощность | память */}
-            <div className="gpu-trio">
+            {/* row 2: температура | мощность | память | PCI-обмен */}
+            <div className="gpu-grid">
               <Chart
                 times={times}
                 values={[d.gpuTemp[i] ?? []]}
@@ -454,6 +488,15 @@ export function Dashboard({
                   if (used == null || total == null) return null;
                   return `занято ${fmtNum(used / 1024, 1)} / свободно ${fmtNum(Math.max(0, total - used) / 1024, 1)} ГиБ`;
                 }}
+              />
+              <Chart
+                times={times}
+                values={[d.gpuPcieRx[i] ?? [], d.gpuPcieTx[i] ?? []]}
+                specs={PCIE_SPECS}
+                height={100}
+                windowSec={windowSec}
+                fmt={(v) => fmtNum(v, 0)}
+                yMinFixed={0}
               />
             </div>
           </Card>

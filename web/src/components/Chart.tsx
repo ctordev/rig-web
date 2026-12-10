@@ -126,6 +126,39 @@ function toAligned(times: number[], values: (number | null)[][]): uPlot.AlignedD
   return [ms, ...values] as uPlot.AlignedData;
 }
 
+/** Trailing mean of a series over `sec` seconds of sample time (not a
+ *  fixed sample count: it survives a stalled feed). Used for the averaged
+ *  line over a bouncing rate — the answer tok/s series. O(n) via a sliding
+ *  sum; nulls do not count toward the mean. */
+export function trailingMean(
+  times: number[],
+  vals: (number | null)[],
+  sec: number,
+): (number | null)[] {
+  const out: (number | null)[] = [];
+  let sum = 0;
+  let cnt = 0;
+  let j = 0;
+  for (let i = 0; i < vals.length; i++) {
+    const v = vals[i];
+    if (v != null && !Number.isNaN(v)) {
+      sum += v;
+      cnt++;
+    }
+    const t0 = times[i] - sec;
+    while (j < i && times[j] < t0) {
+      const w = vals[j];
+      if (w != null && !Number.isNaN(w)) {
+        sum -= w;
+        cnt--;
+      }
+      j++;
+    }
+    out.push(cnt > 0 ? sum / cnt : null);
+  }
+  return out;
+}
+
 function lastNonNull(arr: (number | null)[] | undefined): number | null {
   if (!arr) return null;
   for (let i = arr.length - 1; i >= 0; i--) {

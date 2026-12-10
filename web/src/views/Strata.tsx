@@ -12,20 +12,34 @@ import {
   fmtUptime,
   liveActive,
   monitorUrl,
+  pcieSum,
   type MonitorLive,
   type MonitorRequest,
   type MonitorSlot,
   type MonitorWork,
   type StateSnapshot,
 } from "../api";
-import { Chart, Sparkline, type SeriesSpec } from "../components/Chart";
+import { Chart, Sparkline, trailingMean, type SeriesSpec } from "../components/Chart";
 import { Badge, Card, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { C, FILL } from "../palette";
 
 
-const ANSWER_SPEC: SeriesSpec[] = [{ label: "answer, tok/s", color: C.green, fill: FILL.green }];
+const ANSWER_SPEC: SeriesSpec[] = [
+  { label: "answer, tok/s", color: C.green, fill: FILL.green },
+  // the averaged line the bouncing per-request rate is read against: a
+  // trailing 30 s mean of the plotted series, dashed so it never reads as
+  // a second measurement
+  { label: "среднее 30с", color: C.amber, dash: [4, 3] },
+];
 const PREFILL_LIVE_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
+// host-wide PCIe link traffic (all GPUs summed): rx = host -> GPU, the
+// direction the expert streaming dominates; a host whose cards do not
+// report the NVML counters keeps nulls — a gap, not zero traffic
+const PCIE_SPEC: SeriesSpec[] = [
+  { label: "rx, МиБ/с", color: C.cyan, fill: FILL.cyan },
+  { label: "tx, МиБ/с", color: C.pink, fill: FILL.pink },
+];
 
 // the live-requests table caps its rows; the badge above still counts every
 // request, so the cap must say so instead of silently dropping the tail
@@ -98,13 +112,19 @@ export function Strata({
     const ans: (number | null)[] = [];
     const pre: (number | null)[] = [];
     const act: (number | null)[] = [];
+    const pcieRx: (number | null)[] = [];
+    const pcieTx: (number | null)[] = [];
     for (const p of points) {
       times.push(p.ts);
       const r = p.strata?.monitor?.rates ?? null;
       ans.push(r?.answer_tok_s ?? null);
       pre.push(r?.prefill_tok_s ?? null);
       act.push(p.strata?.monitor?.work?.active ?? null);
+      const pc = pcieSum(p.gpus);
+      pcieRx.push(pc.rx);
+      pcieTx.push(pc.tx);
     }
+    const ans0 = ans.map((v) => v ?? 0);
     return {
       times,
       ans,
@@ -113,9 +133,12 @@ export function Strata({
       // charts plot 0 where the monitor has no rate, so an idle period reads
       // as a line at the bottom instead of an empty graph; stats/badge keep
       // the nulls ("движок простаивает")
-      ans0: ans.map((v) => v ?? 0),
+      ans0,
+      ansMean: trailingMean(times, ans0, 30),
       pre0: pre.map((v) => v ?? 0),
       act0: act.map((v) => v ?? 0),
+      pcieRx,
+      pcieTx,
     };
   }, [points]);
 
@@ -496,7 +519,7 @@ export function Strata({
           <div className="speed-mini-grid">
             <div className="speed-mini">
               <div className="speed-mini-title">answer, tok/s</div>
-              <Chart times={hist.times} values={[hist.ans0]} specs={ANSWER_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 1)} yMinFixed={0} />
+              <Chart times={hist.times} values={[hist.ans0, hist.ansMean]} specs={ANSWER_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 1)} yMinFixed={0} />
             </div>
             <div className="speed-mini">
               <div className="speed-mini-title">prefill, tok/s</div>
@@ -505,6 +528,10 @@ export function Strata({
             <div className="speed-mini">
               <div className="speed-mini-title">активных запросов</div>
               <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">PCI, МиБ/с</div>
+              <Chart times={hist.times} values={[hist.pcieRx, hist.pcieTx]} specs={PCIE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
             </div>
           </div>
         </Card>
