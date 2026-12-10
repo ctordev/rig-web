@@ -408,6 +408,24 @@ body {
   }
 }
 
+/* GPU cards own a full-width row: up to three sit side by side (a rig with
+   three cards reads them all at once); beyond three the view's inline
+   repeat() wraps them two per row, and the stylesheet default below is that
+   two-card fallback. On narrow viewports they stack like every other card —
+   !important because the column count is an inline style on the wrapper. */
+.dash-gpus {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1200px) {
+  .dash-gpus {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
 /* ---------------------------------------------------------------- stats -- */
 
 .stats {

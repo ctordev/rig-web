@@ -458,82 +458,93 @@ export function Dashboard({
           </div>
         </Card>
 
-        {gpus.map((g, i) => {
-          const memUsed = g.mem_used_mib;
-          const memTotal = g.mem_total_mib;
-          const memPct = memTotal ? ((memUsed ?? 0) / memTotal) * 100 : null;
-          const powLimit = g.power_limit ?? 0;
-          const powPct = powLimit > 0 ? ((g.power_w ?? 0) / powLimit) * 100 : null;
-          const memTitle = memUsed == null || memTotal == null
-            ? "память: нет данных"
-            : `память: ${fmtNum(memUsed / 1024, 1)} / ${fmtNum(memTotal / 1024, 1)} ГиБ (${fmtNum(memPct, 0)} %)`;
-          const powTitle = g.power_w == null
-            ? "мощность: нет данных"
-            : powLimit > 0
-              ? `мощность: ${fmtNum(g.power_w, 0)} / ${fmtNum(powLimit, 0)} Вт (${fmtNum(powPct, 0)} %)`
-              : `мощность: ${fmtNum(g.power_w, 0)} Вт (предел неизвестен)`;
-          const memVal = memUsed == null || memTotal == null
-            ? null
-            : `${fmtNum(memUsed / 1024, 0)}/${fmtNum(memTotal / 1024, 0)}`;
-          const powVal = g.power_w == null
-            ? null
-            : powLimit > 0
-              ? `${fmtNum(g.power_w, 0)}/${fmtNum(powLimit, 0)}`
-              : `${fmtNum(g.power_w, 0)}`;
-          return (
-            <Card
-              key={g.idx}
-              title={`GPU ${g.idx} · ${g.name}`}
-              badge={<Badge tone={(g.util_pct ?? 0) > 50 ? "ok" : "dim"}>{fmtNum(g.util_pct, 0)} %</Badge>}
-            >
-              {/* charts on the left, memory/power as full-height side bars on
-                  the right edge: bars instead of charts, icons instead of
-                  text labels, exact numbers in the bar's tooltip */}
-              <div className="gpu-card-body">
-                <div className="gpu-charts">
-                  {/* загрузка — цвет линии зависит от значения (зелёный->красный);
-                      у GPU-карточки нет своей строки Stats, так что текущее
-                      значение читается прямо в легенде графика */}
-                  <Chart
-                    times={times}
-                    values={[d.gpuUtil[i] ?? []]}
-                    specs={[{ label: "загрузка, %", color: HEAT_GRADIENT, heat: true }]}
-                    height={130}
-                    windowSec={windowSec}
-                    yRange={PCT_RANGE}
-                    fmt={(v) => fmtNum(v, 0)}
-                  />
-                  {/* row 2: температура | PCI-обмен */}
-                  <div className="gpu-grid">
-                    <Chart
-                      times={times}
-                      values={[d.gpuTemp[i] ?? []]}
-                      specs={[{ label: "темп., °C", color: C.amber, colorAt: tempColor }]}
-                      height={100}
-                      windowSec={windowSec}
-                      yMaxAtLeast={75}
-                      yLowerAt={20}
-                      fmt={(v) => fmtNum(v, 0)}
-                    />
-                    <Chart
-                      times={times}
-                      values={[d.gpuPcieSum[i] ?? []]}
-                      specs={PCIE_SPECS}
-                      height={100}
-                      windowSec={windowSec}
-                      fmt={(v) => fmtNum(v, 0)}
-                      yMinFixed={0}
-                    />
+        {gpus.length > 0 && (
+          <div
+            className="dash-gpus"
+            // до трёх карт — один ряд во всю ширину дашборда; больше трёх
+            // читаются по две в ряд (каждой карте нужно место для двух
+            // графиков), поэтому CSS-дефолт — две колонки, а узкий ряд
+            // задаётся здесь по фактическому числу карт
+            style={{ gridTemplateColumns: `repeat(${gpus.length <= 3 ? gpus.length : 2}, minmax(0, 1fr))` }}
+          >
+            {gpus.map((g, i) => {
+              const memUsed = g.mem_used_mib;
+              const memTotal = g.mem_total_mib;
+              const memPct = memTotal ? ((memUsed ?? 0) / memTotal) * 100 : null;
+              const powLimit = g.power_limit ?? 0;
+              const powPct = powLimit > 0 ? ((g.power_w ?? 0) / powLimit) * 100 : null;
+              const memTitle = memUsed == null || memTotal == null
+                ? "память: нет данных"
+                : `память: ${fmtNum(memUsed / 1024, 1)} / ${fmtNum(memTotal / 1024, 1)} ГиБ (${fmtNum(memPct, 0)} %)`;
+              const powTitle = g.power_w == null
+                ? "мощность: нет данных"
+                : powLimit > 0
+                  ? `мощность: ${fmtNum(g.power_w, 0)} / ${fmtNum(powLimit, 0)} Вт (${fmtNum(powPct, 0)} %)`
+                  : `мощность: ${fmtNum(g.power_w, 0)} Вт (предел неизвестен)`;
+              const memVal = memUsed == null || memTotal == null
+                ? null
+                : `${fmtNum(memUsed / 1024, 0)}/${fmtNum(memTotal / 1024, 0)}`;
+              const powVal = g.power_w == null
+                ? null
+                : powLimit > 0
+                  ? `${fmtNum(g.power_w, 0)}/${fmtNum(powLimit, 0)}`
+                  : `${fmtNum(g.power_w, 0)}`;
+              return (
+                <Card
+                  key={g.idx}
+                  title={`GPU ${g.idx} · ${g.name}`}
+                  badge={<Badge tone={(g.util_pct ?? 0) > 50 ? "ok" : "dim"}>{fmtNum(g.util_pct, 0)} %</Badge>}
+                >
+                  {/* charts on the left, memory/power as full-height side bars on
+                      the right edge: bars instead of charts, icons instead of
+                      text labels, exact numbers in the bar's tooltip */}
+                  <div className="gpu-card-body">
+                    <div className="gpu-charts">
+                      {/* загрузка — цвет линии зависит от значения (зелёный->красный);
+                          у GPU-карточки нет своей строки Stats, так что текущее
+                          значение читается прямо в легенде графика */}
+                      <Chart
+                        times={times}
+                        values={[d.gpuUtil[i] ?? []]}
+                        specs={[{ label: "загрузка, %", color: HEAT_GRADIENT, heat: true }]}
+                        height={130}
+                        windowSec={windowSec}
+                        yRange={PCT_RANGE}
+                        fmt={(v) => fmtNum(v, 0)}
+                      />
+                      {/* row 2: температура | PCI-обмен */}
+                      <div className="gpu-grid">
+                        <Chart
+                          times={times}
+                          values={[d.gpuTemp[i] ?? []]}
+                          specs={[{ label: "темп., °C", color: C.amber, colorAt: tempColor }]}
+                          height={100}
+                          windowSec={windowSec}
+                          yMaxAtLeast={75}
+                          yLowerAt={20}
+                          fmt={(v) => fmtNum(v, 0)}
+                        />
+                        <Chart
+                          times={times}
+                          values={[d.gpuPcieSum[i] ?? []]}
+                          specs={PCIE_SPECS}
+                          height={100}
+                          windowSec={windowSec}
+                          fmt={(v) => fmtNum(v, 0)}
+                          yMinFixed={0}
+                        />
+                      </div>
+                    </div>
+                    <div className="gpu-bars">
+                      <GpuBar icon={CHIP_ICON} color={C.violet} pct={memPct} title={memTitle} value={memVal} />
+                      <GpuBar icon={BOLT_ICON} color={C.pink} pct={powPct} title={powTitle} value={powVal} />
+                    </div>
                   </div>
-                </div>
-                <div className="gpu-bars">
-                  <GpuBar icon={CHIP_ICON} color={C.violet} pct={memPct} title={memTitle} value={memVal} />
-                  <GpuBar icon={BOLT_ICON} color={C.pink} pct={powPct} title={powTitle} value={powVal} />
-                </div>
-              </div>
-            </Card>
-          );
-        })}
+                </Card>
+              );
+            })}
+          </div>
+        )}
         {gpus.length === 0 && (
           <Card title="GPU">
             <div className="muted">видеокарты не обнаружены</div>
