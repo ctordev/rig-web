@@ -130,7 +130,7 @@ const STRATA_ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запро�
 // separate rx/tx numbers are deliberately not shown; a card without NVML
 // counters keeps nulls — a gap, not zero traffic
 const PCIE_SPECS: SeriesSpec[] = [
-  { label: "rx+tx, МиБ/с", color: C.cyan, fill: FILL.cyan },
+  { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
 ];
 
 // a counter, not a rate: no fraction, and digit separators like the Strata

@@ -39,7 +39,7 @@ const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов",
 // shown; a host whose cards do not report the NVML counters keeps nulls — a
 // gap, not zero traffic
 const PCIE_SPEC: SeriesSpec[] = [
-  { label: "rx+tx, МиБ/с", color: C.cyan, fill: FILL.cyan },
+  { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
 ];
 
 // the live-requests table caps its rows; the badge above still counts every
@@ -512,7 +512,7 @@ export function Strata({
               <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
             </div>
             <div className="speed-mini">
-              <div className="speed-mini-title">PCI, МиБ/с</div>
+              <div className="speed-mini-title">pcie io, МиБ/с</div>
               <Chart times={hist.times} values={[hist.pcieTotal]} specs={PCIE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
             </div>
           </div>
