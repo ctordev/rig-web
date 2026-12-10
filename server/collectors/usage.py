@@ -1013,13 +1013,18 @@ def _worker_loop():
                 # file name; the journal keys by the starter-list id
                 _record_requests(_resolve_model(str((data.get("engine") or {}).get("model") or "")),
                                  data.get("requests") or [], strata_col.slot_map())
-            # 2. GPU energy — every tick, whatever the engine state. An empty
-            #    card list is a failed reading, not zero watts: skip the tick
-            #    so measured_sec does not grow at 0 W and drag the average
-            #    power towards zero
+            # 2. GPU energy — every tick, whatever the engine state. A card
+            #    that answered nothing is a failed reading, not zero watts —
+            #    the same rule as an empty card list: only cards with a real
+            #    power_w count (a card without a power sensor, e.g. an AMD
+            #    one with no power-hwmon, reads None and must not integrate
+            #    as 0 W), and when no card answered, the tick is skipped
+            #    entirely: last_gpu stays put and measured_sec does not grow,
+            #    so the average power is never dragged towards zero
             gpus = gpu.collect()["gpus"]
-            if gpus:
-                power = sum(g.get("power_w") or 0.0 for g in gpus)
+            measured = [g for g in gpus if g.get("power_w") is not None]
+            if measured:
+                power = sum(g["power_w"] for g in measured)
                 if last_gpu is not None and 0 < now - last_gpu < 4 * _TICK_SEC:
                     _add_energy(_hour_start(now), gpu_wh=power * (now - last_gpu) / 3600.0,
                                 gpu_s=now - last_gpu)

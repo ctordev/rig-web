@@ -4,6 +4,7 @@
 //
 //   node web/mock-server.mjs            # http://127.0.0.1:18091
 //   MOCK_PORT=18092 node web/mock-server.mjs
+//   MOCK_HOST=0.0.0.0 node web/mock-server.mjs   # listen on every interface
 //
 // Endpoints: GET /api/state, GET /api/models, GET /api/history, GET /api/stats*,
 //            GET /api/models/{id}/log,
@@ -12,23 +13,25 @@
 import { createServer } from "node:http";
 
 const PORT = Number(process.env.MOCK_PORT ?? 18091);
-const HOST = "127.0.0.1";
+const HOST = process.env.MOCK_HOST ?? "127.0.0.1";
 const TICK_MS = 500;
 const LOAD_SEC = 8; // simulated model-load duration (real rig: 40–120 s)
 const ENGINE_PORT = 8080; // RIG_WEB_ENGINE_PORT: the engine's own web app port
 const GPU_POWER_LIMIT = 300; // V100-32GB power cap, like the real collector
 
 // ---------------------------------------------------------------- catalog --
-// mirrors the run-*.sh starters on the rig
+// mirrors the run-*.sh starters on the rig, synced 2026-12-10 from the rig
+// itself (ls run-*.sh + the config parsing of server/strata.py). The real
+// backend answers name = the config model_name, which equals the id for
+// every current starter — the mock keeps that, not prettier display names.
 const MODELS = [
-  { id: "qwen4-35b-a3b-ud-q4_k_xl-p16-256k", name: "Qwen4-35B-A3B 256K, 16 slots", starter: "run-qwen4-256k-p16.sh", config: "strata-qwen4-256k-p16.json", context: 262144, parallel: 16 },
-  { id: "qwen4-35b-a3b-ud-q4_k_xl-p8-512k", name: "Qwen4-35B-A3B 512K, 8 slots", starter: "run-qwen4-512k-p8.sh", config: "strata-qwen4-512k-p8.json", context: 524288, parallel: 8 },
-  { id: "qwen4-35b-a3b-ud-q4_k_xl-p4-1m", name: "Qwen4-35B-A3B 1M, 4 slots", starter: "run-qwen4-1m-p4.sh", config: "strata-qwen4-1m-p4.json", context: 1048576, parallel: 4 },
-  { id: "qwen4-35b-a3b-ud-q4_k_xl-p2-1m", name: "Qwen4-35B-A3B 1M, 2 slots", starter: "run-qwen4-1m-p2.sh", config: "strata-qwen4-1m-p2.json", context: 1048576, parallel: 2 },
-  { id: "hy4-flash-sq-96", name: "Hy4 Flash SQ-96", starter: "run-hy4-flash-sq-96.sh", config: "strata-hy4-flash-sq-96.json", context: 65536, parallel: 4 },
-  { id: "hy4-flash-sq-96-256k", name: "Hy4 Flash SQ-96 256K", starter: "run-hy4-flash-sq-96-256k.sh", config: "strata-hy4-flash-sq-96-256k.json", context: 262144, parallel: 4 },
-  { id: "swift-1.5-iq3_s", name: "Swift 1.5 IQ3_S", starter: "run-swift-iq3_s.sh", config: "strata-swift-iq3_s.json", context: 32768, parallel: 1 },
-  { id: "qwen3.8-flash-next-unsloth-ud-q4_k_xl", name: "Qwen3.8-Flash-Next Unsloth UD", starter: "run-unsloth-ud-q4_k_xl.sh", config: "strata-unsloth-ud-q4_k_xl.json", context: 131072, parallel: 4 },
+  { id: "qwen3.8-flash-next-unsloth-ud-q4_k_xl", name: "qwen3.8-flash-next-unsloth-ud-q4_k_xl", starter: "run-unsloth-ud-q4_k_xl.sh", config: "strata-unsloth-ud-q4_k_xl.json", context: 262144, parallel: 0 },
+  { id: "swift-1.5-iq3_s", name: "swift-1.5-iq3_s", starter: "run-swift-iq3_s.sh", config: "strata-swift-iq3_s.json", context: 262144, parallel: 0 },
+  { id: "qwen4-35b-a3b-ultra-256k", name: "qwen4-35b-a3b-ultra-256k", starter: "run-qwen4-35b-a3b-ultra-256k.sh", config: "strata-qwen4-35b-a3b-ultra-256k.json", context: 262144, parallel: 2 },
+  { id: "qwen4-35b-a3b-ud-q5_k_xl-p4", name: "qwen4-35b-a3b-ud-q5_k_xl-p4", starter: "run-qwen4-q5-1m-p4.sh", config: "strata-qwen4-q5-1m-p4.json", context: 1048576, parallel: 4 },
+  { id: "qwen4-35b-a3b-ud-q5_k_xl-p8-512k", name: "qwen4-35b-a3b-ud-q5_k_xl-p8-512k", starter: "run-qwen4-q5-512k-p8.sh", config: "strata-qwen4-q5-512k-p8.json", context: 524288, parallel: 8 },
+  { id: "qwen4-35b-a3b-ud-q4_k_xl-p16-336k", name: "qwen4-35b-a3b-ud-q4_k_xl-p16-336k", starter: "run-qwen4-336k-p16.sh", config: "strata-qwen4-336k-p16.json", context: 344064, parallel: 16 },
+  { id: "qwen4-35b-a3b-ud-q5_k_xl-p16-336k", name: "qwen4-35b-a3b-ud-q5_k_xl-p16-336k", starter: "run-qwen4-q5-336k-p16.sh", config: "strata-qwen4-q5-336k-p16.json", context: 344064, parallel: 16 },
 ];
 
 const N_CORES = 48; // EPYC 7413: 24C/48T
@@ -55,7 +58,8 @@ const sim = {
   diskIo: 3,
   netRx: 1.1,
   netTx: 0.4,
-  engine: engineUp(MODELS[0]),
+  // the model the rig serves right now (checked on 2026-12-10 via /v1/models)
+  engine: engineUp(MODELS.find((m) => m.id === "qwen4-35b-a3b-ud-q5_k_xl-p8-512k")),
   pendingStart: null, // { id, readyAt }
 };
 
