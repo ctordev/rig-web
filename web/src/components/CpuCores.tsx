@@ -93,7 +93,16 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     let i = points.length - 1;
     while (i >= 0 && points[i].ts >= t0) i--;
     const win = points.slice(i + 1);
-    const nCores = win.length > 0 ? (win[win.length - 1].cpu?.cores_pct?.length ?? 0) : 0;
+    // the last NON-EMPTY probe: a single failed CPU sample (cores_pct: [])
+    // must not blank the whole 13 s grid while valid history exists
+    let nCores = 0;
+    for (let k = win.length - 1; k >= 0; k--) {
+      const n = win[k].cpu?.cores_pct?.length ?? 0;
+      if (n > 0) {
+        nCores = n;
+        break;
+      }
+    }
     if (!nCores) return { cores: [], ts: [], nCores: 0 };
     const cores: number[][] = Array.from({ length: nCores }, () => []);
     const ts: number[] = [];
@@ -173,7 +182,9 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       const lastV = lastFinite(arr);
 
       // cell background + border; the border glows in the core's load colour
-      // averaged over the last 2 s, so busy cores stand out at a glance.
+      // averaged over the last 4 samples (~2 s at the 2 Hz tick, longer when
+      // the feed stalls — a sample count, not a clock), so busy cores stand
+      // out at a glance.
       // The hover highlight is painted by the overlay canvas (drawHover)
       cellPath(ctx, cx + 0.5, cy + 0.5, cellW - 1, CELL_H - 1);
       ctx.fillStyle = "#0d131f";
@@ -318,7 +329,14 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       const s = edgeRef.current;
       if (h.ts.length === 0) return;
       const target = h.ts[h.ts.length - 1];
-      if (s.edge === 0 || target - s.edge > SNAP_AHEAD) {
+      if (target < s.edge - SNAP_AHEAD) {
+        // clock step backwards (engine restart, replaced buffer): the old
+        // edge would sit ahead of the data forever and the line would
+        // freeze with an empty strip on the right — re-anchor, as Chart
+        // does in its own data effect
+        s.edge = target;
+        s.at = now;
+      } else if (s.edge === 0 || target - s.edge > SNAP_AHEAD) {
         s.edge = target; // first sync, or long data gap (hidden tab): snap
         s.at = now;
       } else {

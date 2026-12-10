@@ -284,7 +284,7 @@ export function Chart({
     if (!el) return;
 
     const gridColor = cssVar("--chart-grid", "#1c2330");
-    const axisColor = cssVar("--chart-axis", "#626c7d");
+    const axisColor = cssVar("--chart-axis", "#5d6879");
 
     const axes: uPlot.Axis[] = compact
       ? [{ show: false }, { show: false }]
@@ -431,12 +431,16 @@ export function Chart({
       // (per-request charts: one point per completed request) starts mid-plot
       // with a hard vertical edge, because the segment that enters the view
       // from the left border loses its first vertex; dense 2 Hz series never
-      // showed it — a sample always sat inside the margin. The anchors are
-      // farther than m from any kept point, hence outside every moving-
-      // average window, so in-view values stay bit-identical.
+      // showed it — a sample always sat inside the margin. The visible
+      // points stay bit-identical for a related but simpler reason: the
+      // moving-average window (span/120) is always well below the margin
+      // (span/20), so an anchor never enters the average of a point inside
+      // the frame; margin-zone points wobble, but clip hides them.
       //
-      // Cost note: the buffer holds 1800-2400 samples (the full history) but
-      // only ~120-400 of them are inside the window (60 s..15 min at 2 Hz).
+      // Cost note: the buffer holds up to 2400 samples (the full history)
+      // and only the window slice (~120-1800 of them at 2 Hz) is collected;
+      // most dashboard charts already receive a windowed slice from
+      // windowed(), so their collect() starts even smaller.
       // xs ascends, so the window is a contiguous slice: lowerBound finds its
       // left edge in log(n) instead of walking the whole buffer, and the scan
       // STOPS at the first sample past xMax + m — that sample IS the right
@@ -810,6 +814,12 @@ export function Chart({
         s.target = Math.max(s.target, target);
       }
       chart.setScale("x", { min: (s.edge - windowSec) * 1000, max: s.edge * 1000 });
+    } else {
+      // windowSec went from a number to null: nothing re-pins the x scale,
+      // and setData's resetScales path (default on) auto-ranges it again on
+      // the next tick — dropping the slide clock is all the release there is
+      // (the prop docs null as «show everything passed in»)
+      slideRef.current = { edge: 0, target: 0, at: 0 };
     }
     heatPaintRef.current?.();
   }, [times, values, windowSec, empty]);

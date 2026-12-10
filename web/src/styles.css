@@ -320,23 +320,6 @@ body {
   flex-wrap: wrap;
 }
 
-.card-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  flex-wrap: wrap;
-}
-
-.card-row .stats {
-  flex: 1 1 320px;
-}
-
-.spark {
-  flex: 0 1 220px;
-  min-width: 160px;
-}
-
 /* dashboard grid */
 
 .dash-toolbar {
@@ -786,11 +769,6 @@ body {
   }
 }
 
-.gpu-badges {
-  display: inline-flex;
-  gap: 6px;
-}
-
 .log-view {
   display: flex;
   flex-direction: column;
@@ -986,20 +964,30 @@ a.btn {
   margin-bottom: 4px;
 }
 
+/* One line, ellipsised at the chart width: in the four-column grids a column
+   is ~150-220 px wide and a chip carrying a long legendNote («память, % …
+   (занято … / свободно … ГиБ)») is wider than that — nowrap with no max-width
+   let it spill over the neighbouring chart. block + overflow + text-overflow
+   also keep every legend on one line, so the chart tops in a row stay
+   aligned. The chips double as the slot-card badge's key: inside a flex
+   container display:block changes nothing about their flow. */
 .legend-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-dim);
   font-size: 13.5px;
-  white-space: nowrap;
 }
 
 .legend-chip i {
+  display: inline-block;
   width: 9px;
   height: 9px;
   border-radius: 3px;
-  flex: none;
+  margin-right: 6px;
+  vertical-align: middle;
 }
 
 .legend-chip b {
@@ -1374,8 +1362,9 @@ a.btn {
 /* ---- strata view: per-slot speed cells ---- */
 .speed-mini-grid {
   display: grid;
-  /* always four equal columns stretched to the card width (auto-fit
-     wrapped 2+2 / 2+1 on narrower cards, leaving the block misaligned) */
+  /* four equal columns stretched to the card width (auto-fit wrapped 2+2 /
+     2+1 on narrower cards, leaving the block misaligned); two columns below
+     900 px — see the media query under this rule */
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin-top: 4px;
@@ -1393,11 +1382,12 @@ a.btn {
   margin-bottom: 2px;
 }
 
-/* The «Скорость» card is stretched by the grid pin (it spans the three
-   left-column rows), so its charts eat the free height instead of leaving a
-   gap under them: card = flex column, chart grid = flex:1, each cell and its
-   chart a flex column with the wrap taking the rest (floored by the height
-   prop, so narrow single-column layouts keep the fixed 80 px). */
+/* The «Скорость» card stretches to fill whatever the progress block leaves
+   in the right column (flex:1 with a min-height floor), so its charts eat
+   the free height instead of leaving a gap under them: card = flex column,
+   chart grid = flex:1, each cell and its chart a flex column with the wrap
+   taking the rest (floored by the height prop, so narrow layouts keep the
+   fixed 80 px). */
 .speed-card {
   display: flex;
   flex-direction: column;
