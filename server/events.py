@@ -1,6 +1,6 @@
-"""SSE hub: background thread collects a snapshot at 2 Hz (500 ms) and
-broadcasts to subscribers; also emits `models` events when the model list
-changes.
+"""SSE hub: background thread collects a snapshot every config.TICK_SEC
+(default 0.5 s = 2 Hz) and broadcasts to subscribers; also emits `models`
+events when the model list changes.
 """
 import asyncio
 import collections
@@ -10,6 +10,7 @@ import threading
 import time
 
 import collectors
+import config
 import strata as models_ctl
 
 _log = logging.getLogger("rig-web.hub")
@@ -24,10 +25,12 @@ _QUEUE_MAX = 4
 
 # server-side chart history: a compact projection of every snapshot, so a
 # freshly opened page draws full charts instead of waiting for the buffer to
-# fill. 2400 points = 20 min at 2 Hz, ~1.4 MB of memory: the client's widest
-# window is 15 min plus a left-edge lead, so a 15-min buffer would leave the
-# 15-min charts short on the left after a reload.
-_HISTORY_MAX = 2400
+# fill. The window is time-based now: HISTORY_SEC seconds wide, i.e. a ring
+# buffer of HISTORY_SEC / TICK_SEC points (defaults: 1200 s / 0.5 s = 2400
+# points, ~1.4 MB of memory). The client's widest window is 15 min plus a
+# left-edge lead, so the default 20-min window keeps 15-min charts full on
+# the left after a reload.
+_HISTORY_MAX = max(1, int(config.HISTORY_SEC / config.TICK_SEC))
 _HISTORY: collections.deque = collections.deque(maxlen=_HISTORY_MAX)
 
 # every frame starts with its event name; the backpressure code tells a
@@ -252,7 +255,7 @@ class Hub:
 
     def _run(self, stop: threading.Event) -> None:
         global _last_err_log
-        tick = 0.5  # seconds between snapshots (2 Hz)
+        tick = config.TICK_SEC  # seconds between snapshots (default 2 Hz)
         while not stop.is_set():
             t0 = time.monotonic()
             try:
@@ -270,7 +273,7 @@ class Hub:
                 if now - _last_err_log > 10.0:
                     _last_err_log = now
                     _log.exception("snapshot collection failed")
-            # keep the 500 ms cadence even if a collector was slow; waiting on
+            # keep the tick cadence even if a collector was slow; waiting on
             # the stop event instead of sleeping keeps shutdown immediate
             stop.wait(max(0.05, tick - (time.monotonic() - t0)))
 
@@ -284,7 +287,7 @@ class Hub:
         in a thread of its own now.
         """
         global _last_models_err_log
-        poll_every = 5.0  # seconds between model-list polls
+        poll_every = config.MODELS_POLL_SEC  # seconds between model-list polls
         while not stop.is_set():
             try:
                 dump = models_ctl.list_models()

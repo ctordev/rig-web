@@ -18,9 +18,24 @@ def _env_int(name: str, default: int) -> int:
         raise SystemExit(f"{name}: expected an integer, got {raw!r}") from None
 
 
+def _env_float(name: str, default: float) -> float:
+    """float() over an env var, with the same fail-fast contract as _env_int."""
+    raw = os.environ.get(name, "")
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        raise SystemExit(f"{name}: expected a number, got {raw!r}") from None
+
+
 HOST = os.environ.get("RIG_WEB_HOST", "0.0.0.0")
 PORT = _env_int("RIG_WEB_PORT", 8090)
-STRATA_DIR = Path(os.environ.get("RIG_WEB_STRATA_DIR", "/home/ashirin/Strata/terminal"))
+# Strata starters and configs live in the terminal directory. The default
+# follows the user's home, so the same tree works for any rig user (on the
+# current rig: /home/ashirin/Strata/terminal).
+STRATA_DIR = Path(os.environ.get("RIG_WEB_STRATA_DIR",
+                                 str(Path.home() / "Strata" / "terminal")))
 FAKE = os.environ.get("RIG_WEB_FAKE", "") == "1"
 
 # Comma-separated CIDRs allowed to reach the app (plus loopback always).
@@ -33,25 +48,115 @@ ALLOWED_NETS = os.environ.get("RIG_WEB_ALLOWED_NET", "192.168.1.0/24")
 # (RIG_WEB_ENGINE_PORT) if that ever changes.
 ENGINE_PORT = _env_int("RIG_WEB_ENGINE_PORT", 8080)
 
+# Address the engine listens on. The engine runs on the rig itself and rig-web
+# polls it over loopback; only a remote engine would need RIG_WEB_ENGINE_HOST.
+ENGINE_HOST = os.environ.get("RIG_WEB_ENGINE_HOST", "127.0.0.1")
+
 # Strata production API (read-only polling, never start it from here).
-STRATA_API = f"http://127.0.0.1:{ENGINE_PORT}/v1/models"
+STRATA_API = f"http://{ENGINE_HOST}:{ENGINE_PORT}/v1/models"
 
 # The engine's versioned telemetry endpoint (schema 1): the same snapshot
 # monitor.sh wraps (monitor.sh prefers this endpoint itself). A direct GET
 # replaces the ~0.16 s shell+python subprocess per sample.
-STRATA_TELEMETRY = f"http://127.0.0.1:{ENGINE_PORT}/v1/telemetry"
+STRATA_TELEMETRY = f"http://{ENGINE_HOST}:{ENGINE_PORT}/v1/telemetry"
 
 # Full engine metrics: totals, kept finished requests, hardware — the usage
 # ledger (collectors/usage.py) samples the request list from here.
-STRATA_METRICS = f"http://127.0.0.1:{ENGINE_PORT}/metrics"
+STRATA_METRICS = f"http://{ENGINE_HOST}:{ENGINE_PORT}/metrics"
+
+# Log file for a started model: <LOG_DIR>/rig-web-<id>.log. /tmp is the
+# historical default; move it out of /tmp if the rig wipes /tmp on reboot.
+LOG_DIR = Path(os.environ.get("RIG_WEB_LOG_DIR", "/tmp"))
+
+
+def log_path_for(model_id: str) -> Path:
+    """Log file a started model writes to (the live-log stream tails this)."""
+    return LOG_DIR / f"rig-web-{model_id}.log"
+
 
 # Usage & cost journal (SQLite) + editable price settings. The rsync in
 # deploy.sh excludes this directory, so the ledger survives every deploy.
 DATA_DIR = Path(os.environ.get("RIG_WEB_DATA_DIR", REPO_ROOT / "data"))
 USAGE_DB = DATA_DIR / "usage.db"
 
-# Log file for a started model: /tmp/rig-web-<id>.log
-LOG_DIR = Path("/tmp")
+# -- timings and limits (defaults keep the historical behaviour) ------------
+
+# Seconds between collected snapshots (the SSE `snapshot` cadence, 2 Hz).
+TICK_SEC = _env_float("RIG_WEB_TICK_SEC", 0.5)
+# Seconds of chart history kept server-side. The ring buffer holds
+# HISTORY_SEC / TICK_SEC points (defaults: 1200 / 0.5 = 2400 points).
+HISTORY_SEC = _env_float("RIG_WEB_HISTORY_SEC", 1200)
+# Seconds between model-list polls (their own thread, see events.py).
+MODELS_POLL_SEC = _env_float("RIG_WEB_MODELS_POLL_SEC", 5.0)
+# Seconds a stop may wait for the engine before it is declared failed.
+STOP_TIMEOUT_SEC = _env_float("RIG_WEB_STOP_TIMEOUT_SEC", 90.0)
+# Seconds after which a model still reported as "starting" is considered
+# stuck (a load that never finishes).
+STARTING_TTL_SEC = _env_float("RIG_WEB_STARTING_TTL_SEC", 300.0)
+# Days the usage journal is kept before old rows are dropped.
+RETENTION_DAYS = _env_int("RIG_WEB_RETENTION_DAYS", 90)
+# Concurrent web-terminal sessions; the next one gets an error and close 1013.
+MAX_TERM_SESSIONS = _env_int("RIG_WEB_MAX_TERM_SESSIONS", 4)
+# Concurrent live-log sessions (WS /ws/log), same cap policy.
+MAX_LOG_SESSIONS = _env_int("RIG_WEB_MAX_LOG_SESSIONS", 4)
+
+# -- GPU collector backend ------------------------------------------------------
+
+# auto (probe nvidia/amd) | nvidia | amd | off. Validated here so a typo dies
+# at import with a clear message instead of picking a silent wrong backend.
+GPU_BACKEND = os.environ.get("RIG_WEB_GPU_BACKEND", "auto")
+if GPU_BACKEND not in ("auto", "nvidia", "amd", "off"):
+    raise SystemExit(
+        f"RIG_WEB_GPU_BACKEND: expected auto|nvidia|amd|off, got {GPU_BACKEND!r}")
+
+# Explicit tool paths for the GPU collectors. Empty = find on PATH
+# (shutil.which), which is how it worked before these variables existed.
+NVIDIA_SMI = os.environ.get("RIG_WEB_NVIDIA_SMI", "")
+LSPCI = os.environ.get("RIG_WEB_LSPCI", "")
+
+# CPU power reading command. Empty = the current `sudo -n turbostat ...`
+# default in collectors/usage.py.
+CPU_POWER_CMD = os.environ.get("RIG_WEB_CPU_POWER_CMD", "")
+
+# -- usage ledger pricing --------------------------------------------------------
+
+# Default price inputs. Empty = the defaults in collectors/usage.py; prices
+# edited in the UI (usage.db) still win over both.
+USD_RUB = os.environ.get("RIG_WEB_USD_RUB", "")
+TARIFF_RUB_KWH = os.environ.get("RIG_WEB_TARIFF_RUB_KWH", "")
+
+# -- start/stop helpers -----------------------------------------------------------
+
+# Stop script and starter glob: a bare name is resolved against STRATA_DIR,
+# an absolute path is used as-is.
+STOP_SCRIPT = os.environ.get("RIG_WEB_STOP_SCRIPT", "rig-stop.sh")
+STARTER_GLOB = os.environ.get("RIG_WEB_STARTER_GLOB", "run-*.sh")
+
+# -- power tab ----------------------------------------------------------------------
+
+# "1" keeps the reboot/shutdown actions enabled; "0" disables them. Validated
+# like GPU_BACKEND: a typo must not silently flip the power controls.
+POWER_ENABLED = os.environ.get("RIG_WEB_POWER_ENABLED", "1")
+if POWER_ENABLED not in ("1", "0"):
+    raise SystemExit(
+        f"RIG_WEB_POWER_ENABLED: expected 1 or 0, got {POWER_ENABLED!r}")
+
+# Explicit reboot/shutdown commands. Empty = the defaults in app.py
+# (sudo -n /sbin/reboot and sudo -n /sbin/shutdown -h now).
+POWER_REBOOT_CMD = os.environ.get("RIG_WEB_POWER_REBOOT_CMD", "")
+POWER_SHUTDOWN_CMD = os.environ.get("RIG_WEB_POWER_SHUTDOWN_CMD", "")
+
+# -- process filters ------------------------------------------------------------------
+
+# Comma-separated process-name filters for the disk-I/O collector (which
+# processes' /proc/<pid>/io are sampled); split by proc_filters() below.
+PROC_FILTER = os.environ.get("RIG_WEB_PROC_FILTER", "strata,engine")
+
+
+def proc_filters() -> tuple[str, ...]:
+    """PROC_FILTER split into trimmed, non-empty tokens."""
+    return tuple(tok.strip() for tok in PROC_FILTER.split(",") if tok.strip())
+
 
 # Where the built frontend lives (served statically if present).
 WEB_DIST = REPO_ROOT / "web" / "dist"

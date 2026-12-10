@@ -281,11 +281,33 @@ UI требует второго нажатия в течение 5 с (защи
 |---|---|---|
 | `RIG_WEB_HOST` | `0.0.0.0` | адрес бинда |
 | `RIG_WEB_PORT` | `8090` | порт |
-| `RIG_WEB_STRATA_DIR` | `/home/ashirin/Strata/terminal` | каталог Strata на риге |
+| `RIG_WEB_STRATA_DIR` | `~/Strata/terminal` | каталог Strata на риге (стартеры, `rig-stop.sh`); дефолт следует за `$HOME` |
+| `RIG_WEB_ENGINE_HOST` | `127.0.0.1` | адрес движка для опроса (API, `/v1/telemetry`, `/metrics`); движок живёт на самом риге |
 | `RIG_WEB_ENGINE_PORT` | `8080` | порт прод-движка (API, `/v1/telemetry`, встроенный веб-монитор) |
 | `RIG_WEB_FAKE` | — | `1` — синтетические данные |
 | `RIG_WEB_ALLOWED_NET` | `192.168.1.0/24` | CIDR(ы) через запятой, которым открыт UI; loopback (127.0.0.0/8, ::1) разрешён всегда. Чужой peer получает `403` (HTTP) или close 1008 до accept (WebSocket) — ASGI-мидлварь `LocalNetOnly` в `server/app.py`; аутентификации в приложении нет, поэтому по умолчанию оно живёт только в LAN |
 | `RIG_WEB_DATA_DIR` | `<репозиторий>/data` | журнал статистики `usage.db` (SQLite); переживает деплои (rsync исключает `data`) |
+| `RIG_WEB_LOG_DIR` | `/tmp` | каталог логов запущенных моделей (`rig-web-<id>.log`) |
+| `RIG_WEB_TICK_SEC` | `0.5` | период сбора снимков (частота SSE `snapshot`) |
+| `RIG_WEB_HISTORY_SEC` | `1200` | окно серверной истории графиков, сек; связана с `TICK_SEC`: размер ring-буфера = `max(1, HISTORY_SEC / TICK_SEC)` точек (дефолт: 2400) |
+| `RIG_WEB_MODELS_POLL_SEC` | `5.0` | период опроса списка моделей |
+| `RIG_WEB_STOP_TIMEOUT_SEC` | `90.0` | таймаут остановки движка, сек |
+| `RIG_WEB_STARTING_TTL_SEC` | `300.0` | через сколько секунд модель в состоянии «загружается» считается зависшей |
+| `RIG_WEB_RETENTION_DAYS` | `90` | сколько дней держать журнал статистики |
+| `RIG_WEB_MAX_TERM_SESSIONS` | `4` | одновременных сессий веб-терминала |
+| `RIG_WEB_MAX_LOG_SESSIONS` | `4` | одновременных сессий просмотра лога |
+| `RIG_WEB_GPU_BACKEND` | `auto` | бэкенд GPU-коллектора: `auto`\|`nvidia`\|`amd`\|`off` (иное значение отклоняется при импорте) |
+| `RIG_WEB_NVIDIA_SMI` | (пусто) | путь к `nvidia-smi`; пусто — искать в `PATH` |
+| `RIG_WEB_LSPCI` | (пусто) | путь к `lspci`; пусто — искать в `PATH` |
+| `RIG_WEB_CPU_POWER_CMD` | (пусто) | команда чтения мощности ЦП; пусто — `sudo -n turbostat` (дефолт `collectors/usage.py`) |
+| `RIG_WEB_USD_RUB` | (пусто) | дефолтный курс USD→RUB; пусто — дефолт `collectors/usage.py` |
+| `RIG_WEB_TARIFF_RUB_KWH` | (пусто) | дефолтный тариф, руб/кВт·ч; пусто — дефолт `collectors/usage.py` |
+| `RIG_WEB_STOP_SCRIPT` | `rig-stop.sh` | скрипт остановки (имя в `RIG_WEB_STRATA_DIR` или абсолютный путь) |
+| `RIG_WEB_STARTER_GLOB` | `run-*.sh` | глоб стартеров в каталоге Strata |
+| `RIG_WEB_POWER_ENABLED` | `1` | вкладка «Питание»: `1` — разрешена, `0` — запрещена (иное значение отклоняется при импорте) |
+| `RIG_WEB_POWER_REBOOT_CMD` | (пусто) | команда перезагрузки; пусто — `sudo -n /sbin/reboot` (дефолт `server/app.py`) |
+| `RIG_WEB_POWER_SHUTDOWN_CMD` | (пусто) | команда выключения; пусто — `sudo -n /sbin/shutdown -h now` (дефолт `server/app.py`) |
+| `RIG_WEB_PROC_FILTER` | `strata,engine` | фильтры имён процессов для коллектора дискового ввода-вывода (через запятую; разбирает `config.proc_filters()`) |
 
 ## Ограничения (правила машины)
 

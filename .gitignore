@@ -6,3 +6,5 @@ dist/
 *.log
 .env
 data/
+deploy/deploy.conf
+.dev-data/

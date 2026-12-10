@@ -1,11 +1,57 @@
 #!/usr/bin/env bash
-# deploy.sh — деплой rig-web на риг 192.168.1.6 (порт 8090; прод Strata 8080 не трогаем).
+# deploy.sh — деплой rig-web на риг ($RIG_HOST; порт 8090, прод Strata 8080 не трогаем).
+# Машинно-зависимые настройки — в deploy/deploy.conf (шаблон: deploy.conf.example).
 set -euo pipefail
 
-RIG_HOST=${RIG_HOST:-192.168.1.6}
-RIG_DIR=${RIG_DIR:-/home/ashirin/rig-web}
-RIG_WEB_PORT=${RIG_WEB_PORT:-8090}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
+
+# machine-specific overrides, not in git (cp deploy.conf.example deploy.conf);
+# sourced with set -a so plain KEY=value lines land in the environment
+_conf="$HERE/deploy/deploy.conf"
+if [ -f "$_conf" ]; then
+  set -a; . "$_conf"; set +a
+fi
+
+# defaults; deploy.conf (above) and the exported environment take precedence
+RIG_HOST=${RIG_HOST:-192.168.1.6}
+RIG_USER=${RIG_USER:-}
+RIG_DIR=${RIG_DIR:-/home/ashirin/rig-web}
+RIG_HOME=${RIG_HOME:-}
+RIG_WEB_PORT=${RIG_WEB_PORT:-8090}
+RIG_PYTHON=${RIG_PYTHON:-python3}
+SSH_OPTS=${SSH_OPTS:--o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4}
+
+# RIG_USER: the user part of user@host, or determined once via ssh whoami
+if [ -z "$RIG_USER" ]; then
+  case "$RIG_HOST" in
+    *@*) RIG_USER=${RIG_HOST%%@*} ;;
+    *) RIG_USER=$(ssh $SSH_OPTS "$RIG_HOST" whoami) || {
+         echo "FAIL: RIG_USER не задан и ssh $RIG_HOST whoami не сработал — укажи RIG_USER в deploy/deploy.conf" >&2
+         exit 1; } ;;
+  esac
+fi
+RIG_HOME=${RIG_HOME:-/home/$RIG_USER}
+
+# guard: the rsync step below runs with --delete, so RIG_DIR must never point
+# at a system path — "", "/" or "/home" (or exactly /home/<one level>) would
+# wipe the target directory wholesale; spaces only warn (commands quote it)
+RIG_DIR=${RIG_DIR%/}
+case "$RIG_DIR" in
+  "" | "/" | "/home" | /home/*)
+    case "$RIG_DIR" in
+      /home/*/*) ;;  # deeper than /home/<user> — a normal deploy directory
+      *) echo "FAIL: RIG_DIR='$RIG_DIR' — системный путь («/», «/home» или /home/<пользователь>): rsync --delete вычистил бы его целиком. Укажи каталог деплоя в deploy/deploy.conf." >&2
+         exit 1 ;;
+    esac
+    ;;
+esac
+case "$RIG_DIR" in
+  *" "*) echo "WARN: в RIG_DIR='$RIG_DIR' есть пробелы — деплой их переживёт, но без них спокойнее" >&2 ;;
+esac
+
+echo "== деплой rig-web"
+echo "   риг: $RIG_HOST (пользователь: $RIG_USER, home: $RIG_HOME)"
+echo "   каталог: $RIG_DIR, порт health-check: $RIG_WEB_PORT, python: $RIG_PYTHON"
 
 # Сборка безусловна на каждом деплое: существующий web/dist может быть устаревшим
 # (его увезли бы на риг как есть), а npm run build (tsc -b) — обязательный гейт
@@ -16,11 +62,11 @@ echo "== frontend: npm ci && npm run build"
 echo "== бэкап прежней версии на риге -> $RIG_DIR.prev"
 # rsync, а не cp -a: копия .venv рига (сотни мегабайт) в бэкапе не нужна,
 # её всё равно пересоздаёт/доливает шаг зависимостей ниже
-ssh "$RIG_HOST" "if [ -d $RIG_DIR ] && [ -n \"\$(ls -A $RIG_DIR 2>/dev/null)\" ]; then rm -rf $RIG_DIR.prev; mkdir -p $RIG_DIR.prev; rsync -a --exclude .venv $RIG_DIR/ $RIG_DIR.prev/; fi"
+ssh $SSH_OPTS "$RIG_HOST" "if [ -d \"$RIG_DIR\" ] && [ -n \"\$(ls -A \"$RIG_DIR\" 2>/dev/null)\" ]; then rm -rf \"$RIG_DIR.prev\"; mkdir -p \"$RIG_DIR.prev\"; rsync -a --exclude .venv \"$RIG_DIR/\" \"$RIG_DIR.prev/\"; fi"
 
 echo "== rsync -> $RIG_HOST:$RIG_DIR"
-ssh "$RIG_HOST" "mkdir -p $RIG_DIR"
-rsync -a --delete \
+ssh $SSH_OPTS "$RIG_HOST" "mkdir -p \"$RIG_DIR\""
+rsync -a --delete -e "ssh $SSH_OPTS" \
   --exclude .git --exclude node_modules --exclude .venv --exclude __pycache__ --exclude '*.log' \
   --exclude data \
   "$HERE/" "$RIG_HOST:$RIG_DIR/"
@@ -29,18 +75,18 @@ echo "== venv и зависимости на риге"
 # --upgrade обязателен: requirements заданы как >=, а pip на существующем venv
 # без --upgrade считает их удовлетворёнными и ничего не поднимает — новый код
 # уезжает со старыми зависимостями
-ssh "$RIG_HOST" "cd $RIG_DIR && { [ -x .venv/bin/python ] || python3 -m venv .venv; } && .venv/bin/pip install -q --upgrade -r server/requirements.txt"
+ssh $SSH_OPTS "$RIG_HOST" "cd \"$RIG_DIR\" && { [ -x .venv/bin/python ] || $RIG_PYTHON -m venv .venv; } && .venv/bin/pip install -q --upgrade -r server/requirements.txt"
 
 echo "== systemd unit: автозапуск при загрузке"
-# ставим юнит из уже засинхроненной на риг копии репозитория (rsync выше),
-# включаем при загрузке; /dev/stdin-трюк с pipe-stdin срабатывает через раз,
-# поэтому берём путь на риге.
-# Шаг НЕОБЯЗАТЕЛЬНЫЙ: под set -e упавший здесь sudo -n (NOPASSWD отвалился)
-# обрывал деплой ровно между rsync и рестартом — на диске новый код, в памяти
-# старый процесс. Юнит нужен только для автозапуска, рестарт ниже переживёт
-# его отсутствие (systemd-путь либо nohup-фолбэк), поэтому продолжаем с явным
-# предупреждением.
-if ! ssh "$RIG_HOST" "sudo -n install -m 0644 -o root -g root $RIG_DIR/deploy/rig-web.service /etc/systemd/system/rig-web.service && sudo -n systemctl daemon-reload && sudo -n systemctl enable rig-web.service"; then
+# deploy/rig-web.service is a TEMPLATE (@RIG_USER@/@RIG_DIR@/@RIG_HOME@): render
+# it ON THE RIG from the copy rsync just put there, then install the rendered
+# file. The step stays OPTIONAL: a sudo -n that lost NOPASSWD used to abort the
+# deploy exactly between rsync and the restart — new code on disk, old process
+# in memory. The unit only adds boot autostart; the restart below survives its
+# absence (systemd path or the nohup fallback), so warn and continue. st=$?
+# keeps the install status for ssh: without it the trailing rm -f would always
+# exit 0 and the warn below could never fire.
+if ! ssh $SSH_OPTS "$RIG_HOST" "sed -e \"s|@RIG_USER@|$RIG_USER|g\" -e \"s|@RIG_DIR@|$RIG_DIR|g\" -e \"s|@RIG_HOME@|$RIG_HOME|g\" \"$RIG_DIR/deploy/rig-web.service\" > /tmp/rig-web.service.rendered && sudo -n install -m 0644 -o root -g root /tmp/rig-web.service.rendered /etc/systemd/system/rig-web.service && sudo -n systemctl daemon-reload && sudo -n systemctl enable rig-web.service; st=\$?; rm -f /tmp/rig-web.service.rendered; exit \$st"; then
   echo "WARN: не удалось поставить/включить юнит rig-web (нет sudo -n на риге?) —"
   echo "WARN: продолжаю деплой; автозапуск при загрузке НЕ включён, рестарт идёт ниже"
 fi
@@ -49,29 +95,32 @@ echo "== остановка юнита (если стоит)"
 # Штатное завершение через systemd ДО pkill; шаг необязательный (юнита может не
 # быть, sudo -n может не работать) — тогда процесс снимет pkill ниже. Окно
 # недоступности не растягиваем: stop -> pkill -> restart идут подряд.
-ssh "$RIG_HOST" "sudo -n systemctl stop rig-web.service" >/dev/null 2>&1 || true
+ssh $SSH_OPTS "$RIG_HOST" "sudo -n systemctl stop rig-web.service" >/dev/null 2>&1 || true
 
 echo "== чистка вне-systemd инстансов"
-# pkill после stop — страховка от «призрачного» инстанса вне systemd (остался от
-# nohup-фолбэка прошлого деплоя): он делает systemctl restart успешным — job на
-# форке, новый инстанс падает на EADDRINUSE, а health-check получает OK от
-# процесса-сироты со старым кодом. Два отдельных ssh-вызова: в командной строке
-# shell, который ЗАПУСКАЕТ процесс, есть литерал server/app.py, поэтому pkill в
-# том же вызове убил бы сам ssh-сеанс (Error 255). Класс-запись [s] в паттерне не
-# даёт pkill совпасть с самим собой и с bash -c этого вызова (там "[s]erver...",
-# а не "server...").
-ssh "$RIG_HOST" "pkill -f '[s]erver/app\.py' 2>/dev/null || true; sleep 1; pkill -9 -f '[s]erver/app\.py' 2>/dev/null || true; sleep 1"
+# pkill after stop is the insurance against a "ghost" instance of THIS deploy
+# outside systemd (left by a previous deploy's nohup fallback): it would make
+# `systemctl restart` succeed — the job forks, the new instance dies on
+# EADDRINUSE, and the health-check gets OK from the orphan running old code.
+# The pattern is narrowed to this deploy's venv path ($RIG_DIR/.venv/bin/python,
+# escaped below) so instances from other checkouts are never touched. The [.]
+# class around the dot (the old code used [s] before "erver") keeps pkill from
+# matching the bash -c of this very ssh call: its command line contains
+# "[.]venv...", which the regex does not match.
+_dir_re=$(printf '%s' "$RIG_DIR" | sed -e 's/\\/\\\\/g' -e 's/[][*^$.(){}?+|]/\\&/g')
+ssh $SSH_OPTS "$RIG_HOST" "pkill -f \"$_dir_re/[.]venv/bin/python\" 2>/dev/null || true; sleep 1; pkill -9 -f \"$_dir_re/[.]venv/bin/python\" 2>/dev/null || true; sleep 1"
 
 echo "== рестарт через systemd"
-if ! ssh "$RIG_HOST" "sudo -n systemctl restart rig-web.service"; then
-  # страховка: юнит не поднялся — старый способ, чтобы приложение точно жило
+if ! ssh $SSH_OPTS "$RIG_HOST" "sudo -n systemctl restart rig-web.service"; then
+  # страховка: юнит не поднялся — старый способ, чтобы приложение точно жило.
+  # Абсолютные пути, чтобы суженный паттерн pkill выше покрывал и фолбэк.
   echo "WARN: systemctl restart не сработал, откат на nohup"
-  ssh "$RIG_HOST" "cd $RIG_DIR && setsid nohup .venv/bin/python server/app.py > /tmp/rig-web.log 2>&1 < /dev/null & echo started"
+  ssh $SSH_OPTS "$RIG_HOST" "cd \"$RIG_DIR\" && setsid nohup \"$RIG_DIR/.venv/bin/python\" \"$RIG_DIR/server/app.py\" > /tmp/rig-web.log 2>&1 < /dev/null & echo started"
 fi
 
 echo "== health-check /api/state (до 30 с)"
 for _ in $(seq 1 30); do
-  if ssh "$RIG_HOST" "curl -sf -m 5 http://127.0.0.1:$RIG_WEB_PORT/api/state" > /dev/null 2>&1; then
+  if ssh $SSH_OPTS "$RIG_HOST" "curl -sf -m 5 http://127.0.0.1:$RIG_WEB_PORT/api/state" > /dev/null 2>&1; then
     echo "OK: rig-web отвечает на http://$RIG_HOST:$RIG_WEB_PORT"
     exit 0
   fi

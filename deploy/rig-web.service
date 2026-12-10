@@ -5,14 +5,21 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=ashirin
-Group=ashirin
-WorkingDirectory=/home/ashirin/rig-web
-Environment=HOME=/home/ashirin
+# This file is a TEMPLATE: deploy/deploy.sh substitutes @RIG_USER@, @RIG_DIR@
+# and @RIG_HOME@ on the rig before `install` (do not install it as-is).
+User=@RIG_USER@
+Group=@RIG_USER@
+WorkingDirectory=@RIG_DIR@
+Environment=HOME=@RIG_HOME@
+# Optional machine-specific env file with RIG_WEB_* overrides for this rig
+# (see deploy/README.md). It is not in git and is usually absent — the leading
+# "-" makes systemd ignore a missing file instead of failing the unit.
+EnvironmentFile=-/etc/rig-web.env
 # RIG_WEB_PORT is deliberately NOT set here: the app default is 8090
 # (server/config.py), and pinning it in the unit would ignore deploy-time
-# overrides. To change the port use a systemd drop-in (deploy/README.md).
-ExecStart=/home/ashirin/rig-web/.venv/bin/python server/app.py
+# overrides. To change the port use RIG_WEB_PORT in /etc/rig-web.env above
+# or a systemd drop-in (deploy/README.md).
+ExecStart=@RIG_DIR@/.venv/bin/python server/app.py
 # on-failure: a crash or a stray exit must not leave the rig without its UI;
 # deliberate stops (systemctl stop / deploy restart) are not "failures"
 Restart=on-failure
