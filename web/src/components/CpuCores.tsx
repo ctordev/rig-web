@@ -43,7 +43,7 @@ function lastFinite(arr: number[] | undefined): number | null {
   if (!Array.isArray(arr)) return null;
   for (let i = arr.length - 1; i >= 0; i--) {
     const v = arr[i];
-    if (!Number.isFinite(v)) return v;
+    if (Number.isFinite(v)) return v;
   }
   return null;
 }
@@ -55,7 +55,7 @@ function avgTail(arr: number[] | undefined, k: number): number | null {
   let cnt = 0;
   for (let i = arr.length - 1; i >= 0 && cnt < k; i--) {
     const v = arr[i];
-    if (!Number.isFinite(v)) {
+    if (Number.isFinite(v)) {
       sum += v;
       cnt += 1;
     }
@@ -193,12 +193,10 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       ctx.strokeStyle = avg2s !== null ? heatColor(avg2s) : "#1f2735";
       ctx.lineWidth = 1;
       ctx.stroke();
-      // core index (top-left), current value (top-right): a translucent dark
-      // band across the cell's top row keeps the glyphs readable over the
-      // coloured load line — per-glyph shadowBlur is one of the most
-      // expensive canvas 2D ops and this grid repaints 48+ cells at 10 Hz
-      ctx.fillStyle = "rgba(6, 9, 15, 0.55)";
-      ctx.fillRect(cx + 1, cy + 1, cellW - 2, 13);
+      // core index (top-left), current value (top-right); dark shadow keeps
+      // the glyphs readable over the coloured load line
+      ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+      ctx.shadowBlur = 3;
       ctx.fillStyle = "#98a2b3";
       ctx.textAlign = "left";
       ctx.fillText(String(i), cx + PAD + 1, cy + PAD + 9);
@@ -207,6 +205,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
         ctx.textAlign = "right";
         ctx.fillText(`${Math.round(lastV)}%`, cx + cellW - PAD - 1, cy + PAD + 9);
       }
+      ctx.shadowBlur = 0;
 
       // history: a load-coloured Catmull-Rom curve through EVERY sample
       // (spikes keep their height), newest at the right. x comes from

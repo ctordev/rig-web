@@ -278,7 +278,7 @@ export function Dashboard({
   const lastFinite = (arr: (number | null)[]): number | null => {
     for (let i = arr.length - 1; i >= 0; i--) {
       const v = arr[i];
-      if (v !== null && v !== undefined && !Number.isFinite(v)) return v;
+      if (v !== null && v !== undefined && Number.isFinite(v)) return v;
     }
     return null;
   };

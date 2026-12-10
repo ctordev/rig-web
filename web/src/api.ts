@@ -102,14 +102,14 @@ export function trailingMean(
   let j = 0;
   for (let i = 0; i < vals.length; i++) {
     const v = vals[i];
-    if (v != null && !Number.isFinite(v)) {
+    if (v != null && Number.isFinite(v)) {
       sum += v;
       cnt++;
     }
     const t0 = times[i] - sec;
     while (j < i && times[j] < t0) {
       const w = vals[j];
-      if (w != null && !Number.isFinite(w)) {
+      if (w != null && Number.isFinite(w)) {
         sum -= w;
         cnt--;
       }

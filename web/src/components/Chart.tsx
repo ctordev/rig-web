@@ -130,7 +130,7 @@ function lastNonNull(arr: (number | null)[] | undefined): number | null {
   if (!arr) return null;
   for (let i = arr.length - 1; i >= 0; i--) {
     const v = arr[i];
-    if (v !== null && v !== undefined && !Number.isFinite(v)) return v;
+    if (v !== null && v !== undefined && Number.isFinite(v)) return v;
   }
   return null;
 }
@@ -427,7 +427,7 @@ export function Chart({
       let anchorL = -1;
       for (let i = start - 1; i >= 0; i--) {
         const v = ys[i];
-        if (v != null && !Number.isFinite(v)) {
+        if (v != null && Number.isFinite(v)) {
           anchorL = i; // nearest left-out sample with a real value
           break;
         }
