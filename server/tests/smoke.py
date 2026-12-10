@@ -471,9 +471,19 @@ def check_usage_ledger():
     shifted by the join key (requests showed the bucket index, costs the
     neighbouring column)."""
     tmp = tempfile.mkdtemp(prefix="rigweb-smoke-")
-    os.environ["RIG_WEB_DATA_DIR"] = tmp
+    sys.path.insert(0, str(SERVER_DIR))
+    import config
+    # An env var would be too late: an earlier check already imported config
+    # and DATA_DIR/USAGE_DB bind at import time, so the synthetic requests
+    # below would land in the repository's data/usage.db. usage._connect
+    # reads the attributes dynamically — redirect the attributes themselves,
+    # and STRATA_DIR at a nonexistent path so _parallel_map never scans the
+    # host's ~/Strata either.
+    orig_cfg = (config.DATA_DIR, config.USAGE_DB, config.STRATA_DIR)
+    config.DATA_DIR = Path(tmp)
+    config.USAGE_DB = Path(tmp) / "usage.db"
+    config.STRATA_DIR = Path("/nonexistent-rig-web-smoke")
     try:
-        sys.path.insert(0, str(SERVER_DIR))
         from collectors import usage
         now = time.time()
         # b and c carry the slots the telemetry showed them on: the journaled
@@ -604,6 +614,7 @@ def check_usage_ledger():
                and not any(x["model"] == "m-test" for x in d2.get("speeds", [])),
                f"totals={d2['totals']['requests']} models={len(d2['by_model'])}")
     finally:
+        config.DATA_DIR, config.USAGE_DB, config.STRATA_DIR = orig_cfg
         shutil.rmtree(tmp, ignore_errors=True)
 
 
