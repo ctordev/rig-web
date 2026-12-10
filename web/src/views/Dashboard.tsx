@@ -3,7 +3,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { MonitorRequest, StateSnapshot } from "../api";
-import { effRequestState, fmtNum, liveActive, pcieSum } from "../api";
+import { effRequestState, engineDeviceIndices, fmtNum, liveActive, pcieSum } from "../api";
 import { Chart, trailingMean, type SeriesSpec } from "../components/Chart";
 import { CpuCores } from "../components/CpuCores";
 import { heatGradient } from "../components/heat";
@@ -266,9 +266,10 @@ export function Dashboard({
       ans.push(r?.answer_tok_s ?? null);
       pre.push(r?.prefill_tok_s ?? null);
       act.push(p.strata?.monitor?.work?.active ?? null);
-      // host-wide PCIe link traffic (all GPUs summed), the same series the
-      // Strata tab's «Скорость» block charts
-      const pc = pcieSum(p.gpus);
+      // PCIe link traffic over the GPUs the engine runs (the «Устройства
+      // движка» set) — the same series the Strata tab's «Скорость» block
+      // charts; no monitor data at all falls back to the whole host
+      const pc = pcieSum(p.gpus, engineDeviceIndices(p.strata?.monitor));
       pcieTotal.push(pc.rx == null && pc.tx == null ? null : (pc.rx ?? 0) + (pc.tx ?? 0));
     }
     const ans0 = ans.map((v) => v ?? 0);

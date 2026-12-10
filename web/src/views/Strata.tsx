@@ -10,8 +10,9 @@ import {
   fmtContext,
   fmtNum,
   fmtUptime,
-  liveActive,
   effRequestState,
+  engineDeviceIndices,
+  liveActive,
   monitorUrl,
   pcieSum,
   type MonitorLive,
@@ -120,7 +121,10 @@ export function Strata({
       ans.push(r?.answer_tok_s ?? null);
       pre.push(r?.prefill_tok_s ?? null);
       act.push(p.strata?.monitor?.work?.active ?? null);
-      const pc = pcieSum(p.gpus);
+      // only the GPUs the engine runs (the «Устройства движка» set): a
+      // second card the model does not use carries traffic that is not the
+      // model's; no monitor data at all falls back to the whole host
+      const pc = pcieSum(p.gpus, engineDeviceIndices(p.strata?.monitor));
       pcieTotal.push(pc.rx == null && pc.tx == null ? null : (pc.rx ?? 0) + (pc.tx ?? 0));
     }
     const ans0 = ans.map((v) => v ?? 0);

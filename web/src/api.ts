@@ -34,19 +34,49 @@ export interface GpuState {
   pcie_tx_mib_s?: number | null;
 }
 
-/** Summed PCIe link throughput across the host's GPUs; null when no card
- *  reported the counters in that snapshot — a missing collector reading is
- *  a gap, not zero traffic. A card whose NVML handle failed is silently
- *  absent from the sum: an under-report by one card is still a real
- *  reading of the link, and a blank chart for the whole host would be a
- *  worse lie than a slightly low number. */
+/** The GPUs the engine actually uses, as a set of host idx: the topology's
+ *  selected devices, falling back to the layer stages' device indices and
+ *  then to the engine's own device list; null when the monitor carries none
+ *  of them (the caller then falls back to the whole host). The PCIe chart
+ *  sums over this set, not over every card in the box: a second GPU the
+ *  engine does not run carries link traffic that is not the model's. */
+export function engineDeviceIndices(
+  monitor: MonitorSnapshot | null | undefined,
+): Set<number> | null {
+  const topo = monitor?.topology ?? null;
+  const sel = topo?.selected_devices ?? null;
+  if (sel && sel.length > 0) return new Set(sel);
+  const stages = topo?.stages ?? null;
+  if (stages && stages.length > 0) {
+    const idx = stages
+      .map((s) => s.device_index)
+      .filter((v): v is number => v != null);
+    if (idx.length > 0) return new Set(idx);
+  }
+  const devs = monitor?.devices ?? null;
+  if (devs && devs.length > 0) {
+    const idx = devs.map((d) => d.index).filter((v): v is number => v != null);
+    if (idx.length > 0) return new Set(idx);
+  }
+  return null;
+}
+
+/** Summed PCIe link throughput across the host's GPUs (or across `used`,
+ *  when a device set is given); null when no card reported the counters in
+ *  that snapshot — a missing collector reading is a gap, not zero traffic.
+ *  A card whose NVML handle failed is silently absent from the sum: an
+ *  under-report by one card is still a real reading of the link, and a
+ *  blank chart for the whole host would be a worse lie than a slightly low
+ *  number. */
 export function pcieSum(
   gpus: GpuState[] | null | undefined,
+  used?: Set<number> | null,
 ): { rx: number | null; tx: number | null } {
   if (!gpus || gpus.length === 0) return { rx: null, tx: null };
   let rx: number | null = null;
   let tx: number | null = null;
   for (const g of gpus) {
+    if (used && !used.has(g.idx)) continue;
     if (g.pcie_rx_mib_s != null) rx = (rx ?? 0) + g.pcie_rx_mib_s;
     if (g.pcie_tx_mib_s != null) tx = (tx ?? 0) + g.pcie_tx_mib_s;
   }
