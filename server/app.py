@@ -434,7 +434,7 @@ class PowerRequest(BaseModel):
 def api_power(req: PowerRequest):
     cmd = POWER_CMDS.get(req.action)
     if cmd is None:
-        return JSONResponse({"ok": False, "error": f"neizvestno deystvie: {req.action}"}, status_code=400)
+        return JSONResponse({"ok": False, "error": f"неизвестное действие: {req.action}"}, status_code=400)
     if config.fake_flag():
         return JSONResponse({"ok": True, "fake": True, "action": req.action})
     # preflight: passwordless sudo must not prompt (the rig has NOPASSWD: ALL);
@@ -446,11 +446,11 @@ def api_power(req: PowerRequest):
         return JSONResponse({"ok": False, "error": "sudo preflight timed out"},
                             status_code=502)
     except OSError as exc:  # no sudo binary at all
-        return JSONResponse({"ok": False, "error": f"sudo nedostupen: {exc}"},
+        return JSONResponse({"ok": False, "error": f"sudo без пароля недоступен: {exc}"},
                             status_code=502)
     if pre.returncode != 0:
         err = (pre.stderr or "").strip().replace("\n", " ")[:200]
-        return JSONResponse({"ok": False, "error": f"sudo bez parolya nedostupen: {err}"}, status_code=502)
+        return JSONResponse({"ok": False, "error": f"sudo без пароля недоступен: {err}"}, status_code=502)
     # detached with a 1 s delay: the HTTP response must reach the client
     # before the network interface goes away
     try:

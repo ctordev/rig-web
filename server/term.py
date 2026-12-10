@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import pty
+import pwd
 import queue
 import select
 import signal
@@ -120,6 +121,18 @@ def _release() -> None:
         _sessions -= 1
 
 
+def _account_shell() -> str:
+    """The login shell of the user this process runs as ("" if unknown).
+
+    The passwd database is the ground truth a service manager cannot
+    provide: systemd units do not export $SHELL, so without this the web
+    terminal would always fall through to the generic default."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_shell or ""
+    except KeyError:
+        return ""
+
+
 class TermSession:
     """One pty + shell process, bridged to a WebSocket.
 
@@ -150,8 +163,17 @@ class TermSession:
 
         # resolve and check the shell BEFORE forking: a missing/broken
         # $SHELL used to produce a session that died instantly with no
-        # explanation on the client
-        shell = os.environ.get("SHELL") or "/bin/bash"
+        # explanation on the client. A systemd unit does not export
+        # $SHELL, so the chain continues with the account shell from
+        # the passwd database, then /bin/sh.
+        shell = ""
+        for candidate in (os.environ.get("SHELL"), _account_shell(), "/bin/sh"):
+            if candidate and os.access(candidate, os.X_OK):
+                shell = candidate
+                break
+        if not shell:
+            # nothing in the chain is executable: report the last resort
+            shell = "/bin/sh"
         if not os.access(shell, os.X_OK):
             raise TermError(f"shell is not executable: {shell}")
 

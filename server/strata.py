@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 
 import config
+# fake-mode fixtures, shared with collectors/strata.py and the smoke tests
+from fakes import _FAKE_CURRENT, _FAKE_MODELS
 
 # Every spelling that occurs in the starters: `--config path` and `--config=path`
 # (the = form used to be missed, silently yielding context/parallel = 0), plus
@@ -55,37 +57,9 @@ _stopping: dict[str, float] = {}
 _STOP_TIMEOUT_SEC = 90.0
 _STOPPING_TTL_SEC = 120.0
 
-# Built-in fallback list for fake mode on a machine without the Strata dir.
-# Starter names here are placeholders; the real list comes from run-*.sh.
-_FAKE_MODELS = [
-    {"id": "qwen4-35b-a3b-ud-q4_k_xl-p16-256k",
-     "name": "Qwen4-35B-A3B 256K, 16 slots",
-     "starter": "run-qwen4-256k-p16.sh", "config": "strata-qwen4-256k-p16.json",
-     "context": 262144, "parallel": 16},
-    {"id": "qwen4-35b-a3b-ud-q4_k_xl-p8-512k",
-     "name": "Qwen4-35B-A3B 512K, 8 slots",
-     "starter": "run-qwen4-512k-p8.sh", "config": "strata-qwen4-512k-p8.json",
-     "context": 524288, "parallel": 8},
-    {"id": "qwen4-35b-a3b-ud-q4_k_xl-p4",
-     "name": "Qwen4-35B-A3B 1M, 4 slots",
-     "starter": "run-qwen4-1m-p4.sh", "config": "strata-qwen4-1m-p4.json",
-     "context": 1048576, "parallel": 4},
-    {"id": "swift-1.5-iq3_s",
-     "name": "Swift 1.5 IQ3_S",
-     "starter": "run-swift-1.5-iq3_s.sh", "config": "strata-swift-1.5-iq3_s.json",
-     "context": 262144, "parallel": 1},
-    {"id": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
-     "name": "Qwen3.8-Flash-Next UD Q4_K_XL, 4 slots",
-     "starter": "run-qwen3.8-flash-next-unsloth.sh",
-     "config": "strata-qwen3.8-flash-next-unsloth.json",
-     "context": 262144, "parallel": 4},
-]
-
-# Fake mode must agree with the collector (collectors/strata.py::_fake
-# reports engine.up=true with exactly this model, kept in sync by hand):
-# the model list marks it running too — otherwise the dashboard and the
-# model list contradict each other.
-_FAKE_CURRENT = "qwen4-35b-a3b-ud-q4_k_xl-p16-256k"
+# The fake-mode fixtures (_FAKE_MODELS, _FAKE_CURRENT) live in fakes.py —
+# the single source shared with collectors/strata.py::_fake and the smoke
+# tests; they are imported above.
 
 
 def _model_id_from_starter(starter_name: str) -> str:

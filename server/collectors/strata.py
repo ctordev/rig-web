@@ -17,6 +17,7 @@ import urllib.request
 from pathlib import Path
 
 import config
+import fakes
 
 _MONITOR_REFRESH_SEC = 1.0   # background refresh period
 _MONITOR_STALE_SEC = 4.0     # ignore the cache older than this
@@ -55,21 +56,25 @@ _PARALLEL_CACHE_SEC = 30.0
 
 
 def _fake():
+    # The engine snapshot is derived from the shared fake fixtures
+    # (fakes.py), so it cannot drift from the model list any more —
+    # the two used to be copies kept in sync by hand.
     t = time.time()
     util = 60.0 + 30.0 * math.sin(t / 7.0)
+    cur = fakes.fake_current()
     return {"strata": {
         "engine": {
             "up": True,
-            "model_id": "qwen4-35b-a3b-ud-q4_k_xl-p16-256k",
+            "model_id": cur["id"],
             "state": "loaded",
-            "context": 262144,
-            "parallel": 16,
+            "context": cur["context"],
+            "parallel": cur["parallel"],
             "port": 8080,
         },
         "monitor": {
             "instance": {"state": "running", "uptime_s": int(t % 3600)},
-            "model": {"id": "qwen4-35b-a3b-ud-q4_k_xl-p16-256k",
-                      "context": 262144, "parallel": 16},
+            "model": {"id": cur["id"], "context": cur["context"],
+                      "parallel": cur["parallel"]},
             "work": {
                 "slots_requested": 4,
                 "slots_effective": 4,
