@@ -85,7 +85,9 @@ def _compact(snap: dict) -> dict:
             "used_gib": mem.get("used_gib") or 0.0,
             "avail_gib": mem.get("avail_gib") or 0.0,
             "swap_used_gib": mem.get("swap_used_gib") or 0.0,
-            "hugepages_mib": mem.get("hugepages_mib") or 0.0,
+            # None stays None: a missing reading is a gap on the chart,
+            # not zero (the `or 0.0` flattened it like the sensor zeroes)
+            "hugepages_mib": mem.get("hugepages_mib"),
         },
         "disk": {
             "read_mib_s": disk.get("read_mib_s") or 0.0,

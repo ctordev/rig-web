@@ -119,7 +119,9 @@ echo "== systemd unit: автозапуск при загрузке"
 # absence (systemd path or the nohup fallback), so warn and continue. st=$?
 # keeps the install status for ssh: without it the trailing rm -f would always
 # exit 0 and the warn below could never fire.
-if ! ssh $SSH_OPTS "$RIG_HOST" "sed -e \"s|@RIG_USER@|$RIG_USER|g\" -e \"s|@RIG_DIR@|$RIG_DIR|g\" -e \"s|@RIG_HOME@|$RIG_HOME|g\" \"$RIG_DIR/deploy/rig-web.service\" > /tmp/rig-web.service.rendered && sudo -n install -m 0644 -o root -g root /tmp/rig-web.service.rendered /etc/systemd/system/rig-web.service && sudo -n systemctl daemon-reload && sudo -n systemctl enable rig-web.service; st=\$?; rm -f /tmp/rig-web.service.rendered; exit \$st"; then
+# mktemp instead of a predictable /tmp path: a local attacker on the rig
+# could swap a symlink between the sed write and the root install read
+if ! ssh $SSH_OPTS "$RIG_HOST" "tmp=\$(mktemp) && sed -e \"s|@RIG_USER@|$RIG_USER|g\" -e \"s|@RIG_DIR@|$RIG_DIR|g\" -e \"s|@RIG_HOME@|$RIG_HOME|g\" \"$RIG_DIR/deploy/rig-web.service\" > \"\$tmp\" && sudo -n install -m 0644 -o root -g root \"\$tmp\" /etc/systemd/system/rig-web.service && sudo -n systemctl daemon-reload && sudo -n systemctl enable rig-web.service; st=\$?; rm -f \"\$tmp\"; exit \$st"; then
   echo "WARN: не удалось поставить/включить юнит rig-web (нет sudo -n на риге?) —"
   echo "WARN: продолжаю деплой; автозапуск при загрузке НЕ включён, рестарт идёт ниже"
 fi

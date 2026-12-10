@@ -130,7 +130,7 @@ function lastNonNull(arr: (number | null)[] | undefined): number | null {
   if (!arr) return null;
   for (let i = arr.length - 1; i >= 0; i--) {
     const v = arr[i];
-    if (v !== null && v !== undefined && !Number.isNaN(v)) return v;
+    if (v !== null && v !== undefined && !Number.isFinite(v)) return v;
   }
   return null;
 }
@@ -427,7 +427,7 @@ export function Chart({
       let anchorL = -1;
       for (let i = start - 1; i >= 0; i--) {
         const v = ys[i];
-        if (v != null && !Number.isNaN(v)) {
+        if (v != null && !Number.isFinite(v)) {
           anchorL = i; // nearest left-out sample with a real value
           break;
         }
@@ -436,7 +436,7 @@ export function Chart({
       const keep: number[] = [];
       for (let i = start; i < xs.length; i++) {
         const v = ys[i];
-        if (v == null || Number.isNaN(v)) continue; // spanGaps: skip, keep line
+        if (v == null || !Number.isFinite(v)) continue; // spanGaps: skip, keep line
         if (xs[i] < xMin - m) {
           // only reachable in the non-ascending fallback (start reset to 0);
           // with the binary-searched edge the loop starts inside the window
@@ -457,7 +457,7 @@ export function Chart({
       if (anchorR >= 0) keep.push(anchorR);
       for (const i of keep) {
         const v = ys[i];
-        if (v == null || Number.isNaN(v)) continue;
+        if (v == null || !Number.isFinite(v)) continue;
         const x = chart.valToPos(xs[i], "x") + ox;
         const y = chart.valToPos(v, scale) + oy;
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;

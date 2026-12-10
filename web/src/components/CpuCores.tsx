@@ -43,7 +43,7 @@ function lastFinite(arr: number[] | undefined): number | null {
   if (!Array.isArray(arr)) return null;
   for (let i = arr.length - 1; i >= 0; i--) {
     const v = arr[i];
-    if (!Number.isNaN(v)) return v;
+    if (!Number.isFinite(v)) return v;
   }
   return null;
 }
@@ -55,7 +55,7 @@ function avgTail(arr: number[] | undefined, k: number): number | null {
   let cnt = 0;
   for (let i = arr.length - 1; i >= 0 && cnt < k; i--) {
     const v = arr[i];
-    if (!Number.isNaN(v)) {
+    if (!Number.isFinite(v)) {
       sum += v;
       cnt += 1;
     }
@@ -223,7 +223,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       const vals: number[] = [];
       for (let j = 0; j < arr.length; j++) {
         const v = arr[j];
-        if (Number.isNaN(v)) continue; // spanGaps: skip, keep the line
+        if (!Number.isFinite(v)) continue; // spanGaps: skip, keep the line
         const x = right - (edge - hist.ts[j]) * pxSec;
         const y = cy + CELL_H - PAD - (Math.max(0, Math.min(100, v)) / 100) * gh;
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;

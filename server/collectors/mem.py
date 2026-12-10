@@ -74,7 +74,10 @@ def collect() -> dict:
         # real mode never fabricates a reading: an unavailable value is 0,
         # never the synthetic profile the fake collector would return
         return {"total_gib": 0.0, "used_gib": 0.0, "avail_gib": 0.0,
-                "swap_used_gib": 0.0, "hugepages_mib": 0}
+                "swap_used_gib": 0.0,
+                # null, not 0: a missing reading is a gap, and the int here
+                # floated against the float contract of every other branch
+                "hugepages_mib": None}
     total_kb = info.get("MemTotal", 0)
     avail_kb = info.get("MemAvailable")
     if avail_kb is None:

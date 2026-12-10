@@ -212,10 +212,15 @@ export function Dashboard({
     // drops the newest one; pre-sizing also covers the recovery direction,
     // where the series would otherwise start only at the first snapshot
     // that lists GPUs again
-    const nGpu = win.reduce((m, p) => Math.max(m, p.gpus?.length ?? 0), 0);
-    const gpuUtil: (number | null)[][] = Array.from({ length: nGpu }, () => []);
-    const gpuTemp: (number | null)[][] = Array.from({ length: nGpu }, () => []);
-    const gpuPcieSum: (number | null)[][] = Array.from({ length: nGpu }, () => []);
+    // columns are keyed by the card's host idx, not by its position in the
+    // snapshot: a driver re-init reorders p.gpus between ticks and
+    // position-keyed history would slide between cards. The column order is
+    // the order of the cards drawn (latest.gpus); a card reads column i at
+    // that same position
+    const cols = (latest?.gpus ?? []).map((g) => g.idx);
+    const gpuUtil: (number | null)[][] = Array.from({ length: cols.length }, () => []);
+    const gpuTemp: (number | null)[][] = Array.from({ length: cols.length }, () => []);
+    const gpuPcieSum: (number | null)[][] = Array.from({ length: cols.length }, () => []);
 
     for (const p of win) {
       cpuAvg.push(avg(p.cpu?.cores_pct));
@@ -226,7 +231,8 @@ export function Dashboard({
 
       memUsed.push(p.mem?.used_gib ?? null);
       memAvail.push(p.mem?.avail_gib ?? null);
-      hugeGiB.push(p.mem ? (p.mem.hugepages_mib ?? 0) / 1024 : null);
+      // null stays a gap: missing hugepages is no reading, not zero
+      hugeGiB.push(p.mem?.hugepages_mib != null ? p.mem.hugepages_mib / 1024 : null);
 
       dRead.push(p.disk?.read_mib_s ?? null);
       dWrite.push(p.disk?.write_mib_s ?? null);
@@ -235,9 +241,9 @@ export function Dashboard({
       netRx.push(p.net?.rx_mib_s ?? null);
       netTx.push(p.net?.tx_mib_s ?? null);
 
-      const gpus = p.gpus ?? [];
-      for (let i = 0; i < nGpu; i++) {
-        const g = gpus[i];
+      const byIdx = new Map((p.gpus ?? []).map((g) => [g.idx, g]));
+      for (let i = 0; i < cols.length; i++) {
+        const g = byIdx.get(cols[i]);
         gpuUtil[i].push(g ? (g.util_pct ?? null) : null);
         gpuTemp[i].push(g ? (g.temp_c ?? null) : null);
         gpuPcieSum[i].push(
@@ -254,7 +260,7 @@ export function Dashboard({
       netRx, netTx,
       gpuUtil, gpuTemp, gpuPcieSum,
     };
-  }, [win]);
+  }, [win, latest]);
 
   const gpus = latest?.gpus ?? [];
   const topProcs = useMemo(() => {
@@ -272,7 +278,7 @@ export function Dashboard({
   const lastFinite = (arr: (number | null)[]): number | null => {
     for (let i = arr.length - 1; i >= 0; i--) {
       const v = arr[i];
-      if (v !== null && v !== undefined && !Number.isNaN(v)) return v;
+      if (v !== null && v !== undefined && !Number.isFinite(v)) return v;
     }
     return null;
   };

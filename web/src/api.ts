@@ -102,14 +102,14 @@ export function trailingMean(
   let j = 0;
   for (let i = 0; i < vals.length; i++) {
     const v = vals[i];
-    if (v != null && !Number.isNaN(v)) {
+    if (v != null && !Number.isFinite(v)) {
       sum += v;
       cnt++;
     }
     const t0 = times[i] - sec;
     while (j < i && times[j] < t0) {
       const w = vals[j];
-      if (w != null && !Number.isNaN(w)) {
+      if (w != null && !Number.isFinite(w)) {
         sum -= w;
         cnt--;
       }
@@ -983,7 +983,12 @@ class SseChannel {
     if (this.subs.size === 0) return;
     if (this.timer !== undefined) return; // one error → one timer
     if (Date.now() - this.openedAt >= MIN_LIVE_MS) this.retry = 0;
-    const delay = Math.min(this.baseDelay() * 2 ** this.retry, MAX_BACKOFF_MS);
+    // jitter: without it every open tab reconnects in the same millisecond
+    // after a server restart
+    const delay = Math.min(
+      this.baseDelay() * 2 ** this.retry * (1 + Math.random() * 0.2),
+      MAX_BACKOFF_MS,
+    );
     this.retry += 1;
     this.connected = false;
     this.lastError = `${reason}, переподключение через ${Math.round(delay / 1000)} с`;
@@ -1239,7 +1244,8 @@ export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResul
 // ---------------------------------------------------------------------------
 
 export function fmtNum(v: number | null | undefined, digits = 1): string {
-  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  // Infinity.toFixed prints «Infinity» on the screen: non-finite is «no data»
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
   return v.toFixed(digits);
 }
 

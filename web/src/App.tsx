@@ -24,6 +24,11 @@ class ChunkErrorBoundary extends Component<{ children: ReactNode }, { failed: bo
     return { failed: true };
   }
 
+  componentDidCatch(error: unknown, info: unknown) {
+    // a stale lazy chunk after a deploy is silent in production without this
+    console.error("tab chunk failed to load", error, info);
+  }
+
   render() {
     if (this.state.failed) {
       return (

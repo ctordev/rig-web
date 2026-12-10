@@ -461,11 +461,11 @@ const server = createServer(async (req, res) => {
 
     if (act[2] !== "log" && req.method === "POST") {
       if (act[2] === "start") {
-        // like the real backend (server/strata.py): 409 only when THIS model
-        // is already loaded. Starting another model is the main scenario —
-        // every starter stops the previous engine itself, so the old model
-        // goes away and a fresh load phase begins. There is no
-        // "start already in progress" state to answer 409 with.
+        // like the real backend (server/strata.py): 409 when THIS model is
+        // already loaded OR already loading (the real one answers «model is
+        // already loading» for an in-flight start). Starting another model is
+        // the main scenario — every starter stops the previous engine itself,
+        // so the old model goes away and a fresh load phase begins.
         if (sim.engine.up && sim.engine.model_id === id) {
           return sendJson(res, 409, { ok: false, error: "already running" });
         }

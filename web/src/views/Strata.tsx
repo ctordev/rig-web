@@ -827,7 +827,11 @@ export function Strata({
                     <tr><td colSpan={10} className="muted">запросов ещё не было</td></tr>
                   )}
                   {recent.slice(0, 10).map((r) => {
-                    const reuse = r.prompt_tokens ? ((r.reused ?? 0) / r.prompt_tokens) * 100 : null;
+                    // clamp: an engine anomaly (reused > prompt_tokens) would
+                  // otherwise print «120 %» as if it were a real cache share
+                  const reuse = r.prompt_tokens
+                    ? Math.max(0, Math.min(100, ((r.reused ?? 0) / r.prompt_tokens) * 100))
+                    : null;
                     // the engine web app's numbers: fresh tokens over the prefill
                     // window; decode over the decode window (the engine's own
                     // decode_tok_s is output_tokens/(decode_ms/1000) too)
@@ -861,6 +865,9 @@ export function Strata({
               </table>
             </div>
           </Disclosure>
+          {recent.length > 10 && (
+            <div className="hint">показаны последние 10 из {recent.length} в кольце</div>
+          )}
           <div className="hint">кэш-повтор — доля prompt-токенов, переиспользованных из prompt cache</div>
         </Card>
       </div>
