@@ -93,10 +93,11 @@ rig-web/
 ```json
 {
   "ts": 1796582351.1,
-  "cpu": {"load1": 0.5, "load5": 1.2, "load15": 0.9, "cores_pct": [12.0, 8.0]},
+  "cpu": {"load1": 0.5, "load5": 1.2, "load15": 0.9, "cores_pct": [12.0, 8.0],
+          "temp_c": 52.3},
   "gpus": [{"idx": 0, "name": "V100-SXM2-32GB", "util_pct": 83.0,
             "mem_used_mib": 21000, "mem_total_mib": 32768,
-            "temp_c": 74, "power_w": 210.0,
+            "temp_c": 74, "power_w": 210.0, "power_limit": 300,
             "pcie_rx_mib_s": 211.1, "pcie_tx_mib_s": 30.7}],
   "mem": {"total_gib": 125.0, "used_gib": 74.0, "avail_gib": 51.0,
           "swap_used_gib": 0.0, "hugepages_mib": 47964},
@@ -110,6 +111,12 @@ rig-web/
   }
 }
 ```
+
+Поле сенсора, который не отдал показание, приходит `null`, а не ноль: у карты нет датчика
+температуры или мощности (у части AMD-карт нет power-hwmon, nvidia-smi отвечает
+«[Not Supported]») — и `power_w`, `temp_c`, `power_limit` остаются `null`; то же правило
+для `cpu.temp_c`, если датчик температуры ЦП не найден. Проекция истории сохраняет `null`
+как есть, а фронтенд рисует на графике пропуск, а не ложный ноль.
 
 `monitor` — объект-снимок из `GET /v1/telemetry` движка (поля `instance`, `model`,
 `work`: слоты, очередь, tok/s на слот, admission) или `null`, если движок не отвечает.
