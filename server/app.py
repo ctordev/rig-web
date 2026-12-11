@@ -34,6 +34,19 @@ import term
 from collectors import usage
 from events import hub, history_points
 
+# The rig-web loggers' INFO lines (the start-time GPU detection, terminal
+# sessions, collector failures) reach stderr and the journal: they carry no
+# handler of their own, and the root logger's default WARNING dropped them
+# silently. Scoped to the rig-web namespace so a library's INFO stays quiet.
+_rig_log = logging.getLogger("rig-web")
+if not _rig_log.handlers:
+    _rig_handler = logging.StreamHandler()
+    _rig_handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    _rig_log.addHandler(_rig_handler)
+    _rig_log.setLevel(logging.INFO)
+    _rig_log.propagate = False
+
 SSE_HEADERS = {
     "Cache-Control": "no-cache",
     "Connection": "keep-alive",
