@@ -45,6 +45,7 @@ SSE_HEADERS = {
 async def lifespan(app: FastAPI):
     hub.start(asyncio.get_running_loop())
     usage.start_worker()   # request journal + energy integration
+    _gpus()                # the settings form's GPU list, fixed at daemon start
     try:
         yield
     finally:
@@ -649,29 +650,45 @@ def _editable_config(name: str) -> Path | None:
     return path
 
 
-def _live_gpus() -> list[dict]:
-    """GPU indices and names straight from nvidia-smi.
+# The GPUs of this rig, taken ONCE when the daemon starts (the same moment
+# the run configs are first read into the model list). A hardware change —
+# cards swapped, indices shifted — is followed by a daemon restart, and the
+# form then shows the new list against the old configs, so roles can be
+# reassigned instead of a stale list being silently kept.
+_GPUS_AT_START: list[dict] | None = None
 
-    A side-effect-free query on purpose: the gpu collector's collect() keeps
-    rate baselines in module state and may only run on the hub's tick — a
-    second caller would read its baseline and spike the sampled rates. An AMD
-    rig answers [] here and the form falls back to the config's own cards."""
-    try:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=index,name", "--format=csv,noheader"],
-            capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    items = []
-    for line in (out.stdout or "").splitlines():
-        if "," not in line:
-            continue
-        idx, name = line.split(",", 1)
+
+def _gpus() -> list[dict]:
+    """GPU indices and names for the settings form, fixed at daemon start.
+
+    The list comes from the GPU collector — the same vendor-agnostic
+    detection the dashboard uses (NVIDIA through nvidia-smi, AMD through the
+    amdgpu sysfs interface, fake cards in fake mode), so a Radeon-only or a
+    mixed host configures its roles exactly like a V100 one. It is taken
+    ONCE, when the daemon starts, together with the first read of the run
+    configs: a hardware change (a card swapped, indices shifted) is followed
+    by a daemon restart, and the form then shows the new list against the
+    old configs so the roles can be reassigned instead of a stale list being
+    kept. The indices are the collector's (NVIDIA: nvidia-smi numbers, the
+    same CUDA_VISIBLE_DEVICES uses; AMD: the sysfs card order, a pure-AMD
+    rig's HIP order — a mixed rig needs the AMD part checked by hand)."""
+    global _GPUS_AT_START
+    if _GPUS_AT_START is None:
         try:
-            items.append({"idx": int(idx.strip()), "name": name.strip()})
-        except ValueError:
-            continue
-    return items
+            live = collectors.gpu.collect().get("gpus") or []
+        except Exception:  # noqa: BLE001 - a dead driver must not kill the form
+            live = []
+        out = []
+        for g in live:
+            try:
+                idx = int(g.get("idx"))
+            except (TypeError, ValueError):
+                continue
+            out.append({"idx": idx, "name": str(g.get("name") or f"GPU {idx}")})
+        _GPUS_AT_START = out
+        _log.info("settings: GPUs at start: %s",
+                  ", ".join(f"{g['idx']} {g['name']}" for g in out) or "none")
+    return _GPUS_AT_START
 
 
 def _config_args(raw: dict) -> list:
@@ -789,7 +806,7 @@ def api_model_settings(model_id: str):
         role_of[idx] = role
     cards = raw.get("gpu_cards")
     cards = cards if isinstance(cards, dict) else {}
-    live = _live_gpus()
+    live = _gpus()
     seen = set()
     items = []
     for g in live:
@@ -865,7 +882,7 @@ def api_model_settings_write(model_id: str, req: ModelSettingsBody):
     # (the same rule its own roles-to-list builder uses)
     order = sorted(i for i, r in role_of.items() if r == "helper") + mains
     names = {}
-    for g in _live_gpus():
+    for g in _gpus():
         names[g["idx"]] = g["name"]
     raw["gpu"] = order
     raw["gpu_roles"] = {str(i): role_of[i] for i in order}

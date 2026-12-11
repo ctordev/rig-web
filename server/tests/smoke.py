@@ -548,6 +548,23 @@ def check_model_settings():
         report("settings: an out-of-range context -> 400, file untouched",
                status == 400 and json.loads(config.read_text()).get("gpu") == [1, 0],
                f"status={status}")
+        # a hardware change: the old cards are gone and the new layout offers
+        # another index — the form must let roles move onto it
+        status, body = http("PUT", "/api/models/smoke-model/settings", {
+            "context": 2000, "parallel": 3, "prefill": 150, "vram_reserve_mib": 256,
+            "gpus": [{"index": 7, "role": "main"}],
+        }, base=base)
+        disk = json.loads(config.read_text())
+        report("settings: roles reassign onto a new card index",
+               status == 200 and disk.get("gpu") == [7]
+               and disk.get("gpu_roles") == {"7": "main"},
+               f"status={status} gpu={disk.get('gpu')} roles={disk.get('gpu_roles')}")
+        status, body = http("GET", "/api/models/smoke-model/settings", base=base)
+        roles2 = {g.get("index"): g.get("role")
+                  for g in (body or {}).get("gpus", [])} if isinstance(body, dict) else {}
+        report("settings: the reassigned card reads back",
+               roles2.get(7) == "main" and roles2.get(0) in (None, "off"),
+               f"roles={roles2}")
     except Exception as exc:
         report("settings: second instance", False, repr(exc))
     finally:
