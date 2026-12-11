@@ -104,7 +104,7 @@ function stageLabel(cls: string | null | undefined): string | null {
 function stageHint(cls: string | null | undefined): string | null {
   if (!cls) return null;
   if (cls.includes("Loader")) return "веса модели читаются с диска в память/VRAM";
-  if (cls === "KSampler") return "диффузия: N шагов удаления шума от шума к изображению";
+  if (cls === "KSampler") return "диффузия: за N шагов изображение проявляется из шума";
   if (cls === "VAEEncode") return "изображение переводится в латент (img2img)";
   if (cls === "VAEDecode") return "латент переводится в изображение полного разрешения";
   if (/^Save|^Preview/.test(cls)) return "запись изображения на диск";
