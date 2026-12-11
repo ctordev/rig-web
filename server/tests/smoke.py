@@ -624,24 +624,47 @@ def check_model_settings():
 
 
 def check_comfy():
-    """ComfyUI integration on a host without the unit: the poll answers the
-    «not installed» shape, a valid action is refused (nothing to control) and
-    a bad device index never reaches systemctl."""
+    """ComfyUI integration. On a host without the unit: the not-installed
+    shape and action refusal. On a host WITH the unit (the rig): read-only
+    shape checks only — a smoke must never restart the real daemon."""
     status, body = http("GET", "/api/comfy/status")
+    if not isinstance(body, dict):
+        report("GET /api/comfy/status -> 200", status == 200, f"status={status} body={body}")
+        return
+    if body.get("installed"):
+        report("GET /api/comfy/status -> 200 with the installed shape",
+               status == 200 and isinstance(body.get("devices"), list)
+               and isinstance(body.get("active"), bool)
+               and isinstance(body.get("progress"), dict),
+               f"status={status} state={body.get('state')}")
+        report("comfy status carries the statistics blocks",
+               isinstance(body.get("inventory"), dict)
+               and isinstance(body.get("history"), dict)
+               and isinstance(body.get("packages"), list)
+               and isinstance(body.get("runs"), list)
+               and isinstance(body.get("running"), list)
+               and isinstance(body.get("pending"), list),
+               f"keys={sorted(body)}")
+        report("comfy status carries the run-progress block",
+               isinstance(body.get("progress"), dict)
+               and body["progress"].get("state") in ("idle", "running", "error", "interrupted"),
+               f"progress={body.get('progress')}")
+        report("comfy action/device checks skipped: never mutate the real unit",
+               True)
+        return
     report("GET /api/comfy/status -> 200 with the not-installed shape",
-           status == 200 and isinstance(body, dict)
-           and body.get("installed") is False and body.get("active") is False
+           status == 200 and body.get("installed") is False
+           and body.get("active") is False
            and body.get("devices") == [] and body.get("queue_running") == 0,
            f"status={status} body={body}")
     # the statistics blocks stay present (empty) on a host without the unit:
     # the tab renders its cards on every host, not only where ComfyUI lives
     report("comfy status carries the statistics blocks",
-           isinstance(body, dict)
-           and isinstance(body.get("inventory"), dict)
+           isinstance(body.get("inventory"), dict)
            and isinstance(body.get("history"), dict)
            and body.get("packages") == [] and body.get("runs") == []
            and body.get("running") == [] and body.get("pending") == [],
-           f"keys={sorted(body) if isinstance(body, dict) else body}")
+           f"keys={sorted(body)}")
     report("comfy status carries the run-progress block",
            isinstance(body.get("progress"), dict)
            and body["progress"].get("state") == "idle",
