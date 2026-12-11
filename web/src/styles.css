@@ -1741,6 +1741,16 @@ a.btn {
   }
 }
 
+/* the charts of both «Скорость» blocks anchor to the cell bottom: the row
+   grows to the tallest cell (a legend wrapped to two lines), and with the
+   height cap binding the extra space stayed UNDER the capped chart — the
+   one-line-legend charts (2nd and 3rd) floated up while the two-line ones
+   touched the bottom. The free space now sits above the legend, so every
+   chart ends on the same line whatever its legend height */
+.speed-card .chart-fill {
+  justify-content: flex-end;
+}
+
 /* ---- models table: family group rows ---- */
 .group-title {
   font-weight: 600;
