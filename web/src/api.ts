@@ -863,6 +863,17 @@ export type ComfyRun = {
 
 export type ComfyPackage = { name: string; installed: string; required: string };
 
+export type ComfyProgress = {
+  /** idle | running | error | interrupted — from ComfyUI's WS events */
+  state: string;
+  prompt_id: string | null;
+  node: string | null;
+  value: number;
+  max: number;
+  pct: number | null;
+  updated: number;
+};
+
 export type ComfyStatus = {
   installed: boolean;
   active: boolean;
@@ -896,6 +907,8 @@ export type ComfyStatus = {
   devices: ComfyDeviceMetric[];
   queue_running: number;
   queue_pending: number;
+  /** the current run's step progress (WS-fed, see comfy.progress_loop) */
+  progress?: ComfyProgress;
   queue_remaining?: number | null;
   running?: ComfyPromptSummary[];
   pending?: ComfyPromptSummary[];

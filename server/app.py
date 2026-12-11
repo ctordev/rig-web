@@ -60,15 +60,11 @@ async def lifespan(app: FastAPI):
     hub.start(asyncio.get_running_loop())
     usage.start_worker()   # request journal + energy integration
     _gpus()                # the settings form's GPU list, fixed at daemon start
+    comfy_progress = comfy.start_progress()   # the ComfyUI run-progress reader
     try:
         yield
     finally:
-        # stop the hub's collector thread on shutdown: every deploy restarts
-        # the process, and a thread that was never asked to stop kept
-        # collecting (and holding the engine poll) until the interpreter
-        # finally tore the daemon down. events.Hub.stop() is synchronous and
-        # idempotent; guarded with getattr so an older events.py (or a hub
-        # built without stop) never crashes the shutdown path
+        comfy_progress.cancel()
         try:
             stop = getattr(hub, "stop", None)
             if stop is not None:

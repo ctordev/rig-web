@@ -11,7 +11,7 @@
 // reach the browser: the backend reduces every prompt to model files, sampler
 // knobs and sizes.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   comfyAction,
@@ -24,6 +24,8 @@ import {
   type StateSnapshot,
 } from "../api";
 import { Badge, Card, Stats } from "../components/ui";
+import { Chart } from "../components/Chart";
+import { C } from "../palette";
 
 function errText(e: unknown): string {
   if (e instanceof ApiError) return e.message;
@@ -89,7 +91,14 @@ function runTone(status: string): "ok" | "err" | "warn" | "info" | "dim" {
   return "dim";
 }
 
-export function Comfy({ latest }: { latest: StateSnapshot | null }) {
+export function Comfy({
+  latest,
+  points,
+}: {
+  latest: StateSnapshot | null;
+  /** the SSE history, for the live charts of the daemon's card */
+  points: StateSnapshot[];
+}) {
   const [st, setSt] = useState<ComfyStatus | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -100,6 +109,8 @@ export function Comfy({ latest }: { latest: StateSnapshot | null }) {
   const inited = useRef(false);
   const armTimer = useRef(0);
   const gpus = latest?.gpus ?? [];
+  const cfg = st?.devices_cfg ?? [];
+  const devIdx = cfg[0] ?? null;
 
   const load = useCallback(async () => {
     try {
@@ -113,7 +124,7 @@ export function Comfy({ latest }: { latest: StateSnapshot | null }) {
 
   useEffect(() => {
     void load();
-    const t = window.setInterval(() => void load(), 4000);
+    const t = window.setInterval(() => void load(), 2000);
     return () => window.clearInterval(t);
   }, [load]);
 
@@ -176,8 +187,34 @@ export function Comfy({ latest }: { latest: StateSnapshot | null }) {
     }
   };
 
+  // live history for the charts: the daemon's card comes from the SSE
+  // points (500 ms), the progress from our own polls of the WS-fed status
+  const devHist = useMemo(() => {
+    const times: number[] = [];
+    const util: (number | null)[] = [];
+    const vram: (number | null)[] = [];
+    for (const p of points) {
+      if (!p.ts) continue;
+      times.push(p.ts);
+      const g = devIdx == null ? undefined : (p.gpus ?? []).find((x) => x.idx === devIdx);
+      util.push(g?.util_pct ?? null);
+      vram.push(g?.mem_used_mib != null ? g.mem_used_mib / 1024 : null);
+    }
+    return { times, util, vram };
+  }, [points, devIdx]);
+  const [progRing, setProgRing] = useState<{ t: number; v: number | null }[]>([]);
+  useEffect(() => {
+    if (!st) return;
+    const pr = st.progress;
+    const v = pr && (pr.state === "running" || pr.state === "error" || pr.state === "interrupted")
+      ? pr.pct
+      : null;
+    setProgRing((prev) => [...prev.slice(-599), { t: Date.now() / 1000, v }]);
+  }, [st]);
+  const progTimes = progRing.map((x) => x.t);
+  const progVals = progRing.map((x) => x.v);
+
   const active = st?.active ?? false;
-  const cfg = st?.devices_cfg ?? [];
   const cardsLabel = cfg.length === 0 ? "все карты" : cfg.map((d) => `GPU ${d}`).join(", ");
   const hist = st?.history;
   const inv = st?.inventory;
@@ -231,6 +268,24 @@ export function Comfy({ latest }: { latest: StateSnapshot | null }) {
               { label: "порт", value: String(st?.port ?? 8188) },
             ]}
           />
+          {active && st?.progress && (
+            <div className="comfy-progress">
+              <div className="comfy-progress-bar">
+                <i style={{ width: `${st.progress.pct ?? 0}%` }} />
+              </div>
+              <span className="mono">
+                {st.progress.state === "running"
+                  ? `генерация: ${st.progress.pct != null ? `${st.progress.pct} %` : "…"}${
+                      st.progress.max ? ` · шаг ${st.progress.value}/${st.progress.max}` : ""
+                    }`
+                  : st.progress.state === "error"
+                    ? "ошибка генерации"
+                    : st.progress.state === "interrupted"
+                      ? "прервано"
+                      : "простой"}
+              </span>
+            </div>
+          )}
           <div className="comfy-actions">
             {!active && (
               <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void doAction("start")}>
@@ -509,6 +564,58 @@ export function Comfy({ latest }: { latest: StateSnapshot | null }) {
           {(st?.devices ?? []).length === 0 && (
             <div className="muted">{active ? "демон не отдал список устройств" : "демон остановлен"}</div>
           )}
+        </Card>
+
+        <Card
+          title="Демон, живьём"
+          badge={
+            <Badge tone={devIdx != null ? "info" : "dim"}>
+              {devIdx != null ? `GPU ${devIdx}` : "карта не выбрана"}
+            </Badge>
+          }
+        >
+          <div className="speed-mini-grid">
+            <div className="speed-mini">
+              <div className="speed-mini-title">загрузка, %</div>
+              <Chart
+                times={devHist.times}
+                values={[devHist.util]}
+                specs={[{ label: "загрузка, %", color: C.amber }]}
+                height={110}
+                windowSec={600}
+                yRange={[0, 100]}
+                fmt={(v) => fmtNum(v, 0)}
+              />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">VRAM, ГиБ</div>
+              <Chart
+                times={devHist.times}
+                values={[devHist.vram]}
+                specs={[{ label: "VRAM, ГиБ", color: C.violet }]}
+                height={110}
+                windowSec={600}
+                fmt={(v) => fmtNum(v, 1)}
+                yMinFixed={0}
+              />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">прогресс, %</div>
+              <Chart
+                times={progTimes}
+                values={[progVals]}
+                specs={[{ label: "прогресс, %", color: C.cyan }]}
+                height={110}
+                windowSec={600}
+                yRange={[0, 100]}
+                fmt={(v) => fmtNum(v, 0)}
+              />
+            </div>
+          </div>
+          <div className="hint">
+            загрузка и VRAM — карта, на которой демон (из SSE, 0.5 с); прогресс — шаги
+            текущей генерации из WebSocket ComfyUI (опрос статуса — 2 с)
+          </div>
         </Card>
 
         <Card title="Модели и узлы">

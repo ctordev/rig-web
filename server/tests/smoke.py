@@ -616,6 +616,10 @@ def check_comfy():
            and body.get("packages") == [] and body.get("runs") == []
            and body.get("running") == [] and body.get("pending") == [],
            f"keys={sorted(body) if isinstance(body, dict) else body}")
+    report("comfy status carries the run-progress block",
+           isinstance(body.get("progress"), dict)
+           and body["progress"].get("state") == "idle",
+           f"progress={body.get('progress')}")
     status, body = http("POST", "/api/comfy/action", {"action": "restart"})
     report("POST /api/comfy/action without the unit -> 404",
            status == 404 and isinstance(body, dict) and body.get("ok") is False,

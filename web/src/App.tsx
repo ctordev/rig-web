@@ -256,7 +256,7 @@ export default function App() {
             {tab === "strata" && <Strata snapshot={latest} points={sse.points} />}
             {tab === "stats" && <Stats />}
             {tab === "comfy" && (
-              comfyOn ? <Comfy latest={latest} /> : <Dashboard points={sse.points} latest={latest} />
+              comfyOn ? <Comfy latest={latest} points={sse.points} /> : <Dashboard points={sse.points} latest={latest} />
             )}
             {tab === "server" && (
               <Suspense fallback={<div className="hint">загрузка терминала…</div>}>

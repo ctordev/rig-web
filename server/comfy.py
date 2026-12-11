@@ -28,6 +28,7 @@ prompt, so a passive observer would see nothing but the broadcast `status`.
 The elapsed time of a running prompt is tracked locally instead — the moment
 its id first shows up in ``queue_running``.
 """
+import asyncio
 import json
 import re
 import subprocess
@@ -411,6 +412,8 @@ def _not_installed() -> dict:
                     "cached_avg": None},
         "inventory": {"folders": [], "files": 0, "nodes": None,
                       "extensions": None, "embeddings": None},
+        "progress": {"state": "idle", "prompt_id": None, "node": None,
+                     "value": 0, "max": 0, "pct": None, "updated": 0.0},
         "packages": [], "argv": [],
         "port": PORT,
     }
@@ -552,11 +555,108 @@ def status() -> dict:
                      "last_at", "cached_avg")},
         "inventory": {k: inventory.get(k) for k in
                       ("folders", "files", "nodes", "extensions", "embeddings")},
+        "progress": _progress_snapshot(),
         "port": PORT,
     }
 
 
 # ------------------------------------------------------------------ control
+
+# ---- run progress -----------------------------------------------------------
+# ComfyUI keeps step-level progress only in its WebSocket events (executing /
+# progress / executed / execution_*); /queue counts jobs. One background
+# reader follows that stream, so every status poll (and every browser, and a
+# rig-web restarted mid-run) sees the same last state. A dropped stream resets
+# to idle: the truth after losing it is "unknown", not a frozen percent.
+_PROGRESS: dict = {"state": "idle", "prompt_id": None, "node": None,
+                   "value": 0, "max": 0, "pct": None, "updated": 0.0}
+_progress_lock = threading.Lock()
+_progress_task: "asyncio.Task | None" = None
+
+
+def _progress_snapshot() -> dict:
+    with _progress_lock:
+        return dict(_PROGRESS)
+
+
+def _apply_event(msg: dict) -> None:
+    """Fold one ComfyUI WebSocket message into the progress state."""
+    typ = msg.get("type")
+    data = msg.get("data") or {}
+    now = time.time()
+    with _progress_lock:
+        if typ == "execution_start":
+            _PROGRESS.update(state="running", prompt_id=data.get("prompt_id"),
+                             node=None, value=0, max=0, pct=None, updated=now)
+        elif typ == "executing" and data.get("node") is not None:
+            _PROGRESS.update(state="running", node=str(data.get("node")),
+                             updated=now)
+        elif typ == "progress":
+            try:
+                value = int(data.get("value") or 0)
+                mx = int(data.get("max") or 0)
+            except (TypeError, ValueError):
+                return
+            _PROGRESS.update(
+                state="running", value=value, max=mx,
+                pct=round(value * 100 / mx) if mx > 0 else None,
+                node=(str(data.get("node")) if data.get("node") is not None
+                      else _PROGRESS["node"]),
+                updated=now)
+        elif typ == "executed":
+            # the last nodes are writing files: the steps are done
+            _PROGRESS.update(state="running", pct=100, updated=now)
+        elif typ == "execution_success":
+            _PROGRESS.update(state="idle", prompt_id=None, node=None, value=0,
+                             max=0, pct=None, updated=now)
+        elif typ == "execution_error":
+            _PROGRESS.update(state="error", node=None, pct=None, updated=now)
+        elif typ == "execution_interrupted":
+            _PROGRESS.update(state="interrupted", node=None, pct=None,
+                             updated=now)
+
+
+async def progress_loop() -> None:
+    """Keep a ComfyUI WebSocket open for the app's lifetime.
+
+    Started from the app lifespan. Every failure is retried in a few seconds:
+    a stopped daemon is normal (the status poll reports that), and a daemon
+    restart resumes the stream without touching rig-web. The websockets
+    package comes with uvicorn[standard]; if it is missing the loop logs once
+    and stops — progress simply stays idle, nothing else breaks."""
+    try:
+        import websockets
+    except ImportError:  # pragma: no cover - a bare uvicorn install
+        return
+    url = f"ws://127.0.0.1:{PORT}/ws?clientId=rigweb-status"
+    while True:
+        try:
+            async with websockets.connect(url, open_timeout=3,
+                                          max_size=2 ** 22) as ws:
+                async for raw in ws:
+                    if isinstance(raw, (bytes, bytearray)):
+                        continue
+                    try:
+                        msg = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(msg, dict):
+                        _apply_event(msg)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - daemon down/restarting: retry
+            with _progress_lock:
+                _PROGRESS.update(state="idle", node=None, pct=None)
+            await asyncio.sleep(3.0)
+
+
+def start_progress() -> "asyncio.Task":
+    """The lifespan's entry: one reader task for the whole process."""
+    global _progress_task
+    if _progress_task is None or _progress_task.done():
+        _progress_task = asyncio.get_running_loop().create_task(progress_loop())
+    return _progress_task
+
 
 def _systemctl(*args: str, timeout: int = 30) -> subprocess.CompletedProcess:
     return subprocess.run(["sudo", "-n", "systemctl", *args],
