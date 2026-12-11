@@ -595,6 +595,7 @@ export function Dashboard({
             column; «Процессы» the middle one */}
         <div className="dash-row3">
           <Card
+            className="ram-card"
             title="RAM · сеть"
             badge={
               (latest?.mem?.swap_used_gib ?? 0) > 0.1 ? (
@@ -606,10 +607,10 @@ export function Dashboard({
           >
             <div className="duo-grid">
               <div>
-                <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
+                <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} fill />
               </div>
               <div>
-                <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} />
+                <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} fill />
               </div>
             </div>
           </Card>

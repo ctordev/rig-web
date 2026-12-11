@@ -420,6 +420,27 @@ body {
   gap: 10px;
 }
 
+/* the card stretches with the row (the process table anchors its height),
+   so the two charts split the free space between them instead of leaving
+   an empty band under them — the same fill chain as the Strata tab: card
+   is a flex column, the grid takes the leftover, the rows share it 1:1 and
+   each chart's canvas grows from its --fill-min floor */
+.ram-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.ram-card > .duo-grid {
+  flex: 1;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.ram-card .duo-grid > div {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 /* three cards with a five-column process table need room: below 1400 px the
    row stacks instead of squeezing the table */
 @media (max-width: 1400px) {
