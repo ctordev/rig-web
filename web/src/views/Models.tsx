@@ -446,9 +446,6 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
               ))}
             </div>
           )}
-          <div className="hint">
-            на риге одновременно работает одна модель: запуск новой сам останавливает текущую
-          </div>
         </Card>
 
         <Card
