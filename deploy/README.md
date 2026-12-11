@@ -8,7 +8,7 @@ make deploy        # = bash deploy/deploy.sh
 
 Машинные настройки — в `deploy/deploy.conf` (не в git; шаблон —
 `deploy/deploy.conf.example`): `RIG_HOST`, `RIG_USER`, `RIG_DIR`, `RIG_HOME`,
-`RIG_WEB_PORT`, `RIG_PYTHON`, `SSH_OPTS`. Полные таблицы переменных — в конце,
+`RIG_WEB_PORT`, `RIG_PYTHON`, `SSH_OPTS`, `COMFY_DIR`. Полные таблицы переменных — в конце,
 в разделе «Порты и переменные».
 
 Что делает скрипт:
@@ -20,15 +20,20 @@ make deploy        # = bash deploy/deploy.sh
    мегабайт зависимостей в бэкапе не нужны).
 3. rsync проекта (исключая `.git`, `node_modules`, `.venv`, `__pycache__`, логи
    и `data` — журнал статистики на шаге «Журнал статистики»).
-4. Создаёт `.venv` на риге (`$RIG_PYTHON -m venv .venv`) и ставит
+4. Ставит узел зеркалирования прогресса в ComfyUI
+   (`deploy/comfyui-progress-node` → `$COMFY_DIR/custom_nodes/rigweb_progress`;
+   только если `COMFY_DIR` задан и каталог `custom_nodes` на месте). Сам
+   ComfyUI деплой НЕ перезапускает — рестарт прервал бы текущую генерацию;
+   узел заработает со следующего рестарта службы `comfyui`.
+5. Создаёт `.venv` на риге (`$RIG_PYTHON -m venv .venv`) и ставит
    `server/requirements.txt` с `--upgrade` (requirements заданы как `>=`, без
    `--upgrade` pip считает их удовлетворёнными и новый код уезжает со старыми
    зависимостями).
-5. Рендерит юнит из шаблона НА РИГЕ (`@RIG_USER@`/`@RIG_DIR@`/`@RIG_HOME@`)
+6. Рендерит юнит из шаблона НА РИГЕ (`@RIG_USER@`/`@RIG_DIR@`/`@RIG_HOME@`)
    и ставит/включает его (**необязательный** шаг: если `sudo -n` на риге
    отвалился, деплой предупреждает и продолжает — иначе он обрывался бы ровно
    между rsync и рестартом, оставляя новый код со старым процессом).
-6. Останавливает юнит, добивает вне-systemd инстансы **только этого деплоя**
+7. Останавливает юнит, добивает вне-systemd инстансы **только этого деплоя**
    (pkill по пути venv `$RIG_DIR/.venv/bin/python` — инстансы из других
    чекаутов не трогает), перезапускает юнит через `systemctl restart` и ждёт
    `/api/state` до 60 секунд.
@@ -200,6 +205,7 @@ make (`make deploy RIG_HOST=x`): GNU make (проверено на 4.3) эксп
 | `RIG_WEB_PORT` | `8090` | только порт health-check'а; порт приложения — `RIG_WEB_PORT` в `/etc/rig-web.env` |
 | `RIG_PYTHON` | `python3` | чем создавать venv на риге |
 | `SSH_OPTS` | `-o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4` | опции ssh (таймауты, keep-alive, `-i` ключ) |
+| `COMFY_DIR` | (пусто) | корень checkout'а ComfyUI на риге (например, `/home/<user>/comfyui/ComfyUI`); если задан, деплой ставит узел зеркалирования прогресса (`custom_nodes/rigweb_progress`) — без него на вкладке ComfyUI не будет пошагового прогресса |
 
 ### Переменные приложения (RIG_WEB_*, на риге)
 
