@@ -882,7 +882,7 @@ def flush_stages() -> None:
     """Persist the merged aggregates to the journal and reset the in-memory
     log (the rows then live in the journal base, so the next process starts
     from them). Called from status(): writes only when the merge changed."""
-    global _STAGE_LOADED, _STAGE_BASE, _STAGE_SAVED, _LAST_MODEL
+    global _STAGE_LOADED, _STAGE_BASE, _STAGE_SAVED, _LAST_MODEL, _LAST_MODEL_SAVED
     with _stages_lock:
         if not _STAGE_LOADED:
             _STAGE_LOADED = True
@@ -903,20 +903,19 @@ def flush_stages() -> None:
             except Exception:
                 pass  # no journal yet: the estimates start from zero
         rows = _merge_stages()
-        if rows == _STAGE_SAVED:
-            pass
-        else:
+        if rows != _STAGE_SAVED:
             try:
                 from collectors import usage
                 usage.save_comfy_stage_times(rows)
             except Exception:
-                return
-            _STAGE_BASE = {(r["model"], r["stage"]): {"n": r["runs"],
-                                                      "total": r["total_sec"],
-                                                      "last": r["last_sec"]}
-                           for r in rows}
-            _STAGE_LOG.clear()
-            _STAGE_SAVED = rows
+                pass  # journal gone: keep the in-memory log, retry next flush
+            else:
+                _STAGE_BASE = {(r["model"], r["stage"]): {"n": r["runs"],
+                                                          "total": r["total_sec"],
+                                                          "last": r["last_sec"]}
+                               for r in rows}
+                _STAGE_LOG.clear()
+                _STAGE_SAVED = rows
         # the stage window focuses on the model seen last; persist it so a
         # restart does not blank the window between runs
         if _LAST_MODEL and _LAST_MODEL != _LAST_MODEL_SAVED:

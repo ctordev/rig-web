@@ -1057,6 +1057,46 @@ def check_progress_mirror():
                    snap["state"] == "running" and snap["node"] == "76:9"
                    and snap["pct"] == 50 and snap["prompt_id"] == "p4",
                    f"state={snap}")
+            # regression: flush_stages() persists the focused model under the
+            # same `global` declaration as the stage aggregates — reading
+            # _LAST_MODEL_SAVED without declaring it global raised
+            # UnboundLocalError on every status() poll once a run had been
+            # seen (500 on /api/comfy/status, and the ComfyUI tab vanished
+            # with it). The journal calls are faked: the check is the
+            # scoping, not sqlite.
+            from collectors import usage as usage_mod
+            meta_box: dict = {}
+            stage_box: list = []
+            usage_names = ("load_comfy_stage_times", "load_meta",
+                           "save_comfy_stage_times", "save_meta")
+            old_usage = {n: getattr(usage_mod, n) for n in usage_names}
+            old_state = (comfy._LAST_MODEL, comfy._LAST_MODEL_SAVED,
+                         comfy._STAGE_LOADED, comfy._STAGE_BASE,
+                         comfy._STAGE_SAVED)
+            usage_mod.load_comfy_stage_times = lambda: []
+            usage_mod.load_meta = lambda key: meta_box.get(key)
+            usage_mod.save_comfy_stage_times = lambda rows: stage_box.extend(rows)
+            usage_mod.save_meta = lambda key, value: meta_box.update({key: value})
+            comfy._LAST_MODEL = "qwenimage.safetensors"
+            comfy._LAST_MODEL_SAVED = None
+            comfy._STAGE_LOADED = False
+            comfy._STAGE_BASE = {}
+            comfy._STAGE_SAVED = []
+            try:
+                comfy.flush_stages()
+                report("flush_stages persists the focused model (no scoping error)",
+                       meta_box.get("comfy_last_model") == "qwenimage.safetensors"
+                       and comfy._LAST_MODEL_SAVED == "qwenimage.safetensors",
+                       f"meta={meta_box}")
+            except Exception as exc:
+                report("flush_stages persists the focused model (no scoping error)",
+                       False, repr(exc))
+            finally:
+                for n, fn in old_usage.items():
+                    setattr(usage_mod, n, fn)
+                (comfy._LAST_MODEL, comfy._LAST_MODEL_SAVED,
+                 comfy._STAGE_LOADED, comfy._STAGE_BASE,
+                 comfy._STAGE_SAVED) = old_state
         finally:
             (comfy._PROGRESS_FILE, comfy._mirror_mtime_ns,
              comfy._mirror_seq) = old
