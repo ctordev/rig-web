@@ -22,6 +22,14 @@ import time
 
 from server import PromptServer
 
+# The loader skips a custom-node module without NODE_CLASS_MAPPINGS or
+# comfy_entrypoint ("Skip … due to the lack of …"), and a skipped module is
+# never imported — the patch below would never run. An empty V1 mapping is
+# accepted (hasattr + not None) and registers no node: this module is a
+# pure side-effect patcher, not a node pack.
+NODE_CLASS_MAPPINGS: dict = {}
+NODE_DISPLAY_NAME_MAPPINGS: dict = {}
+
 MIRROR = os.environ.get("RIGWEB_COMFY_PROGRESS", "/tmp/rigweb-comfy-progress.json")
 
 # the events a run's progress is made of; everything else (binary previews,
