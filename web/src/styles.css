@@ -1751,6 +1751,153 @@ a.btn {
   justify-content: flex-end;
 }
 
+/* ---- starters editor: file list + in-place text editor ---- */
+.starters-view {
+  height: calc(100vh - 86px);
+  height: calc(100dvh - 86px);
+  min-height: 420px;
+  display: flex;
+}
+
+.starters-card {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.starters-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.starters-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.starters-dir {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  padding: 2px 4px 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.starter-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.starter-item:hover {
+  background: var(--accent-soft);
+}
+
+.starter-item-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.starter-kind {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+
+.starter-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.starters-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+
+.starters-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.starters-file {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.starters-toolbar .hint {
+  margin-left: auto;
+}
+
+.starters-status {
+  font-size: 13px;
+}
+
+.starters-ok {
+  color: var(--text-dim);
+}
+
+.starters-err {
+  color: #e06c75;
+  font-size: 13px;
+}
+
+.starter-textarea {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  resize: none;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #0d1119;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  tab-size: 2;
+}
+
+.starter-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+@media (max-width: 900px) {
+  .starters-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .starters-list {
+    max-height: 28vh;
+  }
+}
+
 /* ---- models table: family group rows ---- */
 .group-title {
   font-weight: 600;

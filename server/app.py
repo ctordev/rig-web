@@ -3,11 +3,13 @@
 Run:  RIG_WEB_FAKE=1 RIG_WEB_PORT=18090 RIG_WEB_DATA_DIR=.dev-data python server/app.py
 """
 import asyncio
+import fnmatch
 import ipaddress
 import json
 import logging
 import os
 import shlex
+import shutil
 import socket
 import subprocess
 import threading
@@ -609,6 +611,96 @@ async def ws_term(ws: WebSocket):
             return
     _log.info("term ws open from %s (sid=%s)", ws.client.host if ws.client else "?", sid)
     await term.run_session(ws, sid)
+
+
+# --------------------------------------------------------------- starters
+# The starter editor: run-*.sh scripts and their strata-*.json configs are
+# the rig's launch knobs, and tweaking one used to mean ssh. Only those two
+# families, only directly inside the starters directory, only existing
+# regular files — this endpoint writes into the Strata install at the user's
+# explicit request, so it must not become a general file writer.
+_EDIT_MAX_BYTES = 256 * 1024
+
+
+def _editable_starter(name: str) -> Path | None:
+    if not name or len(name) > 128 or name.startswith("."):
+        return None
+    if not all(ch.isalnum() or ch in "._-" for ch in name):
+        return None
+    if not (fnmatch.fnmatch(name, config.STARTER_GLOB)
+            or fnmatch.fnmatch(name, "strata-*.json")):
+        return None
+    directory = Path(config.STRATA_DIR)
+    path = directory / name
+    if path.parent != directory or path.is_symlink() or not path.is_file():
+        return None
+    return path
+
+
+@app.get("/api/starters")
+def api_starters():
+    directory = Path(config.STRATA_DIR)
+    items = []
+    if directory.is_dir():
+        for p in sorted(directory.iterdir()):
+            if _editable_starter(p.name) is None:
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            kind = "starter" if fnmatch.fnmatch(p.name, config.STARTER_GLOB) else "config"
+            items.append({"name": p.name, "kind": kind,
+                          "size": st.st_size, "mtime": int(st.st_mtime)})
+    return {"dir": str(directory), "items": items}
+
+
+@app.get("/api/starters/{name}")
+def api_starter_read(name: str):
+    path = _editable_starter(name)
+    if path is None:
+        return JSONResponse({"ok": False, "error": f"не редактируется: {name}"},
+                            status_code=404)
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": f"не прочитать: {exc}"},
+                            status_code=500)
+    return {"ok": True, "name": name, "text": text}
+
+
+class StarterBody(BaseModel):
+    text: str
+
+
+@app.put("/api/starters/{name}")
+def api_starter_write(name: str, req: StarterBody):
+    path = _editable_starter(name)
+    if path is None:
+        return JSONResponse({"ok": False, "error": f"не редактируется: {name}"},
+                            status_code=404)
+    text = req.text
+    if len(text.encode("utf-8")) > _EDIT_MAX_BYTES:
+        return JSONResponse({"ok": False, "error": "файл больше 256 КиБ"},
+                            status_code=413)
+    if name.endswith(".json"):
+        try:
+            json.loads(text)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": f"некорректный JSON: {exc}"},
+                                status_code=400)
+    # the previous version stays next to the file as <name>.bak, and the
+    # engine reads its config at start: a save never restarts anything
+    try:
+        if path.exists():
+            shutil.copy2(path, path.with_name(path.name + ".bak"))
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": f"не записать: {exc}"},
+                            status_code=500)
+    return {"ok": True, "name": name}
 
 
 # ------------------------------------------------------------------- SSE

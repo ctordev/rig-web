@@ -734,6 +734,31 @@ export function restartTermSession(
 }
 
 // ---------------------------------------------------------------------------
+// /api/starters  (starter editor: run-*.sh scripts and strata-*.json configs)
+// ---------------------------------------------------------------------------
+
+/** one editable file in the starters directory */
+export type StarterInfo = { name: string; kind: "starter" | "config"; size: number; mtime: number };
+
+export function fetchStarters(opts?: RequestOptions): Promise<{ dir: string; items: StarterInfo[] }> {
+  return request<{ dir: string; items: StarterInfo[] }>("/api/starters", {}, opts);
+}
+
+export function fetchStarterText(name: string, opts?: RequestOptions): Promise<{ ok: boolean; name: string; text: string }> {
+  return request<{ ok: boolean; name: string; text: string }>(
+    `/api/starters/${encodeURIComponent(name)}`, {}, opts);
+}
+
+/** the server validates JSON before writing, keeps the previous version as <name>.bak */
+export function saveStarterText(name: string, text: string, opts?: RequestOptions): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/starters/${encodeURIComponent(name)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  }, opts);
+}
+
+// ---------------------------------------------------------------------------
 // /api/stats  (usage & cost journal, server/collectors/usage.py)
 // ---------------------------------------------------------------------------
 

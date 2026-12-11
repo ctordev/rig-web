@@ -7,6 +7,7 @@ import { Dashboard } from "./views/Dashboard";
 import { Models } from "./views/Models";
 import { Strata } from "./views/Strata";
 import { Stats } from "./views/Stats";
+import { Starters } from "./views/Starters";
 
 // xterm is heavy; keep it out of the main bundle until the tab is opened
 const Server = lazy(() => import("./views/Server"));
@@ -48,7 +49,7 @@ class ChunkErrorBoundary extends Component<{ children: ReactNode }, { failed: bo
   }
 }
 
-type TabId = "dashboard" | "models" | "strata" | "stats" | "server";
+type TabId = "dashboard" | "models" | "strata" | "stats" | "starters" | "server";
 
 const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
   {
@@ -95,6 +96,17 @@ const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
     ),
   },
   {
+    id: "starters",
+    label: "Стартеры",
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z" />
+        <path d="M14 3v5h5" />
+        <path d="M9 13h6M9 17h6" />
+      </svg>
+    ),
+  },
+  {
     id: "server",
     label: "Сервер",
     icon: (
@@ -119,7 +131,8 @@ const TAB_KEY = "rigweb.tab";
 
 function loadTab(): TabId {
   const saved = storageGet(TAB_KEY);
-  return saved === "models" || saved === "strata" || saved === "stats" || saved === "server"
+  return saved === "models" || saved === "strata" || saved === "stats"
+    || saved === "starters" || saved === "server"
     ? saved
     : "dashboard";
 }
@@ -218,6 +231,7 @@ export default function App() {
             {tab === "models" && <Models snapshot={latest} />}
             {tab === "strata" && <Strata snapshot={latest} points={sse.points} />}
             {tab === "stats" && <Stats />}
+            {tab === "starters" && <Starters />}
             {tab === "server" && (
               <Suspense fallback={<div className="hint">загрузка терминала…</div>}>
                 <Server />

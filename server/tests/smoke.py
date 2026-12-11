@@ -450,6 +450,86 @@ def check_engine_down():
         shutil.rmtree(data_dir, ignore_errors=True)
 
 
+def check_starters():
+    """Starter editor: only the starter scripts and their run configs are
+    editable, JSON is validated before it lands on disk, traversal and other
+    files are refused. A second instance of its own, pointed at a throwaway
+    starters directory (the main one runs with a nonexistent Strata dir)."""
+    port = _free_port()
+    base = f"http://127.0.0.1:{port}"
+    data_dir = tempfile.mkdtemp(prefix="rigweb-smoke-starters-")
+    strata_dir = tempfile.mkdtemp(prefix="rigweb-smoke-strata-")
+    script = Path(strata_dir) / "run-smoke.sh"
+    config = Path(strata_dir) / "strata-smoke.json"
+    script.write_text("#!/bin/sh\nexec serve/server.py --config strata-smoke.json\n")
+    config.write_text('{\n  "model_name": "smoke-model"\n}\n')
+    (Path(strata_dir) / "notes.txt").write_text("not editable\n")
+    env = dict(os.environ)
+    env.update({
+        "RIG_WEB_FAKE": "1",
+        "RIG_WEB_HOST": "127.0.0.1",
+        "RIG_WEB_PORT": str(port),
+        "RIG_WEB_DATA_DIR": data_dir,
+        "RIG_WEB_ENGINE_PORT": "9",  # never poll the dev box's real 8080
+        "RIG_WEB_STRATA_DIR": strata_dir,
+    })
+    proc = subprocess.Popen(
+        [sys.executable, str(SERVER_DIR / "app.py")],
+        cwd=str(SERVER_DIR), env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        wait_ready(proc, base=base)
+        status, body = http("GET", "/api/starters", base=base)
+        items = body.get("items", []) if isinstance(body, dict) else []
+        names = [i.get("name") for i in items]
+        report("GET /api/starters lists the starter and its config, not other files",
+               status == 200 and "run-smoke.sh" in names and "strata-smoke.json" in names
+               and "notes.txt" not in names, f"names={names}")
+        kinds = {i["name"]: i["kind"] for i in items}
+        report("starters: kind marks a script vs a config",
+               kinds.get("run-smoke.sh") == "starter"
+               and kinds.get("strata-smoke.json") == "config", f"kinds={kinds}")
+        status, body = http("GET", "/api/starters/run-smoke.sh", base=base)
+        report("GET one starter returns its text",
+               status == 200 and isinstance(body, dict)
+               and "--config" in (body.get("text") or ""), f"status={status}")
+        new_text = '{\n  "model_name": "smoke-model",\n  "port": 8080\n}\n'
+        status, body = http("PUT", "/api/starters/strata-smoke.json",
+                            {"text": new_text}, base=base)
+        report("PUT valid JSON lands on disk",
+               status == 200 and isinstance(body, dict) and body.get("ok") is True
+               and config.read_text() == new_text,
+               f"status={status} disk={config.read_text()!r}")
+        bak = Path(strata_dir) / "strata-smoke.json.bak"
+        report("save keeps the previous version as .bak",
+               bak.is_file() and "model_name" in bak.read_text())
+        status, body = http("PUT", "/api/starters/strata-smoke.json",
+                            {"text": "{broken"}, base=base)
+        report("PUT broken JSON -> 400 and the file is untouched",
+               status == 400 and config.read_text() == new_text,
+               f"status={status} disk={config.read_text()!r}")
+        pwned = Path("/tmp/rigweb-smoke-starters-pwned")
+        pwned.unlink(missing_ok=True)
+        status, _ = http("PUT", "/api/starters/..%2F..%2Ftmp%2Frigweb-smoke-starters-pwned",
+                         {"text": "x"}, base=base)
+        report("PUT a traversal path is refused and creates no file",
+               status in (404, 405) and not pwned.exists(),
+               f"status={status} leaked={pwned.exists()}")
+        status, _ = http("PUT", "/api/starters/notes.txt", {"text": "x"}, base=base)
+        report("PUT a non-editable file -> 404", status == 404, f"status={status}")
+    except Exception as exc:
+        report("starters: second instance", False, repr(exc))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        shutil.rmtree(data_dir, ignore_errors=True)
+        shutil.rmtree(strata_dir, ignore_errors=True)
+
+
 def check_stats():
     status, body = http("GET", "/api/stats?window=day")
     report("GET /api/stats?window=day -> 200", status == 200, f"status={status}")
@@ -773,6 +853,7 @@ def main():
         check_usage_ledger()
         check_sse()
         check_root()
+        check_starters()
         # last: it starts a second app instance of its own
         check_engine_down()
     except Exception as exc:
