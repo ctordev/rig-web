@@ -473,29 +473,30 @@ export function Strata({
             </Badge>
           }
         >
+          {/* an idle engine reports null rates (no measurement window
+              between requests) while the cumulative counter stays: the big
+              numbers show 0.0 like the chart legends below do, not a dash */}
           <Stats
             items={[
-              { label: "answer, tok/s", value: num(rates.answer_tok_s, 1) },
-              { label: "prefill, tok/s", value: num(rates.prefill_tok_s, 1) },
+              { label: "answer, tok/s", value: num(rates.answer_tok_s ?? 0, 1) },
+              { label: "prefill, tok/s", value: num(rates.prefill_tok_s ?? 0, 1) },
               { label: "окно замера", value: rates.answer_window_s != null ? `${num(rates.answer_window_s, 1)} с` : "—" },
             ]}
           />
+          {/* no titles above the charts: the legends carry the same text
+              plus the live value, a title would only repeat it */}
           <div className={`speed-mini-grid${pcieOk ? "" : " speed-mini-grid-3"}`}>
             <div className="speed-mini">
-              <div className="speed-mini-title">answer, tok/s</div>
               <Chart times={hist.times} values={[hist.ans0, hist.ansMean]} specs={ANSWER_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 1)} yMinFixed={0} />
             </div>
             <div className="speed-mini">
-              <div className="speed-mini-title">prefill, tok/s</div>
               <Chart times={hist.times} values={[hist.pre0]} specs={PREFILL_LIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
             </div>
             <div className="speed-mini">
-              <div className="speed-mini-title">активных запросов</div>
               <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
             </div>
             {pcieOk && (
               <div className="speed-mini">
-                <div className="speed-mini-title">pcie io, МиБ/с</div>
                 <Chart times={hist.times} values={[hist.pcieTotal, hist.pcieMean]} specs={PCIE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
               </div>
             )}

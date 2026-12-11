@@ -85,12 +85,6 @@ const CPU_TEMP_SPEC: SeriesSpec[] = [
   { label: "темп., °C", color: C.amber, colorAt: tempColor },
 ];
 
-const MEM_SPECS: SeriesSpec[] = [
-  { label: "занято, ГиБ", color: C.blue, fill: FILL.blue },
-  { label: "доступно, ГиБ", color: C.green, fill: FILL.green },
-  { label: "hugepages, ГиБ", color: C.amber, dash: [5, 3] },
-];
-
 // «Процессы» table columns; the header click sorts, «↓/↑» shows the state
 type ProcSortKey = "pid" | "name" | "cpu_pct" | "mem_pct" | "rss_mib";
 
@@ -106,11 +100,6 @@ const DISK_SPECS: SeriesSpec[] = [
   { label: "чтение, МиБ/с", color: C.cyan, fill: FILL.cyan },
   { label: "запись, МиБ/с", color: C.pink, fill: FILL.pink },
   { label: "%io", color: C.amber, scale: "y2", dash: [4, 3] },
-];
-
-const NET_SPECS: SeriesSpec[] = [
-  { label: "rx, МиБ/с", color: C.green, fill: FILL.green },
-  { label: "tx, МиБ/с", color: C.blue, fill: FILL.blue },
 ];
 
 const STRATA_ANSWER_SPEC: SeriesSpec[] = [
@@ -581,34 +570,10 @@ export function Dashboard({
           </Card>
         )}
 
-        {/* RAM + сеть share one card (they were two half-cards of the same
-            row); Диск keeps the second column; «Процессы» owns a full row */}
+        {/* the RAM · сеть card is gone: the memory and network charts were
+            the whole of it and the row read as three charts where two tables
+            matter; «Процессы» and «Диск» now share the row */}
         <div className="dash-row3">
-          {/* the live numbers live in the chart legends only; the badge keeps
-              what no legend shows — the total (the scale for the used/avail
-              values), and the swap, which surfaces only when actually used */}
-          <Card
-            title="RAM · сеть"
-            badge={
-              (latest?.mem?.swap_used_gib ?? 0) > 0.1 ? (
-                <Badge tone="warn">swap {fmtNum(latest?.mem?.swap_used_gib, 1)} ГиБ</Badge>
-              ) : (
-                <Badge tone="dim">всего {fmtNum(latest?.mem?.total_gib, 0)} ГиБ</Badge>
-              )
-            }
-          >
-            <div className="duo-grid">
-              <div>
-                <div className="mini-caption">память, ГиБ</div>
-                <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
-              </div>
-              <div>
-                <div className="mini-caption">сеть, МиБ/с</div>
-                <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} />
-              </div>
-            </div>
-          </Card>
-
           {/* «Процессы»: the backend's CPU+memory top lists, filtered and
               sorted in the browser; ten rows of the filtered set */}
           <Card

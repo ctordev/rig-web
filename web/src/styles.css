@@ -398,27 +398,15 @@ body {
 }
 
 /* RAM·сеть | Процессы | Диск: three cards on one full-width row */
+/* two cards (Процессы + Диск) after the RAM · сеть card left the row */
 .dash-row3 {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
-/* RAM·сеть: the memory chart and the network chart, one under the other */
-.duo-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-}
-
-.mini-caption {
-  margin-bottom: 2px;
-  font-size: 12px;
-  color: var(--text-dim);
-}
-
-/* three cards with a five-column process table need room: below 1400 px the
+/* a five-column process table needs room: below 1400 px the
    row stacks instead of squeezing the table */
 @media (max-width: 1400px) {
   .dash-row3 {
@@ -500,9 +488,6 @@ body {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .duo-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 /* GPU cards own a full-width row: up to three sit side by side (a rig with
@@ -1823,12 +1808,6 @@ a.btn {
    and the capped charts fill a single row of four (measured: 26 px slack
    at 1600, none from 1920 up — four 926 px columns at 4K were two rows
    of strips, which is what the user saw on a 4K screen) */
-
-.speed-mini-title {
-  font-size: 12.5px;
-  color: var(--text-dim);
-  margin-bottom: 2px;
-}
 
 /* The «Скорость» card stretches to fill whatever the progress block leaves
    in the right column (flex:1 with a min-height floor), so its charts eat
