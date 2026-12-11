@@ -29,24 +29,31 @@ def _avail_fallback(info: dict) -> int:
 
     The same estimate the kernel's own heuristic starts from: free + page
     cache + reclaimable slab, minus the shared pages that cannot be dropped.
+    The result is an *available* estimate, not a used one, and is clamped to
+    the physical range so a half-populated meminfo cannot invent memory.
     """
-    total = info.get("MemTotal", 0)
+    total = max(0, info.get("MemTotal", 0))
     free = info.get("MemFree", 0)
     buffers = info.get("Buffers", 0)
     cached = info.get("Cached", 0)
     slab = info.get("SReclaimable", 0)
     shmem = info.get("Shmem", 0)
-    return max(0, total - (free + buffers + cached + slab - shmem))
+    avail = free + buffers + cached + slab - shmem
+    return max(0, min(total, avail))
 
 
-def _hugepages_mib(info: dict) -> int:
+def _hugepages_mib(info: dict) -> int | None:
     """Huge page memory in MiB, transparent + explicit.
 
     AnonHugePages alone only counts THP-backed anonymous memory; on the rig the
     engine maps its weights into the explicit hugetlbfs pool
     (HugePages_Total × Hugepagesize), which that counter does not see — so the
     card read ~0 exactly while the model was resident in huge pages.
+
+    ``None`` when the kernel exports neither counter: no reading is not zero.
     """
+    if "AnonHugePages" not in info and "HugePages_Total" not in info:
+        return None
     anon = info.get("AnonHugePages", 0)
     pool = info.get("HugePages_Total", 0) * info.get("Hugepagesize", 0)
     return (anon + pool) // 1024

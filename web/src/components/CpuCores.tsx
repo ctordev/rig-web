@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import type { StateSnapshot } from "../api";
+import { lastValue, type StateSnapshot } from "../api";
 import { heatColor, heatRgba } from "./heat";
 import { gradAlongX, traceThrough } from "./spline";
 
@@ -35,18 +35,6 @@ const SNAP_AHEAD = 5;       // long data gap (hidden tab): snap, not crawl
 
 // the load-heat ramp (green -> amber -> red) is shared with Chart.tsx's
 // heat line: heat.ts, one definition for line colour and area fill
-
-// the collector falls back to `cores_pct: []` when the CPU probe fails, so a
-// per-core array can be missing entirely: both helpers take "no array" as "no
-// data" instead of crashing the whole tree from a render path
-function lastFinite(arr: number[] | undefined): number | null {
-  if (!Array.isArray(arr)) return null;
-  for (let i = arr.length - 1; i >= 0; i--) {
-    const v = arr[i];
-    if (Number.isFinite(v)) return v;
-  }
-  return null;
-}
 
 /** mean of the last k samples (NaN gaps skipped); 4 samples = 2 s at 500 ms */
 function avgTail(arr: number[] | undefined, k: number): number | null {
@@ -109,7 +97,12 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     for (const p of win) {
       const cp = p.cpu?.cores_pct;
       const ok = cp !== undefined && cp.length === nCores;
-      for (let c = 0; c < nCores; c++) cores[c].push(ok ? cp[c] : NaN);
+      for (let c = 0; c < nCores; c++) {
+        // null (not just NaN) is a gap too; keep the sample SLOT so the curve
+        // breaks instead of sliding the later samples one position left
+        const v = ok && cp !== undefined ? cp[c] : null;
+        cores[c].push(typeof v === "number" ? v : NaN);
+      }
       ts.push(p.ts);
     }
     return { cores, ts, nCores };
@@ -179,7 +172,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
 
       const arr = hist.cores[i];
       if (!arr) continue; // cores_pct went missing — skip the cell, never throw
-      const lastV = lastFinite(arr);
+      const lastV = lastValue(arr);
 
       // cell background + border; the border glows in the core's load colour
       // averaged over the last 4 samples (~2 s at the 2 Hz tick, longer when
@@ -207,10 +200,12 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       }
       ctx.shadowBlur = 0;
 
-      // history: a load-coloured Catmull-Rom curve through EVERY sample
-      // (spikes keep their height), newest at the right. x comes from
-      // the edge clock, so the line glides between ticks; points older than
-      // the window fall outside the clip and are cut at the cell edge
+      // history: a load-coloured Catmull-Rom curve through every FINITE sample
+      // (spikes keep their height), newest at the right. NaN/null samples keep
+      // their slot and split the curve into separate segments — no line is
+      // drawn through a probe outage. x comes from the edge clock, so the line
+      // glides between ticks; points older than the window fall outside the
+      // clip and are cut at the cell edge
       const right = cx + PAD + gw;
       const pxSec = gw / WINDOW_SEC;
       // lazy init: if the rAF ticker never ran (hidden/throttled tab), start
@@ -218,18 +213,35 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       // px away and the clip hides the whole line
       let edge = edgeRef.current.edge;
       if (edge === 0) edge = edgeRef.current.edge = hist.ts[hist.ts.length - 1];
-      const pts: Array<[number, number]> = [];
-      const vals: number[] = [];
+      // One segment per contiguous finite run: a NaN/null sample breaks the
+      // curve instead of being dropped (which would slide later samples left
+      // and draw a line through the outage).
+      type CoreSegment = { pts: Array<[number, number]>; vals: number[] };
+      const segments: CoreSegment[] = [];
+      let pts: Array<[number, number]> = [];
+      let vals: number[] = [];
+      const flush = () => {
+        if (pts.length > 0) segments.push({ pts, vals });
+        pts = [];
+        vals = [];
+      };
       for (let j = 0; j < arr.length; j++) {
         const v = arr[j];
-        if (!Number.isFinite(v)) continue; // spanGaps: skip, keep the line
+        if (!Number.isFinite(v)) {
+          flush();
+          continue;
+        }
         const x = right - (edge - hist.ts[j]) * pxSec;
         const y = cy + CELL_H - PAD - (Math.max(0, Math.min(100, v)) / 100) * gh;
-        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          flush();
+          continue;
+        }
         pts.push([x, y]);
         vals.push(v);
       }
-      if (pts.length > 1) {
+      flush();
+      if (segments.some((seg) => seg.pts.length > 1)) {
         ctx.save();
         // clip to the STRIP rect, not the whole cell: the newest samples run
         // slightly past the strip's right end (the edge clock caps at the
@@ -240,21 +252,28 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
         ctx.clip();
         ctx.lineWidth = 1.3;
         ctx.lineJoin = "round";
-        // strata-style area: fill everything under the spline down to 0 %
-        const fillPath = new Path2D();
-        traceThrough(fillPath, pts);
-        fillPath.lineTo(pts[pts.length - 1][0], cy + CELL_H - PAD);
-        fillPath.lineTo(pts[0][0], cy + CELL_H - PAD);
-        fillPath.closePath();
-        ctx.fillStyle = gradAlongX(ctx, pts, (i) => heatRgba(vals[i], 0.22));
-        ctx.fill(fillPath);
+        const bottom = cy + CELL_H - PAD;
+        // strata-style area: fill everything under each segment down to 0 %
+        for (const seg of segments) {
+          if (seg.pts.length < 2) continue;
+          const fillPath = new Path2D();
+          traceThrough(fillPath, seg.pts);
+          fillPath.lineTo(seg.pts[seg.pts.length - 1][0], bottom);
+          fillPath.lineTo(seg.pts[0][0], bottom);
+          fillPath.closePath();
+          ctx.fillStyle = gradAlongX(ctx, seg.pts, (i) => heatRgba(seg.vals[i], 0.22));
+          ctx.fill(fillPath);
+        }
         // clip() leaves the rect subpath in the current path — without a
         // fresh beginPath() the stroke would paint the clip rect as a
         // coloured "frame" around the line
-        ctx.beginPath();
-        traceThrough(ctx, pts);
-        ctx.strokeStyle = gradAlongX(ctx, pts, (i) => heatColor(vals[i]));
-        ctx.stroke();
+        for (const seg of segments) {
+          if (seg.pts.length < 2) continue;
+          ctx.beginPath();
+          traceThrough(ctx, seg.pts);
+          ctx.strokeStyle = gradAlongX(ctx, seg.pts, (i) => heatColor(seg.vals[i]));
+          ctx.stroke();
+        }
         ctx.restore();
       }
     }
@@ -376,7 +395,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     if (hist.nCores === 0 || hover >= hist.nCores) setHover(null);
   }, [hover, hist.nCores]);
 
-  const hoverV = hover !== null ? lastFinite(hist.cores[hover]) : null;
+  const hoverV = hover !== null ? lastValue(hist.cores[hover]) : null;
   const hoverAvg = hover !== null ? avgTail(hist.cores[hover], 4) : null;
 
   // the wrapper (and its ResizeObserver) must exist from the first render —

@@ -7,36 +7,93 @@ make deploy        # = bash deploy/deploy.sh
 ```
 
 Машинные настройки — в `deploy/deploy.conf` (не в git; шаблон —
-`deploy/deploy.conf.example`): `RIG_HOST`, `RIG_USER`, `RIG_DIR`, `RIG_HOME`,
-`RIG_WEB_PORT`, `RIG_PYTHON`, `SSH_OPTS`, `COMFY_DIR`. Полные таблицы переменных — в конце,
+`deploy/deploy.conf.example`): `RIG_HOST`, `RIG_USER`, `RIG_GROUP`, `RIG_DIR`,
+`RIG_HOME`, `RIG_WEB_PORT`, `RIG_PYTHON`, `SSH_OPTS`, `COMFY_DIR`. Полные таблицы переменных — в конце,
 в разделе «Порты и переменные».
 
 Что делает скрипт:
 
+0. Проверяет `RIG_DIR`: только абсолютный путь, без сегментов `..` и без
+   whitespace. На риге выполняется `realpath -m`, и дальше везде используется
+   канонический путь. Запрещены `/`, `/home`, `/home/<user>`, `$RIG_HOME`,
+   `$RIG_HOME/Strata` и его потомки, системные префиксы (`/etc`, `/usr`, `/var`,
+   `/tmp`, `/root` и т.п.). Symlink на Strata отсекается уже после `realpath`.
+   `deploy.sh --check` (алиас `--dry-run`) выполняет только эту проверку и
+   печатает канонический путь; rsync/ssh-мутаций и сборки в этом режиме нет.
 1. Собирает фронтенд: `npm ci && npm run build` на каждом деплое (безусловно —
    устаревший `web/dist` не должен уезжать на риг; `npm run build` гоняет `tsc -b`,
    это обязательная проверка перед деплоем).
-2. Бэкапит прежнюю версию на риге в `$RIG_DIR.prev` (rsync без `.venv`: сотни
+2. Прогоняет локальный smoke (`server/tests/smoke.py`) в fake-режиме.
+3. Бэкапит прежнюю версию на риге в `$RIG_DIR.prev` (rsync без `.venv`: сотни
    мегабайт зависимостей в бэкапе не нужны).
-3. rsync проекта (исключая `.git`, `node_modules`, `.venv`, `__pycache__`, логи
-   и `data` — журнал статистики на шаге «Журнал статистики»).
-4. Ставит узел зеркалирования прогресса в ComfyUI
+4. rsync проекта. Исключения `/data/`, `/data-fake/`, `/.dev-data/` заякорены
+   в корне выгрузки: верхнеуровневый журнал не затирается, а одноимённые
+   каталоги глубже в дереве продолжают синхронизироваться.
+5. Ставит узел зеркалирования прогресса в ComfyUI
    (`deploy/comfyui-progress-node` → `$COMFY_DIR/custom_nodes/rigweb_progress`;
    только если `COMFY_DIR` задан и каталог `custom_nodes` на месте). Сам
    ComfyUI деплой НЕ перезапускает — рестарт прервал бы текущую генерацию;
-   узел заработает со следующего рестарта службы `comfyui`.
-5. Создаёт `.venv` на риге (`$RIG_PYTHON -m venv .venv`) и ставит
-   `server/requirements.txt` с `--upgrade` (requirements заданы как `>=`, без
-   `--upgrade` pip считает их удовлетворёнными и новый код уезжает со старыми
-   зависимостями).
-6. Рендерит юнит из шаблона НА РИГЕ (`@RIG_USER@`/`@RIG_DIR@`/`@RIG_HOME@`)
-   и ставит/включает его (**необязательный** шаг: если `sudo -n` на риге
-   отвалился, деплой предупреждает и продолжает — иначе он обрывался бы ровно
-   между rsync и рестартом, оставляя новый код со старым процессом).
-7. Останавливает юнит, добивает вне-systemd инстансы **только этого деплоя**
-   (pkill по пути venv `$RIG_DIR/.venv/bin/python` — инстансы из других
-   чекаутов не трогает), перезапускает юнит через `systemctl restart` и ждёт
-   `/api/state` до 60 секунд.
+   узел заработает со следующего рестарта службы `comfyui`. Шаг
+   **необязательный**: ошибка здесь не обрывает деплой.
+6. Создаёт `.venv` на риге (`$RIG_PYTHON -m venv .venv`) и ставит
+   `server/requirements.txt`. Requirements закреплены через `==`, поэтому
+   `--upgrade` не используется: версии меняются только осознанной правкой
+   файла. Stamp `.venv/.rigweb-python` хранит версию/implementation Python и
+   команду `RIG_PYTHON`; при смене интерпретатора venv пересоздаётся. Перед рестартом
+   на риге запускается smoke через `.venv/bin/python` с временным
+   `RIG_WEB_DATA_DIR`.
+7. Рендерит юнит из шаблона локально (`@RIG_USER@`, `@RIG_GROUP@`,
+   `@RIG_DIR@`, `@RIG_HOME@`, `@RIG_WEB_BUILD@`; sed-replacement экранирует
+   `&`, `\`, `|`) и ставит/включает его (**необязательный** шаг: если `sudo -n`
+   на риге отвалился, деплой предупреждает и продолжает — иначе он обрывался
+   бы ровно между rsync и рестартом, оставляя новый код со старым процессом).
+8. Останавливает юнит, добивает вне-systemd инстансы **только этого деплоя**
+   (pkill по экранированному пути `$RIG_DIR/.venv/bin/python` — инстансы из
+   других чекатов не трогает), перезапускает юнит через `systemctl restart`.
+   Если systemd недоступен, nohup-фолбэк читает `/etc/rig-web.env` (если он
+   есть) и запускает приложение. `RIG_WEB_BUILD=<git short sha>` выставляется
+   и в юните, и в фолбэке.
+9. Health-check до 60 секунд сверяет `build` из `/api/state` с деплойным SHA и
+   проверяет, что процесс запущен из `$RIG_DIR`. Если поле `build` ещё не
+   реализовано бэкендом, принимается HTTP 200 с предупреждением плюс проверка
+   процесса. После rsync любая критическая ошибка вызывает trap: понятный FAIL
+   и попытка `restart`, а не молчание «новый код на диске, старый процесс».
+
+## Проверка конфигурации без деплоя
+
+```sh
+bash deploy/deploy.sh --check     # то же самое: --dry-run
+# stdout: /home/<user>/rig-web
+# stderr: OK: канонический RIG_DIR=/home/<user>/rig-web
+```
+
+В stdout попадает только канонический путь (удобно для скриптов), а
+человекочитаемый статус и предупреждения — в stderr. Режим не собирает
+фронтенд, не вызывает rsync и не делает ssh-мутаций. Если
+ssh до рига доступен, `realpath -m` выполняется на риге; если нет — для
+локальных guard-тестов используется локальный `realpath -m` с предупреждением.
+Принудительно локальная канонизация: `RIG_CHECK_LOCAL=1`. В режиме `--check`
+экспортированные переменные имеют приоритет над `deploy/deploy.conf`, поэтому
+`RIG_DIR=... bash deploy/deploy.sh --check` проверяет именно переданный путь.
+Для полностью герметичных тестов конфиг можно отключить:
+`RIG_DEPLOY_CONF= RIG_CHECK_LOCAL=1 RIG_DIR=... bash deploy/deploy.sh --check`.
+
+Полезные проверки (без `make deploy`):
+
+```sh
+bash -n deploy/deploy.sh scripts/check.sh
+make check          # fake backend, smoke (если есть), web build,
+                    # deploy guard-тесты, rsync dry-run, bash -n/shellcheck
+```
+
+`make check` без `server/tests/smoke.py` явно пишет «базовое покрытие» и не
+выдаёт себя за полный прогон. Если установлен `shellcheck`, он запускается
+автоматически; его отсутствие не является ошибкой.
+
+`make test`, `make check` и `make deploy` зависят от `VENV_STAMP`: на чистом
+checkout сначала создаётся `server/.venv` и ставятся pinned-зависимости. Stamp
+`.rigweb-python` хранит версию/implementation интерпретатора — при смене `PYTHON`
+виртуальное окружение пересоздаётся.
 
 ## Перенос на другой риг
 
@@ -58,12 +115,17 @@ make deploy        # = bash deploy/deploy.sh
 3. **На рабочей станции**: node >= 18 и npm (сборка фронтенда — обязательный
    гейт деплоя), `python3` (dev-venv).
 4. **Настройки приложения на риге**, если они отличаются от дефолтов: файл
-   `/etc/rig-web.env` — юнит читает его через `EnvironmentFile=-` (файл
-   необязателен, systemd игнорирует его отсутствие). Минимум при другой
+   `/etc/rig-web.env` — юнит читает его через `EnvironmentFile=-`, а
+   nohup-фолбэк перед запуском делает `. /etc/rig-web.env` с `set -a` (если
+   файл есть и читается; иначе печатает предупреждение). Минимум при другой
    подсети:
    - `RIG_WEB_ALLOWED_NET` — новый CIDR вместо `192.168.1.0/24`;
    - `RIG_WEB_STRATA_DIR` — новый путь к Strata (дефолт `~/Strata/terminal`
      может не совпадать с раскладкой на другом риге).
+
+   `RIG_WEB_BUILD` из этого файла не влияет на identity: деплой выставляет
+   свой git short SHA после чтения env-файла (в юните — через `/usr/bin/env`
+   в `ExecStart`, в nohup — через `export`).
 
    **Ловушка**: health-check деплоя курлит `127.0.0.1:$RIG_WEB_PORT` на самом
    риге и остаётся зелёным, а UI из LAN закрыт `403` — не обновлён
@@ -97,27 +159,35 @@ ssh 192.168.1.6 'sudo -n mkdir -p /etc/systemd/system/rig-web.service.d && \
 ```
 
 `RIG_DIR` теперь поддерживается полностью: `deploy/rig-web.service` — шаблон,
-деплой рендерит его на риге при каждом запуске (`@RIG_USER@`, `@RIG_DIR@`,
-`@RIG_HOME@` подставляются значениями деплоя), поэтому код и юнит всегда
-смотрят в один каталог.
+деплой рендерит его при каждом запуске (`@RIG_USER@`, `@RIG_GROUP@`,
+`@RIG_DIR@`, `@RIG_HOME@`, `@RIG_WEB_BUILD@` подставляются значениями деплоя),
+поэтому код и юнит всегда смотрят в один каталог. В юнит идёт уже
+канонический путь после `realpath -m`; `RIG_GROUP` по умолчанию равен
+`RIG_USER`.
 
 ## Автозапуск (systemd system-unit)
 
 Юнит `deploy/rig-web.service` ставится в `/etc/systemd/system/` и включается
 при загрузке автоматически — это делает `make deploy` (нужен `sudo -n` на риге;
 на текущем риге есть NOPASSWD). Файл в репозитории — шаблон: deploy рендерит
-`@RIG_USER@`/`@RIG_DIR@`/`@RIG_HOME@` на риге перед установкой. Юнит системный,
-работает от пользователя деплоя (`User=` в отрендеренном юните), стартует на
-`multi-user.target` независимо от логина.
+`@RIG_USER@`/`@RIG_GROUP@`/`@RIG_DIR@`/`@RIG_HOME@`/`@RIG_WEB_BUILD@` перед
+установкой. Юнит системный, работает от пользователя деплоя (`User=` и
+`Group=` в отрендеренном юните), стартует на `multi-user.target` независимо от
+логина.
 
 ```sh
 # вручную (если когда-то юнит потерялся; копия в репозитории — шаблон, её
 # сначала рендерим; либо просто make deploy — он делает всё сам):
-ssh 192.168.1.6 'sed -e "s|@RIG_USER@|ashirin|g" -e "s|@RIG_DIR@|/home/ashirin/rig-web|g" -e "s|@RIG_HOME@|/home/ashirin|g" \
-  /home/ashirin/rig-web/deploy/rig-web.service > /tmp/rig-web.service.rendered && \
-  sudo -n install -m 0644 -o root -g root /tmp/rig-web.service.rendered /etc/systemd/system/rig-web.service && \
-  sudo -n systemctl daemon-reload && sudo -n systemctl enable --now rig-web && \
-  rm -f /tmp/rig-web.service.rendered'
+build=$(git rev-parse --short HEAD)
+ssh 192.168.1.6 "sed -e 's|@RIG_USER@|ashirin|g' \
+  -e 's|@RIG_GROUP@|ashirin|g' \
+  -e 's|@RIG_DIR@|/home/ashirin/rig-web|g' \
+  -e 's|@RIG_HOME@|/home/ashirin|g' \
+  -e 's|@RIG_WEB_BUILD@|$build|g' \
+  /home/ashirin/rig-web/deploy/rig-web.service > /tmp/rig-web.service.rendered && \\
+  sudo -n install -m 0644 -o root -g root /tmp/rig-web.service.rendered /etc/systemd/system/rig-web.service && \\
+  sudo -n systemctl daemon-reload && sudo -n systemctl enable --now rig-web && \\
+  rm -f /tmp/rig-web.service.rendered"
 ```
 
 Проверка и живые логи:
@@ -153,20 +223,22 @@ ssh 192.168.1.6 'sudo -n systemctl stop rig-web; \
   if [ -d /home/ashirin/rig-web.data-keep ]; then rm -rf /home/ashirin/rig-web/data; \
     mv /home/ashirin/rig-web.data-keep /home/ashirin/rig-web/data; fi; \
   cd /home/ashirin/rig-web && { [ -x .venv/bin/python ] || python3 -m venv .venv; } \
-    && .venv/bin/pip install -q --upgrade -r server/requirements.txt; \
+    && .venv/bin/pip install -q -r server/requirements.txt; \
   sudo -n systemctl start rig-web'
 ```
 
 `.venv` в `.prev` нет (бэкап его исключает), поэтому откат пересоздаёт venv и
-доливает зависимости: юнит стартует с `ExecStart=<RIG_DIR>/.venv/bin/python`, и
-без этого шага он ушёл бы в crash-loop на отсутствующем интерпретаторе.
+ставит зависимости из pinned `requirements.txt`: юнит стартует с
+`ExecStart=/usr/bin/env RIG_WEB_BUILD=<sha> <RIG_DIR>/.venv/bin/python server/app.py`,
+и без этого шага он ушёл бы в crash-loop на отсутствующем интерпретаторе.
 
 ## Журнал статистики
 
 Вкладка «Статистика» копит постоянный журнал (запросы движка + энергия GPU/CPU) в
-SQLite `data/usage.db` на риге. Каталог исключён из rsync — журнал переживает
-деплои; сбросить его можно кнопкой «Сбросить метрики» на самой вкладке
-(`POST /api/stats/reset`).
+SQLite `data/usage.db` на риге. Каталог исключён из rsync шаблоном `/data/`
+(якорь в корне выгрузки; рядом исключены `/data-fake/` и `/.dev-data/`) —
+журнал переживает деплои; сбросить его можно кнопкой «Сбросить метрики» на
+самой вкладке (`POST /api/stats/reset`).
 
 - Энергия CPU читается как `sudo -n turbostat -q -n 1 -i 1 -s PkgWatt`
   (RAPL-домены на ядре рига выключены — `enabled=0`, включить нельзя;
@@ -200,12 +272,15 @@ make (`make deploy RIG_HOST=x`): GNU make (проверено на 4.3) эксп
 |---|---|---|
 | `RIG_HOST` | `192.168.1.6` | куда деплоить: хост/IP, `user@host` или ssh-алиас |
 | `RIG_USER` | (из `RIG_HOST` или `ssh whoami`) | пользователь на риге |
-| `RIG_DIR` | `/home/ashirin/rig-web` | каталог деплоя на риге; системные пути («/», «/home», «/home/<пользователь>») отклоняются |
-| `RIG_HOME` | `/home/<RIG_USER>` | домашний каталог пользователя (в юнит, `Environment=HOME`) |
+| `RIG_DIR` | `/home/ashirin/rig-web` | каталог деплоя на риге; абсолютный, без `..` и whitespace. На риге канонизируется через `realpath -m`; `/`, `/home`, `/home/<user>`, `$RIG_HOME`, `$RIG_HOME/Strata` и потомки, системные префиксы отклоняются |
+| `RIG_HOME` | `/home/<RIG_USER>` | домашний каталог пользователя (в юнит, `Environment=HOME`); канонизируется вместе с `RIG_DIR` |
+| `RIG_GROUP` | `<RIG_USER>` | группа процесса в systemd-юните (`Group=`) |
 | `RIG_WEB_PORT` | `8090` | только порт health-check'а; порт приложения — `RIG_WEB_PORT` в `/etc/rig-web.env` |
-| `RIG_PYTHON` | `python3` | чем создавать venv на риге |
-| `SSH_OPTS` | `-o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4` | опции ssh (таймауты, keep-alive, `-i` ключ) |
-| `COMFY_DIR` | (пусто) | корень checkout'а ComfyUI на риге (например, `/home/<user>/comfyui/ComfyUI`); если задан, деплой ставит узел зеркалирования прогресса (`custom_nodes/rigweb_progress`) — без него на вкладке ComfyUI не будет пошагового прогресса |
+| `RIG_PYTHON` | `python3` | чем создавать venv на риге; версия/implementation Python и сама команда сохраняются в `.venv/.rigweb-python`, при смене venv пересоздаётся |
+| `SSH_OPTS` | `-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4` | опции ssh (BatchMode против зависания на пароле, таймауты, keep-alive, `-i` ключ); недостающие `BatchMode`/`ConnectTimeout` добавляются автоматически |
+| `COMFY_DIR` | (пусто) | корень checkout'а ComfyUI на риге (например, `/home/<user>/comfyui/ComfyUI`); если задан, деплой ставит узел зеркалирования прогресса (`custom_nodes/rigweb_progress`) — без него на вкладке ComfyUI не будет пошагового прогресса. Шаг необязательный |
+| `RIG_CHECK_LOCAL` | `0` | `1` — `deploy.sh --check` использует локальный `realpath -m` вместо ssh на риг (для guard-тестов) |
+| `RIG_DEPLOY_CONF` | `deploy/deploy.conf` | альтернативный конфиг; пустая строка или `/dev/null` отключает чтение машинного файла (для герметичных тестов) |
 
 ### Переменные приложения (RIG_WEB_*, на риге)
 
@@ -217,6 +292,7 @@ drop-in. Первоисточник правды — `server/config.py`; те ж
 |---|---|---|
 | `RIG_WEB_HOST` | `0.0.0.0` | адрес бинда |
 | `RIG_WEB_PORT` | `8090` | порт приложения |
+| `RIG_WEB_BUILD` | `dev` | identity сборки в `/api/state`; деплой выставляет git short SHA для systemd и nohup-фолбэка, health-check сверяет его |
 | `RIG_WEB_STRATA_DIR` | `~/Strata/terminal` | каталог Strata на риге (стартеры, `rig-stop.sh`) |
 | `RIG_WEB_ALLOWED_NET` | `192.168.1.0/24` | CIDR(ы) через запятую, которым открыт UI; loopback разрешён всегда |
 | `RIG_WEB_FAKE` | — | `1` — синтетические данные (разработка) |

@@ -7,18 +7,13 @@
 
 import { useEffect, useState } from "react";
 import {
-  ApiError,
+  errorText,
   fetchModelSettings,
   saveModelSettings,
   type ModelGpu,
   type ModelGpuRole,
   type ModelSettings,
 } from "../api";
-
-function errText(e: unknown): string {
-  if (e instanceof ApiError) return e.message;
-  return e instanceof Error ? e.message : String(e);
-}
 
 const ROLES: ModelGpuRole[] = ["main", "helper", "off"];
 
@@ -54,7 +49,7 @@ export function ModelSettingsPanel({
         setPrefill(String(d.prefill));
         setVram(String(d.vram_reserve_mib));
       } catch (e) {
-        if (!stop) setErr(errText(e));
+        if (!stop) setErr(errorText(e));
       }
     })();
     return () => {
@@ -92,7 +87,7 @@ export function ModelSettingsPanel({
       setSaved(true);
       onSaved(modelId);
     } catch (e) {
-      setErr(errText(e));
+      setErr(errorText(e));
     } finally {
       setBusy(false);
     }

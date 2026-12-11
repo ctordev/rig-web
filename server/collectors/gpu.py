@@ -15,15 +15,17 @@ UI shows "no GPUs"; it never invents cards. Synthetic values are produced only
 in fake mode (RIG_WEB_FAKE=1), for development and the smoke test.
 """
 import ctypes
+import csv
 import logging
+import math
 import re
-import shutil
-import subprocess
 import threading
 import time
 from pathlib import Path
 
 import config
+
+from ._util import read_int, run_tool, which_cached, which_forget
 
 _log = logging.getLogger("rig-web.gpu")
 
@@ -59,12 +61,42 @@ _NVML: dict = {"lib": None, "tried": False, "fail_at": 0.0}
 _NVML_RETRY_SEC = 60.0
 
 
+def _configure_nvml_api(lib) -> None:
+    """Declare the ctypes signatures used by the PCIe path.
+
+    Without argtypes/restype ctypes truncates the 64-bit device handle on
+    some platforms, and a missing symbol raises AttributeError only when the
+    call is made.  Configuration is best-effort: a fake/minimal library may
+    expose plain Python callables, which do not accept these attributes.
+    """
+    try:
+        lib.nvmlInit_v2.argtypes = []
+        lib.nvmlInit_v2.restype = ctypes.c_int
+    except (AttributeError, TypeError):
+        pass
+    try:
+        fn = lib.nvmlDeviceGetHandleByIndex_v2
+        fn.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)]
+        fn.restype = ctypes.c_int
+    except (AttributeError, TypeError):
+        pass
+    try:
+        fn = lib.nvmlDeviceGetPcieThroughput
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_uint,
+                       ctypes.POINTER(ctypes.c_uint)]
+        fn.restype = ctypes.c_int
+    except (AttributeError, TypeError):
+        pass
+
+
 def _nvml():
     """Initialised libnvidia-ml.so.1, or None when it is unavailable.
 
     Only called on a host where nvidia-smi already listed cards, so the
     driver is there to be found; a probe that fails is retried after
-    _NVML_RETRY_SEC rather than latched off forever.
+    _NVML_RETRY_SEC rather than latched off forever.  Every failure mode —
+    missing library, missing symbol, bad ctypes signature — returns None:
+    PCIe enrichment must never be able to remove a card from the list.
     """
     with _NVML_LOCK:
         if _NVML["lib"] is not None:
@@ -74,13 +106,20 @@ def _nvml():
             return None
         _NVML["tried"] = True
         _NVML["fail_at"] = now
+        lib = None
         try:
             lib = ctypes.CDLL("libnvidia-ml.so.1")
-            if lib.nvmlInit_v2() == 0:
-                _NVML["lib"] = lib
-        except OSError:
-            _NVML["lib"] = None
-        return _NVML["lib"]
+            _configure_nvml_api(lib)
+            if lib.nvmlInit_v2() != 0:
+                lib = None
+        except (OSError, AttributeError, TypeError):
+            lib = None
+        except Exception:  # noqa: BLE001 - ctypes can raise platform errors
+            lib = None
+        _NVML["lib"] = lib
+        if lib is not None:
+            _NVML["fail_at"] = 0.0
+        return lib
 
 
 # A card's PCIe throughput source exists when its counters answered at least
@@ -95,44 +134,105 @@ _PCIE_OK: dict[str, bool] = {}
 # (rsmi_dev_pci_throughput_get returns bytes/s sent and received; the CLI
 # tools only print the link state). Optional: a rig without the package keeps
 # nulls and the UI hides the charts. Sonames are btop's candidate list.
-_RSMI: dict = {"lib": None, "tried": False}
+_RSMI_LOCK = threading.Lock()
+_RSMI_RETRY_SEC = 60.0
+_RSMI: dict = {"lib": None, "tried": False, "fail_at": 0.0}
+
+
+def _configure_rsmi_api(lib) -> None:
+    """Declare the RSMI ctypes signatures used below (best effort)."""
+    try:
+        lib.rsmi_init.argtypes = [ctypes.c_uint64]
+        lib.rsmi_init.restype = ctypes.c_int
+    except (AttributeError, TypeError):
+        pass
+    try:
+        lib.rsmi_num_monitor_devices.argtypes = [ctypes.POINTER(ctypes.c_uint32)]
+        lib.rsmi_num_monitor_devices.restype = ctypes.c_int
+    except (AttributeError, TypeError):
+        pass
+    try:
+        lib.rsmi_dev_pci_id_get.argtypes = [ctypes.c_uint32,
+                                            ctypes.POINTER(ctypes.c_uint64)]
+        lib.rsmi_dev_pci_id_get.restype = ctypes.c_int
+    except (AttributeError, TypeError):
+        pass
+    try:
+        lib.rsmi_dev_pci_throughput_get.argtypes = [
+            ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64)]
+        lib.rsmi_dev_pci_throughput_get.restype = ctypes.c_int
+    except (AttributeError, TypeError):
+        pass
 
 
 def _rsmi():
-    """Initialised librocm_smi64, or None when it is not installed."""
-    if _RSMI["tried"]:
-        return _RSMI["lib"]
-    _RSMI["tried"] = True
-    for name in ("/opt/rocm/lib/librocm_smi64.so", "librocm_smi64.so",
-                 "librocm_smi64.so.5", "librocm_smi64.so.1",
-                 "librocm_smi64.so.1.0"):
-        try:
-            lib = ctypes.CDLL(name)
-            if lib.rsmi_init(ctypes.c_uint64(0)) == 0:
-                _RSMI["lib"] = lib
-                break
-        except (OSError, AttributeError):
-            continue
-    if _RSMI["lib"] is None:
-        _log.debug("librocm_smi64 not found: AMD PCIe throughput stays empty")
-    return _RSMI["lib"]
+    """Initialised librocm_smi64, or None when it is not installed.
+
+    Guarded by a lock and a retry TTL, exactly like NVML: a transient init
+    failure must not be latched for the whole process lifetime, and concurrent
+    GPU readers must not race into multiple dlopen/init calls.
+    """
+    with _RSMI_LOCK:
+        if _RSMI["lib"] is not None:
+            return _RSMI["lib"]
+        now = time.monotonic()
+        if _RSMI["tried"] and now - _RSMI["fail_at"] < _RSMI_RETRY_SEC:
+            return None
+        _RSMI["tried"] = True
+        _RSMI["fail_at"] = now
+        found = None
+        for name in ("/opt/rocm/lib/librocm_smi64.so", "librocm_smi64.so",
+                     "librocm_smi64.so.5", "librocm_smi64.so.1",
+                     "librocm_smi64.so.1.0"):
+            try:
+                lib = ctypes.CDLL(name)
+                _configure_rsmi_api(lib)
+                if lib.rsmi_init(ctypes.c_uint64(0)) == 0:
+                    found = lib
+                    break
+            except (OSError, AttributeError, TypeError):
+                continue
+            except Exception:  # noqa: BLE001 - ctypes platform errors
+                continue
+        _RSMI["lib"] = found
+        if found is not None:
+            _RSMI["fail_at"] = 0.0
+        else:
+            _log.debug("librocm_smi64 not found: AMD PCIe throughput stays empty")
+        return found
 
 
 def _bdfid(slot: str) -> int | None:
-    """`0000:81:00.0` -> RSMI's bdfid (domain<<32 | bus<<8 | dev<<3 | fn)."""
+    """`0000:81:00.0` -> RSMI's bdfid (domain<<32 | bus<<8 | dev<<3 | fn).
+
+    Returns None for an unparseable slot; 0 is a valid bdfid and must not be
+    confused with a failure (the old ``_bdfid(...) or -1`` did exactly that).
+    """
     try:
-        dom, rest = slot.split(":")
-        bus, devfn = rest.split(":")
-        dev, fn = devfn.split(".")
-        return (int(dom, 16) << 32) | (int(bus, 16) << 8) | (int(dev, 16) << 3) | int(fn, 16)
-    except (ValueError, AttributeError):
+        parts = str(slot).split(":")
+        if len(parts) == 3:
+            dom_s, bus_s, devfn = parts
+        elif len(parts) == 2:  # domain omitted: "81:00.0"
+            dom_s = "0"
+            bus_s, devfn = parts
+        else:
+            return None
+        dev_s, fn_s = devfn.split(".")
+        dom, bus = int(dom_s, 16), int(bus_s, 16)
+        dev, fn = int(dev_s, 16), int(fn_s, 16)
+        if not (0 <= dom <= 0xFFFF and 0 <= bus <= 0xFF
+                and 0 <= dev <= 0x1F and 0 <= fn <= 0x7):
+            return None
+        return (dom << 32) | (bus << 8) | (dev << 3) | fn
+    except (ValueError, AttributeError, TypeError):
         return None
 
 
 def _rsmi_throughput(lib, cards: list[dict]) -> None:
     """Fill pcie_rx/tx (MiB/s) on the AMD cards through RSMI, matched by BDF:
     RSMI numbers its devices in its own order, the sysfs slot is the common
-    ground between the two."""
+    ground between the two.  Any RSMI failure leaves the cards intact."""
     if lib is None:
         return
     by_bdf: dict[int, int] = {}
@@ -144,10 +244,13 @@ def _rsmi_throughput(lib, cards: list[dict]) -> None:
             bdf = ctypes.c_uint64()
             if lib.rsmi_dev_pci_id_get(i, ctypes.byref(bdf)) == 0:
                 by_bdf[bdf.value] = i
-    except (OSError, AttributeError):
+    except Exception:  # noqa: BLE001 - optional PCIe enrichment
         return
     for g in cards:
-        dev = by_bdf.get(_bdfid(g.get("_slot") or "") or -1)
+        bdfid = _bdfid(g.get("_slot") or "")
+        if bdfid is None:
+            continue
+        dev = by_bdf.get(bdfid)
         if dev is None:
             continue
         sent = ctypes.c_uint64()
@@ -157,7 +260,7 @@ def _rsmi_throughput(lib, cards: list[dict]) -> None:
                                                ctypes.byref(recv), None) == 0:
                 g["pcie_tx_mib_s"] = round(sent.value / 2**20, 1)
                 g["pcie_rx_mib_s"] = round(recv.value / 2**20, 1)
-        except (OSError, AttributeError):
+        except Exception:  # noqa: BLE001 - optional PCIe enrichment
             pass
 
 
@@ -169,22 +272,28 @@ def _pcie_counters(lib, cards: list[dict]) -> None:
     keeps nulls, and so does the whole list when NVML is unavailable —
     rx=215917, tx=31396 KB/s is what a busy decode looks like on a V100
     (rx dominates: the expert cache streams over the link).
+
+    The handle lookup uses nvmlDeviceGetHandleByIndex_v2 with explicit ctypes
+    signatures; a missing symbol or a bad call is contained per card.
     """
     for g in cards:
         rx = tx = None
         vendor_idx = g.get("vendor_idx")
         if lib is not None and vendor_idx is not None:
             try:
+                _configure_nvml_api(lib)
                 handle = ctypes.c_void_p()
-                if lib.nvmlDeviceGetHandleByIndex(vendor_idx, ctypes.byref(handle)) == 0:
+                get_handle = lib.nvmlDeviceGetHandleByIndex_v2
+                if get_handle(int(vendor_idx), ctypes.byref(handle)) == 0:
                     def counter(kind: int) -> float | None:
                         val = ctypes.c_uint()
-                        if lib.nvmlDeviceGetPcieThroughput(handle, kind, ctypes.byref(val)) != 0:
+                        if lib.nvmlDeviceGetPcieThroughput(
+                                handle, kind, ctypes.byref(val)) != 0:
                             return None
                         return round(val.value / 1024.0, 1)
                     rx = counter(1)  # NVML_PCIE_UTIL_RX_BYTES
                     tx = counter(0)  # NVML_PCIE_UTIL_TX_BYTES
-            except Exception:
+            except Exception:  # noqa: BLE001 - optional PCIe enrichment
                 rx = tx = None
         key = f"nv:{vendor_idx}"
         if rx is not None or tx is not None:
@@ -197,62 +306,78 @@ def _pcie_counters(lib, cards: list[dict]) -> None:
 # A GPU model string is static per PCI slot: resolve the lspci name once.
 _NAME_LOCK = threading.Lock()
 _NAME_CACHE: dict = {}
-# an explicit path wins (RIG_WEB_LSPCI); empty = find on PATH
-_LSPCI = config.LSPCI or shutil.which("lspci")
+# an explicit path wins (RIG_WEB_LSPCI); empty = find on PATH.  A path that
+# fails to produce a name is not a successful lookup and is not latched.
+_LSPCI = config.LSPCI or None
 
 # nvidia-smi is the one collector that can wedge: a driver hiccup makes it
 # exit non-zero, a wedged one hangs until the timeout expires. Both used to
 # read as "no cards", so the GPU cards vanished on exactly the ticks the rig
 # is watched under load, and a hang re-paid its 2 s timeout every tick inside
 # the sequential snapshot pipeline. So a failure keeps the last good answer
-# for a grace window and blocks the next launch for a backoff period.
+# for a grace window and blocks the next launch for a backoff period.  The
+# topology (idx/name/vendor_idx) is kept indefinitely; after the grace window
+# only the dynamic readings become null.
 _NV_LOCK = threading.Lock()
 _NV_GRACE_SEC = 10.0   # serve the last good card list this long after a failure
 _NV_BACKOFF_SEC = 5.0  # ... and re-launch nvidia-smi no sooner than this
 _NV_LOG_SEC = 30.0     # failure log throttle
-_NV: dict = {"good": [], "good_ts": 0.0, "fail_ts": 0.0, "logged": 0.0}
+_NV: dict = {"good": [], "good_ts": 0.0, "fail_ts": 0.0,
+             "logged": float("-inf")}
 
 _AMD_VENDOR = "0x1002"
 
 
 def _read_int(path) -> int | None:
     """Read a sysfs integer file; None when absent or unreadable."""
-    try:
-        txt = Path(path).read_text().strip()
-    except (OSError, ValueError):
-        return None
-    try:
-        return int(txt)
-    except ValueError:
-        return None
+    return read_int(path)
+
+
+def _lspci_path() -> str | None:
+    global _LSPCI
+    if config.LSPCI:
+        return config.LSPCI
+    if _LSPCI:
+        return _LSPCI
+    found = which_cached("lspci", ttl=60.0)
+    if found:
+        _LSPCI = found
+    return found
 
 
 def _amd_model_name(pci_slot: str) -> str:
-    """Human model name for an AMD card. lspci knows it; sysfs does not."""
+    """Human model name for an AMD card. lspci knows it; sysfs does not.
+
+    Only a successful, parseable lspci answer is cached.  A missing binary or
+    a failed invocation returns the generic name for this tick and is retried
+    on the next card scan instead of being frozen for the process lifetime.
+    """
     global _LSPCI
     if not pci_slot:
         return "AMD GPU"
     with _NAME_LOCK:
         if pci_slot in _NAME_CACHE:
             return _NAME_CACHE[pci_slot]
-    if _LSPCI is None:
-        _LSPCI = config.LSPCI or shutil.which("lspci")  # may have been installed since import
-    name = f"AMD GPU ({pci_slot})"
-    if _LSPCI:
-        try:
-            out = subprocess.run([_LSPCI, "-s", pci_slot],
-                                 capture_output=True, text=True, timeout=3)
-            line = out.stdout.strip().splitlines()[0] if out.stdout.strip() else ""
-        except Exception:
-            line = ""
-        # "06:00.0 VGA compatible controller: <Vendor>, Inc. [BRAND] Cezanne
-        #  [Radeon Vega Series ...] (rev c8)" -> "Cezanne [Radeon Vega Series ...]"
-        if "controller:" in line:
-            desc = line.split("controller:", 1)[1].strip()
-            desc = re.sub(r"^.*?\[[^\]]*\]\s*", "", desc)          # drop vendor [BRAND]
-            desc = re.sub(r"\s*\(rev [0-9A-Fa-f]+\)\s*$", "", desc)  # drop "(rev c8)"
-            if desc:
-                name = desc
+    path = _lspci_path()
+    fallback = f"AMD GPU ({pci_slot})"
+    if not path:
+        return fallback
+    out = run_tool([path, "-s", pci_slot], timeout=3)
+    if out is None or out.returncode != 0:
+        if not config.LSPCI:
+            _LSPCI = None
+        return fallback
+    line = out.stdout.strip().splitlines()[0] if out.stdout.strip() else ""
+    name = ""
+    # "06:00.0 VGA compatible controller: <Vendor>, Inc. [BRAND] Cezanne
+    #  [Radeon Vega Series ...] (rev c8)" -> "Cezanne [Radeon Vega Series ...]"
+    if "controller:" in line:
+        desc = line.split("controller:", 1)[1].strip()
+        desc = re.sub(r"^.*?\[[^\]]*\]\s*", "", desc)          # drop vendor [BRAND]
+        desc = re.sub(r"\s*\(rev [0-9A-Fa-f]+\)\s*$", "", desc)  # drop "(rev c8)"
+        name = desc.strip()
+    if not name:
+        return fallback
     with _NAME_LOCK:
         _NAME_CACHE[pci_slot] = name
     return name
@@ -267,48 +392,77 @@ def _smi_path():
     now = time.monotonic()
     if now - _SMI["checked"] >= _SMI_WHICH_SEC:
         _SMI["checked"] = now
-        _SMI["path"] = shutil.which("nvidia-smi")
+        _SMI["path"] = which_cached("nvidia-smi", ttl=_SMI_WHICH_SEC)
     return _SMI["path"]
 
 
 # one line of --format=csv,noheader,nounits:
 #   <index>,<name>,<util %>,<mem used>,<mem total>,<temp>,<power>,<power limit>
-# The name is the only free-text field: it may contain a comma, and nvidia-smi
-# may quote it. The numeric tail has a fixed width, so it is split off from the
-# right — a plain split(",") shifted every field after a comma in the name.
-_NV_NUMERIC = 6
+# csv.reader handles the only free-text field (a quoted name may contain a
+# comma).  A row is accepted only with exactly 8 columns and a wholly valid
+# numeric tail; a half-parsed line is a failed reading, not a card with zeros.
+_NV_COLUMNS = 8
+_NV_NUMERIC = _NV_COLUMNS - 2  # numeric tail width (kept for compatibility)
+_NV_NA = {"n/a", "[n/a]", "not supported", "[not supported]",
+          "unknown", "[unknown]"}
+
+
+def _nv_number(token: str, *, integer: bool = False,
+               allow_na: bool = True) -> tuple[bool, int | float | None]:
+    """(valid, value).  An explicit N/A sensor is valid but reads as None."""
+    text = token.strip()
+    if allow_na and text.lower() in _NV_NA:
+        return True, None
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return False, None
+    if not math.isfinite(value):
+        return False, None
+    return True, int(value) if integer else value
 
 
 def _parse_nvidia(text: str) -> list[dict]:
-    def num(x, cast=float):
-        # "[N/A]" / "[Not Supported]" (no sensor on this card) means unknown —
-        # a null in the contract — not a zero: `num(x) or 0.0` used to write
-        # "0 %, 0 MiB used", and the charts drew an idle, empty card
-        try:
-            return cast(x)
-        except (TypeError, ValueError):
-            return None
-
     gpus = []
-    for line in text.strip().splitlines():
-        if not line.strip():
-            continue
-        head, _, tail = line.partition(",")
-        fields = tail.rsplit(",", _NV_NUMERIC)
-        if len(fields) != _NV_NUMERIC + 1:
-            continue  # not a card row
-        fields = [f.strip().strip('"') for f in fields]
-        gpus.append({
-            "idx": 0,  # renumbered across vendors by _detect
-            "vendor_idx": num(head.strip(), int),
-            "name": fields[0],
-            "util_pct": num(fields[1]),
-            "mem_used_mib": num(fields[2], int),
-            "mem_total_mib": num(fields[3], int),
-            "temp_c": num(fields[4], int),
-            "power_w": num(fields[5]),
-            "power_limit": num(fields[6]),
-        })
+    if not isinstance(text, str):
+        return gpus
+    try:
+        rows = csv.reader(text.splitlines(), skipinitialspace=True, strict=True)
+        for fields in rows:
+            if not fields or all(not f.strip() for f in fields):
+                continue
+            if len(fields) != _NV_COLUMNS:
+                continue  # not a card row (or an unquoted comma in the name)
+            fields = [f.strip() for f in fields]
+            ok_idx, vendor_idx = _nv_number(fields[0], integer=True,
+                                            allow_na=False)
+            if not ok_idx or vendor_idx is None:
+                continue
+            parsed = []
+            valid = True
+            for pos in range(2, _NV_COLUMNS):
+                ok, value = _nv_number(fields[pos], integer=pos in (3, 4, 5))
+                if not ok:
+                    valid = False
+                    break
+                parsed.append(value)
+            if not valid:
+                continue
+            gpus.append({
+                "idx": 0,  # renumbered across vendors by _detect
+                "vendor_idx": vendor_idx,
+                "name": fields[1],
+                "util_pct": parsed[0],
+                "mem_used_mib": parsed[1],
+                "mem_total_mib": parsed[2],
+                "temp_c": parsed[3],
+                "power_w": parsed[4],
+                "power_limit": parsed[5],
+            })
+    except csv.Error:
+        # a malformed CSV row must not discard cards parsed before it; the
+        # query layer treats an empty parse of a non-empty answer as a failure
+        return gpus
     return gpus
 
 
@@ -316,43 +470,57 @@ def _query_nvidia() -> tuple[list[dict] | None, str]:
     """One nvidia-smi call.
 
     Returns (cards, "") on success (an empty list means "no NVIDIA card"),
-    (None, reason) when the call itself failed — non-zero exit, timeout or a
-    spawn error. The two are different: only a failure earns the backoff.
+    (None, reason) when the call itself failed — non-zero exit, timeout, a
+    spawn error, or a non-empty answer with no parseable card row.  A missing
+    binary is reported separately: it is not a successful empty answer and
+    must not erase the topology of cards seen before.
     """
-    path = _smi_path()
-    if path is None:
-        return [], ""
     try:
-        out = subprocess.run(
-            [path,
-             "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,"
-             "temperature.gpu,power.draw,power.limit",
-             "--format=csv,noheader,nounits"],
-            # 2 s, not more: a wedged driver must not hold the sequential
-            # snapshot pipeline hostage (a healthy call takes ~25 ms)
-            capture_output=True, text=True, timeout=2,
-        )
-    except subprocess.TimeoutExpired:
-        return None, "timeout"
-    except OSError as exc:
-        # the binary vanished or became unrunnable: drop the resolved path so
-        # the next attempt re-probes it instead of hammering a dead path
+        path = _smi_path()
+    except Exception:  # noqa: BLE001 - a broken PATH probe is "not found"
+        path = None
+    if path is None:
+        return None, "missing"
+    out = run_tool(
+        [path,
+         "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,"
+         "temperature.gpu,power.draw,power.limit",
+         "--format=csv,noheader,nounits"],
+        # 2 s, not more: a wedged driver must not hold the sequential
+        # snapshot pipeline hostage (a healthy call takes ~25 ms)
+        timeout=2,
+    )
+    if out is None:
+        # the binary may have vanished or become unrunnable: drop both cache
+        # layers so the next attempt really re-probes PATH instead of
+        # hammering a dead path for the rest of the TTL
         _SMI["path"] = None
         _SMI["checked"] = float("-inf")
-        return None, f"spawn: {exc}"
-    if out.returncode != 0:
-        return None, f"exit {out.returncode}"
+        which_forget("nvidia-smi")
+        return None, "timeout/spawn"
     try:
-        return _parse_nvidia(out.stdout), ""
+        if out.returncode != 0:
+            return None, f"exit {out.returncode}"
+        stdout = out.stdout
+        if not isinstance(stdout, str):
+            return None, "parse: non-text output"
+        cards = _parse_nvidia(stdout)
     except Exception as exc:  # a parser bug is a failed reading, not a crash
         return None, f"parse: {exc}"
+    if not cards and stdout.strip():
+        return None, "parse: no valid card rows"
+    return cards, ""
 
 
 def _nvidia_failed(now: float, why: str) -> None:
     """Arm the backoff and log the failure, throttled."""
+    # 0.0 is the "no failure" sentinel; a real failure at a zero-based fake
+    # clock uses a tiny negative stamp so backoff still works there
+    fail_ts = now if now != 0.0 else -1e-9
     with _NV_LOCK:
-        _NV["fail_ts"] = now
-        if now - _NV["logged"] < _NV_LOG_SEC:
+        _NV["fail_ts"] = fail_ts
+        logged = _NV["logged"]
+        if logged is not None and now - logged < _NV_LOG_SEC:
             return
         _NV["logged"] = now
     _log.warning(
@@ -360,34 +528,79 @@ def _nvidia_failed(now: float, why: str) -> None:
         "re-launching at most every %.0f s", why, _NV_GRACE_SEC, _NV_BACKOFF_SEC)
 
 
+_NV_DYNAMIC = ("util_pct", "mem_used_mib", "mem_total_mib", "temp_c",
+               "power_w", "power_limit", "pcie_rx_mib_s", "pcie_tx_mib_s")
+
+
+def _topology_only(card: dict) -> dict:
+    """Static card identity with every dynamic reading null after grace."""
+    out = dict(card)
+    for key in _NV_DYNAMIC:
+        out[key] = None
+    vendor_idx = out.get("vendor_idx")
+    out["pcie_counters"] = _PCIE_OK.get(f"nv:{vendor_idx}", False)
+    return out
+
+
 def _nvidia_last_good(now: float) -> list[dict]:
-    """The last successful card list while it is still within the grace window."""
+    """Last successful cards: full readings during grace, topology afterwards.
+
+    The topology is intentionally never aged out.  Only a successful empty
+    nvidia-smi answer proves that the cards are gone; a driver/tool failure
+    must not make the GPU list vanish from the dashboard.
+    """
     with _NV_LOCK:
-        cards, ts = _NV["good"], _NV["good_ts"]
-    if cards and now - ts <= _NV_GRACE_SEC:
+        cards = [dict(g) for g in _NV["good"]]
+        ts = _NV["good_ts"]
+    if not cards:
+        return []
+    if now - ts <= _NV_GRACE_SEC:
         # copies: _detect() renumbers `idx` in place, and the cache has to keep
         # what nvidia-smi actually answered
-        return [dict(g) for g in cards]
-    return []
+        return cards
+    return [_topology_only(g) for g in cards]
 
 
 def _collect_nvidia(now: float) -> list[dict]:
-    """Cards reported by nvidia-smi (empty when the tool is absent)."""
+    """Cards reported by nvidia-smi (empty when no NVIDIA card is present)."""
     with _NV_LOCK:
         fail_ts = _NV["fail_ts"]
-    if fail_ts and now - fail_ts < _NV_BACKOFF_SEC:
+    if fail_ts not in (None, 0.0) and now - fail_ts < _NV_BACKOFF_SEC:
         # backoff: no fork this tick, the previous reading is still good
         return _nvidia_last_good(now)
-    cards, why = _query_nvidia()
+    try:
+        cards, why = _query_nvidia()
+    except Exception as exc:  # noqa: BLE001 - a broken probe is a failed reading
+        cards, why = None, f"query: {exc}"
+    if cards is not None and (not isinstance(cards, list)
+                              or any(not isinstance(g, dict) for g in cards)):
+        cards, why = None, "query: malformed card list"
     if cards is None:
-        _nvidia_failed(now, why)
+        if why != "missing":
+            _nvidia_failed(now, why)
         return _nvidia_last_good(now)
     if cards:
+        # stable topology indices: nvidia-smi numbers its own cards from 0
+        # and _detect puts NVIDIA first, so this is also the final host idx
+        for i, g in enumerate(cards):
+            g["idx"] = i
         # enrich before the good-cache update, so the grace window keeps
-        # serving the counters too
-        _pcie_counters(_nvml(), cards)
+        # serving the counters too.  Both the NVML init and the per-card PCIe
+        # calls are optional: neither may remove a card from this list.
+        try:
+            nvml = _nvml()
+        except Exception:  # noqa: BLE001 - monkeypatched/broken ctypes
+            nvml = None
+        try:
+            _pcie_counters(nvml, cards)
+        except Exception:  # noqa: BLE001 - enrichment is best-effort
+            for g in cards:
+                g.setdefault("pcie_rx_mib_s", None)
+                g.setdefault("pcie_tx_mib_s", None)
+                g.setdefault("pcie_counters", False)
         with _NV_LOCK:
-            _NV.update(fail_ts=0.0, good=cards, good_ts=time.monotonic())
+            _NV.update(fail_ts=0.0, good=[dict(g) for g in cards],
+                       good_ts=time.monotonic())
         return [dict(g) for g in cards]
     # a working nvidia-smi that lists nothing: no NVIDIA card on this host
     with _NV_LOCK:
@@ -500,7 +713,10 @@ def _collect_amd() -> list[dict]:
             "power_limit": cap,
         })
     if gpus:
-        _rsmi_throughput(_rsmi(), gpus)
+        try:
+            _rsmi_throughput(_rsmi(), gpus)
+        except Exception:  # noqa: BLE001 - RSMI is optional enrichment
+            pass
     for g in gpus:
         key = f"amd:{g.get('_slot') or ''}"
         if g.get("pcie_rx_mib_s") is not None or g.get("pcie_tx_mib_s") is not None:
@@ -508,6 +724,23 @@ def _collect_amd() -> list[dict]:
         g["pcie_counters"] = _PCIE_OK.get(key, False)
         g.pop("_slot", None)
     return gpus
+
+
+_DETECT_LOG_SEC = 30.0
+_DETECT_LOG_LOCK = threading.Lock()
+_DETECT_LOG_AT = float("-inf")
+
+
+def _log_detect_failure(vendor: str) -> None:
+    """One traceback per backend per interval, not one per collection tick."""
+    global _DETECT_LOG_AT
+    now = time.monotonic()
+    with _DETECT_LOG_LOCK:
+        if (_DETECT_LOG_AT is not None
+                and now - _DETECT_LOG_AT < _DETECT_LOG_SEC):
+            return
+        _DETECT_LOG_AT = now
+    _log.exception("gpu: %s backend failed", vendor)
 
 
 def _detect(now: float) -> dict:
@@ -524,7 +757,7 @@ def _detect(now: float) -> dict:
             gpus += source()
         except Exception:
             # one backend failing must not hide the cards the other found
-            _log.exception("gpu: %s backend failed", vendor)
+            _log_detect_failure(vendor)
     for i, g in enumerate(gpus):
         g["idx"] = i
         # vendor_idx is an internal NVML descriptor index, consumed by

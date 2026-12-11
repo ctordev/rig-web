@@ -6,11 +6,21 @@
 //   MOCK_PORT=18092 node web/mock-server.mjs
 //   MOCK_HOST=0.0.0.0 node web/mock-server.mjs   # listen on every interface
 //
-// Endpoints: GET /api/state, GET /api/models, GET /api/history, GET /api/stats*,
-//            GET /api/models/{id}/log,
-//            POST /api/models/{id}/start|stop, GET /api/events (SSE, 2 Hz).
+// HTTP endpoints: /api/state, /api/history, /api/models, /api/models/{id}/log,
+//   /api/models/{id}/settings, /api/models/{id}/start|stop, /api/events (SSE),
+//   /api/stats, /api/stats/prices, /api/stats/reset, /api/power,
+//   /api/comfy/status|action|device, /api/term/sessions[...].
+// WebSockets: /ws/log and /ws/term are emulated with small RFC 6455 stubs
+//   (meta/log tail and an echo shell), so the terminal views work without the
+//   real rig. They are deliberately not production transports.
+//
+// Security mirrors the backend defaults: no CORS headers (cross-origin reads
+// are blocked by the browser), LocalNetOnly peer check, SameOriginWrites for
+// mutating requests and WS upgrades, a Host allowlist, frame-ancestors CSP.
 
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { hostname, networkInterfaces } from "node:os";
 
 const PORT = Number(process.env.MOCK_PORT ?? 18091);
 const HOST = process.env.MOCK_HOST ?? "127.0.0.1";
@@ -18,12 +28,12 @@ const TICK_MS = 500;
 const LOAD_SEC = 8; // simulated model-load duration (real rig: 40–120 s)
 const ENGINE_PORT = 8080; // RIG_WEB_ENGINE_PORT: the engine's own web app port
 const GPU_POWER_LIMIT = 300; // V100-32GB power cap, like the real collector
+const LOG_MAX_BYTES = 262_144;
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 // ---------------------------------------------------------------- catalog --
 // mirrors the run-*.sh starters on the rig, synced 2026-12-10 from the rig
-// itself (ls run-*.sh + the config parsing of server/strata.py). The real
-// backend answers name = the config model_name, which equals the id for
-// every current starter — the mock keeps that, not prettier display names.
+// itself (ls run-*.sh + the config parsing of server/strata.py).
 const MODELS = [
   { id: "qwen3.8-flash-next-unsloth-ud-q4_k_xl", name: "qwen3.8-flash-next-unsloth-ud-q4_k_xl", starter: "run-unsloth-ud-q4_k_xl.sh", config: "strata-unsloth-ud-q4_k_xl.json", context: 262144, parallel: 0 },
   { id: "swift-1.5-iq3_s", name: "swift-1.5-iq3_s", starter: "run-swift-iq3_s.sh", config: "strata-swift-iq3_s.json", context: 262144, parallel: 0 },
@@ -37,11 +47,20 @@ const MODELS = [
 const N_CORES = 48; // EPYC 7413: 24C/48T
 const MEM_TOTAL_GIB = 125;
 const BOOT_TIME = Date.now() / 1000 - 3 * 86400 - 5 * 3600;
+const FIRST_STATS_TS = Date.now() / 1000 - 14 * 86400;
 
-// Engine states mirror server/collectors/strata.py: model_id is always a
-// string ("" when down), context/parallel are numbers, `port` is always there.
-const engineUp = (m) => ({ up: true, model_id: m.id, state: "loaded", context: m.context, parallel: m.parallel, port: ENGINE_PORT });
-const engineDown = (state) => ({ up: false, model_id: "", state, context: 0, parallel: 0, port: ENGINE_PORT });
+// Engine states mirror server/collectors/strata.py, including K1's additive
+// known/reason fields.
+const engineUp = (m) => ({
+  up: true, known: true, reason: "ok", model_id: m.id, state: "loaded",
+  context: m.context, parallel: m.parallel, port: ENGINE_PORT,
+});
+const engineDown = (state) => ({
+  // the port is not serving a model (down or still loading): a fresh poll
+  // would see ECONNREFUSED, which is known=true/reason="down" (K1)
+  up: false, known: true, reason: "down",
+  model_id: "", state, context: 0, parallel: 0, port: ENGINE_PORT,
+});
 
 // ------------------------------------------------------------- simulation --
 const sim = {
@@ -70,6 +89,7 @@ function walk(v, min, max, step) {
 
 const r1 = (v) => Math.round(v * 10) / 10;
 const r2 = (v) => Math.round(v * 100) / 100;
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 // The /metrics `live` block the backend publishes as monitor.live: one
 // synthetic operation at a time (idle -> reading the prompt -> generating),
@@ -128,19 +148,169 @@ function tickLive(dt) {
   }
 }
 
+// ------------------------------------------------------------- engine logs --
+// per-model log buffer: offset/size/truncate semantics of /api/models/{id}/log
+const logs = new Map(); // id -> { path, text }
+
+function logEntry(id) {
+  let e = logs.get(id);
+  if (!e) {
+    e = { path: `/tmp/rig-web-${id}.log`, text: "" };
+    logs.set(id, e);
+  }
+  return e;
+}
+
+function appendLog(id, line) {
+  const e = logEntry(id);
+  e.text += line.endsWith("\n") ? line : `${line}\n`;
+  // keep the mock bounded; truncation is part of the delta protocol
+  if (e.text.length > 512 * 1024) e.text = e.text.slice(-256 * 1024);
+}
+
+// ------------------------------------------------------------------- comfy --
+const comfy = {
+  installed: true,
+  active: true,
+  state: "active",
+  sub_state: "running",
+  since: Date.now() / 1000 - 3600,
+  restarts: 0,
+  pid: 4242,
+  version: "0.48",
+  python: "3.11.9",
+  torch: "2.4.0",
+  os: "Linux",
+  devices_cfg: [0, 1],
+  default_device: 0,
+  port: 8188,
+  packages: [
+    { name: "comfyui-frontend-package", installed: "1.16.9", required: "1.16.9" },
+    { name: "comfyui-workflow-templates", installed: "0.2.2", required: "0.2.2" },
+  ],
+  argv: ["python", "main.py", "--listen", "127.0.0.1", "--port", "8188", "--cuda-device", "0,1"],
+  progress: {
+    state: "idle", prompt_id: null, node: null, value: 0, max: 0, pct: null,
+    updated: Date.now() / 1000, node_class: null,
+  },
+  stage_times: [
+    { model: "sd_xl_base_1.0.safetensors", stage: "CheckpointLoaderSimple", runs: 12, avg_sec: 3.4, last_sec: 3.1 },
+    { model: "sd_xl_base_1.0.safetensors", stage: "KSampler", runs: 12, avg_sec: 18.7, last_sec: 17.9 },
+    { model: "sd_xl_base_1.0.safetensors", stage: "VAEDecode", runs: 12, avg_sec: 1.8, last_sec: 1.7 },
+  ],
+  current_model: "sd_xl_base_1.0.safetensors",
+  running: [],
+  pending: [],
+  runs: [
+    {
+      id: "mock-run-1", at: Date.now() / 1000 - 300, ms: 24200, sec_per_step: 0.97,
+      status: "success", model: "sd_xl_base_1.0.safetensors", loras: [], steps: 25,
+      size: [1024, 1024], cached: 2, outputs: 1,
+    },
+  ],
+  history: {
+    total: 1, ok: 1, err: 0, avg_ms: 24200, sec_per_step: 0.97,
+    last_ms: 24200, last_at: Date.now() / 1000 - 300, cached_avg: 2,
+  },
+  inventory: {
+    folders: [{ key: "checkpoints", files: 3 }, { key: "loras", files: 5 }],
+    files: 8, nodes: 42, extensions: 7, embeddings: 2,
+  },
+};
+
+function buildComfyStatus() {
+  if (!comfy.installed) {
+    return {
+      installed: false, active: false, devices_cfg: [], default_device: null,
+      devices: [], queue_running: 0, queue_pending: 0,
+    };
+  }
+  const devices = comfy.devices_cfg.map((phys, index) => {
+    const g = sim.gpus.find((x) => x.idx === phys);
+    return {
+      name: g?.name ?? `GPU ${phys}`,
+      type: "cuda",
+      index,
+      vram_total_gib: g ? r1(g.memTotal / 1024) : null,
+      vram_free_gib: g ? r1((g.memTotal - g.memUsed) / 1024) : null,
+      torch_total_gib: g ? r1(g.memTotal / 1024) : null,
+      torch_free_gib: g ? r1((g.memTotal - g.memUsed) / 1024) : null,
+    };
+  });
+  return {
+    ...comfy,
+    since: comfy.since,
+    uptime_sec: comfy.active ? Math.max(0, Date.now() / 1000 - comfy.since) : null,
+    rss_mib: comfy.active ? 9216 : null,
+    cpu_pct: comfy.active ? r1(sim.cores[0]) : null,
+    threads: comfy.active ? 24 : null,
+    unit_result: "success",
+    ram_total_gib: MEM_TOTAL_GIB,
+    ram_free_gib: r1(MEM_TOTAL_GIB - sim.memUsed),
+    devices,
+    queue_running: comfy.running.length,
+    queue_pending: comfy.pending.length,
+    progress: { ...comfy.progress },
+  };
+}
+
+function tickComfy(now) {
+  if (!comfy.active) {
+    comfy.progress = {
+      state: "idle", prompt_id: null, node: null, value: 0, max: 0, pct: null,
+      updated: now, node_class: null,
+    };
+    return;
+  }
+  const p = comfy.progress;
+  if (p.state === "running") {
+    p.value = Math.min(p.max, p.value + 1);
+    p.pct = p.max > 0 ? Math.round((p.value / p.max) * 100) : null;
+    p.updated = now;
+    if (p.value >= p.max) {
+      p.state = "idle";
+      p.prompt_id = null;
+      p.node = null;
+      p.node_class = null;
+      p.pct = null;
+      comfy.current_model = "sd_xl_base_1.0.safetensors";
+    }
+    return;
+  }
+  // a new synthetic run every ~20 s
+  if (Math.random() < 0.025) {
+    comfy.progress = {
+      state: "running",
+      prompt_id: `mock-${Math.floor(now)}`,
+      node: "76:37",
+      value: 0,
+      max: 25,
+      pct: 0,
+      updated: now,
+      node_class: "KSampler",
+    };
+  }
+}
+
+// -------------------------------------------------------------------- tick --
+let lastLogSec = 0;
+
 function tick() {
   const now = Date.now() / 1000;
+  const sec = Math.floor(now);
   const loading = !!sim.pendingStart;
 
   // finish a simulated start
   if (sim.pendingStart && now >= sim.pendingStart.readyAt) {
     const m = MODELS.find((x) => x.id === sim.pendingStart.id);
     sim.engine = engineUp(m);
+    appendLog(m.id, `[mock] ${m.id} loaded, engine ready on :${ENGINE_PORT}`);
     sim.pendingStart = null;
     broadcastModels();
   }
 
   tickLive(TICK_MS / 1000);
+  tickComfy(now);
 
   sim.load = sim.load.map((v, i) => walk(v, 0.1, loading ? 26 : 9 + i, loading ? 1.8 : 0.25));
   sim.cores = sim.cores.map((c) => walk(c, 2, loading ? 96 : 85, loading ? 9 : 4));
@@ -150,9 +320,7 @@ function tick() {
     g.util = walk(g.util, 0, loading ? 25 : 97, loading ? 5 : 9);
     g.temp = walk(g.temp, 55, loading ? 71 : 84, 0.7);
     g.power = walk(g.power, 60, loading ? 140 : 265, 6);
-    // PCIe link: rx (host -> GPU) dominates while the engine answers — the
-    // expert cache streams over the link, tx (KV / sampled tokens back) stays
-    // an order lower; the contract (TASK.md) carries both fields
+    // PCIe link: rx (host -> GPU) dominates while the engine answers
     g.pcieRx = walk(g.pcieRx, 5, loading ? 180 : 220, 18);
     g.pcieTx = walk(g.pcieTx, 3, loading ? 30 : 40, 4);
     const targetMem = sim.engine.up ? 20500 + g.idx * 400 : 320;
@@ -172,6 +340,18 @@ function tick() {
 
   sim.netRx = Math.max(0, walk(sim.netRx, 0.1, 25, 0.8));
   sim.netTx = Math.max(0, walk(sim.netTx, 0.05, 12, 0.5));
+
+  // a line of log per second while loading/running, so the REST delta and the
+  // /ws/log stub have something to show
+  if (sec !== lastLogSec) {
+    lastLogSec = sec;
+    if (sim.pendingStart) {
+      const left = Math.max(0, Math.ceil(sim.pendingStart.readyAt - now));
+      appendLog(sim.pendingStart.id, `[mock] loading weights… ${left}s left`);
+    } else if (sim.engine.up && sec % 5 === 0) {
+      appendLog(sim.engine.model_id, `[mock] ${new Date().toISOString()} tick`);
+    }
+  }
 }
 
 // ------------------------------------------------------------ snapshot --
@@ -191,13 +371,45 @@ function topProcs(loading) {
   return out.slice(0, 6);
 }
 
+function buildProcs() {
+  const engineOn = sim.engine.up || !!sim.pendingStart;
+  const top = [
+    {
+      pid: 24817,
+      name: "strata-engine",
+      cpu_pct: engineOn ? r1(20 + Math.random() * 40) : 0,
+      mem_pct: engineOn ? r1((sim.memUsed / MEM_TOTAL_GIB) * 100) : 0,
+      rss_mib: engineOn ? 74 * 1024 : 0,
+      cmd: sim.pendingStart ? "strata-engine --config strata-loading.json" : "strata-engine --config strata-qwen4.json",
+    },
+    { pid: 4242, name: "python3", cpu_pct: r1(2 + Math.random() * 8), mem_pct: 1.4, rss_mib: 1780, cmd: "python3 /opt/comfyui/main.py --port 8188" },
+    { pid: 812, name: "rsync", cpu_pct: r1(Math.random() * 3), mem_pct: 0.1, rss_mib: 42, cmd: "rsync --daemon" },
+    { pid: 1, name: "systemd", cpu_pct: 0, mem_pct: 0.2, rss_mib: 12, cmd: "/sbin/init" },
+  ];
+  return { top, total: 187 };
+}
+
+function buildFilesystems() {
+  const rootTotal = 900;
+  const rootUsed = 412 + Math.sin(Date.now() / 60000) * 2;
+  const homeTotal = 1800;
+  const homeUsed = 920;
+  const fs = [
+    { mount: "/", device: "/dev/nvme0n1p2", fstype: "ext4", total_gib: rootTotal, used_gib: rootUsed, free_gib: rootTotal - rootUsed, pct: Math.round((rootUsed / rootTotal) * 100) },
+    { mount: "/home", device: "/dev/nvme0n1p3", fstype: "ext4", total_gib: homeTotal, used_gib: homeUsed, free_gib: homeTotal - homeUsed, pct: Math.round((homeUsed / homeTotal) * 100) },
+  ];
+  return fs;
+}
+
 function buildMonitor() {
   const eng = sim.engine;
-  const parallel = eng.parallel ?? 16;
-  const active = Math.min(parallel, Math.random() < 0.35 ? 0 : 1 + Math.floor(Math.random() * Math.min(5, parallel)));
+  const parallel = eng.parallel ?? 0;
+  const activeSlots = parallel > 0
+    ? Math.min(parallel, Math.random() < 0.35 ? 0 : 1 + Math.floor(Math.random() * Math.min(5, parallel)))
+    : 0;
   const slots = [];
   for (let i = 0; i < parallel; i++) {
-    if (i < active) {
+    if (i < activeSlots) {
       const state = Math.random() < 0.25 ? "reading" : "decoding";
       slots.push({
         slot: i,
@@ -216,21 +428,78 @@ function buildMonitor() {
       slots.push({ slot: i, group: 0, replica: null, request_id: null, state: "idle", held_tokens: 0, prompt_tokens: null, prompt_read: null, generated: null, elapsed_s: null, tok_s: null });
     }
   }
+
+  // parallel:0 has no slot queue at all: the single request runs on the
+  // engine's solo GEN path and reports through monitor.live. It must never
+  // produce a permanent «1 in queue».
+  const soloActive = parallel === 0 && live.running > 0;
+  const requests = [];
+  if (soloActive) {
+    requests.push({
+      id: "req-solo",
+      state: live.state === "reading" ? "reading" : "decoding",
+      slot: null,
+      group: null,
+      replica: null,
+      prompt_tokens: live.prompt_total,
+      prompt_read: Math.floor(live.prompt_read),
+      generated: Math.floor(live.generated),
+      first_engine_token_s: live.state === "generating" ? 0.18 : null,
+      queued_at: null,
+      admitted_at: Date.now() / 1000 - live.elapsed_s,
+    });
+  } else {
+    for (const s of slots) {
+      if (s.state === "idle") continue;
+      requests.push({
+        id: s.request_id,
+        state: s.state,
+        slot: s.slot,
+        group: s.group,
+        replica: null,
+        prompt_tokens: s.prompt_tokens,
+        prompt_read: s.prompt_read,
+        generated: s.generated,
+        first_engine_token_s: 0.12,
+        queued_at: null,
+        admitted_at: Date.now() / 1000 - (s.elapsed_s ?? 0),
+      });
+    }
+  }
+  const queued = parallel > 0 && activeSlots >= parallel ? 1 : 0;
+  const active = parallel === 0 ? (soloActive ? 1 : 0) : activeSlots;
+
+  const devices = sim.gpus.map((g) => ({
+    index: g.idx,
+    name: g.name,
+    mem_used: Math.round(g.memUsed * 2 ** 20),
+    mem_total: Math.round(g.memTotal * 2 ** 20),
+    util: r1(g.util),
+    temp: Math.round(g.temp),
+    power: r1(g.power),
+    power_limit: g.powerLimit,
+    pcie_gen: 3,
+    pcie_gen_max: 3,
+    pcie_width: 16,
+    pcie_width_max: 16,
+  }));
+
+  const now = Date.now() / 1000;
   return {
     schema_version: 1,
     source: "runtime",
-    sampled_at: Date.now() / 1000,
+    sampled_at: now,
     instance: { id: "strata-main", boot_time: BOOT_TIME, server: "strata 0.2.24 (127.0.0.1:8080)", state: "ready" },
     model: { id: eng.model_id, loaded: true, context: eng.context },
     work: {
       slots_requested: parallel,
       slots_effective: parallel,
       active,
-      queued: active >= parallel ? 1 : 0,
+      queued,
       waiting: 0,
-      outside_slots: 0,
+      outside_slots: parallel === 0 ? active : 0,
       groups: active > 0 ? 1 : 0,
-      occupied_slots: active,
+      occupied_slots: activeSlots,
       max_queue: 64,
       admission_limit: 64,
       admission_reserved: 0,
@@ -240,15 +509,53 @@ function buildMonitor() {
       queue_timeouts: 0,
       client_disconnect_cancels: 0,
       slots,
+      requests,
     },
     rates: {
-      answer_tok_s: r1(active * (12 + Math.random() * 20)),
-      answer_window_s: 5,
-      prefill_tok_s: r1(active > 0 ? 300 + Math.random() * 900 : 0),
+      answer_tok_s: active > 0 ? r1(active * (12 + Math.random() * 20)) : null,
+      answer_window_s: active > 0 ? 5 : null,
+      prefill_tok_s: active > 0 ? r1(300 + Math.random() * 900) : null,
       output_tokens_server_counter: 4812307,
     },
-    // the engine's /metrics live block (see `live` above)
     live: { ...live },
+    topology: {
+      mode: "layer",
+      configured_split: sim.gpus.map(() => "1/1").join(","),
+      selected_devices: sim.gpus.map((g) => g.idx),
+      resolved: true,
+      stages: sim.gpus.map((g, i) => ({
+        stage: i, layer_start: i * 20, layer_end: (i + 1) * 20 - 1,
+        engine_ordinal: i, device_index: g.idx,
+      })),
+      source: "runtime",
+    },
+    devices,
+    recent: [
+      {
+        id: "req-recent-1", time: now - 12, duration_s: 4.2, finish: "stop",
+        prompt_tokens: 1200, reused: 900, output_tokens: 180, prompt_ms: 240,
+        decode_ms: 3100, first_engine_token_s: 0.14,
+      },
+      {
+        id: "req-recent-2", time: now - 95, duration_s: 9.8, finish: "length",
+        prompt_tokens: 8400, reused: 0, output_tokens: 700, prompt_ms: 980,
+        decode_ms: 8200, first_engine_token_s: 0.31,
+      },
+    ],
+    totals: {
+      since: BOOT_TIME,
+      requests: 4812,
+      prompt_tokens: 98123456,
+      output_tokens: 4812307,
+    },
+    activity: {
+      available: true,
+      last_seq: 42,
+      events: [
+        { seq: 42, at: now - 12, request_id: "req-recent-1", event: "finish", outcome: "stop" },
+      ],
+    },
+    ram: { used: Math.round(sim.memUsed * 2 ** 30), total: MEM_TOTAL_GIB * 2 ** 30 },
   };
 }
 
@@ -274,6 +581,11 @@ function buildState() {
       power_limit: g.powerLimit,
       pcie_rx_mib_s: r1(g.pcieRx),
       pcie_tx_mib_s: r1(g.pcieTx),
+      pcie_counters: true,
+      pcie_gen: 3,
+      pcie_width: 16,
+      pcie_gen_max: 3,
+      pcie_width_max: 16,
     })),
     mem: {
       total_gib: MEM_TOTAL_GIB,
@@ -287,12 +599,15 @@ function buildState() {
       write_mib_s: r2(sim.diskWrite),
       io_pct: r1(sim.diskIo),
       top: topProcs(loading),
+      fs: buildFilesystems(),
     },
     net: { rx_mib_s: r2(sim.netRx), tx_mib_s: r2(sim.netTx) },
+    procs: buildProcs(),
     strata: {
       engine: { ...sim.engine },
       monitor: sim.engine.up ? buildMonitor() : null,
     },
+    comfy: { progress: { ...comfy.progress } },
   };
 }
 
@@ -305,11 +620,342 @@ function buildModels() {
       ...m,
       family: m.id.split("-")[0], // family = first token of the id (TASK.md)
       running: current === m.id,
-      // mirrors server/strata.py list_models: slots ascending, then context ascending
     })).sort((a, b) =>
       a.parallel - b.parallel ||
       a.context - b.context ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+  };
+}
+
+// ---------------------------------------------------------------- history --
+// Synthetic, compact points so a fresh page opens with filled charts. The
+// real backend's projection has no disk.top/work.requests; keep the same
+// shape here (rates + slots + engine device indices).
+function historyPoint(ts, i) {
+  const eng = { ...sim.engine };
+  const wave = (Math.sin(i / 17) + 1) / 2;
+  const active = eng.up ? Math.round(wave * 4) : 0;
+  const gpus = sim.gpus.map((g, k) => ({
+    idx: g.idx,
+    name: g.name,
+    util_pct: eng.up ? r1(10 + wave * 60 + k * 4) : 0,
+    mem_used_mib: Math.round(g.memUsed),
+    mem_total_mib: g.memTotal,
+    temp_c: Math.round(g.temp),
+    power_w: r1(g.power),
+    power_limit: g.powerLimit,
+    pcie_rx_mib_s: r1(20 + wave * 100),
+    pcie_tx_mib_s: r1(4 + wave * 10),
+    pcie_counters: true,
+  }));
+  return {
+    ts,
+    cpu: {
+      load1: r2(0.5 + wave * 4),
+      load5: r2(0.6 + wave * 3),
+      load15: r2(0.7 + wave * 2),
+      cores_pct: sim.cores.map((_, c) => r1(5 + ((wave * 70 + c * 3) % 80))),
+      temp_c: r1(45 + wave * 12),
+    },
+    gpus,
+    mem: {
+      total_gib: MEM_TOTAL_GIB,
+      used_gib: r1(70 + wave * 5),
+      avail_gib: r1(50 - wave * 5),
+      swap_used_gib: 0,
+      hugepages_mib: eng.up ? 47964 : 1024,
+    },
+    disk: {
+      read_mib_s: r1(2 + wave * 8),
+      write_mib_s: r1(1 + wave * 2),
+      io_pct: r1(1 + wave * 4),
+      fs: buildFilesystems(),
+    },
+    net: { rx_mib_s: r2(0.5 + wave), tx_mib_s: r2(0.2 + wave / 2) },
+    strata: {
+      engine: eng,
+      monitor: eng.up
+        ? {
+            source: "runtime",
+            sampled_at: ts,
+            rates: {
+              answer_tok_s: active > 0 ? r1(active * 22) : null,
+              answer_window_s: active > 0 ? 5 : null,
+              prefill_tok_s: active > 0 ? r1(500 + wave * 300) : null,
+              output_tokens_server_counter: 4812307,
+            },
+            work: {
+              slots_requested: eng.parallel,
+              slots_effective: eng.parallel,
+              active,
+              queued: 0,
+              outside_slots: eng.parallel === 0 ? active : 0,
+              slots: [],
+            },
+            engine_devs: sim.gpus.map((g) => g.idx),
+          }
+        : null,
+    },
+  };
+}
+
+function buildHistory() {
+  const points = [];
+  const now = Date.now() / 1000;
+  for (let i = 599; i >= 0; i--) points.push(historyPoint(now - i * TICK_MS / 1000, 599 - i));
+  return { points };
+}
+
+// ------------------------------------------------------------------ stats --
+const prices = {
+  label: "deepseek-v3",
+  price_in_usd: 0.27,
+  price_cached_usd: 0.07,
+  price_out_usd: 1.1,
+  usd_rub: 90.0,
+  tariff_rub_kwh: 6.0,
+};
+const PRICE_LIMITS = {
+  price_in_usd: [0, 1000],
+  price_cached_usd: [0, 1000],
+  price_out_usd: [0, 1000],
+  usd_rub: [1, 10000],
+  tariff_rub_kwh: [0, 1000],
+};
+const resetModels = new Set();
+// full reset: the synthetic journal stays empty (a real one would only
+// refill as new requests arrive, which the mock does not generate)
+let resetAll = false;
+
+function statsWindow(url) {
+  const now = Date.now() / 1000;
+  const raw = url.searchParams.get("window") || "week";
+  let win = raw;
+  let from;
+  let to = now;
+  let bucketSec;
+  if (raw === "custom") {
+    const f = Number(url.searchParams.get("from"));
+    const t = Number(url.searchParams.get("to"));
+    if (!Number.isFinite(f) || !Number.isFinite(t) || !(f > 0) || !(f < t)) {
+      win = "week";
+    } else {
+      // K3/STAT-6: clamp both ends to now, cap the span at 366 days, then
+      // verify the clamped range is still non-empty.
+      const fc = Math.min(f, now);
+      const tc = Math.min(t, now);
+      const frm = Math.max(fc, tc - 366 * 86400);
+      if (!(frm < tc)) {
+        win = "week";
+      } else {
+        from = frm;
+        to = tc;
+        bucketSec = tc - frm <= 48 * 3600 ? 3600 : 86400;
+      }
+    }
+  } else if (!["day", "week", "month", "all"].includes(raw)) {
+    win = "week";
+  }
+  if (win === "day") {
+    from = now - 86400;
+    bucketSec = 3600;
+  } else if (win === "week") {
+    from = now - 7 * 86400;
+    bucketSec = 86400;
+  } else if (win === "month") {
+    from = now - 30 * 86400;
+    bucketSec = 86400;
+  } else if (win === "all") {
+    from = Math.min(FIRST_STATS_TS, now - 30 * 86400);
+    bucketSec = 86400;
+  }
+  return { win, from, to, bucketSec };
+}
+
+function buildStats(url) {
+  const { win, from, to, bucketSec } = statsWindow(url);
+  const off = -new Date(from * 1000).getTimezoneOffset() * 60;
+  const start = from - ((from + off) % bucketSec);
+  const count = resetAll
+    ? 0
+    : Math.max(1, Math.min(400, Math.ceil((to - start) / bucketSec)));
+  const buckets = [];
+  const totals = {
+    requests: 0, prompt_tokens: 0, fresh: 0, reused: 0, output_tokens: 0,
+    prompt_ms: 0, decode_ms: 0, api_cost_usd: 0, api_cost_rub: 0,
+    cache_saved_usd: 0, energy_wh: { gpu: 0, cpu: 0 }, measured_sec: 0,
+    energy_rub: 0,
+  };
+  for (let i = 0; i < count; i++) {
+    const t = start + i * bucketSec;
+    if (t >= to) break;
+    const wave = (Math.sin(i * 0.8) + 1) / 2;
+    const requests = Math.round(1 + wave * 8);
+    const prompt = requests * 1600;
+    const reused = Math.round(prompt * (0.45 + wave * 0.3));
+    const fresh = prompt - reused;
+    const output = requests * 260;
+    const gpuWh = r1(requests * (10 + wave * 8));
+    const cpuWh = r1(requests * 3.5);
+    const measured = Math.min(bucketSec, Math.max(0, to - t));
+    const cost =
+      (fresh * prices.price_in_usd + reused * prices.price_cached_usd + output * prices.price_out_usd) / 1e6;
+    const saved = (reused * Math.max(prices.price_in_usd - prices.price_cached_usd, 0)) / 1e6;
+    buckets.push({
+      t,
+      requests,
+      prompt,
+      fresh,
+      reused,
+      output,
+      gpu_wh: gpuWh,
+      cpu_wh: cpuWh,
+      measured_sec: measured,
+      api_cost_usd: r2(cost),
+      saved_usd: r2(saved),
+    });
+    totals.requests += requests;
+    totals.prompt_tokens += prompt;
+    totals.fresh += fresh;
+    totals.reused += reused;
+    totals.output_tokens += output;
+    totals.prompt_ms += requests * 420;
+    totals.decode_ms += requests * 2100;
+    totals.api_cost_usd += cost;
+    totals.cache_saved_usd += saved;
+    totals.energy_wh.gpu += gpuWh;
+    totals.energy_wh.cpu += cpuWh;
+    totals.measured_sec += measured;
+  }
+  totals.api_cost_usd = r2(totals.api_cost_usd);
+  totals.api_cost_rub = r2(totals.api_cost_usd * prices.usd_rub);
+  totals.cache_saved_usd = r2(totals.cache_saved_usd);
+  totals.energy_wh.gpu = r1(totals.energy_wh.gpu);
+  totals.energy_wh.cpu = r1(totals.energy_wh.cpu);
+  totals.energy_rub = r2(((totals.energy_wh.gpu + totals.energy_wh.cpu) / 1000) * prices.tariff_rub_kwh);
+
+  const allByModel = MODELS.slice(0, 3).map((m, i) => {
+    const requests = Math.max(1, Math.round(totals.requests / (i + 2)));
+    const prompt = requests * 1400;
+    const reused = Math.round(prompt * 0.5);
+    return {
+      model: m.id,
+      model_raw: m.id,
+      requests,
+      prompt,
+      fresh: prompt - reused,
+      reused,
+      output: requests * 240,
+      decode_ms: requests * 1900,
+      last_ts: to - 60,
+      api_cost_usd: r2((prompt * prices.price_in_usd + requests * 240 * prices.price_out_usd) / 1e6),
+      saved_usd: r2((reused * Math.max(prices.price_in_usd - prices.price_cached_usd, 0)) / 1e6),
+      active: true,
+    };
+  });
+  const byModel = allByModel.filter(
+    (m) => !resetAll && !resetModels.has(m.model_raw),
+  );
+  // A per-model reset must shrink the charts and totals too, not just hide
+  // the table row. Scale the synthetic buckets by the surviving share.
+  if (!resetAll && resetModels.size > 0 && totals.requests > 0) {
+    const gone = allByModel
+      .filter((m) => resetModels.has(m.model_raw))
+      .reduce((s, m) => s + m.requests, 0);
+    const factor = Math.max(0, Math.min(1, (totals.requests - gone) / totals.requests));
+    for (const b of buckets) {
+      b.requests = Math.round(b.requests * factor);
+      b.prompt = Math.round(b.prompt * factor);
+      b.fresh = Math.round(b.fresh * factor);
+      b.reused = Math.round(b.reused * factor);
+      b.output = Math.round(b.output * factor);
+      b.gpu_wh = r1(b.gpu_wh * factor);
+      b.cpu_wh = r1(b.cpu_wh * factor);
+      b.measured_sec = r1(b.measured_sec * factor);
+      b.api_cost_usd = r2(
+        (b.fresh * prices.price_in_usd + b.reused * prices.price_cached_usd
+          + b.output * prices.price_out_usd) / 1e6,
+      );
+      b.saved_usd = r2((b.reused * Math.max(prices.price_in_usd - prices.price_cached_usd, 0)) / 1e6);
+    }
+    totals.requests = 0;
+    totals.prompt_tokens = 0;
+    totals.fresh = 0;
+    totals.reused = 0;
+    totals.output_tokens = 0;
+    totals.prompt_ms = Math.round(totals.prompt_ms * factor);
+    totals.decode_ms = Math.round(totals.decode_ms * factor);
+    totals.api_cost_usd = 0;
+    totals.cache_saved_usd = 0;
+    totals.energy_wh = { gpu: 0, cpu: 0 };
+    totals.measured_sec = 0;
+    for (const b of buckets) {
+      totals.requests += b.requests;
+      totals.prompt_tokens += b.prompt;
+      totals.fresh += b.fresh;
+      totals.reused += b.reused;
+      totals.output_tokens += b.output;
+      totals.api_cost_usd += b.api_cost_usd;
+      totals.cache_saved_usd += b.saved_usd;
+      totals.energy_wh.gpu += b.gpu_wh;
+      totals.energy_wh.cpu += b.cpu_wh;
+      totals.measured_sec += b.measured_sec;
+    }
+    totals.api_cost_usd = r2(totals.api_cost_usd);
+    totals.cache_saved_usd = r2(totals.cache_saved_usd);
+    totals.energy_wh.gpu = r1(totals.energy_wh.gpu);
+    totals.energy_wh.cpu = r1(totals.energy_wh.cpu);
+  }
+  totals.api_cost_rub = r2(totals.api_cost_usd * prices.usd_rub);
+  totals.energy_rub = r2(((totals.energy_wh.gpu + totals.energy_wh.cpu) / 1000) * prices.tariff_rub_kwh);
+  const speeds = MODELS.slice(0, 3).filter((m) => !resetAll && !resetModels.has(m.id)).map((m, i) => ({
+    model: m.id,
+    model_raw: m.id,
+    tps: r1(70 + i * 9),
+    tps_stream: r1(24 + i * 3),
+    requests: 1000,
+    solo_requests: 400,
+    multi_requests: 600,
+    active: true,
+  }));
+
+  return {
+    window: win,
+    bucket_sec: bucketSec,
+    from,
+    to,
+    first_ts: resetAll ? null : FIRST_STATS_TS,
+    totals,
+    buckets,
+    by_model: byModel,
+    speeds,
+    prices: { ...prices },
+  };
+}
+
+// --------------------------------------------------------------- settings --
+const settingsOverrides = new Map();
+
+function modelSettings(id) {
+  const m = MODELS.find((x) => x.id === id);
+  if (!m) return null;
+  const over = settingsOverrides.get(id) ?? {};
+  const context = over.context ?? m.context;
+  const parallel = over.parallel ?? m.parallel;
+  return {
+    ok: true,
+    id,
+    starter: m.starter,
+    config: m.config,
+    context,
+    parallel,
+    prefill: over.prefill ?? Math.min(8192, context),
+    vram_reserve_mib: over.vram_reserve_mib ?? 512,
+    gpus: sim.gpus.map((g, i) => ({
+      index: g.idx,
+      name: g.name,
+      role: i === sim.gpus.length - 1 ? "main" : "helper",
+    })),
   };
 }
 
@@ -323,14 +969,29 @@ function broadcastModels() {
   }
 }
 
+const SECURITY_HEADERS = {
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy": "frame-ancestors 'none'",
+  "X-Content-Type-Options": "nosniff",
+};
+
 function sendJson(res, status, body) {
   const data = JSON.stringify(body);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": "*",
     "Content-Length": Buffer.byteLength(data),
+    ...SECURITY_HEADERS,
   });
   res.end(data);
+}
+
+function sendText(res, status, text) {
+  res.writeHead(status, {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Content-Length": Buffer.byteLength(text),
+    ...SECURITY_HEADERS,
+  });
+  res.end(text);
 }
 
 function handleSse(req, res) {
@@ -338,61 +999,13 @@ function handleSse(req, res) {
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
-    "Access-Control-Allow-Origin": "*",
     "X-Accel-Buffering": "no",
+    ...SECURITY_HEADERS,
   });
   res.write(`event: snapshot\ndata: ${JSON.stringify(buildState())}\n\n`);
+  res.write(`event: models\ndata: ${JSON.stringify(buildModels())}\n\n`);
   sseClients.add(res);
   req.on("close", () => sseClients.delete(res));
-}
-
-// ------------------------------------------------------------ stats stub --
-// The mock keeps no journal, but the «Статистика» tab must render and the
-// price editor must round-trip. Defaults follow the TASK.md example.
-const prices = {
-  label: "deepseek-v3",
-  price_in_usd: 0.27,
-  price_cached_usd: 0.07,
-  price_out_usd: 1.1,
-  usd_rub: 90.0,
-  tariff_rub_kwh: 6.0,
-};
-
-function buildStats(url) {
-  const raw = url.searchParams.get("window") || "week";
-  let win = raw;
-  let bucketSec = 86400;
-  if (raw === "day") {
-    bucketSec = 3600;
-  } else if (raw === "custom") {
-    const from = Number(url.searchParams.get("from"));
-    const to = Number(url.searchParams.get("to"));
-    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) {
-      win = "week"; // broken custom range falls back, like the real backend
-    } else {
-      bucketSec = to - from <= 48 * 3600 ? 3600 : 86400;
-    }
-  } else if (!["week", "month", "all"].includes(raw)) {
-    win = "week"; // unknown window falls back
-  }
-  const to = Date.now() / 1000;
-  return {
-    window: win,
-    bucket_sec: bucketSec,
-    from: to - 7 * 86400,
-    to,
-    first_ts: null,
-    totals: {
-      requests: 0, prompt_tokens: 0, fresh: 0, reused: 0, output_tokens: 0,
-      prompt_ms: 0.0, decode_ms: 0.0, api_cost_usd: 0.0, api_cost_rub: 0.0,
-      cache_saved_usd: 0.0, energy_wh: { gpu: 0.0, cpu: 0.0 },
-      measured_sec: 0.0, energy_rub: 0.0,
-    },
-    buckets: [],
-    by_model: [],
-    speeds: [],
-    prices: { ...prices },
-  };
 }
 
 function readJsonBody(req) {
@@ -400,48 +1013,510 @@ function readJsonBody(req) {
     let data = "";
     req.on("data", (c) => (data += c));
     req.on("end", () => {
+      if (!data.trim()) return resolve({ ok: true, value: {} });
       try {
-        resolve(JSON.parse(data || "{}"));
+        resolve({ ok: true, value: JSON.parse(data) });
       } catch {
-        resolve({});
+        resolve({ ok: false, error: "тело не JSON" });
       }
     });
+    req.on("error", () => resolve({ ok: false, error: "ошибка чтения тела" }));
   });
 }
 
-const server = createServer(async (req, res) => {
+// ------------------------------------------------------- access control ----
+// Defaults mirror server/config.py: loopback is always allowed, the LAN is
+// 192.168.1.0/24 unless overridden. The mock is bound to loopback by default,
+// so this matters only with MOCK_HOST=0.0.0.0.
+function parseCidr(raw) {
+  const m = raw.trim().match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/);
+  if (!m) return null;
+  const base = (((+m[1]) << 24) >>> 0) + (+m[2] * 2 ** 16) + (+m[3] * 2 ** 8) + +m[4];
+  const bits = Number(m[5]);
+  if (bits < 0 || bits > 32) return null;
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return { base: base & mask, mask };
+}
+const ALLOWED_NETS = (process.env.MOCK_ALLOWED_NET ?? "192.168.1.0/24")
+  .split(",").map(parseCidr).filter(Boolean);
+
+function ipv4Int(ip) {
+  const m = ip.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return null;
+  return (((+m[1]) << 24) >>> 0) + (+m[2] * 2 ** 16) + (+m[3] * 2 ** 8) + +m[4];
+}
+
+function clientAllowed(req) {
+  let ip = req.socket.remoteAddress ?? "";
+  if (ip.startsWith("::ffff:")) ip = ip.slice(7);
+  if (ip === "::1" || ip === "127.0.0.1" || ip.startsWith("127.")) return true;
+  const n = ipv4Int(ip);
+  if (n == null) return false;
+  return ALLOWED_NETS.some((net) => (n & net.mask) === net.base);
+}
+
+function normHost(h) {
+  const s = (h || "").trim().toLowerCase();
+  return s.startsWith("[") && s.endsWith("]") ? s.slice(1, -1) : s;
+}
+
+function parseHostPort(value) {
+  let raw = (value || "").trim();
+  if (!raw) return { host: "", port: null };
+  if (!raw.includes("://")) raw = `http://${raw}`;
+  try {
+    const u = new URL(raw);
+    return { host: normHost(u.hostname), port: u.port ? Number(u.port) : null };
+  } catch {
+    return { host: "", port: null };
+  }
+}
+
+function isLoopbackHost(host) {
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host === "::1") return true;
+  return host.startsWith("127.");
+}
+
+const ALLOWED_HOSTS = new Set(["localhost", "127.0.0.1", "::1", hostname().toLowerCase()]);
+for (const addrs of Object.values(networkInterfaces())) {
+  for (const a of addrs ?? []) {
+    if (a.family === "IPv4") ALLOWED_HOSTS.add(a.address.toLowerCase());
+  }
+}
+for (const raw of (process.env.MOCK_ALLOWED_HOSTS ?? "").split(",")) {
+  const h = normHost(raw);
+  if (h) ALLOWED_HOSTS.add(h);
+}
+
+function hostAllowed(req) {
+  const { host } = parseHostPort(req.headers.host ?? "");
+  return ALLOWED_HOSTS.has(host);
+}
+
+function originAllowed(req) {
+  const origin = req.headers.origin;
+  if (origin == null) return true;
+  const o = parseHostPort(origin);
+  const h = parseHostPort(req.headers.host ?? "");
+  const same = !!o.host && o.host === h.host &&
+    !(o.port != null && h.port != null && o.port !== h.port);
+  const devProxy = isLoopbackHost(o.host) && isLoopbackHost(h.host);
+  return same || devProxy;
+}
+
+function writeAllowed(req) {
+  const site = req.headers["sec-fetch-site"];
+  if (site != null && !["same-origin", "none"].includes(String(site).toLowerCase())) return false;
+  return originAllowed(req) && hostAllowed(req);
+}
+
+// ------------------------------------------------------------- websockets --
+function wsAccept(key) {
+  return createHash("sha1").update(key + WS_GUID).digest("base64");
+}
+
+function wsFrame(payload, opcode = 0x1) {
+  const data = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload));
+  const len = data.length;
+  let head;
+  if (len < 126) {
+    head = Buffer.from([0x80 | opcode, len]);
+  } else if (len < 65536) {
+    head = Buffer.alloc(4);
+    head[0] = 0x80 | opcode;
+    head[1] = 126;
+    head.writeUInt16BE(len, 2);
+  } else {
+    head = Buffer.alloc(10);
+    head[0] = 0x80 | opcode;
+    head[1] = 127;
+    head.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([head, data]);
+}
+
+function wsParser(onFrame) {
+  let buf = Buffer.alloc(0);
+  return (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 2) {
+      const opcode = buf[0] & 0x0f;
+      const masked = (buf[1] & 0x80) !== 0;
+      let len = buf[1] & 0x7f;
+      let off = 2;
+      if (len === 126) {
+        if (buf.length < 4) break;
+        len = buf.readUInt16BE(2);
+        off = 4;
+      } else if (len === 127) {
+        if (buf.length < 10) break;
+        const big = buf.readBigUInt64BE(2);
+        if (big > 4n * 1024n * 1024n) {
+          buf = Buffer.alloc(0);
+          return;
+        }
+        len = Number(big);
+        off = 10;
+      }
+      const maskLen = masked ? 4 : 0;
+      if (buf.length < off + maskLen + len) break;
+      let payload = buf.subarray(off + maskLen, off + maskLen + len);
+      if (masked) {
+        const mask = buf.subarray(off, off + 4);
+        const out = Buffer.alloc(len);
+        for (let i = 0; i < len; i++) out[i] = payload[i] ^ mask[i % 4];
+        payload = out;
+      }
+      onFrame(opcode, payload);
+      buf = buf.subarray(off + maskLen + len);
+    }
+  };
+}
+
+function wsSend(socket, payload, opcode = 0x1) {
+  if (!socket.destroyed) socket.write(wsFrame(payload, opcode));
+}
+
+function attachWs(req, socket, head, kind, url) {
+  const key = req.headers["sec-websocket-key"];
+  if (!key) {
+    socket.destroy();
+    return;
+  }
+  socket.write(
+    "HTTP/1.1 101 Switching Protocols\r\n" +
+      "Upgrade: websocket\r\n" +
+      "Connection: Upgrade\r\n" +
+      `Sec-WebSocket-Accept: ${wsAccept(key)}\r\n\r\n`,
+  );
+
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    try {
+      socket.end();
+    } catch {
+      /* already gone */
+    }
+  };
+
+  if (kind === "log") {
+    const id = url.searchParams.get("model") ?? "";
+    const model = MODELS.find((m) => m.id === id);
+    if (!model) {
+      wsSend(socket, JSON.stringify({ type: "meta", path: null, error: "model not found" }));
+      close();
+      return;
+    }
+    const entry = logs.get(id) ?? null;
+    const running = sim.engine.up && sim.engine.model_id === id;
+    wsSend(socket, JSON.stringify({
+      type: "meta", path: entry?.path ?? null, size: entry?.text.length ?? 0,
+      offset: entry?.text.length ?? 0, running,
+    }));
+    let sent = 0;
+    if (entry?.text) {
+      wsSend(socket, Buffer.from(entry.text), 0x2);
+      sent = entry.text.length;
+    }
+    const timer = setInterval(() => {
+      const e = logs.get(id);
+      if (!e || e.text.length <= sent) return;
+      wsSend(socket, Buffer.from(e.text.slice(sent)), 0x2);
+      sent = e.text.length;
+    }, 1000);
+    socket.on("close", () => clearInterval(timer));
+    socket.on("end", () => clearInterval(timer));
+  } else {
+    // /ws/term: an echo shell. Enough to exercise the xterm wiring.
+    const rawSid = url.searchParams.get("sid");
+    let sid = rawSid == null ? null : Number(rawSid);
+    if (rawSid != null && (!Number.isInteger(sid) || !termSessions.has(sid))) {
+      wsSend(socket, JSON.stringify({ type: "error", error: `сессия ${rawSid} не найдена` }));
+      close();
+      return;
+    }
+    if (sid == null) {
+      sid = createTermSession();
+    }
+    wsSend(socket, `rig-web mock terminal, session ${sid}\r\n$ `);
+    const parser = wsParser((opcode, payload) => {
+      if (opcode === 0x8) {
+        close();
+        return;
+      }
+      if (opcode === 0x9) {
+        wsSend(socket, payload, 0xa);
+        return;
+      }
+      if (opcode !== 0x1 && opcode !== 0x2) return;
+      let text;
+      if (opcode === 0x1) {
+        try {
+          const ctl = JSON.parse(payload.toString("utf8"));
+          if (ctl.type === "resize") return; // geometry only
+        } catch {
+          /* plain text input */
+        }
+        text = payload.toString("utf8");
+      } else {
+        text = payload.toString("utf8");
+      }
+      wsSend(socket, text);
+      if (text.includes("\r") || text.includes("\n")) {
+        wsSend(socket, "\r\n[mock] команда принята\r\n$ ");
+      }
+    });
+    socket.on("data", parser);
+    if (head.length) parser(head);
+  }
+
+  socket.on("error", close);
+}
+
+// --------------------------------------------------------------- terminal --
+let nextSid = 1;
+const termSessions = new Map(); // id -> { id, alive }
+
+function createTermSession() {
+  const id = nextSid++;
+  termSessions.set(id, { id, alive: true });
+  return id;
+}
+
+// -------------------------------------------------------------- http route --
+function handleModelLog(res, id, url) {
+  const model = MODELS.find((m) => m.id === id);
+  if (!model) return sendJson(res, 404, { error: "model not found" });
+  const running = sim.engine.up && sim.engine.model_id === id;
+  const entry = logs.get(id);
+  if (!entry) {
+    return sendJson(res, 200, { path: null, size: 0, offset: 0, text: "", running });
+  }
+  const rawOffset = Number(url.searchParams.get("offset") ?? -1);
+  const offset = Number.isFinite(rawOffset) ? Math.trunc(rawOffset) : -1;
+  const rawMax = Number(url.searchParams.get("max_bytes") ?? LOG_MAX_BYTES);
+  const maxBytes = clamp(Number.isFinite(rawMax) ? Math.trunc(rawMax) : LOG_MAX_BYTES, 1024, LOG_MAX_BYTES);
+  const buf = Buffer.from(entry.text, "utf8");
+  const size = buf.length;
+  // negative or stale offset (file replaced/truncated) -> tail
+  const start = offset < 0 || offset > size ? Math.max(0, size - maxBytes) : offset;
+  const data = buf.subarray(start, Math.min(size, start + maxBytes));
+  return sendJson(res, 200, {
+    path: entry.path,
+    size,
+    offset: start + data.length,
+    text: data.toString("utf8"),
+    running,
+  });
+}
+
+async function handleRequest(req, res) {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? HOST}`);
   const p = url.pathname;
+  const method = req.method ?? "GET";
 
-  if (req.method === "OPTIONS") {
-    res.writeHead(204, {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-    });
+  if (!clientAllowed(req)) {
+    return sendText(res, 403, `403: only local network (${process.env.MOCK_ALLOWED_NET ?? "192.168.1.0/24"})`);
+  }
+  if (!hostAllowed(req)) {
+    return sendJson(res, 403, { ok: false, error: `host not allowed: ${req.headers.host ?? ""}` });
+  }
+  const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
+  if (mutating && !writeAllowed(req)) {
+    return sendJson(res, 403, { ok: false, error: "cross-origin write refused" });
+  }
+  if (method === "OPTIONS") {
+    // the backend has no CORS middleware: a cross-origin preflight is not
+    // answered with Access-Control-Allow-Origin and the browser blocks it
+    res.writeHead(405, { Allow: "GET, POST, PUT, OPTIONS", ...SECURITY_HEADERS });
     return res.end();
   }
 
-  if (p === "/api/state" && req.method === "GET") return sendJson(res, 200, buildState());
-  if (p === "/api/models" && req.method === "GET") return sendJson(res, 200, buildModels());
+  if (p === "/api/state" && method === "GET") return sendJson(res, 200, buildState());
+  if (p === "/api/models" && method === "GET") return sendJson(res, 200, buildModels());
+  if (p === "/api/history" && method === "GET") return sendJson(res, 200, buildHistory());
+  if (p === "/api/events" && method === "GET") return handleSse(req, res);
 
-  // chart history: no server-side ring buffer in the mock — charts fill
-  // from the live SSE stream (the frontend tolerates an empty history)
-  if (p === "/api/history" && req.method === "GET") return sendJson(res, 200, { points: [] });
-
-  if (p === "/api/stats" && req.method === "GET") return sendJson(res, 200, buildStats(url));
-  if (p === "/api/stats/prices" && req.method === "GET") return sendJson(res, 200, { ...prices });
-  if (p === "/api/stats/prices" && req.method === "PUT") {
-    const patch = await readJsonBody(req);
-    for (const [k, v] of Object.entries(patch)) {
-      if (!(k in prices)) continue;
-      if (typeof v === "number" && Number.isFinite(v)) prices[k] = Math.max(0, v);
-      else if (k === "label" && typeof v === "string") prices[k] = v;
+  if (p === "/api/stats" && method === "GET") return sendJson(res, 200, buildStats(url));
+  if (p === "/api/stats/prices" && method === "GET") return sendJson(res, 200, { ...prices });
+  if (p === "/api/stats/prices" && method === "PUT") {
+    const body = await readJsonBody(req);
+    if (!body.ok || body.value === null || typeof body.value !== "object" || Array.isArray(body.value)) {
+      return sendJson(res, 400, { ok: false, error: body.ok ? "ожидался объект {...}" : body.error });
     }
+    for (const [key, [lo, hi]] of Object.entries(PRICE_LIMITS)) {
+      const v = body.value[key];
+      if (v == null) continue;
+      if (typeof v !== "number" || !Number.isFinite(v)) {
+        return sendJson(res, 400, { ok: false, error: `${key}: ожидалось число` });
+      }
+      prices[key] = clamp(v, lo, hi);
+    }
+    if (body.value.cached_factor != null) {
+      const f = body.value.cached_factor;
+      if (typeof f !== "number" || !Number.isFinite(f)) {
+        return sendJson(res, 400, { ok: false, error: "cached_factor: ожидалось число" });
+      }
+      prices.price_cached_usd = Math.round(prices.price_in_usd * clamp(f, 0, 1) * 1e6) / 1e6;
+    }
+    if (body.value.label != null) prices.label = String(body.value.label).slice(0, 48);
     return sendJson(res, 200, { ...prices });
   }
-  if (p === "/api/stats/reset" && req.method === "POST") {
-    return sendJson(res, 200, { ok: true, model: null, deleted: { requests: 0, energy_rows: 0 } });
+  if (p === "/api/stats/reset" && method === "POST") {
+    const ctype = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+    if (ctype !== "application/json") {
+      return sendJson(res, 415, { ok: false, error: "нужен Content-Type: application/json" });
+    }
+    const body = await readJsonBody(req);
+    if (!body.ok || body.value === null || typeof body.value !== "object" || Array.isArray(body.value)) {
+      return sendJson(res, 400, { ok: false, error: body.ok ? "ожидался объект {...}" : body.error });
+    }
+    const model = body.value.model;
+    if (model != null && typeof model !== "string") {
+      return sendJson(res, 400, { ok: false, error: "model должен быть строкой" });
+    }
+    if (model == null) {
+      resetAll = true;
+      resetModels.clear();
+    } else {
+      resetModels.add(model);
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      model: model ?? null,
+      deleted: { requests: model == null ? 42 : 7, energy_rows: model == null ? 12 : 0 },
+    });
+  }
+
+  if (p === "/api/power" && method === "POST") {
+    if ((process.env.MOCK_POWER_ENABLED ?? "1") !== "1") {
+      return sendJson(res, 403, { ok: false, error: "действия питания отключены (RIG_WEB_POWER_ENABLED=0)" });
+    }
+    const body = await readJsonBody(req);
+    if (!body.ok || body.value === null || typeof body.value !== "object") {
+      return sendJson(res, 400, { ok: false, error: "тело не JSON" });
+    }
+    const action = body.value.action;
+    if (action !== "reboot" && action !== "shutdown") {
+      return sendJson(res, 400, { ok: false, error: `неизвестное действие: ${action}` });
+    }
+    return sendJson(res, 200, { ok: true, fake: true, action });
+  }
+
+  if (p === "/api/comfy/status" && method === "GET") {
+    return sendJson(res, 200, buildComfyStatus());
+  }
+  if (p === "/api/comfy/action" && method === "POST") {
+    const body = await readJsonBody(req);
+    const action = body.ok ? body.value?.action : null;
+    if (!["start", "stop", "restart"].includes(action)) {
+      return sendJson(res, 400, { ok: false, error: "start|stop|restart" });
+    }
+    if (!comfy.installed) return sendJson(res, 404, { ok: false, error: "ComfyUI не установлен" });
+    if (action === "start") {
+      comfy.active = true;
+      comfy.state = "active";
+      comfy.since = Date.now() / 1000;
+    } else if (action === "stop") {
+      comfy.active = false;
+      comfy.state = "inactive";
+    } else {
+      comfy.active = true;
+      comfy.state = "active";
+      comfy.since = Date.now() / 1000;
+      comfy.restarts++;
+    }
+    return sendJson(res, 200, { ok: true, state: comfy.state });
+  }
+  if (p === "/api/comfy/device" && method === "POST") {
+    const body = await readJsonBody(req);
+    const devices = body.ok ? body.value?.devices : null;
+    const def = body.ok ? body.value?.default ?? null : null;
+    if (!Array.isArray(devices) || devices.length === 0 ||
+        devices.some((d) => !Number.isInteger(d) || d < 0 || d > 15) ||
+        new Set(devices).size !== devices.length) {
+      return sendJson(res, 400, { ok: false, error: "карты: хотя бы одна, индексы 0 … 15 без повторов" });
+    }
+    if (def != null && !devices.includes(def)) {
+      return sendJson(res, 400, { ok: false, error: "карта по умолчанию должна быть среди выбранных" });
+    }
+    if (!comfy.installed) return sendJson(res, 404, { ok: false, error: "ComfyUI не установлен" });
+    comfy.devices_cfg = [...devices];
+    comfy.default_device = def;
+    comfy.active = true;
+    comfy.state = "active";
+    comfy.since = Date.now() / 1000;
+    comfy.restarts++;
+    return sendJson(res, 200, { ok: true, devices, default: def });
+  }
+
+  if (p === "/api/term/sessions" && method === "GET") {
+    if ((process.env.MOCK_TERM_ENABLED ?? "1") !== "1") {
+      return sendJson(res, 403, { ok: false, error: "терминал отключён (RIG_WEB_TERM_ENABLED=0)" });
+    }
+    return sendJson(res, 200, { sessions: [...termSessions.values()].map((s) => ({ id: s.id, alive: s.alive })) });
+  }
+  if (p === "/api/term/sessions" && method === "POST") {
+    if ((process.env.MOCK_TERM_ENABLED ?? "1") !== "1") {
+      return sendJson(res, 403, { ok: false, error: "терминал отключён (RIG_WEB_TERM_ENABLED=0)" });
+    }
+    return sendJson(res, 200, { ok: true, id: createTermSession() });
+  }
+  const termAct = p.match(/^\/api\/term\/sessions\/(\d+)\/(kill|restart)$/);
+  if (termAct && method === "POST") {
+    if ((process.env.MOCK_TERM_ENABLED ?? "1") !== "1") {
+      return sendJson(res, 403, { ok: false, error: "терминал отключён (RIG_WEB_TERM_ENABLED=0)" });
+    }
+    const sid = Number(termAct[1]);
+    if (!termSessions.has(sid)) {
+      return sendJson(res, 404, { ok: false, error: `сессия ${sid} не найдена` });
+    }
+    termSessions.delete(sid);
+    if (termAct[2] === "kill") return sendJson(res, 200, { ok: true });
+    const id = createTermSession();
+    return sendJson(res, 200, { ok: true, killed: sid, id });
+  }
+
+  const settings = p.match(/^\/api\/models\/([^/]+)\/settings$/);
+  if (settings) {
+    const id = decodeURIComponent(settings[1]);
+    const current = modelSettings(id);
+    if (!current) return sendJson(res, 404, { ok: false, error: "unknown model" });
+    if (method === "GET") return sendJson(res, 200, current);
+    if (method === "PUT") {
+      const body = await readJsonBody(req);
+      if (!body.ok || body.value === null || typeof body.value !== "object" || Array.isArray(body.value)) {
+        return sendJson(res, 400, { ok: false, error: body.ok ? "ожидался объект {...}" : body.error });
+      }
+      const v = body.value;
+      const context = Number(v.context);
+      const parallel = Number(v.parallel);
+      const prefill = Number(v.prefill);
+      const reserve = Number(v.vram_reserve_mib);
+      if (!Number.isInteger(context) || context < 1 || context > 4 * 1024 * 1024) {
+        return sendJson(res, 400, { ok: false, error: "context: 1 … 4 Ми" });
+      }
+      if (!Number.isInteger(parallel) || parallel < 0 || parallel > 256) {
+        return sendJson(res, 400, { ok: false, error: "parallel: 0 … 256" });
+      }
+      if (!Number.isInteger(prefill) || prefill < 0 || prefill > context) {
+        return sendJson(res, 400, { ok: false, error: "prefill: 0 … context" });
+      }
+      if (!Number.isInteger(reserve) || reserve < 0 || reserve > 64 * 1024) {
+        return sendJson(res, 400, { ok: false, error: "vram_reserve_mib: 0 … 64 ГиБ" });
+      }
+      settingsOverrides.set(id, { context, parallel, prefill, vram_reserve_mib: reserve });
+      const m = MODELS.find((x) => x.id === id);
+      if (m) {
+        m.context = context;
+        m.parallel = parallel;
+      }
+      broadcastModels();
+      return sendJson(res, 200, { ok: true, id, config: current.config });
+    }
   }
 
   const act = p.match(/^\/api\/models\/([^/]+)\/(start|stop|log)$/);
@@ -450,48 +1525,81 @@ const server = createServer(async (req, res) => {
     const model = MODELS.find((m) => m.id === id);
     if (!model) return sendJson(res, 404, { ok: false, error: `unknown model: ${id}` });
 
-    // REST log tail (LogView's snapshot fallback): a stub, the /ws/log
-    // websocket is not simulated
-    if (act[2] === "log" && req.method === "GET") {
-      const running = sim.engine.up && sim.engine.model_id === id;
-      const loading = sim.pendingStart?.id === id;
-      const text = loading ? `[mock] loading ${id}...\n` : running ? `[mock] ${id} loaded\n` : "";
-      return sendJson(res, 200, { path: null, size: text.length, offset: text.length, text, running });
+    if (act[2] === "log" && method === "GET") return handleModelLog(res, id, url);
+
+    if (act[2] === "start" && method === "POST") {
+      // 409 semantics of server/strata.py start_model
+      if (sim.pendingStart) {
+        if (sim.pendingStart.id === id) {
+          return sendJson(res, 409, { ok: false, error: "model is already loading" });
+        }
+        return sendJson(res, 409, { ok: false, error: `another model is loading: ${sim.pendingStart.id}` });
+      }
+      if (sim.engine.up && sim.engine.model_id === id) {
+        return sendJson(res, 409, { ok: false, error: "already running" });
+      }
+      if (sim.engine.up) console.log(`[mock] ${sim.engine.model_id} stopped (the starter stops the old engine)`);
+      logs.set(id, { path: `/tmp/rig-web-${id}.log`, text: "" });
+      appendLog(id, `[mock] starting ${id}`);
+      sim.pendingStart = { id, readyAt: Date.now() / 1000 + LOAD_SEC };
+      sim.engine = engineDown("loading");
+      broadcastModels();
+      console.log(`[mock] start ${id} (ready in ${LOAD_SEC}s)`);
+      return sendJson(res, 202, { ok: true, fake: true });
     }
 
-    if (act[2] !== "log" && req.method === "POST") {
-      if (act[2] === "start") {
-        // like the real backend (server/strata.py): 409 when THIS model is
-        // already loaded OR already loading (the real one answers «model is
-        // already loading» for an in-flight start). Starting another model is
-        // the main scenario — every starter stops the previous engine itself,
-        // so the old model goes away and a fresh load phase begins.
-        if (sim.engine.up && sim.engine.model_id === id) {
-          return sendJson(res, 409, { ok: false, error: "already running" });
+    if (act[2] === "stop" && method === "POST") {
+      // stop during a load is the way to abort it: 200 and clear the guard
+      if (sim.pendingStart) {
+        if (sim.pendingStart.id !== id) {
+          return sendJson(res, 409, { ok: false, error: `another model is loading: ${sim.pendingStart.id}` });
         }
-        if (sim.engine.up) console.log(`[mock] ${sim.engine.model_id} stopped (the starter stops the old engine)`);
-        sim.pendingStart = { id, readyAt: Date.now() / 1000 + LOAD_SEC };
-        sim.engine = engineDown("loading");
+        appendLog(id, "[mock] load aborted by stop");
+        sim.pendingStart = null;
+        sim.engine = engineDown("down");
+        console.log(`[mock] stop ${id} during load`);
         broadcastModels();
-        console.log(`[mock] start ${id} (ready in ${LOAD_SEC}s)`);
-        return sendJson(res, 202, { ok: true, fake: true });
+        return sendJson(res, 200, { ok: true, fake: true });
       }
-
-      // stop mirrors the backend: 409 unless THIS model is the running one
       if (!sim.engine.up || sim.engine.model_id !== id) {
         return sendJson(res, 409, { ok: false, error: "not running" });
       }
       sim.engine = engineDown("down");
-      sim.pendingStart = null;
+      appendLog(id, "[mock] engine stopped");
       console.log(`[mock] stop ${id}`);
       broadcastModels();
       return sendJson(res, 200, { ok: true, fake: true });
     }
   }
 
-  if (p === "/api/events" && req.method === "GET") return handleSse(req, res);
-
   sendJson(res, 404, { ok: false, error: "not found" });
+}
+
+const server = createServer((req, res) => {
+  handleRequest(req, res).catch((err) => {
+    console.error("[mock] request failed", err);
+    if (!res.headersSent) sendJson(res, 500, { ok: false, error: String(err) });
+    else res.end();
+  });
+});
+
+server.on("upgrade", (req, socket, head) => {
+  if (!clientAllowed(req) || !hostAllowed(req) || !writeAllowed(req)) {
+    socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  let url;
+  try {
+    url = new URL(req.url ?? "/", `http://${req.headers.host ?? HOST}`);
+  } catch {
+    socket.destroy();
+    return;
+  }
+  if (url.pathname === "/ws/log") return attachWs(req, socket, head, "log", url);
+  if (url.pathname === "/ws/term") return attachWs(req, socket, head, "term", url);
+  socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+  socket.destroy();
 });
 
 // global 2 Hz simulation tick (TICK_MS=500); every SSE client gets the fresh snapshot
@@ -505,7 +1613,7 @@ setInterval(() => {
 
 server.listen(PORT, HOST, () => {
   console.log(`[mock] rig-web mock backend on http://${HOST}:${PORT}`);
-  console.log(`[mock] endpoints: GET /api/state, GET /api/models, GET /api/history, GET /api/stats*,`);
-  console.log(`[mock]            GET /api/models/{id}/log, POST /api/models/{id}/start|stop, GET /api/events (SSE 2 Hz)`);
+  console.log(`[mock] HTTP: state/history/models/stats/prices/reset/power/comfy/term/settings/log`);
+  console.log(`[mock] SSE: snapshot + models; WS: /ws/log, /ws/term`);
   console.log(`[mock] point the vite dev proxy here:  VITE_PROXY_TARGET=http://${HOST}:${PORT} npm run dev`);
 });

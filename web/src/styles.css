@@ -25,8 +25,6 @@
   --accent-hover: #4ade80;
   --accent-ink: #052e20;
   --accent-soft: rgba(var(--accent-rgb), 0.12);
-  --info: #3aa9ff;
-  --info-rgb: 58, 169, 255;
   --green: #34d399;
   --green-soft: rgba(52, 211, 153, 0.13);
   --amber: #f5b53d;
@@ -35,7 +33,6 @@
   --red-soft: rgba(255, 90, 110, 0.12);
   --violet: #a78bfa;
   --cyan: #22d3ee;
-  --pink: #f472b6;
 
   /* the view wrapper's top padding: shared so the Models full-height calc
      can subtract the exact same amount the wrapper adds above it */
@@ -1248,7 +1245,7 @@ a.btn {
 }
 
 /* One line, ellipsised at the chart width: in the four-column grids a column
-   is ~150-220 px wide and a chip carrying a long legendNote («память, % …
+   is ~150-220 px wide and a chip carrying a long legend label («память, % …
    (занято … / свободно … ГиБ)») is wider than that — nowrap with no max-width
    let it spill over the neighbouring chart. block + overflow + text-overflow
    also keep every legend on one line, so the chart tops in a row stay
@@ -2365,33 +2362,6 @@ a.btn {
   flex: 0 0 auto;
   font-size: 12px;
   color: var(--text-dim);
-}
-
-/* the package set / launch flags: compact key-value lines, not a table */
-.comfy-pkgs {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 8px;
-  font-size: 12px;
-}
-
-.comfy-pkg {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--text-dim);
-}
-
-.comfy-pkg-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.comfy-argv {
-  word-break: break-all;
 }
 
 /* one queued prompt: model on the left, elapsed/pending on the right */

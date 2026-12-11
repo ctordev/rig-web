@@ -113,6 +113,8 @@ def _compact(snap: dict) -> dict:
         "strata": {
             "engine": {
                 "up": bool(engine.get("up")),
+                "known": engine.get("known"),
+                "reason": engine.get("reason"),
                 "model_id": engine.get("model_id"),
                 "state": engine.get("state") or "",
                 "context": engine.get("context"),
@@ -183,7 +185,7 @@ def _finite(obj):
         return obj if math.isfinite(obj) else None
     if isinstance(obj, dict):
         return {k: _finite(v) for k, v in obj.items()}
-    if isinstance(obj, list):
+    if isinstance(obj, (list, tuple)):
         return [_finite(v) for v in obj]
     return obj
 
@@ -206,9 +208,13 @@ class Hub:
         self._thread: threading.Thread | None = None
         self._models_thread: threading.Thread | None = None
         self._last_snap = None
-        # per-start stop event shared by both collector threads; a new
-        # generation gets a fresh event, so a thread left over from a timed-out
-        # stop can never be resurrected by the next start()
+        # per-thread stop events.  Раньше оба потока делили один event: если tick
+        # умирал, start() подменял event, а выживший models-поток оставался
+        # сиротой со старым event и продолжал рассылать модели параллельно с
+        # новым.  Теперь перезапускается только мёртвый поток.
+        self._tick_stop: threading.Event | None = None
+        self._models_stop: threading.Event | None = None
+        # legacy/совместимость: выставляется в stop() для внешнего наблюдателя
         self._stop: threading.Event | None = None
 
     # -- last snapshot ---------------------------------------------------
@@ -257,33 +263,36 @@ class Hub:
         to_start: list[threading.Thread] = []
         with self._lock:
             self._loop = loop
-            running = self._stop is not None and not self._stop.is_set()
-            tick_alive = running and self._thread is not None and self._thread.is_alive()
-            models_alive = running and self._models_thread is not None \
-                and self._models_thread.is_alive()
+            tick_alive = (self._thread is not None
+                          and self._thread.is_alive()
+                          and self._tick_stop is not None
+                          and not self._tick_stop.is_set())
+            models_alive = (self._models_thread is not None
+                            and self._models_thread.is_alive()
+                            and self._models_stop is not None
+                            and not self._models_stop.is_set())
             if tick_alive and models_alive:
                 return
             if not tick_alive:
-                # a fresh generation: new stop event, fresh chart history.
-                # What was collected before a (re)start belongs to another
-                # process state (uptime, engine) and would draw a jump into
-                # the new charts.
-                self._stop = threading.Event()
+                if self._tick_stop is not None:
+                    self._tick_stop.set()
+                # what was collected before a (re)start belongs to another
+                # process state (uptime, engine) and would draw a jump
+                self._tick_stop = threading.Event()
                 _HISTORY.clear()
                 self._thread = threading.Thread(
-                    target=self._run, args=(self._stop,), daemon=True,
+                    target=self._run, args=(self._tick_stop,), daemon=True,
                     name="rig-web-events")
+                to_start.append(self._thread)
+            if not models_alive:
+                if self._models_stop is not None:
+                    self._models_stop.set()
+                self._models_stop = threading.Event()
                 self._models_thread = threading.Thread(
-                    target=self._run_models, args=(self._stop,), daemon=True,
-                    name="rig-web-models")
-                to_start = [self._thread, self._models_thread]
-            elif not models_alive:
-                # the tick survived a crash of the poller: bring just that
-                # thread back, keep the history and the current stop event
-                self._models_thread = threading.Thread(
-                    target=self._run_models, args=(self._stop,), daemon=True,
-                    name="rig-web-models")
-                to_start = [self._models_thread]
+                    target=self._run_models, args=(self._models_stop,),
+                    daemon=True, name="rig-web-models")
+                to_start.append(self._models_thread)
+            self._stop = threading.Event()
         for t in to_start:
             t.start()
 
@@ -298,13 +307,23 @@ class Hub:
         as a daemon — it sees the event on its next loop and exits by itself.
         """
         with self._lock:
-            stop = self._stop
+            events = [e for e in (self._tick_stop, self._models_stop)
+                      if e is not None]
             threads = [t for t in (self._thread, self._models_thread)
                        if t is not None]
+            legacy = self._stop
             self._loop = None
-        if stop is None:
-            return  # never started
-        stop.set()
+            # no subscriber may survive a stopped app, and the next lifespan
+            # must not seed a stale snapshot from the previous process state
+            self._subscribers.clear()
+            self._last_snap = None
+            self._last_models = None
+            self._thread = None
+            self._models_thread = None
+        if legacy is not None:
+            legacy.set()
+        for event in events:
+            event.set()
         current = threading.current_thread()
         for t in threads:
             if t is not current:
@@ -317,7 +336,9 @@ class Hub:
             t0 = time.monotonic()
             try:
                 snap = collectors.collect_snapshot()
-                snap = {"ts": time.time(), **snap}
+                snap = {"ts": time.time(), **snap, "build": config.BUILD}
+                if stop.is_set():
+                    break
                 self._last_snap = snap
                 _HISTORY.append(_compact(snap))
                 self._broadcast("snapshot", snap)
@@ -348,6 +369,8 @@ class Hub:
         while not stop.is_set():
             try:
                 dump = models_ctl.list_models()
+                if stop.is_set():
+                    break
                 if dump != self._last_models:
                     self._last_models = dump
                     self._broadcast("models", dump)

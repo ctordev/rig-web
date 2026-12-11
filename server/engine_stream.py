@@ -26,6 +26,7 @@ class _Tailer:
         self._subs: dict[int, callable] = {}
         self._seq = 0
         self._pos = 0
+        self._ident: tuple[int, int] | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._retired = False
@@ -39,24 +40,36 @@ class _Tailer:
             self._seq += 1
             backlog = self._read_tail_locked()
             self._subs[key] = cb
-            if self._thread is None:
-                self._thread = threading.Thread(target=self._pump, daemon=True)
-                self._thread.start()
+            self._ensure_pump_locked()
 
             def detach() -> None:
                 with self._lock:
                     self._subs.pop(key, None)
-                    # a retired tailer (its file was replaced by a newer one)
-                    # serves only its existing subscribers; the last detach
-                    # ends its pump instead of leaking one poll loop per
-                    # replaced file
-                    if self._retired and not self._subs:
+                    # Обычный tailer тоже останавливается при нуле
+                    # подписчиков: держать stat-поток на каждый когда-либо
+                    # открытый лог — утечка.  Следующий attach поднимет pump
+                    # заново (и перечитает backlog/identity).
+                    if not self._subs:
                         self._stop.set()
+                        self._thread = None
 
             return backlog, detach
 
+    def _ensure_pump_locked(self) -> None:
+        """Start a pump if none is alive; call with self._lock held."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        # старый поток мог ещё завершаться после stop: даём ему собственный
+        # event, новый pump не должен сбросить его stop
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._pump, args=(self._stop,), daemon=True,
+            name=f"rig-web-tail-{self.path.name[:32]}")
+        self._thread.start()
+
     def _read_tail_locked(self) -> bytes:
         try:
+            st = self.path.stat()
             with self.path.open("rb") as fh:
                 fh.seek(0, 2)
                 size = fh.tell()
@@ -64,14 +77,16 @@ class _Tailer:
                 fh.seek(start)
                 data = fh.read()
                 self._pos = start + len(data)
+                self._ident = (st.st_dev, st.st_ino)
                 return data
         except OSError:
             self._pos = 0  # file may not exist yet (model not started)
+            self._ident = None
             return b""
 
     # ---------------------------------------------------------------- pump
-    def _pump(self) -> None:
-        while not self._stop.is_set():
+    def _pump(self, stop: threading.Event) -> None:
+        while not stop.is_set():
             with self._lock:
                 data = self._read_new_locked()
                 subs = list(self._subs.values())
@@ -81,16 +96,24 @@ class _Tailer:
                         cb(data)
                     except Exception:
                         pass
-            self._stop.wait(POLL_SEC)
+            stop.wait(POLL_SEC)
 
     def _read_new_locked(self) -> bytes | None:
         try:
-            size = self.path.stat().st_size
+            st = self.path.stat()
         except OSError:
             return None
-        if size < self._pos:  # truncated / replaced -> restart from the top
+        ident = (st.st_dev, st.st_ino)
+        if self._ident is None:
+            self._ident = ident
+        elif ident != self._ident:
+            # logrotate/атомарная замена: новый inode даже при большем size
+            # означает новый файл — читаем его с начала, а не со старого pos
+            self._ident = ident
             self._pos = 0
-        if size == self._pos:
+        if st.st_size < self._pos:  # truncated in place -> restart from the top
+            self._pos = 0
+        if st.st_size == self._pos:
             return None
         try:
             with self.path.open("rb") as fh:
@@ -111,6 +134,14 @@ class _Tailer:
             self._retired = True
             if not self._subs:
                 self._stop.set()
+                self._thread = None
+
+    def shutdown(self) -> None:
+        """Stop the pump regardless of subscribers (app shutdown)."""
+        with self._lock:
+            self._retired = True
+            self._stop.set()
+            self._thread = None
 
 
 class EngineStream:
@@ -145,6 +176,14 @@ class EngineStream:
             # after this cb signed up, muting it
             backlog, detach = tailer.attach(cb)  # detach removes only this subscriber
         return backlog, detach
+
+    def stop(self) -> None:
+        """Остановить все tailer'ы (вызывается из lifespan teardown)."""
+        with self._lock:
+            tailers = list(self._tailers.values())
+            self._tailers.clear()
+        for tailer in tailers:
+            tailer.shutdown()
 
 
 stream = EngineStream()

@@ -2,6 +2,10 @@
 // Contract source of truth: TASK.md («Контракт API»).
 
 import { useEffect, useRef, useState } from "react";
+import { SseChannel, subscribeSse } from "./sse";
+
+export { SseChannel, subscribeSse };
+export type { SseStatus, SseSubscriber } from "./sse";
 
 // ---------------------------------------------------------------------------
 // /api/state  (same body arrives in SSE event "snapshot", 2 Hz / 500 ms)
@@ -194,7 +198,8 @@ export interface MemState {
   used_gib: number;
   avail_gib: number;
   swap_used_gib: number;
-  hugepages_mib: number;
+  /** null when the host/collector cannot report hugepages (not zero) */
+  hugepages_mib: number | null;
 }
 
 export interface DiskTopProc {
@@ -232,8 +237,12 @@ export interface NetState {
 
 export interface EngineState {
   up: boolean;
-  /** model id currently served by the engine, null when nothing is loaded */
-  model_id: string | null;
+  /** false when a timeout/bad response makes up/down unknowable (K1) */
+  known?: boolean;
+  /** "ok" | "down" | "timeout" | "bad_response" | "error" (K1) */
+  reason?: string;
+  /** model id currently served by the engine, "" when nothing is loaded */
+  model_id: string;
   state: string;
   context: number | null;
   parallel: number | null;
@@ -493,13 +502,15 @@ export interface StateSnapshot {
   mem: MemState;
   disk: DiskState;
   net: NetState;
-  /** top processes by CPU and memory (the «Процессы» block sorts/filters) */
-  procs?: { top: ProcInfo[]; total: number };
+  /** top processes by CPU and memory (the «Процессы» block sorts/filters);
+   *  always present after CORE-5/COL-5 fallback shaping */
+  procs: { top: ProcInfo[]; total: number };
   strata: StrataState;
   /** ComfyUI run progress riding the snapshot (WS-fed, comfy.py): the
    *  ComfyUI tab's progress bar and chart update at the same 0.5 s as the
-   *  rest of the dashboard instead of a slow status poll */
-  comfy?: { progress?: ComfyProgress };
+   *  rest of the dashboard instead of a slow status poll. Always present as
+   *  a block; `progress` may be absent from older backends. */
+  comfy: { progress?: ComfyProgress };
 }
 
 // ---------------------------------------------------------------------------
@@ -519,7 +530,8 @@ export interface ModelItem {
 }
 
 export interface ModelsResponse {
-  current: string | null;
+  /** currently served model id, "" when the engine has none */
+  current: string;
   items: ModelItem[];
 }
 
@@ -560,6 +572,81 @@ export interface RequestOptions {
   signal?: AbortSignal | null;
   /** hard deadline in ms, counted up to the end of the body read (default 8000) */
   timeoutMs?: number;
+}
+
+export interface UsePollOptions {
+  /** false pauses the loop (and aborts an in-flight request) */
+  enabled?: boolean;
+  /** run immediately on mount/enable; false waits one interval (default true) */
+  immediate?: boolean;
+}
+
+/**
+ * Polling loop with the three guards every view needs:
+ *
+ * - in-flight guard: the next tick is scheduled only after the previous task
+ *   settled, so a slow backend cannot pile up requests;
+ * - AbortController: aborted on unmount, option change, or a superseding run;
+ * - sequence: `isCurrent()` is false after that same supersede/unmount, so a
+ *   late response can be dropped instead of overwriting fresh state.
+ *
+ * The task receives `(signal, isCurrent)`; pass `signal` to the fetch helper
+ * and check `isCurrent()` after every await before touching React state.
+ * Errors are deliberately swallowed here — the task owns its error UI.
+ */
+export function usePoll(
+  task: (signal: AbortSignal, isCurrent: () => boolean) => void | Promise<unknown>,
+  ms: number,
+  opts: UsePollOptions = {},
+): void {
+  const taskRef = useRef(task);
+  taskRef.current = task;
+  const { enabled = true, immediate = true } = opts;
+
+  useEffect(() => {
+    if (!enabled) return;
+
+    let disposed = false;
+    let timer: number | undefined;
+    let seq = 0;
+    let active: AbortController | null = null;
+    const delay = Number.isFinite(ms) ? Math.max(50, ms) : 1000;
+
+    function run(): void {
+      timer = undefined;
+      if (disposed) return;
+      const current = ++seq;
+      active?.abort();
+      const ctl = new AbortController();
+      active = ctl;
+      const isCurrent = () => !disposed && seq === current && !ctl.signal.aborted;
+
+      void (async () => {
+        try {
+          await taskRef.current(ctl.signal, isCurrent);
+        } catch {
+          /* the task renders its own error state */
+        }
+        if (disposed || seq !== current) return;
+        if (active === ctl) active = null;
+        timer = window.setTimeout(run, delay);
+      })();
+    }
+
+    if (immediate) run();
+    else timer = window.setTimeout(run, delay);
+
+    return () => {
+      disposed = true;
+      seq += 1;
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+      active?.abort();
+      active = null;
+    };
+  }, [enabled, immediate, ms]);
 }
 
 export interface TimeoutSignal {
@@ -640,6 +727,31 @@ function itemText(item: unknown): string {
     return loc ? `${loc}: ${msg}` : msg;
   }
   return "";
+}
+
+/** Human-readable message for any thrown value: ApiError, Error, a raw
+ *  FastAPI `{detail: ...}` body, a string, or a validation-item array. */
+export function errorText(e: unknown): string {
+  if (e instanceof ApiError) {
+    return e.message.trim() || `HTTP ${e.status}`;
+  }
+  if (e instanceof Error) {
+    return e.message.trim() || e.name;
+  }
+  if (typeof e === "string") {
+    return e.trim() || "неизвестная ошибка";
+  }
+  const detail = detailText(e);
+  if (detail) return detail;
+  if (e !== null && e !== undefined) {
+    try {
+      const json = JSON.stringify(e);
+      if (json && json !== "{}") return json;
+    } catch {
+      /* circular / non-serialisable — fall through */
+    }
+  }
+  return "неизвестная ошибка";
 }
 
 async function errorDetail(res: Response): Promise<string> {
@@ -729,6 +841,30 @@ export function startModel(id: string, opts?: RequestOptions): Promise<StartStop
 export function stopModel(id: string, opts?: RequestOptions): Promise<StartStopResponse> {
   const url = `/api/models/${encodeURIComponent(id)}/stop`;
   return dedupe(`POST ${url}`, () => request<StartStopResponse>(url, { method: "POST" }, opts));
+}
+
+export type PowerAction = "reboot" | "shutdown";
+
+export interface PowerResponse {
+  ok: boolean;
+  action?: string;
+  error?: string;
+}
+
+/** POST /api/power — the caller owns the two-click confirmation. */
+export function powerAction(
+  action: PowerAction,
+  opts?: RequestOptions,
+): Promise<PowerResponse> {
+  return request<PowerResponse>(
+    "/api/power",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    },
+    opts,
+  );
 }
 
 /** offset=-1 asks for the last chunk; afterwards pass the previous `offset`. */
@@ -879,6 +1015,8 @@ export type ComfyProgress = {
   /** class_type of the node the run is on (UNETLoader, KSampler, …): the
    *  stage label; null while unknown or idle */
   node_class?: string | null;
+  /** mirror link state: "up" | "down" (older servers omit it) */
+  link?: string | null;
 };
 
 /** one stage's timing estimate from the run log (model, class, measured
@@ -1018,7 +1156,10 @@ export interface StatsBucket {
 }
 
 export interface StatsModel {
+  /** display name ("—" for an unnamed model) */
   model: string;
+  /** raw journal key; pass this back to resetStats, may be "" */
+  model_raw: string;
   requests: number;
   prompt: number;
   fresh: number;
@@ -1035,6 +1176,8 @@ export interface StatsModel {
 
 export interface StatsSpeed {
   model: string;
+  /** raw journal key (backend adds it alongside model_raw for by_model) */
+  model_raw?: string;
   /** total throughput over the slot path's window — the model's last 1000
    *  slot-path uses, on their own (not a cut of a shared pool) */
   tps: number;
@@ -1125,7 +1268,7 @@ export function savePrices(patch: Partial<Prices>, opts?: RequestOptions): Promi
 }
 
 export function resetStats(
-  model?: string,
+  modelRaw?: string,
   opts?: RequestOptions,
 ): Promise<{
   ok: boolean;
@@ -1133,13 +1276,23 @@ export function resetStats(
   deleted: { requests: number; energy_rows: number };
 }> {
   const url = "/api/stats/reset";
-  return dedupe(`POST ${url} ${model ?? ""}`, () =>
+  // K3: undefined = full reset; "" = reset only the unnamed model. Passing
+  // StatsModel.model_raw preserves that distinction (the display name is
+  // "—" for the same row and must not be used as the key). A non-string
+  // (an old backend without model_raw) must never fall through to the
+  // full-reset body: refuse it here.
+  if (modelRaw !== undefined && typeof modelRaw !== "string") {
+    return Promise.reject(
+      new ApiError(0, "сервер не отдал ключ модели; обновите страницу"));
+  }
+  const body = JSON.stringify(modelRaw === undefined ? {} : { model: modelRaw });
+  return dedupe(`POST ${url} ${modelRaw === undefined ? "<all>" : modelRaw}`, () =>
     request<{ ok: boolean; model: string | null; deleted: { requests: number; energy_rows: number } }>(
       url,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(model ? { model } : {}),
+        body,
       },
       opts,
     ),
@@ -1171,235 +1324,6 @@ export interface UseSSEResult<T> {
   latest: T | null;
   connected: boolean;
   lastError: string | null;
-}
-
-interface SseStatus {
-  connected: boolean;
-  lastError: string | null;
-}
-
-interface SseSubscriber {
-  /** named SSE event, undefined = plain "message" frames */
-  event: string | undefined;
-  reconnectMs: number;
-  onFrame: (data: unknown) => void;
-  /** fires on every (re)connect — the moment to refetch the server history */
-  onOpen: () => void;
-  onStatus: (status: SseStatus) => void;
-}
-
-const MAX_BACKOFF_MS = 10_000;
-/** The server ticks at 2 Hz: a socket that delivers nothing for this long is
- *  dead even though EventSource still calls it open (half-open TCP, wedged
- *  loop). MIN_LIVE_MS is the connection age after which a drop counts as a
- *  failure worth resetting the backoff for. */
-const SILENCE_MS = 15_000;
-const MIN_LIVE_MS = 5_000;
-
-/** every live socket, keyed by URL; App and Models share one `/api/events` */
-const channels = new Map<string, SseChannel>();
-
-/**
- * One `EventSource` per URL with a subscriber registry per named event.
- * Reconnects once (a single timer) with exponential backoff; the socket is
- * closed as soon as the last subscriber leaves, so a remount cannot leave a
- * second live connection behind (duplicate frames → duplicated chart points).
- */
-class SseChannel {
-  private es: EventSource | null = null;
-  private timer: number | undefined;
-  private retry = 0;
-  /** when the current socket opened and last delivered a frame: the backoff
-   *  resets only after a connection that LIVED (a crash-loop socket must not
-   *  keep resetting it), and the silence watchdog needs the frame time */
-  private openedAt = 0;
-  private lastFrameAt = 0;
-  private watchdog: number | undefined;
-  /** bumped whenever the current socket is dropped: a handler firing late for
-   *  an already-dropped socket must not schedule a second reconnect */
-  private generation = 0;
-  private connected = false;
-  private lastError: string | null = null;
-  private readonly subs = new Set<SseSubscriber>();
-  /** event name ("" = plain message) → dispatch function */
-  private readonly listeners = new Map<string, EventListener>();
-
-  constructor(readonly url: string) {}
-
-  get isConnected(): boolean {
-    return this.connected;
-  }
-
-  add(sub: SseSubscriber): void {
-    this.subs.add(sub);
-    sub.onStatus({ connected: this.connected, lastError: this.lastError });
-    this.start();
-  }
-
-  remove(sub: SseSubscriber): void {
-    this.subs.delete(sub);
-    if (this.subs.size > 0) {
-      this.syncListeners();
-      return;
-    }
-    this.stop();
-    if (channels.get(this.url) === this) channels.delete(this.url);
-  }
-
-  private start(): void {
-    if (this.subs.size === 0) return;
-    if (this.es !== null || this.timer !== undefined) return; // exactly one socket / timer
-    const gen = ++this.generation;
-    const es = new EventSource(this.url);
-    this.es = es;
-
-    es.onopen = () => {
-      if (gen !== this.generation) return; // stale socket
-      this.openedAt = Date.now();
-      this.lastFrameAt = this.openedAt;
-      this.connected = true;
-      this.lastError = null;
-      this.notifyStatus();
-      for (const sub of [...this.subs]) sub.onOpen();
-    };
-
-    es.onerror = () => {
-      if (gen !== this.generation) return; // stale socket
-      this.fail("соединение потеряно");
-    };
-
-    if (this.watchdog === undefined) {
-      this.watchdog = window.setInterval(() => this.checkSilence(), 5000);
-    }
-    this.syncListeners();
-  }
-
-  /** One place drops the socket and schedules the next attempt: the network
-   *  error path and the silence watchdog share it, so the backoff
-   *  bookkeeping (generation guard, single timer, retry counter) cannot
-   *  drift between them. A socket that died right after opening (crash-loop:
-   *  a proxy that accepts and hangs up, a half-dead backend) must not keep
-   *  resetting the backoff — only a connection that lived a while counts as
-   *  a success. */
-  private fail(reason: string): void {
-    this.generation += 1;
-    this.closeSocket();
-    if (this.subs.size === 0) return;
-    if (this.timer !== undefined) return; // one error → one timer
-    if (Date.now() - this.openedAt >= MIN_LIVE_MS) this.retry = 0;
-    // jitter: without it every open tab reconnects in the same millisecond
-    // after a server restart
-    const delay = Math.min(
-      this.baseDelay() * 2 ** this.retry * (1 + Math.random() * 0.2),
-      MAX_BACKOFF_MS,
-    );
-    this.retry += 1;
-    this.connected = false;
-    this.lastError = `${reason}, переподключение через ${Math.round(delay / 1000)} с`;
-    this.notifyStatus();
-    this.timer = window.setTimeout(() => {
-      this.timer = undefined;
-      this.start();
-    }, delay);
-  }
-
-  /** A half-open TCP (laptop sleep, a drop without FIN) or a wedged server
-   *  loop leaves EventSource «open» with nothing flowing: the green
-   *  «поток данных» chip would sit over frozen charts. Silence past
-   *  SILENCE_MS is a dead stream — drop it and reconnect via the backoff. */
-  private checkSilence(): void {
-    if (!this.connected || this.es === null) return;
-    if (Date.now() - this.lastFrameAt <= SILENCE_MS) return;
-    this.fail(`нет кадров более ${Math.round(SILENCE_MS / 1000)} с`);
-  }
-
-  private stop(): void {
-    this.generation += 1;
-    if (this.watchdog !== undefined) {
-      window.clearInterval(this.watchdog);
-      this.watchdog = undefined;
-    }
-    if (this.timer !== undefined) {
-      window.clearTimeout(this.timer);
-      this.timer = undefined;
-    }
-    this.closeSocket();
-    this.connected = false;
-    this.lastError = null;
-    this.retry = 0;
-  }
-
-  private closeSocket(): void {
-    const es = this.es;
-    this.es = null;
-    if (es === null) return;
-    es.onopen = null;
-    es.onerror = null;
-    es.onmessage = null;
-    es.close();
-  }
-
-  /** attach the dispatch functions the current subscribers need, drop the rest */
-  private syncListeners(): void {
-    const needed = new Set<string>();
-    for (const sub of this.subs) needed.add(sub.event ?? "");
-    for (const [name, fn] of [...this.listeners]) {
-      if (needed.has(name)) continue;
-      if (this.es !== null) {
-        if (name === "") this.es.onmessage = null;
-        else this.es.removeEventListener(name, fn);
-      }
-      this.listeners.delete(name);
-    }
-    if (this.es === null) return;
-    for (const name of needed) {
-      const fn = this.listenerFor(name);
-      if (name === "") this.es.onmessage = fn;
-      else this.es.addEventListener(name, fn); // same fn twice is a no-op
-    }
-  }
-
-  private listenerFor(name: string): EventListener {
-    const known = this.listeners.get(name);
-    if (known) return known;
-    const fn = ((e: MessageEvent<string>) => {
-      let data: unknown;
-      try {
-        data = JSON.parse(e.data) as unknown;
-      } catch {
-        return; // malformed frame — skip
-      }
-      this.lastFrameAt = Date.now();
-      for (const sub of [...this.subs]) {
-        if ((sub.event ?? "") === name) sub.onFrame(data);
-      }
-    }) as EventListener;
-    this.listeners.set(name, fn);
-    return fn;
-  }
-
-  private baseDelay(): number {
-    let min = MAX_BACKOFF_MS;
-    for (const sub of this.subs) min = Math.min(min, sub.reconnectMs);
-    return min;
-  }
-
-  private notifyStatus(): void {
-    const status: SseStatus = { connected: this.connected, lastError: this.lastError };
-    for (const sub of [...this.subs]) sub.onStatus(status);
-  }
-}
-
-function subscribeSse(url: string, sub: SseSubscriber): { stop: () => void; connected: boolean } {
-  let channel = channels.get(url);
-  if (!channel) {
-    channel = new SseChannel(url);
-    channels.set(url, channel);
-  }
-  const target = channel;
-  target.add(sub);
-  const connected = target.isConnected;
-  return { stop: () => target.remove(sub), connected };
 }
 
 /** epoch seconds of a buffered point; 0 when the payload carries no `ts` */
@@ -1508,15 +1432,13 @@ export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResul
         .finally(() => window.clearTimeout(timer));
     };
 
-    const { stop } = subscribeSse(url, {
+    const { stop, connected: alreadyConnected } = subscribeSse(url, {
       event,
       reconnectMs,
       onFrame: (data) => push(data as T),
-      // Seed on EVERY open: the mount seed above can race a backend that was
-      // not up yet (deploy, restart), and skipping the first open left the
-      // history empty until the next reconnect — exactly the scenario the
-      // seed exists for. merge() dedupes by ts, so a redundant seed costs
-      // one fetch and never a duplicate point.
+      // Seed on every (re)connect: a backend/proxy restart leaves a hole only
+      // the server-side history can fill. merge() dedupes by ts, so this is
+      // safe even when an already-connected channel also seeds below.
       onOpen: () => seed(),
       onStatus: (status) => {
         if (disposed) return;
@@ -1525,7 +1447,11 @@ export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResul
       },
     });
 
-    seed();
+    // The onOpen callback only fires for a socket that opens AFTER this
+    // subscriber joined. If the shared channel was already live, seed now —
+    // and do not also seed unconditionally, which fetched /api/history twice
+    // on the first mount.
+    if (alreadyConnected) seed();
 
     return () => {
       disposed = true;
@@ -1560,9 +1486,10 @@ export function fmtContext(ctx: number | null | undefined): string {
   return String(ctx);
 }
 
-export function fmtUptime(bootTime: number | null | undefined, nowSec: number): string {
-  if (!bootTime) return "—";
-  const s = Math.max(0, Math.round(nowSec - bootTime));
+/** duration in seconds: "3 д 4 ч", "2 ч 5 мин", "7 мин", "42 с" */
+export function fmtDuration(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return "—";
+  const s = Math.max(0, Math.round(sec));
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
@@ -1570,6 +1497,51 @@ export function fmtUptime(bootTime: number | null | undefined, nowSec: number): 
   if (h > 0) return `${h} ч ${m} мин`;
   if (m > 0) return `${m} мин`;
   return `${s} с`;
+}
+
+export function fmtUptime(bootTime: number | null | undefined, nowSec: number): string {
+  if (!bootTime || !Number.isFinite(nowSec)) return "—";
+  return fmtDuration(nowSec - bootTime);
+}
+
+/** token counters: 999, 1.5K, 12K, 3.4M, 2G (non-finite = no data) */
+export function fmtTokens(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  const sign = v < 0 ? "-" : "";
+  const n = Math.abs(v);
+  const compact = (div: number, suffix: string): string => {
+    const scaled = n / div;
+    const digits = scaled >= 100 || Number.isInteger(scaled) ? 0 : 1;
+    return `${sign}${scaled.toFixed(digits)}${suffix}`;
+  };
+  if (n >= 1_000_000_000) return compact(1_000_000_000, "G");
+  if (n >= 1_000_000) return compact(1_000_000, "M");
+  if (n >= 1000) return compact(1000, "K");
+  return `${Math.round(v)}`;
+}
+
+/** Last finite value in a series (scanning backwards), or null when there is
+ *  none. For a CURRENT-value readout, check the last slot directly instead:
+ *  a trailing null means "no data now", not "show an older sample". */
+export function lastFinite(
+  values: ArrayLike<number | null | undefined> | null | undefined,
+): number | null {
+  if (!values) return null;
+  for (let i = values.length - 1; i >= 0; i--) {
+    const v = values[i];
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+  }
+  return null;
+}
+
+/** The newest sample only, and only when it is a real number: a trailing
+ *  null means «no reading now», not «show the last value we ever saw». */
+export function lastValue(
+  values: ArrayLike<number | null | undefined> | null | undefined,
+): number | null {
+  if (!values || values.length === 0) return null;
+  const v = values[values.length - 1];
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
 export function fmtClock(epochSec: number | null | undefined): string {

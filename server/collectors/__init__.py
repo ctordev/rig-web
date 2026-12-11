@@ -32,7 +32,7 @@ _err_logged: dict[str, float] = {}
 
 def _log_failure(name: str) -> None:
     now = time.monotonic()
-    if now - _err_logged.get(name, 0.0) < _ERR_LOG_SEC:
+    if now - _err_logged.get(name, float("-inf")) < _ERR_LOG_SEC:
         return
     _err_logged[name] = now
     # called from the except handler below: the traceback comes along, so the
@@ -90,25 +90,51 @@ def _comfy(d: dict) -> dict:
     return {"comfy": {"progress": d["progress"]}}
 
 
-# a broken collector reads as zeros / empty lists / engine down — never as a
-# missing block, so the frontend contract (TASK.md) stays whole
-_FALLBACKS = {
-    "cpu": {"cpu": {"load1": 0.0, "load5": 0.0, "load15": 0.0,
-                    "cores_pct": [], "temp_c": None}},
-    "gpus": {"gpus": []},
-    "mem": {"mem": {"total_gib": 0.0, "used_gib": 0.0, "avail_gib": 0.0,
-                    "swap_used_gib": 0.0, "hugepages_mib": 0.0}},
-    "disk": {"disk": {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0,
-                      "top": [], "fs": []}},
-    "net": {"net": {"rx_mib_s": 0.0, "tx_mib_s": 0.0}},
-    "procs": {"procs": {"top": [], "total": 0}},
-    "strata": {"strata": {"engine": {
-        "up": False, "model_id": "", "state": "down",
-        "context": 0, "parallel": 0, "port": config.ENGINE_PORT},
-        "monitor": None}},
-    "comfy": {"comfy": {"progress": {
+# The fallback blocks use exactly the same shape as the normal extractors.
+# They live in one place so a new field cannot be added to a collector (and
+# the frontend contract) while the degraded snapshot silently keeps the old
+# shape.
+_BLOCKS = {
+    "cpu": {"load1": 0.0, "load5": 0.0, "load15": 0.0,
+            "cores_pct": [], "temp_c": None},
+    "gpus": [],
+    "mem": {"total_gib": 0.0, "used_gib": 0.0, "avail_gib": 0.0,
+            "swap_used_gib": 0.0, "hugepages_mib": None},
+    "disk": {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0,
+             "top": [], "fs": []},
+    "net": {"rx_mib_s": 0.0, "tx_mib_s": 0.0},
+    "procs": {"top": [], "total": 0},
+    "strata": {
+        "engine": {
+            "up": False,
+            "known": False,
+            "reason": "error",
+            "model_id": "",
+            "state": "down",
+            "context": 0,
+            "parallel": 0,
+            "port": config.ENGINE_PORT,
+        },
+        "monitor": None,
+    },
+    "comfy": {"progress": {
         "state": "idle", "prompt_id": None, "node": None, "value": 0,
-        "max": 0, "pct": None, "updated": 0.0, "link": "down"}}},
+        "max": 0, "pct": None, "updated": 0.0, "link": "down",
+        "node_class": None,
+    }},
+}
+
+# REGISTRY wants the collector-wrapped form; the public helpers below expose
+# the bare /api/state blocks.
+_FALLBACKS = {
+    "cpu": {"cpu": copy.deepcopy(_BLOCKS["cpu"])},
+    "gpus": {"gpus": copy.deepcopy(_BLOCKS["gpus"])},
+    "mem": {"mem": copy.deepcopy(_BLOCKS["mem"])},
+    "disk": {"disk": copy.deepcopy(_BLOCKS["disk"])},
+    "net": {"net": copy.deepcopy(_BLOCKS["net"])},
+    "procs": {"procs": copy.deepcopy(_BLOCKS["procs"])},
+    "strata": {"strata": copy.deepcopy(_BLOCKS["strata"])},
+    "comfy": {"comfy": copy.deepcopy(_BLOCKS["comfy"])},
 }
 
 REGISTRY = [
@@ -121,6 +147,29 @@ REGISTRY = [
     (strata.collect, _strata, _FALLBACKS["strata"]),
     (comfyui.collect, _comfy, _FALLBACKS["comfy"]),
 ]
+
+
+def fallbacks() -> dict:
+    """A deep copy of the neutral blocks, keyed like ``collect_snapshot()``.
+
+    The app's degraded state and the registry fallbacks share this single
+    source of truth, so e.g. ``disk.fs``, ``procs`` and ``comfy.progress.
+    node_class`` cannot go missing from one of the two paths.
+    """
+    blocks = copy.deepcopy(_BLOCKS)
+    # config is static in production, but keeping the port live makes the
+    # degraded shape correct in tests/embedded uses that rebind it
+    blocks["strata"]["engine"]["port"] = config.ENGINE_PORT
+    return blocks
+
+
+def empty_snapshot() -> dict:
+    """Contract-shaped empty snapshot (the same keys as a real collect).
+
+    ``ts`` is intentionally left to the caller: ``collect_snapshot()`` also
+    returns only the blocks, and the app stamps the final /api/state body.
+    """
+    return fallbacks()
 
 
 def collect_snapshot() -> dict:
@@ -138,5 +187,8 @@ def collect_snapshot() -> dict:
                 _log_failure(getattr(collect, "__module__", "?").rsplit(".", 1)[-1])
                 # a copy: the fallback dicts are module state, and a caller that
                 # tweaks its snapshot would otherwise poison every later tick
-                snap.update(copy.deepcopy(fallback))
+                fb = copy.deepcopy(fallback)
+                if "strata" in fb:
+                    fb["strata"]["engine"]["port"] = config.ENGINE_PORT
+                snap.update(fb)
     return snap

@@ -3,15 +3,19 @@
 Run:  RIG_WEB_FAKE=1 RIG_WEB_PORT=18090 RIG_WEB_DATA_DIR=.dev-data python server/app.py
 """
 import asyncio
+import copy
 import fnmatch
+import inspect
 import ipaddress
 import json
 import logging
+import math
 import os
 import shlex
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -30,10 +34,11 @@ import collectors
 import comfy
 import config
 import engine_stream
+import starter_args
 import strata as models_ctl
 import term
 from collectors import usage
-from events import hub, history_points
+from events import _finite, hub, history_points
 
 # The rig-web loggers' INFO lines (the start-time GPU detection, terminal
 # sessions, collector failures) reach stderr and the journal: they carry no
@@ -66,9 +71,28 @@ async def lifespan(app: FastAPI):
     finally:
         comfy_progress.cancel()
         try:
+            await asyncio.gather(comfy_progress, return_exceptions=True)
+        except Exception:
+            pass
+        # WS3 добавляет stop_worker; до его появления и в старых сборках
+        # завершение остаётся безопасным.  join потока не должен блокировать
+        # event loop, поэтому синхронная функция уходит в threadpool.
+        stop_usage = getattr(usage, "stop_worker", None)
+        if callable(stop_usage):
+            try:
+                result = await run_in_threadpool(stop_usage)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:
+                _log.exception("usage worker stop failed")
+        try:
             stop = getattr(hub, "stop", None)
             if stop is not None:
                 stop()
+        except Exception:
+            pass
+        try:
+            engine_stream.stream.stop()
         except Exception:
             pass
 
@@ -91,27 +115,71 @@ def _log_model_list_failure(exc: BaseException) -> None:
 
 
 # ---------------------------------------------------------------- api state
+def _fallback_blocks() -> dict:
+    """Собрать fallback-блоки из общего источника коллекторов.
+
+    WS2 экспортирует ``collectors.fallbacks()``.  Пока его нет (параллельная
+    разработка/старая сборка), используем fallback-треть REGISTRY — форму,
+    которую реально отдаёт ``collect_snapshot`` при сбое.  Локальные
+    дополнения гарантируют, что disk.fs/procs/comfy не исчезнут.
+    """
+    source = None
+    factory = getattr(collectors, "fallbacks", None)
+    if callable(factory):
+        try:
+            source = factory()
+        except Exception:
+            source = None
+    if not isinstance(source, dict):
+        source = {}
+        for _collect, _extract, fallback in getattr(collectors, "REGISTRY", []):
+            if isinstance(fallback, dict):
+                for key, value in fallback.items():
+                    source[key] = copy.deepcopy(value)
+    base = {
+        "cpu": {"load1": 0.0, "load5": 0.0, "load15": 0.0, "cores_pct": [],
+                "temp_c": None},
+        "gpus": [],
+        "mem": {"total_gib": 0.0, "used_gib": 0.0, "avail_gib": 0.0,
+                "swap_used_gib": 0.0, "hugepages_mib": None},
+        "disk": {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0,
+                 "top": [], "fs": []},
+        "net": {"rx_mib_s": 0.0, "tx_mib_s": 0.0},
+        "procs": {"top": [], "total": 0},
+        "strata": {
+            "engine": {"up": False, "known": False, "reason": "error",
+                       "model_id": "", "state": "down",
+                       "context": 0, "parallel": 0,
+                       "port": config.ENGINE_PORT},
+            "monitor": None,
+        },
+        "comfy": {"progress": {
+            "state": "idle", "prompt_id": None, "node": None, "value": 0,
+            "max": 0, "pct": None, "updated": 0.0, "link": "down",
+            "node_class": None,
+        }},
+    }
+    def _deep_merge(dst: dict, extra: dict) -> dict:
+        for key, value in extra.items():
+            if isinstance(value, dict) and isinstance(dst.get(key), dict):
+                _deep_merge(dst[key], value)
+            else:
+                dst[key] = copy.deepcopy(value)
+        return dst
+
+    _deep_merge(base, source)
+    engine = base.setdefault("strata", {}).setdefault("engine", {})
+    engine.setdefault("known", False)
+    engine.setdefault("reason", "error")
+    return base
+
+
 def _degraded_state() -> dict:
     """Contract-shaped empty snapshot for the cold-hub + failing-collectors
     fallback: the frontend reads state.strata.engine.up and the chart blocks
     unconditionally, so a bare {} was a degradation-contract break exactly
     when the box was hardest to reach."""
-    return {
-        "ts": time.time(),
-        "cpu": {"load1": 0.0, "load5": 0.0, "load15": 0.0, "cores_pct": [],
-                "temp_c": None},
-        "gpus": [],
-        "mem": {"total_gib": 0.0, "used_gib": 0.0, "avail_gib": 0.0,
-                "swap_used_gib": 0.0, "hugepages_mib": 0.0},
-        "disk": {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0,
-                 "top": []},
-        "net": {"rx_mib_s": 0.0, "tx_mib_s": 0.0},
-        "strata": {
-            "engine": {"up": False, "model_id": "", "state": "down",
-                       "context": 0, "parallel": 0, "port": config.ENGINE_PORT},
-            "monitor": None,
-        },
-    }
+    return {"ts": time.time(), "build": config.BUILD, **_fallback_blocks()}
 
 
 @app.get("/api/state")
@@ -129,14 +197,19 @@ def api_state():
             snap = {"ts": time.time(), **collectors.collect_snapshot()}
         except Exception:  # degrade, never 500 — but keep the contract shape
             snap = _degraded_state()
-    return JSONResponse(snap)
+    else:
+        # не мутируем общий объект hub: добавление build не должно менять
+        # уже разосланный SSE-кадр
+        snap = dict(snap)
+    snap["build"] = config.BUILD
+    return JSONResponse(_finite(snap))
 
 
 # ------------------------------------------------------------------ history
 @app.get("/api/history")
 def api_history():
     """Chart history kept server-side: a fresh page opens with filled charts."""
-    return {"points": history_points()}
+    return JSONResponse({"points": _finite(history_points())})
 
 
 # ---------------------------------------------------------------- statistics
@@ -147,9 +220,10 @@ def _opt_float(value: str | None) -> float | None:
     FastAPI answer 422 before usage.get_stats could see the value, while
     TASK.md promises a fallback to week for broken from/to."""
     try:
-        return float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
         return None
+    return parsed if math.isfinite(parsed) else None
 
 
 @app.get("/api/stats")
@@ -479,13 +553,25 @@ _DEFAULT_POWER_CMDS = {
 }
 
 
+def _split_power_cmd(name: str, raw: str) -> list[str]:
+    if not raw.strip():
+        return []
+    try:
+        return shlex.split(raw)
+    except ValueError as exc:
+        # незакрытая кавычка и т.п.: раньше ValueError улетал в 500 без JSON
+        raise ValueError(f"{name}: {exc}") from None
+
+
 def _power_cmds() -> dict[str, list[str]]:
     cmds = dict(_DEFAULT_POWER_CMDS)
     # a whitespace-only override shlex.split()s to [] and Popen would run
     # "sleep 1; " — a shell syntax error answered back as ok:true; an override
     # that splits to nothing keeps the default instead
-    reboot = shlex.split(config.POWER_REBOOT_CMD) if config.POWER_REBOOT_CMD.strip() else []
-    shutdown = shlex.split(config.POWER_SHUTDOWN_CMD) if config.POWER_SHUTDOWN_CMD.strip() else []
+    reboot = _split_power_cmd("RIG_WEB_POWER_REBOOT_CMD",
+                              config.POWER_REBOOT_CMD)
+    shutdown = _split_power_cmd("RIG_WEB_POWER_SHUTDOWN_CMD",
+                                config.POWER_SHUTDOWN_CMD)
     if reboot:
         cmds["reboot"] = reboot
     if shutdown:
@@ -503,9 +589,18 @@ def api_power(req: PowerRequest):
         return JSONResponse(
             {"ok": False, "error": "действия питания отключены (RIG_WEB_POWER_ENABLED=0)"},
             status_code=403)
-    cmd = _power_cmds().get(req.action)
+    if req.action not in _DEFAULT_POWER_CMDS:
+        return JSONResponse({"ok": False, "error": f"неизвестное действие: {req.action}"},
+                            status_code=400)
+    try:
+        cmd = _power_cmds().get(req.action)
+    except ValueError as exc:
+        return JSONResponse(
+            {"ok": False, "error": f"некорректная команда питания: {exc}"},
+            status_code=502)
     if cmd is None:
-        return JSONResponse({"ok": False, "error": f"неизвестное действие: {req.action}"}, status_code=400)
+        return JSONResponse({"ok": False, "error": f"неизвестное действие: {req.action}"},
+                            status_code=400)
     if config.fake_flag():
         return JSONResponse({"ok": True, "fake": True, "action": req.action})
     # preflight only when the command itself elevates: an explicit
@@ -616,6 +711,8 @@ async def api_term_create():
         return JSONResponse(_TERM_DISABLED, status_code=403)
     try:
         sid = term.create_session(asyncio.get_running_loop())
+    except term.TermLimitError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=429)
     except term.TermError as exc:
         return JSONResponse({"ok": False, "error": f"не удалось запустить shell: {exc}"},
                             status_code=500)
@@ -626,7 +723,10 @@ async def api_term_create():
 async def api_term_kill(sid: int):
     if config.TERM_ENABLED != "1":
         return JSONResponse(_TERM_DISABLED, status_code=403)
-    if not term.kill_session(sid):
+    # close() делает /proc sweep по всем job'ам сессии — не блокируем им
+    # event loop (SSE/терминалы других окон)
+    killed = await run_in_threadpool(term.kill_session, sid)
+    if not killed:
         return JSONResponse({"ok": False, "error": f"сессия {sid} не найдена"},
                             status_code=404)
     return {"ok": True}
@@ -639,11 +739,16 @@ async def api_term_restart(sid: int):
     # gone either way — that is what a restart of a hung shell means)
     if config.TERM_ENABLED != "1":
         return JSONResponse(_TERM_DISABLED, status_code=403)
-    if term.get_session(sid) is None:
+    try:
+        # Атомарность проверки/удаления/резервирования — в term.restart_session;
+        # вызов целиком уходит в threadpool вместе с /proc sweep.
+        new_sid = await run_in_threadpool(
+            term.restart_session, sid, asyncio.get_running_loop())
+    except term.TermNotFound:
         return JSONResponse({"ok": False, "error": f"сессия {sid} не найдена"},
                             status_code=404)
-    try:
-        new_sid = term.restart_session(sid, asyncio.get_running_loop())
+    except term.TermLimitError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=429)
     except term.TermError as exc:
         return JSONResponse({"ok": False, "error": f"не удалось запустить shell: {exc}"},
                             status_code=500)
@@ -690,10 +795,41 @@ _ARG_FLAGS = {
     "vram_reserve_mib": ("--vram-reserve-mib",),
 }
 _SETTINGS_MAX_CONTEXT = 4 * 1024 * 1024
+# read-modify-write конфига одной модели: два параллельных PUT не должны
+# потерять изменения друг друга или оставить половину JSON
+_SETTINGS_WRITE_LOCK = threading.Lock()
+
+
+def _write_config_atomic(path: Path, text: str) -> None:
+    """Атомарно записать конфиг, сохранив mode исходника."""
+    mode = path.stat().st_mode & 0o7777
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp",
+                                    dir=str(path.parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _model_row(model_id: str) -> dict | None:
-    for row in models_ctl._scan_starters():
+    # кэш list_models(): этот путь дёргается на каждый GET/PUT settings, а
+    # сканирование starters + опрос движка на каждый запрос не нужны
+    for row in models_ctl.list_models().get("items", []):
         if model_id in (row.get("id"), row.get("name")):
             return row
     return None
@@ -755,10 +891,7 @@ def _gpus() -> list[dict]:
 
 
 def _config_args(raw: dict) -> list:
-    args = raw.get("args") or []
-    if isinstance(args, str):
-        args = args.split()
-    return [str(a) for a in args] if isinstance(args, (list, tuple)) else []
+    return starter_args.normalize_args(raw.get("args") or [])
 
 
 def _config_gpus(raw: dict) -> list[int]:
@@ -776,69 +909,17 @@ def _config_gpus(raw: dict) -> list[int]:
 
 
 def _arg_get(args: list, key: str) -> int | None:
-    flags = _ARG_FLAGS[key]
-    for i, a in enumerate(args):
-        if a in flags:
-            raw = args[i + 1] if i + 1 < len(args) else ""
-            try:
-                return int(float(raw))
-            except (TypeError, ValueError):
-                return None
-        for f in flags:
-            if isinstance(a, str) and a.startswith(f + "="):
-                try:
-                    return int(float(a.split("=", 1)[1]))
-                except ValueError:
-                    return None
-    return None
+    return starter_args.arg_get(args, _ARG_FLAGS[key])
 
 
 def _arg_drop(args: list, key: str) -> list:
-    """Take the flag (and its value) out: 0 in the form means the engine's own
-    default, and writing an invalid 0 (parallel/prefill are 1-based) or a
-    stray value would change the start rather than clear it."""
-    flags = _ARG_FLAGS[key]
-    out: list = []
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a in flags and i + 1 < len(args):
-            i += 2
-            continue
-        if isinstance(a, str) and any(a.startswith(f + "=") for f in flags):
-            i += 1
-            continue
-        out.append(a)
-        i += 1
-    return out
+    """0 in the form means the engine default — remove the flag entirely."""
+    return starter_args.arg_drop(args, _ARG_FLAGS[key])
 
 
 def _arg_set(args: list, key: str, value: int) -> list:
-    """Replace (or append) the flag's value; other arguments keep their order.
-    A value of 0 clears the flag instead — the form's «0 = умолчание движка»."""
-    if value <= 0:
-        return _arg_drop(args, key)
-    flags = _ARG_FLAGS[key]
-    out: list = []
-    replaced = False
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a in flags and i + 1 < len(args):
-            out += [a, str(value)]
-            replaced = True
-            i += 2
-            continue
-        if isinstance(a, str) and any(a.startswith(f + "=") for f in flags):
-            out.append(f"{flags[0]}={value}")
-            replaced = True
-            i += 1
-            continue
-        out.append(a)
-        i += 1
-    if not replaced:
-        out += [flags[0], str(value)]
-    return out
+    """Replace (or append) the flag's value; 0 clears it (engine default)."""
+    return starter_args.arg_set(args, _ARG_FLAGS[key], value)
 
 
 @app.get("/api/models/{model_id}/settings")
@@ -915,7 +996,17 @@ def api_model_settings_write(model_id: str, req: ModelSettingsBody):
     if row is None or path is None:
         return JSONResponse({"ok": False, "error": "модель или её конфиг не найдены"},
                             status_code=404)
-    role_of = {g.index: g.role for g in req.gpus if g.role in ("main", "helper", "off")}
+    allowed_roles = ("main", "helper", "off")
+    bad_roles = sorted({g.role for g in req.gpus if g.role not in allowed_roles})
+    if bad_roles:
+        return JSONResponse(
+            {"ok": False, "error": f"неизвестная роль GPU: {', '.join(bad_roles)}"
+                                  f" (допустимо: main, helper, off)"},
+            status_code=400)
+    if len({g.index for g in req.gpus}) != len(req.gpus):
+        return JSONResponse({"ok": False, "error": "GPU не должны повторяться"},
+                            status_code=400)
+    role_of = {g.index: g.role for g in req.gpus}
     mains = [i for i, r in role_of.items() if r == "main"]
     if len(mains) != 1:
         return JSONResponse({"ok": False, "error": "ровно одна карта должна быть «main»"},
@@ -933,39 +1024,38 @@ def api_model_settings_write(model_id: str, req: ModelSettingsBody):
     if not (0 <= req.vram_reserve_mib <= 65536):
         return JSONResponse({"ok": False, "error": "VRAM reserve: 0 … 65536 МиБ"},
                             status_code=400)
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc:
-        return JSONResponse({"ok": False, "error": f"не прочитать конфиг: {exc}"},
-                            status_code=500)
-    if not isinstance(raw, dict):
-        return JSONResponse({"ok": False, "error": "конфиг не объект JSON"},
-                            status_code=500)
-    # helpers first, Main last: the engine reads the visibility order that way
-    # (the same rule its own roles-to-list builder uses)
-    order = sorted(i for i, r in role_of.items() if r == "helper") + mains
-    names = {}
-    for g in _gpus():
-        names[g["idx"]] = g["name"]
-    raw["gpu"] = order
-    raw["gpu_roles"] = {str(i): role_of[i] for i in order}
-    raw["gpu_order"] = "as_given"
-    raw["gpu_cards"] = {str(i): (names.get(i) or f"GPU {i}") for i in order}
-    args = _config_args(raw)
-    args = _arg_set(args, "context", req.context)
-    args = _arg_set(args, "parallel", req.parallel)
-    args = _arg_set(args, "prefill", req.prefill)
-    args = _arg_set(args, "vram_reserve_mib", req.vram_reserve_mib)
-    raw["args"] = args
-    text = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
-    try:
-        shutil.copy2(path, path.with_name(path.name + ".bak"))
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError as exc:
-        return JSONResponse({"ok": False, "error": f"не записать: {exc}"},
-                            status_code=500)
+    with _SETTINGS_WRITE_LOCK:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            return JSONResponse({"ok": False, "error": f"не прочитать конфиг: {exc}"},
+                                status_code=500)
+        if not isinstance(raw, dict):
+            return JSONResponse({"ok": False, "error": "конфиг не объект JSON"},
+                                status_code=500)
+        # helpers first, Main last: the engine reads the visibility order that
+        # way (the same rule its own roles-to-list builder uses)
+        order = sorted(i for i, r in role_of.items() if r == "helper") + mains
+        names = {}
+        for g in _gpus():
+            names[g["idx"]] = g["name"]
+        raw["gpu"] = order
+        raw["gpu_roles"] = {str(i): role_of[i] for i in order}
+        raw["gpu_order"] = "as_given"
+        raw["gpu_cards"] = {str(i): (names.get(i) or f"GPU {i}") for i in order}
+        args = _config_args(raw)
+        args = _arg_set(args, "context", req.context)
+        args = _arg_set(args, "parallel", req.parallel)
+        args = _arg_set(args, "prefill", req.prefill)
+        args = _arg_set(args, "vram_reserve_mib", req.vram_reserve_mib)
+        raw["args"] = args
+        text = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
+        try:
+            shutil.copy2(path, path.with_name(path.name + ".bak"))
+            _write_config_atomic(path, text)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": f"не записать: {exc}"},
+                                status_code=500)
     return {"ok": True, "id": model_id, "config": path.name}
 
 
@@ -1045,6 +1135,16 @@ def _allowed_nets():
     return nets
 
 
+def _normalize_ip(addr):
+    """IPv4-mapped IPv6 (::ffff:127.0.0.1) -> обычный IPv4.
+
+    На dual-stack сокете клиент loopback приходит именно в mapped-форме и без
+    нормализации не попадает ни в 127.0.0.0/8, ни в ::1/128.
+    """
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return mapped if mapped is not None else addr
+
+
 class LocalNetOnly:
     """ASGI middleware: reject peers outside the allowed LAN (plus loopback).
 
@@ -1061,7 +1161,7 @@ class LocalNetOnly:
         if scope["type"] in ("http", "websocket"):
             client = scope.get("client") or ("", 0)
             try:
-                addr = ipaddress.ip_address(client[0])
+                addr = _normalize_ip(ipaddress.ip_address(client[0]))
             except ValueError:
                 addr = None
             if addr is None or not any(addr in net for net in self.nets):
@@ -1074,6 +1174,31 @@ class LocalNetOnly:
                     await resp(scope, receive, send)
                 return
         await self.app(scope, receive, send)
+
+
+class SecurityHeaders:
+    """Минимальные anti-clickjacking заголовки на API и статике."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message.get("type") == "http.response.start":
+                headers = message.setdefault("headers", [])
+                names = {k.lower() for k, _v in headers}
+                if b"content-security-policy" not in names:
+                    headers.append((b"content-security-policy",
+                                    b"frame-ancestors 'none'"))
+                if b"x-frame-options" not in names:
+                    headers.append((b"x-frame-options", b"DENY"))
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 # --------------------------------------------------- same-origin writes only
@@ -1091,9 +1216,20 @@ def _host_and_port(value: str) -> tuple[str, int | None]:
     try:
         parts = urlsplit(raw)
         port = parts.port
+        # Host не содержит userinfo/path/query; иначе "evil.com@localhost"
+        # разбирался бы как localhost и обходил allowlist.
+        if (parts.username is not None or parts.password is not None
+                or parts.path not in ("", "/")
+                or parts.query or parts.fragment):
+            return "", None
     except ValueError:  # garbage like "host:port-here" matches nothing
         return "", None
-    return (parts.hostname or "").lower(), port
+    host = (parts.hostname or "").lower().rstrip(".")
+    try:
+        host = str(_normalize_ip(ipaddress.ip_address(host)))
+    except ValueError:
+        pass
+    return host, port
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -1101,7 +1237,7 @@ def _is_loopback_host(host: str) -> bool:
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        return _normalize_ip(ipaddress.ip_address(host)).is_loopback
     except ValueError:
         return False
 
@@ -1109,6 +1245,10 @@ def _is_loopback_host(host: str) -> bool:
 def _static_allowed_hosts() -> set:
     """Host names this machine answers on regardless of the network state."""
     hosts = {"localhost", "127.0.0.1", "::1"}
+    if config.FAKE:
+        # Starlette/FastAPI TestClient ходит с Host: testserver; fake mode
+        # используется только в локальных тестах/разработке
+        hosts.add("testserver")
     try:
         hosts.add(socket.gethostname().lower())
     except OSError:
@@ -1190,17 +1330,30 @@ class SameOriginWrites:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        mutating = scope["type"] == "http" and scope.get("method") in _MUTATING_METHODS
-        if mutating or scope["type"] == "websocket":
-            headers = {}
-            for key, value in scope.get("headers") or ():
-                headers.setdefault(key.decode("latin-1").lower(),
-                                   value.decode("latin-1"))
-            error = None
+        scope_type = scope.get("type")
+        if scope_type not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        headers = {}
+        for key, value in scope.get("headers") or ():
+            headers.setdefault(key.decode("latin-1").lower(),
+                               value.decode("latin-1"))
+        mutating = (scope_type == "http"
+                    and scope.get("method", "GET").upper() in _MUTATING_METHODS)
+        h_host, h_port = _host_and_port(headers.get("host", ""))
+        error = None
+        # Host allowlist действует и на GET: DNS-rebinding читает ответы
+        # тоже.  HTTP/1.1 требует Host; локальный health-check проходит, если
+        # использует loopback-Host (localhost/127.0.0.1/::1).
+        if not h_host:
+            error = "host header required"
+        elif h_host.lower() not in _allowed_hosts():
+            error = (f"host not allowed: {headers.get('host', '')!r} "
+                     f"(DNS-rebinding guard)")
+        if error is None and (mutating or scope_type == "websocket"):
             origin = headers.get("origin")
             if origin is not None:
                 o_host, o_port = _host_and_port(origin)
-                h_host, h_port = _host_and_port(headers.get("host", ""))
                 # an explicit port on both sides must agree; a missing one
                 # (Host "rig" vs Origin "http://rig") is not a mismatch
                 same = bool(o_host) and o_host == h_host and not (
@@ -1213,23 +1366,22 @@ class SameOriginWrites:
                 if not (same or dev_proxy):
                     error = (f"cross-origin write refused: Origin {origin!r} "
                              f"!= Host {headers.get('host', '')!r}")
-            # rebinding: Host == Origin on the attacker's own domain passes
-            # the check above; the Host must be one this machine answers on
-            h_host, _ = _host_and_port(headers.get("host", ""))
-            if error is None and h_host.lower() not in _allowed_hosts():
-                error = (f"host not allowed: {headers.get('host', '')!r} "
-                         f"(DNS-rebinding guard)")
             site = headers.get("sec-fetch-site")
             if error is None and site is not None and site.lower() not in _SAFE_FETCH_SITES:
                 error = f"cross-site write refused: Sec-Fetch-Site {site!r}"
-            if error is not None:
+        if error is not None:
+            if scope_type == "websocket":
+                # WebSocket уже не HTTP-ответ: JSONResponse здесь давал 500.
+                # close до accept — корректный отказ handshake.
+                await send({"type": "websocket.close", "code": 1008})
+            else:
                 resp = JSONResponse({"ok": False, "error": error}, status_code=403)
                 await resp(scope, receive, send)
-                return
+            return
         await self.app(scope, receive, send)
 
 
-app = SameOriginWrites(LocalNetOnly(app, _allowed_nets()))
+app = SecurityHeaders(SameOriginWrites(LocalNetOnly(app, _allowed_nets())))
 
 
 if __name__ == "__main__":
@@ -1238,4 +1390,4 @@ if __name__ == "__main__":
     # timeout_graceful_shutdown: open SSE streams never finish on their own —
     # without this a SIGTERM'd instance lingers forever holding a stale hub
     uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="info",
-                timeout_graceful_shutdown=3)
+                timeout_graceful_shutdown=3, proxy_headers=False)

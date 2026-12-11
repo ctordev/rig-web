@@ -3,7 +3,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { MonitorRequest, StateSnapshot } from "../api";
-import { effRequestState, fmtNum, liveActive, speedHist } from "../api";
+import { effRequestState, fmtNum, lastValue, liveActive, speedHist, trailingMean } from "../api";
 import { Chart, type SeriesSpec } from "../components/Chart";
 import { CpuCores } from "../components/CpuCores";
 import { heatGradient, tempColor } from "../components/heat";
@@ -60,13 +60,17 @@ function GpuBar({
       <span className="gpu-bar-icon" style={{ color }}>{icon}</span>
       {value != null && <span className="gpu-bar-val">{value}</span>}
       <span className="gpu-bar-track">
-        <span
-          className="gpu-bar-fill"
-          style={{
-            height: pct == null ? "0%" : `${Math.max(0, Math.min(100, pct))}%`,
-            background: color,
-          }}
-        />
+        {/* no reading -> no fill at all; a 0% bar would claim the sensor
+            measured zero */}
+        {pct != null && (
+          <span
+            className="gpu-bar-fill"
+            style={{
+              height: `${Math.max(0, Math.min(100, pct))}%`,
+              background: color,
+            }}
+          />
+        )}
       </span>
     </div>
   );
@@ -149,11 +153,19 @@ function fmtCount(v: number | null | undefined): string {
   return v == null ? "—" : Math.round(v).toLocaleString("ru-RU");
 }
 
-function avg(arr: number[] | undefined): number | null {
+function avg(arr: readonly (number | null | undefined)[] | undefined): number | null {
   if (!arr || arr.length === 0) return null;
+  // a broken sensor must not poison the mean: NaN/Infinity/null are gaps,
+  // not zero and not part of the divisor
   let s = 0;
-  for (const v of arr) s += v;
-  return s / arr.length;
+  let n = 0;
+  for (const v of arr) {
+    if (typeof v === "number" && Number.isFinite(v)) {
+      s += v;
+      n++;
+    }
+  }
+  return n > 0 ? s / n : null;
 }
 
 // extra history kept to the LEFT of the window: the scrolling viewport edge
@@ -187,6 +199,18 @@ export function Dashboard({
   const win = useMemo(() => windowed(points, windowSec), [points, windowSec]);
   const times = useMemo(() => win.map((p) => p.ts), [win]);
 
+  // A transient collector failure publishes `gpus: []`; the cards must not
+  // vanish (and the per-GPU columns must not collapse) for one bad tick. Keep
+  // the topology from the newest non-empty snapshot.
+  const gpus = useMemo(() => {
+    if (latest?.gpus && latest.gpus.length > 0) return latest.gpus;
+    for (let i = points.length - 1; i >= 0; i--) {
+      const g = points[i].gpus;
+      if (g && g.length > 0) return g;
+    }
+    return [];
+  }, [latest, points]);
+
   const d = useMemo(() => {
     const cpuAvg: (number | null)[] = [];
     const load1: (number | null)[] = [];
@@ -212,9 +236,9 @@ export function Dashboard({
     // columns are keyed by the card's host idx, not by its position in the
     // snapshot: a driver re-init reorders p.gpus between ticks and
     // position-keyed history would slide between cards. The column order is
-    // the order of the cards drawn (latest.gpus); a card reads column i at
-    // that same position
-    const cols = (latest?.gpus ?? []).map((g) => g.idx);
+    // the order of the cards drawn (the newest non-empty GPU list); a card
+    // reads column i at that same position
+    const cols = gpus.map((g) => g.idx);
     const gpuUtil: (number | null)[][] = Array.from({ length: cols.length }, () => []);
     const gpuTemp: (number | null)[][] = Array.from({ length: cols.length }, () => []);
     const gpuPcieSum: (number | null)[][] = Array.from({ length: cols.length }, () => []);
@@ -257,9 +281,8 @@ export function Dashboard({
       netRx, netTx,
       gpuUtil, gpuTemp, gpuPcieSum,
     };
-  }, [win, latest]);
+  }, [win, gpus]);
 
-  const gpus = latest?.gpus ?? [];
   const topProcs = useMemo(() => {
     const top = [...(latest?.disk?.top ?? [])];
     top.sort((a, b) => b.read_mib_s + b.write_mib_s - (a.read_mib_s + a.write_mib_s));
@@ -305,20 +328,25 @@ export function Dashboard({
   const cpuNow = avg(latest?.cpu?.cores_pct);
 
   // rates/active/PCIe history, shared with the Strata tab's copy (speedHist
-  // in api.ts): the two used to be verbatim duplicates
-  const strataHist = useMemo(() => speedHist(points), [points]);
-  const lastFinite = (arr: (number | null)[]): number | null => {
-    for (let i = arr.length - 1; i >= 0; i--) {
-      const v = arr[i];
-      if (v !== null && v !== undefined && Number.isFinite(v)) return v;
-    }
-    return null;
-  };
-  const cpuTempNow = lastFinite(d.cpuTemp);
+  // in api.ts): the two used to be verbatim duplicates. Plot the raw series
+  // so a missing monitor reading is a gap, not a false zero; real measured
+  // zeros (active=0) stay zeros.
+  const strataHist = useMemo(() => {
+    const h = speedHist(points);
+    return {
+      ...h,
+      ans0: h.ans,
+      pre0: h.pre,
+      act0: h.act,
+      ansMean: trailingMean(h.times, h.ans, 30),
+      pcieMean: trailingMean(h.times, h.pcieTotal, 30),
+    };
+  }, [points]);
+  const cpuTempNow = lastValue(d.cpuTemp);
 
   // The speed tiles read the newest live frame only. Once the engine stops,
   // every new snapshot carries monitor=null (rates=null), but the old
-  // buffer-wide lastFinite kept the last pre-stop tok/s on screen for up to
+  // buffer-wide lastValue kept the last pre-stop tok/s on screen for up to
   // 20 minutes of ring buffer, so a stopped engine read as a busy one.
   // Down -> "движок остановлен"; up + null rates -> "простаивает".
   const engineUp = latest?.strata?.engine?.up ?? false;
@@ -408,7 +436,7 @@ export function Dashboard({
               <div className="cpu-toprow">
                 <Stats
                   items={[
-                    { label: "загрузка", value: `${fmtNum(cpuNow, 0)} %` },
+                    { label: "загрузка", value: cpuNow != null ? `${fmtNum(cpuNow, 0)} %` : "—" },
                     { label: "load 1", value: fmtNum(latest?.cpu?.load1, 2) },
                     { label: "load 5", value: fmtNum(latest?.cpu?.load5, 2) },
                     { label: "load 15", value: fmtNum(latest?.cpu?.load15, 2) },
@@ -504,9 +532,13 @@ export function Dashboard({
             {gpus.map((g, i) => {
               const memUsed = g.mem_used_mib;
               const memTotal = g.mem_total_mib;
-              const memPct = memTotal ? ((memUsed ?? 0) / memTotal) * 100 : null;
+              const memPct = memUsed != null && memTotal != null && memTotal > 0
+                ? (memUsed / memTotal) * 100
+                : null;
               const powLimit = g.power_limit ?? 0;
-              const powPct = powLimit > 0 ? ((g.power_w ?? 0) / powLimit) * 100 : null;
+              const powPct = g.power_w != null && powLimit > 0
+                ? (g.power_w / powLimit) * 100
+                : null;
               const memTitle = memUsed == null || memTotal == null
                 ? "память: нет данных"
                 : `память: ${fmtNum(memUsed / 1024, 1)} / ${fmtNum(memTotal / 1024, 1)} ГиБ (${fmtNum(memPct, 0)} %)`;
@@ -527,7 +559,11 @@ export function Dashboard({
                 <Card
                   key={g.idx}
                   title={`GPU ${g.idx} · ${g.name}`}
-                  badge={<Badge tone={(g.util_pct ?? 0) > 50 ? "ok" : "dim"}>{fmtNum(g.util_pct, 0)} %</Badge>}
+                  badge={(
+                    <Badge tone={g.util_pct != null && g.util_pct > 50 ? "ok" : "dim"}>
+                      {g.util_pct != null ? `${fmtNum(g.util_pct, 0)} %` : "—"}
+                    </Badge>
+                  )}
                 >
                   {/* charts on the left, memory/power as full-height side bars on
                       the right edge: bars instead of charts, icons instead of

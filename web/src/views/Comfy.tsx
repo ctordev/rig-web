@@ -13,17 +13,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ApiError,
   comfyAction,
   comfySetDevices,
+  errorText,
   fetchComfyStatus,
   fmtClock,
   fmtNum,
   storageGet,
   storageSet,
+  usePoll,
   type ComfyRun,
   type ComfyStageTime,
   type ComfyStatus,
+  type GpuState,
   type StateSnapshot,
 } from "../api";
 import { Badge, Card, Stats } from "../components/ui";
@@ -31,10 +33,7 @@ import { Chart } from "../components/Chart";
 import { tempColor } from "../components/heat";
 import { C, FILL } from "../palette";
 
-function errText(e: unknown): string {
-  if (e instanceof ApiError) return e.message;
-  return e instanceof Error ? e.message : String(e);
-}
+const errText = errorText;
 
 /** seconds as «2 ч 5 мин» / «12 мин» / «40 с» */
 function fmtSec(sec: number | null | undefined): string {
@@ -87,37 +86,37 @@ const RUN_LABEL: Record<string, string> = {
   pending: "ждёт",
 };
 
-// the run's current node class, in human words: a bare node id («76:37»)
-// says nothing about the stage; unknown classes pass through as-is (a node
-// type name reads fine)
+// one table for the run's current node class: the human label and the
+// one-line explanation must stay in sync, so they live in the same row.
+// Unknown classes pass through as-is (a node type name reads fine).
+const STAGE_TABLE: { test: (cls: string) => boolean; label: string; hint: string }[] = [
+  { test: (c) => c.includes("Loader"), label: "загрузка модели", hint: "веса модели читаются с диска в память/VRAM" },
+  { test: (c) => c === "KSampler", label: "сэмплинг", hint: "диффузия: за N шагов изображение проявляется из шума" },
+  { test: (c) => c === "VAEEncode", label: "VAE-энкод", hint: "изображение переводится в латент (img2img)" },
+  { test: (c) => c === "VAEDecode", label: "VAE-декод", hint: "латент переводится в изображение полного разрешения" },
+  { test: (c) => /^Save|^Preview/.test(c), label: "сохранение", hint: "запись изображения на диск" },
+  { test: (c) => c === "CLIPTextEncode", label: "текстовый энкодер", hint: "промпт превращается в эмбеддинги" },
+  { test: (c) => /^Empty.*Latent/.test(c), label: "латент", hint: "создание латентного холста (размер и форма)" },
+];
+
+function stageInfo(cls: string): (typeof STAGE_TABLE)[number] | null {
+  return STAGE_TABLE.find((s) => s.test(cls)) ?? null;
+}
+
 function stageLabel(cls: string | null | undefined): string | null {
   if (!cls) return null;
-  if (cls.includes("Loader")) return "загрузка модели";
-  if (cls === "KSampler") return "сэмплинг";
-  if (cls === "VAEEncode") return "VAE-энкод";
-  if (cls === "VAEDecode") return "VAE-декод";
-  if (/^Save|^Preview/.test(cls)) return "сохранение";
-  if (cls === "CLIPTextEncode") return "текстовый энкодер";
-  if (/^Empty.*Latent/.test(cls)) return "латент";
-  return cls;
+  return stageInfo(cls)?.label ?? cls;
+}
+
+// what each operation does, in one line: the hint follows the run's stage
+function stageHint(cls: string | null | undefined): string | null {
+  if (!cls) return null;
+  return stageInfo(cls)?.hint ?? null;
 }
 
 // per-card line colors for the temperature chart of the process's active
 // cards (one series per card, the palette cycles when there are more)
 const GPU_COLORS = [C.blue, C.green, C.cyan, C.pink, C.violet, C.amber, C.red];
-
-// what each operation does, in one line: the hint follows the run's stage
-function stageHint(cls: string | null | undefined): string | null {
-  if (!cls) return null;
-  if (cls.includes("Loader")) return "веса модели читаются с диска в память/VRAM";
-  if (cls === "KSampler") return "диффузия: за N шагов изображение проявляется из шума";
-  if (cls === "VAEEncode") return "изображение переводится в латент (img2img)";
-  if (cls === "VAEDecode") return "латент переводится в изображение полного разрешения";
-  if (/^Save|^Preview/.test(cls)) return "запись изображения на диск";
-  if (cls === "CLIPTextEncode") return "промпт превращается в эмбеддинги";
-  if (/^Empty.*Latent/.test(cls)) return "создание латентного холста (размер и форма)";
-  return null;
-}
 
 function runTone(status: string): "ok" | "err" | "warn" | "info" | "dim" {
   if (status === "success") return "ok";
@@ -161,21 +160,32 @@ export function Comfy({
   const cfg = st?.devices_cfg ?? [];
   const devIdx = cfg[0] ?? null;
 
-  const load = useCallback(async () => {
+  // latest answer wins; usePoll adds the in-flight guard, abort and sequence
+  // for the interval, while `load()` is also called by the action buttons
+  const loadSeq = useRef(0);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      loadSeq.current++;
+    };
+  }, []);
+
+  const load = useCallback(async (signal?: AbortSignal, isCurrent?: () => boolean) => {
+    const seq = ++loadSeq.current;
     try {
-      const s = await fetchComfyStatus();
+      const s = await fetchComfyStatus({ signal });
+      if (!alive.current || signal?.aborted || (isCurrent && !isCurrent()) || seq !== loadSeq.current) return;
       setSt(s);
       setErr(null);
     } catch (e) {
+      if (!alive.current || signal?.aborted || (isCurrent && !isCurrent()) || seq !== loadSeq.current) return;
       setErr(errText(e));
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    const t = window.setInterval(() => void load(), 2000);
-    return () => window.clearInterval(t);
-  }, [load]);
+  usePoll((signal, isCurrent) => load(signal, isCurrent), 2000);
 
   // initialize the editor from the unit once (a poll must not clobber the
   // user's half-made selection); a successful save re-syncs it
@@ -214,11 +224,13 @@ export function Comfy({
   };
 
   const toggleGpu = (idx: number) => {
-    setSel((prev) => {
-      const next = prev.includes(idx) ? prev.filter((x) => x !== idx) : [...prev, idx].sort((a, b) => a - b);
-      if (def != null && !next.includes(def)) setDef(null);
-      return next;
-    });
+    // no side effects inside the state updater: compute the next selection
+    // from the current render value, then update the default card separately
+    const next = sel.includes(idx)
+      ? sel.filter((x) => x !== idx)
+      : [...sel, idx].sort((a, b) => a - b);
+    setSel(next);
+    if (def != null && !next.includes(def)) setDef(null);
   };
 
   const applyDevices = async () => {
@@ -257,14 +269,21 @@ export function Comfy({
   // the GUI) — the cards that showed any activity inside the SSE window
   const activeIdxs = useMemo(() => {
     if (cfg.length > 0) return cfg;
-    const set = new Set<number>();
+    // the newest sample of each card decides; unknown sensors are not proof
+    // of inactivity, so a card with null readings stays visible
+    const seen = new Map<number, GpuState>();
     for (const p of points) {
-      for (const g of p.gpus ?? []) {
-        if ((g.util_pct ?? 0) > 0 || (g.mem_used_mib ?? 0) > 0) set.add(g.idx);
+      for (const g of p.gpus ?? []) seen.set(g.idx, g);
+    }
+    for (const g of gpus) seen.set(g.idx, g);
+    const set = new Set<number>();
+    for (const g of seen.values()) {
+      if (g.util_pct == null || g.mem_used_mib == null || g.util_pct > 0 || g.mem_used_mib > 0) {
+        set.add(g.idx);
       }
     }
     return [...set].sort((a, b) => a - b);
-  }, [cfg, points]);
+  }, [cfg, points, gpus]);
   // temperature history of those cards: one series per card
   const tempHist = useMemo(() => {
     // no active card → no series at all, so the chart's placeholder shows
@@ -324,13 +343,27 @@ export function Comfy({
   const running = st?.running ?? [];
   const pending = st?.pending ?? [];
   const runs = st?.runs ?? [];
-  const stateLabel = !st?.installed
-    ? "не установлен"
+  const stateLabel = st == null
+    ? err
+      ? "нет данных"
+      : "загрузка…"
+    : !st.installed
+      ? "не установлен"
+      : active
+        ? "работает"
+        : ({ inactive: "остановлен", failed: "сбой", activating: "запускается", deactivating: "останавливается" }[
+            st.state ?? ""
+          ] ?? st.state ?? "остановлен");
+  const stateTone: "ok" | "warn" | "err" | "dim" = st == null
+    ? err ? "warn" : "dim"
     : active
-      ? "работает"
-      : ({ inactive: "остановлен", failed: "сбой", activating: "запускается", deactivating: "останавливается" }[
-          st.state ?? ""
-        ] ?? st.state ?? "остановлен");
+      ? "ok"
+      : st.installed
+        ? st.state === "failed" ? "err" : "warn"
+        : "dim";
+  // the daemon's own port, same protocol as the page (https must not be sent
+  // to a plain-http daemon)
+  const comfyUrl = `${window.location.protocol}//${window.location.hostname}:${st?.port ?? 8188}/`;
 
   return (
     <div className="comfy-view">
@@ -339,9 +372,7 @@ export function Comfy({
         <Card
           title="ComfyUI"
           badge={
-            <Badge tone={active ? "ok" : st?.installed ? (st.state === "failed" ? "err" : "warn") : "dim"}>
-              {stateLabel}
-            </Badge>
+            <Badge tone={stateTone}>{stateLabel}</Badge>
           }
         >
           <Stats
@@ -364,12 +395,12 @@ export function Comfy({
             ]}
           />
           <div className="comfy-actions">
-            {!active && (
+            {st != null && !active && (
               <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void doAction("start")}>
                 запустить
               </button>
             )}
-            {active && (
+            {st != null && active && (
               <button type="button" className="btn" disabled={busy} onClick={() => void doAction("stop")}>
                 остановить
               </button>
@@ -377,12 +408,12 @@ export function Comfy({
             <button
               type="button"
               className={`btn${armedRestart ? " btn-danger" : ""}`}
-              disabled={busy}
+              disabled={busy || st == null}
               onClick={restartClicked}
             >
               {armedRestart ? "точно? ещё раз" : "перезапустить"}
             </button>
-            <a className="btn" href={`http://${location.hostname}:8188`} target="_blank" rel="noreferrer">
+            <a className="btn" href={comfyUrl} target="_blank" rel="noreferrer">
               открыть ComfyUI
             </a>
           </div>
@@ -394,19 +425,25 @@ export function Comfy({
           </div>
           <div className="comfy-devs">
             {(st?.devices ?? []).map((d, i) => {
-              const phys = cfg[i] ?? i;
+              // the daemon's own device index maps through the unit's
+              // --cuda-device list to the host idx; position in the array is
+              // not the index
+              const devIndex = typeof d.index === "number" ? d.index : i;
+              const phys = cfg[devIndex] ?? devIndex;
               const live = gpus.find((g) => g.idx === phys);
               const usedGiB = live?.mem_used_mib != null
                 ? live.mem_used_mib / 1024
-                : d.vram_total_gib != null
-                  ? d.vram_total_gib - (d.vram_free_gib ?? 0)
+                : d.vram_total_gib != null && d.vram_free_gib != null
+                  ? d.vram_total_gib - d.vram_free_gib
                   : null;
               const totalGiB = live?.mem_total_mib != null
                 ? live.mem_total_mib / 1024
                 : d.vram_total_gib ?? null;
-              const pct = usedGiB != null && totalGiB ? Math.min(100, (usedGiB / totalGiB) * 100) : 0;
+              const pct = usedGiB != null && totalGiB != null && totalGiB > 0
+                ? Math.min(100, (usedGiB / totalGiB) * 100)
+                : null;
               return (
-                <div className="comfy-dev" key={d.name + i}>
+                <div className="comfy-dev" key={`${d.index ?? i}-${phys}`}>
                   <span className="comfy-dev-idx mono">GPU {phys}</span>
                   <span className="comfy-dev-name" title={d.name}>{d.name}</span>
                   <span className="comfy-dev-mem mono">
@@ -414,7 +451,9 @@ export function Comfy({
                       ? `${fmtNum(usedGiB, 1)} / ${fmtNum(totalGiB, 1)} ГиБ`
                       : "—"}
                   </span>
-                  <span className="comfy-dev-bar" title="VRAM"><i style={{ width: `${pct}%` }} /></span>
+                  <span className="comfy-dev-bar" title="VRAM">
+                    {pct != null && <i style={{ width: `${pct}%` }} />}
+                  </span>
                   <span className="comfy-dev-num mono">
                     {live?.util_pct != null ? `${fmtNum(live.util_pct, 0)} %` : "—"}
                   </span>
@@ -693,7 +732,9 @@ export function Comfy({
                   <span className="mono">GPU {g.idx}</span>
                   <span className="comfy-gpu-name">{g.name}</span>
                   <span className="comfy-gpu-mem mono">
-                    {fmtNum((g.mem_used_mib ?? 0) / 1024, 1)} / {fmtNum((g.mem_total_mib ?? 0) / 1024, 1)} ГиБ
+                    {g.mem_used_mib != null && g.mem_total_mib != null
+                      ? `${fmtNum(g.mem_used_mib / 1024, 1)} / ${fmtNum(g.mem_total_mib / 1024, 1)} ГиБ`
+                      : "—"}
                   </span>
                   {sel.length > 1 && (
                     <span className="comfy-def" title="карта по умолчанию (--default-device)">

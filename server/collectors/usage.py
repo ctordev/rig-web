@@ -40,6 +40,7 @@ import collections
 import json
 import logging
 import math
+import os
 import shutil
 import shlex
 import sqlite3
@@ -50,6 +51,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import config
+from starter_args import normalize_args
+
 from . import gpu
 from . import strata as strata_col
 
@@ -63,9 +66,19 @@ _CPU_MAX_GAP_SEC = 8 * _TICK_SEC * _CPU_EVERY
 # last 1000 slot uses of each model, counted independently — two indexed
 # queries fetch each path's own window, no shared row budget
 _WINDOW_USES = 1000
+# a finite but absurd timing (1e308 and friends) is a broken record, not a
+# real measurement: keeping it would let a few rows overflow the rollups to
+# Infinity and make the JSON response unserialisable
+_MAX_TIMING = 1e12
 # only the overlap fallback (models with no journaled slot at all) still
 # fetches one pool for both paths: 2000 rows are enough to fill two windows
 _FETCH_USES = 2 * _WINDOW_USES
+# Bound the per-path window scan. A model whose recent history is entirely
+# one path must not re-read (and re-sort) the whole journal on every ingest
+# tick just to prove the other path is empty; 8 pages is 8k rows per source,
+# far past the 1000-use window, and the cap only bites when one path has no
+# candidates at all in that span.
+_MAX_WINDOW_PAGES = 8
 # retention: the raw journal keeps 90 days, pruned by the worker in chunks;
 # agg_hour/agg_model are the long history and are never touched
 _RETENTION_DAYS = config.RETENTION_DAYS  # RIG_WEB_RETENTION_DAYS
@@ -148,6 +161,12 @@ CREATE TABLE IF NOT EXISTS agg_model(
   prompt    INTEGER NOT NULL DEFAULT 0,
   reused    INTEGER NOT NULL DEFAULT 0,
   output    INTEGER NOT NULL DEFAULT 0,
+  -- prompt time of the model's requests in this hour. Added after the table
+  -- shipped: the idempotent ALTER in _connect() adds it to an older journal
+  -- and _backfill_agg_model_prompt() fills it from raw where raw survives.
+  -- Rows older than retention keep 0, so a per-model reset subtracts 0 for
+  -- them instead of erasing another model's long history.
+  prompt_ms REAL NOT NULL DEFAULT 0,
   decode_ms REAL NOT NULL DEFAULT 0,
   last_ts   REAL NOT NULL DEFAULT 0,
   PRIMARY KEY(model, hour)
@@ -180,6 +199,15 @@ CREATE INDEX IF NOT EXISTS requests_slot_ts
 -- by_model groups the window's hours by model: the (model, hour) primary key
 -- cannot serve a scan over an hour range, this can
 CREATE INDEX IF NOT EXISTS agg_model_hour ON agg_model(hour, model);
+-- ids a reset deleted. The engine keeps re-offering its finished-request
+-- deque, so the wipe must outlive the process: the guard is persistent and
+-- merged by every reset, and ingest skips any id still in it. Rows are only
+-- removed by age (retention), never by a reset.
+CREATE TABLE IF NOT EXISTS reset_guard(
+  id TEXT PRIMARY KEY,
+  ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reset_guard_ts ON reset_guard(ts);
 """
 
 # $ per 1M tokens + money conversions — editable via the UI, applied
@@ -204,8 +232,18 @@ _PRICE_LIMITS = {
 }
 
 _db_lock = threading.Lock()
+# the first connect runs the schema/migrations; _SCHEMA_READY is published
+# only after their explicit commit. A separate lock keeps a second connection
+# from running the same DDL concurrently (the stage/meta helpers used to
+# bypass _db_lock entirely).
+_schema_lock = threading.Lock()
 _worker_lock = threading.Lock()
 _worker_started = False
+_worker_thread: threading.Thread | None = None
+_worker_stop = threading.Event()
+# set when the starter scan recovers after a failure: the speed windows were
+# computed with an unknown slot count in the meantime and must be refreshed
+_SPEED_DIRTY = False
 # turbostat is resolved lazily and, while absent, re-checked at most once a
 # minute: the package may be installed long after the service started
 _turbostat: str | None = None
@@ -216,8 +254,12 @@ _turbostat_ts = 0.0
 # process (the same shape collectors/strata.py keeps in _PARALLEL_CACHE), so
 # a config edited on the rig reaches the speed split without a restart.
 _PAR_TTL_SEC = 60.0
+# a failed scan is not an empty starter list: cache it only briefly so a
+# transient error does not pin the speed split to «unknown slots» for a minute
+_PAR_FAIL_TTL_SEC = 5.0
 _PAR_LOCK = threading.Lock()
-_PAR_MAP: dict = {"ts": None, "map": {}}
+# ok=False marks a failed scan; an empty map with ok=True is a real empty list
+_PAR_MAP: dict = {"ts": None, "map": {}, "ok": True}
 
 
 def _find_turbostat() -> str | None:
@@ -242,6 +284,118 @@ _WINDOWS = {
 # energy/request write, and each connect used to re-run ~16 DDL statements,
 # two ALTERs that always fail, and two full scans of the energy table
 _SCHEMA_READY = False
+# The database the ready schema belongs to. One process can point
+# config.USAGE_DB at another file (the smoke ledger check does), and a global
+# boolean made the second database skip its schema entirely — the first query
+# then died with "no such table". The key also carries the file identity, so a
+# deleted/recreated journal at the same path is migrated again.
+_SCHEMA_READY_KEY = None
+
+
+def _set_meta(con, key: str, value: str) -> None:
+    con.execute("INSERT INTO meta(key, value) VALUES(?,?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value))
+
+
+def _table_cols(con, table: str) -> set:
+    return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+
+
+def _stage_rows(con, table: str) -> list:
+    """Read a stage table of either shipped shape as (model, stage, …) rows."""
+    cols = _table_cols(con, table)
+    if not cols:
+        return []
+    model = "COALESCE(model, '—')" if "model" in cols else "'—'"
+    first = "first" if "first" in cols else "NULL"
+    return con.execute(
+        f"SELECT {model}, stage, runs, total_sec, last_sec, {first}, updated"
+        f" FROM {table}").fetchall()
+
+
+def _migrate_stage_storage(con) -> None:
+    """Bring comfy_stage_times to the per-model shape, recovering a leftover
+    comfy_stage_times_old from an interrupted migration.
+
+    The old code renamed the table, copied it and dropped it in one go; a crash
+    between the rename and the copy left the data in ``*_old`` while the next
+    start saw the meta key (or the new shape) and never looked there. Now both
+    tables are read and merged, old rows first so a newer row in the live table
+    wins the same (model, stage) key.
+
+    The replacement is built in a temp table and swapped in with plain SQL (no
+    executescript, which would commit the drops): a failure before the final
+    rename rolls back to the original tables."""
+    con.execute("DROP TABLE IF EXISTS comfy_stage_times_new")
+    old_exists = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table'"
+        " AND name='comfy_stage_times_old'").fetchone()
+    cols = _table_cols(con, "comfy_stage_times")
+    old_shape = bool(cols) and "model" not in cols
+    if not old_exists and not old_shape:
+        if not con.execute("SELECT 1 FROM meta WHERE key='comfy_stage_v2'").fetchone():
+            _set_meta(con, "comfy_stage_v2", "1")
+        return
+    rows = []
+    if old_exists:
+        rows.extend(_stage_rows(con, "comfy_stage_times_old"))
+    if cols:
+        rows.extend(_stage_rows(con, "comfy_stage_times"))
+    con.execute(
+        "CREATE TABLE comfy_stage_times_new("
+        " model TEXT NOT NULL DEFAULT '—',"
+        " stage TEXT NOT NULL,"
+        " runs INTEGER NOT NULL DEFAULT 0,"
+        " total_sec REAL NOT NULL DEFAULT 0,"
+        " last_sec REAL,"
+        " first REAL,"
+        " updated REAL NOT NULL DEFAULT 0,"
+        " PRIMARY KEY (model, stage))")
+    if rows:
+        con.executemany(
+            "INSERT OR REPLACE INTO comfy_stage_times_new(model, stage, runs,"
+            " total_sec, last_sec, first, updated) VALUES(?,?,?,?,?,?,?)",
+            rows)
+    if old_exists:
+        con.execute("DROP TABLE comfy_stage_times_old")
+    if cols:
+        con.execute("DROP TABLE comfy_stage_times")
+    con.execute("ALTER TABLE comfy_stage_times_new"
+                " RENAME TO comfy_stage_times")
+    _set_meta(con, "comfy_stage_v2", "1")
+
+
+def _backfill_agg_model_prompt(con) -> None:
+    """Fill agg_model.prompt_ms from raw where raw still has the hour.
+
+    Old rollups predate the column and keep 0: a per-model reset then subtracts
+    0 for those rows (conservative — another model's long history is not
+    erased), leaving the old prompt time in agg_hour as a documented residual.
+    """
+    if con.execute("SELECT 1 FROM meta WHERE key='agg_model_prompt_v1'").fetchone():
+        return
+    sums: dict = {}
+    for mo, ts, pms in con.execute(
+            "SELECT model, ts, prompt_ms FROM requests"):
+        try:
+            ts = float(ts)
+            pms = float(pms or 0.0)
+            if not math.isfinite(ts) or not math.isfinite(pms):
+                continue
+            if abs(pms) > _MAX_TIMING:
+                continue
+            hour = _hour_start_safe(ts)
+            if hour is None:
+                continue
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        sums[(mo, hour)] = sums.get((mo, hour), 0.0) + pms
+    con.executemany(
+        "UPDATE agg_model SET prompt_ms=? WHERE model=? AND hour=?"
+        " AND prompt_ms=0",
+        [(pms, mo, hour) for (mo, hour), pms in sums.items()])
+    _set_meta(con, "agg_model_prompt_v1", "1")
 
 
 def _connect(par_map=None) -> sqlite3.Connection:
@@ -252,7 +406,7 @@ def _connect(par_map=None) -> sqlite3.Connection:
     the scan behind it walks the starter directory (and may poll the engine),
     which has no business happening under the lock. Callers that may be the
     first to open the db pass it; a cold fallback resolves it here."""
-    global _SCHEMA_READY
+    global _SCHEMA_READY, _SCHEMA_READY_KEY
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(config.USAGE_DB, timeout=5.0)
     # per-connection settings (in-memory, no I/O): every stats poll, the
@@ -262,112 +416,102 @@ def _connect(par_map=None) -> sqlite3.Connection:
     con.execute("PRAGMA busy_timeout=5000")
     con.execute("PRAGMA synchronous=NORMAL")
     con.execute("PRAGMA journal_size_limit=67108864")   # 64 MiB
-    if _SCHEMA_READY:
-        return con
     try:
-        # WAL is a property of the database file, not of the connection: it
-        # survives closes, so it is set once here instead of on every connect
-        con.execute("PRAGMA journal_mode=WAL")
-        # columns added after a table shipped, applied BEFORE the indexes that
-        # name them (the partial window indexes use `slot`): on a fresh db the
-        # tables do not exist yet, every ALTER fails harmlessly and
-        # executescript below creates them whole; an older journal gains the
-        # columns here. Idempotent by failure.
-        for stmt in (
-            "ALTER TABLE energy ADD COLUMN gpu_meas_s REAL NOT NULL DEFAULT 0",
-            "ALTER TABLE energy ADD COLUMN cpu_meas_s REAL NOT NULL DEFAULT 0",
-            "ALTER TABLE requests ADD COLUMN slot INTEGER",
-            "ALTER TABLE requests ADD COLUMN duration_s REAL NOT NULL DEFAULT 0",
-        ):
-            try:
-                con.execute(stmt)
-            except sqlite3.OperationalError:
-                pass
-        con.executescript(_SCHEMA)   # idempotent CREATE IF NOT EXISTS
-        # one-time: the stage table shipped keyed by stage alone; the
-        # estimates are per model now — rebuild with (model, stage) as the
-        # key, the rows it carries under «—» (the model was not known then)
-        if not con.execute("SELECT 1 FROM meta WHERE key='comfy_stage_v2'").fetchone():
+        st = os.stat(config.USAGE_DB)
+        db_key = (str(config.USAGE_DB), st.st_dev, st.st_ino)
+    except OSError:
+        db_key = (str(config.USAGE_DB), None, None)
+    if _SCHEMA_READY and _SCHEMA_READY_KEY == db_key:
+        return con
+    # Two first-connects must not run the DDL/RENAME chain at the same time.
+    # The fast path above stays lock-free; the authoritative check is inside.
+    with _schema_lock:
+        if _SCHEMA_READY and _SCHEMA_READY_KEY == db_key:
+            return con
+        try:
+            # WAL is a property of the database file, not of the connection: it
+            # survives closes, so it is set once here instead of on every connect
+            con.execute("PRAGMA journal_mode=WAL")
+            # columns added after a table shipped, applied BEFORE the indexes
+            # that name them (the partial window indexes use `slot`): on a fresh
+            # db the tables do not exist yet, every ALTER fails harmlessly and
+            # executescript below creates them whole; an older journal gains the
+            # columns here. Idempotent by failure.
+            for stmt in (
+                "ALTER TABLE energy ADD COLUMN gpu_meas_s REAL NOT NULL DEFAULT 0",
+                "ALTER TABLE energy ADD COLUMN cpu_meas_s REAL NOT NULL DEFAULT 0",
+                "ALTER TABLE requests ADD COLUMN slot INTEGER",
+                "ALTER TABLE requests ADD COLUMN duration_s REAL NOT NULL DEFAULT 0",
+                "ALTER TABLE agg_model ADD COLUMN prompt_ms REAL NOT NULL DEFAULT 0",
+            ):
+                try:
+                    con.execute(stmt)
+                except sqlite3.OperationalError:
+                    pass
+            con.executescript(_SCHEMA)   # idempotent CREATE IF NOT EXISTS
+            _migrate_stage_storage(con)
+            # one-time: the stage rows carry the moment the stage was first seen,
+            # so the UI can list them in the engine's execution order; the
+            # idempotent ALTER fails harmlessly on a journal created with the
+            # column already
             cols = {r[1] for r in con.execute("PRAGMA table_info(comfy_stage_times)")}
-            if cols and "model" not in cols:
-                con.execute("ALTER TABLE comfy_stage_times"
-                            " RENAME TO comfy_stage_times_old")
-                con.executescript(_SCHEMA)   # recreates it in the new shape
-                con.execute(
-                    "INSERT INTO comfy_stage_times(model, stage, runs, total_sec,"
-                    " last_sec, updated) SELECT '—', stage, runs, total_sec,"
-                    " last_sec, updated FROM comfy_stage_times_old")
-                con.execute("DROP TABLE comfy_stage_times_old")
-            con.execute("INSERT INTO meta(key, value) VALUES('comfy_stage_v2', '1')"
-                        " ON CONFLICT(key) DO UPDATE SET value='1'")
-        # one-time: the stage rows carry the moment the stage was first seen,
-        # so the UI can list them in the engine's execution order; the idempotent
-        # ALTER fails harmlessly on a journal created with the column already
-        cols = {r[1] for r in con.execute("PRAGMA table_info(comfy_stage_times)")}
-        if cols and "first" not in cols:
-            con.execute("ALTER TABLE comfy_stage_times ADD COLUMN first REAL")
-        # one-time: the request table's current shape — nothing ever queried
-        # the plain ts index (the read path sums agg_hour, the window queries
-        # walk (model, ts) or one of the partial per-path indexes), so it only
-        # cost write time and pages
-        if not con.execute("SELECT 1 FROM meta WHERE key='requests_v3'").fetchone():
-            con.execute("DROP INDEX IF EXISTS requests_ts")
-            con.execute("INSERT INTO meta(key, value) VALUES('requests_v3', '1') "
-                        "ON CONFLICT(key) DO UPDATE SET value='1'")
-        # legacy rows carry Wh but no measured seconds — the service sampled the
-        # whole hour, so assume full coverage once (after this, Wh and seconds
-        # always grow together and the condition never matches again)
-        con.execute("UPDATE energy SET gpu_meas_s=3600 WHERE gpu_meas_s=0 AND gpu_wh>0")
-        con.execute("UPDATE energy SET cpu_meas_s=3600 WHERE cpu_meas_s=0 AND cpu_wh>0")
-        if par_map is None:
-            par_map = _parallel_map()   # a cold path: the caller skipped it
-        # one-time: seed the hour rollups from the journals that predate them
-        if not con.execute("SELECT 1 FROM meta WHERE key='agg_v1'").fetchone():
-            _rebuild_agg(con, par_map)
-        # one-time: the speed window is rebuilt per execution path (GEN vs slots);
-        # older shapes are dropped and recreated from the current schema. v5: spans
-        # start after the prompt (admission time, not finish) and cancel/disconnect
-        # rows leave the window. v6: per-path recency windows (200 GEN / 20 slots)
-        # — a 1000-use pool never let a new load test move the MT figure
-        if not con.execute("SELECT 1 FROM meta WHERE key='speed_v6'").fetchone():
-            con.execute("DROP TABLE IF EXISTS agg_speed")
-            con.executescript(_SCHEMA)
-            for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-                _refresh_speed(con, mo, par_map.get(mo))
-            con.execute("INSERT INTO meta(key, value) VALUES('speed_v6', '1') "
-                        "ON CONFLICT(key) DO UPDATE SET value='1'")
-        # one-time: v7 restores the task's window — the last 1000 uses per model
-        # with no per-path cuts (v6 had shrunk them to 200 GEN / 20 slot uses);
-        # the stored figures are recomputed, the table shape is unchanged
-        if not con.execute("SELECT 1 FROM meta WHERE key='speed_v7'").fetchone():
-            for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-                _refresh_speed(con, mo, par_map.get(mo))
-            con.execute("INSERT INTO meta(key, value) VALUES('speed_v7', '1') "
-                        "ON CONFLICT(key) DO UPDATE SET value='1'")
-        # one-time: v8 makes the window per path — the last 1000 GEN uses AND the
-        # last 1000 slot uses of the model, each on its own (v7 kept a single pool
-        # of 1000 uses and split the paths inside it); stored figures are
-        # recomputed, the table shape is unchanged
-        if not con.execute("SELECT 1 FROM meta WHERE key='speed_v8'").fetchone():
-            for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-                _refresh_speed(con, mo, par_map.get(mo))
-            con.execute("INSERT INTO meta(key, value) VALUES('speed_v8', '1') "
-                        "ON CONFLICT(key) DO UPDATE SET value='1'")
-        # one-time: v9 fills each path's window from its OWN indexed query (the
-        # v8 window was still cut by one 2000-row fetch of the model, so mixed
-        # traffic left the slot window short: 1500 GEN + 500 slot uses gave the
-        # slot path 500, not 1000) and recovers the decode span of rows whose
-        # engine left decode_ms empty from duration_s instead of dropping them.
-        # The table shape is unchanged; the stored figures are recomputed.
-        if not con.execute("SELECT 1 FROM meta WHERE key='speed_v9'").fetchone():
-            for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-                _refresh_speed(con, mo, par_map.get(mo))
-            con.execute("INSERT INTO meta(key, value) VALUES('speed_v9', '1') "
-                        "ON CONFLICT(key) DO UPDATE SET value='1'")
-        _SCHEMA_READY = True
-    except Exception:
-        con.close()
-        raise
+            if cols and "first" not in cols:
+                con.execute("ALTER TABLE comfy_stage_times ADD COLUMN first REAL")
+            # one-time: the request table's current shape — nothing ever queried
+            # the plain ts index (the read path sums agg_hour, the window queries
+            # walk (model, ts) or one of the partial per-path indexes), so it only
+            # cost write time and pages
+            if not con.execute("SELECT 1 FROM meta WHERE key='requests_v3'").fetchone():
+                con.execute("DROP INDEX IF EXISTS requests_ts")
+                _set_meta(con, "requests_v3", "1")
+            # legacy rows carry Wh but no measured seconds — the service sampled
+            # the whole hour, so assume full coverage once (after this, Wh and
+            # seconds always grow together and the condition never matches again)
+            con.execute("UPDATE energy SET gpu_meas_s=3600 WHERE gpu_meas_s=0 AND gpu_wh>0")
+            con.execute("UPDATE energy SET cpu_meas_s=3600 WHERE cpu_meas_s=0 AND cpu_wh>0")
+            if par_map is None:
+                par_map = _parallel_map()   # a cold path: the caller skipped it
+            # one-time: seed the hour rollups from the journals that predate them.
+            # The speed windows are rebuilt below (or by the speed chain), so
+            # the rebuild itself does not refresh them.
+            rebuilt_agg = False
+            if not con.execute("SELECT 1 FROM meta WHERE key='agg_v1'").fetchone():
+                _rebuild_agg(con, par_map, refresh_speed=False)
+                rebuilt_agg = True
+            _backfill_agg_model_prompt(con)
+            # one-time speed migrations v6..v9. Each step used to recompute the
+            # windows from scratch; on a fresh/upgrading journal the whole chain
+            # is one recompute now: v6 is the only step that changes the table
+            # shape, v7..v9 only recompute with the current code.
+            missing_speed = [v for v in (6, 7, 8, 9)
+                             if not con.execute(
+                                 "SELECT 1 FROM meta WHERE key=?",
+                                 (f"speed_v{v}",)).fetchone()]
+            if missing_speed:
+                if 6 in missing_speed:
+                    con.execute("DROP TABLE IF EXISTS agg_speed")
+                    con.executescript(_SCHEMA)
+                for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
+                    _refresh_speed(con, mo, par_map.get(mo))
+                for v in missing_speed:
+                    _set_meta(con, f"speed_v{v}", "1")
+            elif rebuilt_agg:
+                # the rollups were rebuilt but the speed metas were already
+                # current: refresh once so the windows match the raw journal
+                for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
+                    _refresh_speed(con, mo, par_map.get(mo))
+            # publish only after the migrations are durable: a rollback must
+            # leave _SCHEMA_READY false so the next connect retries
+            con.commit()
+            _SCHEMA_READY_KEY = db_key
+            _SCHEMA_READY = True
+        except Exception:
+            try:
+                con.rollback()
+            except Exception:
+                pass
+            con.close()
+            raise
     return con
 
 
@@ -391,6 +535,17 @@ def _hour_start(ts: float) -> int:
     so DST transitions bucket cleanly)."""
     off = time.localtime(ts).tm_gmtoff
     return int(ts - ((ts + off) % 3600))
+
+
+def _hour_start_safe(ts) -> int | None:
+    """_hour_start for a value that may be malformed/out of platform range."""
+    try:
+        ts = float(ts)
+        if not math.isfinite(ts) or ts <= 0:
+            return None
+        return _hour_start(ts)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
@@ -439,14 +594,10 @@ def _model_aliases() -> dict[str, str]:
                 data = json.loads(cfg_path.read_text())
             except (OSError, json.JSONDecodeError):
                 continue
-            args = data.get("args") or []
-            if isinstance(args, str):
-                args = args.split()
-            if not isinstance(args, (list, tuple)):
-                continue
-            # the setup configs quote every token separately; a leftover
-            # quote hides the flag (same rule as strata._parse_config)
-            args = [a.strip("\"'") if isinstance(a, str) else str(a) for a in args]
+            # the same normalizer as strata._parse_config and the settings API:
+            # setup configs quote every token separately, and a quoted path
+            # may itself contain spaces
+            args = normalize_args(data.get("args"))
             for i, a in enumerate(args):
                 # two spellings: the ultra config passes the build via
                 # --model, the inkling/qwen4/swift configs via --native;
@@ -479,8 +630,12 @@ def _migrate_model_names() -> None:
     — the setup engines' benchmark runs — joins in the Models tab too.
     Idempotent: once renamed, the old spelling has no rows left to match.
     requests.id remains the dedup key, so engine ids re-offered after the
-    rename still no-op. UPDATE OR REPLACE: agg_model/agg_speed key on the
-    model, and if both spellings ever existed the id row is the one kept."""
+    rename still no-op.
+
+    agg_model/agg_speed are keyed by model, so a plain UPDATE OR REPLACE would
+    replace the destination row and lose its counters when both spellings
+    existed. They are merged instead: per-hour counters add up, speed windows
+    are summed (the next ingest recomputes the destination from raw)."""
     pars = _parallel_map()   # the first connect may migrate: resolve before the lock
     for old, new in _model_aliases().items():
         if old == new:
@@ -493,10 +648,58 @@ def _migrate_model_names() -> None:
                 (old, old, old)).fetchone()
             if not hit:
                 continue
-            for table in ("requests", "agg_model", "agg_speed"):
-                con.execute(
-                    f"UPDATE OR REPLACE {table} SET model=? WHERE model=?",
-                    (new, old))
+            # requests.id is the dedup key and stays unchanged: a plain UPDATE keeps
+            # the row (and any slot learned for it) intact
+            con.execute("UPDATE requests SET model=? WHERE model=?",
+                        (new, old))
+            rows = con.execute(
+                "SELECT hour, requests, prompt, reused, output, prompt_ms,"
+                " decode_ms, last_ts FROM agg_model WHERE model=?",
+                (old,)).fetchall()
+            if rows:
+                con.executemany(
+                    "INSERT INTO agg_model(model, hour, requests, prompt,"
+                    " reused, output, prompt_ms, decode_ms, last_ts)"
+                    " VALUES(?,?,?,?,?,?,?,?,?)"
+                    " ON CONFLICT(model, hour) DO UPDATE SET"
+                    " requests=requests+excluded.requests,"
+                    " prompt=prompt+excluded.prompt,"
+                    " reused=reused+excluded.reused,"
+                    " output=output+excluded.output,"
+                    " prompt_ms=prompt_ms+excluded.prompt_ms,"
+                    " decode_ms=decode_ms+excluded.decode_ms,"
+                    " last_ts=MAX(last_ts, excluded.last_ts)",
+                    [(new, h, rq, p, ru, out, pms, dms, last)
+                     for h, rq, p, ru, out, pms, dms, last in rows])
+                con.execute("DELETE FROM agg_model WHERE model=?", (old,))
+            old_sp = con.execute(
+                "SELECT requests, solo_requests, solo_output, solo_ms,"
+                " multi_requests, multi_output, multi_union_ms"
+                " FROM agg_speed WHERE model=?", (old,)).fetchone()
+            new_sp = con.execute(
+                "SELECT requests, solo_requests, solo_output, solo_ms,"
+                " multi_requests, multi_output, multi_union_ms"
+                " FROM agg_speed WHERE model=?", (new,)).fetchone()
+            if old_sp:
+                con.execute("DELETE FROM agg_speed WHERE model=?", (old,))
+                if new_sp:
+                    merged = tuple((a or 0) + (b or 0)
+                                   for a, b in zip(old_sp, new_sp))
+                    con.execute(
+                        "UPDATE agg_speed SET requests=?, solo_requests=?,"
+                        " solo_output=?, solo_ms=?, multi_requests=?,"
+                        " multi_output=?, multi_union_ms=? WHERE model=?",
+                        (*merged, new))
+                else:
+                    con.execute(
+                        "INSERT INTO agg_speed(model, requests, solo_requests,"
+                        " solo_output, solo_ms, multi_requests, multi_output,"
+                        " multi_union_ms) VALUES(?,?,?,?,?,?,?,?)",
+                        (new, *old_sp))
+            elif not new_sp and con.execute(
+                    "SELECT 1 FROM requests WHERE model=? LIMIT 1",
+                    (new,)).fetchone():
+                _refresh_speed(con, new, pars.get(new))
 
 
 def _parallel_map() -> dict[str, int]:
@@ -506,12 +709,21 @@ def _parallel_map() -> dict[str, int]:
     inside strata.list_models()), never a lookup per window refresh: the
     scan walks run-*.sh and list_models() asks the engine for `current`, so
     it is resolved BEFORE _db_lock everywhere it is needed — the migrations
-    take this map ready-made, and so does _record_requests()."""
+    take this map ready-made, and so does _record_requests().
+
+    A failed scan (unreadable starter dir / engine poll) is not the same as a
+    successfully empty starter list: failures are cached for
+    _PAR_FAIL_TTL_SEC only, and the first success after one marks the speed
+    windows dirty so the split is recomputed with real slot counts."""
+    global _SPEED_DIRTY
     now = time.monotonic()
     with _PAR_LOCK:
-        if _PAR_MAP["ts"] is not None and now - _PAR_MAP["ts"] < _PAR_TTL_SEC:
-            return _PAR_MAP["map"]
+        if _PAR_MAP["ts"] is not None:
+            ttl = _PAR_TTL_SEC if _PAR_MAP.get("ok", True) else _PAR_FAIL_TTL_SEC
+            if now - _PAR_MAP["ts"] < ttl:
+                return _PAR_MAP["map"]
     out: dict[str, int] = {}
+    ok = True
     try:
         import strata
 
@@ -521,10 +733,38 @@ def _parallel_map() -> dict[str, int]:
             except (TypeError, ValueError):
                 continue   # a config with "parallel": "auto" and the like
     except Exception:
-        pass   # an unreadable starter dir: unknown slots, the overlap split stays
+        # an unreadable starter dir / engine poll: unknown slots for now; the
+        # overlap split stays, and recovery marks the windows dirty
+        ok = False
+        out = {}
     with _PAR_LOCK:
-        _PAR_MAP.update(ts=now, map=out)
+        was_ok = _PAR_MAP.get("ok", True)
+        _PAR_MAP.update(ts=now, map=out, ok=ok)
+        if ok and not was_ok:
+            _SPEED_DIRTY = True
     return out
+
+
+def _refresh_dirty_speeds() -> None:
+    """Recompute every model's speed window after the starter scan recovered.
+
+    Cheap no-op while the flag is clear. The flag is cleared before the work
+    (so a concurrent recovery during the refresh is not lost) and restored if
+    the refresh fails, so the next tick retries."""
+    global _SPEED_DIRTY
+    with _PAR_LOCK:
+        if not _SPEED_DIRTY:
+            return
+        _SPEED_DIRTY = False
+    pars = _parallel_map()
+    try:
+        with _db_lock, _db(pars) as con:
+            for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
+                _refresh_speed(con, mo, pars.get(mo))
+    except Exception:
+        with _PAR_LOCK:
+            _SPEED_DIRTY = True
+        raise
 
 
 def _parallel_of(model: str) -> int | None:
@@ -565,11 +805,24 @@ def _spans(rows) -> list:
     neither number cannot be placed in time and stays out of the window; its
     tokens are still in the ledger."""
     out = []
-    for ts, tok, dec, pms, dur, _fin, slot in rows:
-        start = ts + (pms or 0.0) / 1000.0
-        if dec and dec > 0:
+    for row in rows:
+        try:
+            ts, tok, dec, pms, dur, _fin, slot = row
+            ts = float(ts)
+            dec = float(dec or 0.0)
+            pms = float(pms or 0.0)
+            dur = float(dur or 0.0)
+            tok_f = float(tok or 0)
+            if not all(math.isfinite(v) for v in (ts, dec, pms, dur, tok_f)):
+                continue
+            if any(abs(v) > _MAX_TIMING for v in (dec, pms, dur)):
+                continue
+        except (TypeError, ValueError, OverflowError):
+            continue
+        start = ts + pms / 1000.0
+        if dec > 0:
             end = start + dec / 1000.0
-        elif dur and dur > 0:
+        elif dur > 0:
             end = ts + dur
         else:
             continue
@@ -586,13 +839,16 @@ def _split_overlaps(spans: list) -> tuple[list, list]:
     A journaled slot is stronger proof than the time split and wins
     regardless (a slot-path request need not overlap another's interval
     exactly). This is the fallback for rows the telemetry never caught on a
-    slot and for models journaled before the slot column existed."""
+    slot and for models journaled before the slot column existed.
+
+    Touching intervals (one starts exactly when the other ends) do not
+    overlap: the comparison is strict."""
     spans = sorted(spans, key=lambda m: (m[0], m[1]))
     solo: list = []
     multi: list = []
     comps: list = []  # [start, end, [(start, end, output, slot), …]]
     for m in spans:
-        if comps and m[0] <= comps[-1][1]:
+        if comps and m[0] < comps[-1][1]:
             comps[-1][1] = max(comps[-1][1], m[1])
             comps[-1][2].append(m)
         else:
@@ -604,6 +860,44 @@ def _split_overlaps(spans: list) -> tuple[list, list]:
             else:
                 solo.append(m)
     return solo, multi
+
+
+def _split_with_anchors(unsampled: list, anchors: list) -> tuple[list, list]:
+    """Split unsampled rows using journaled slot intervals as anchors.
+
+    Slot rows are proof of the slot path and are always in the multi pool.
+    Components are built from both sets, but only unsampled rows are assigned
+    here: an unsampled row that overlaps a slot interval (or another
+    unsampled row) belongs to the slot path; a lone unsampled component with
+    no anchor stays on GEN. Touching is strict, as in _split_overlaps."""
+    tagged = ([(s, e, o, sl, True) for s, e, o, sl in anchors]
+              + [(s, e, o, sl, False) for s, e, o, sl in unsampled])
+    tagged.sort(key=lambda m: (m[0], m[1]))
+    comps: list = []  # [start, end, [tagged row, …]]
+    for m in tagged:
+        if comps and m[0] < comps[-1][1]:
+            comps[-1][1] = max(comps[-1][1], m[1])
+            comps[-1][2].append(m)
+        else:
+            comps.append([m[0], m[1], [m]])
+    solo: list = []
+    multi: list = list(anchors)
+    for _cs, _ce, members in comps:
+        has_anchor = any(m[4] for m in members)
+        uns = [(m[0], m[1], m[2], m[3]) for m in members if not m[4]]
+        if has_anchor or len(uns) > 1:
+            multi.extend(uns)
+        else:
+            solo.extend(uns)
+    return solo, multi
+
+
+def _fetch_window_rows(con, model: str, slot_cond: str,
+                       limit: int, offset: int) -> list:
+    return con.execute(
+        f"SELECT {_WIN_COLS} FROM requests WHERE model=? AND {slot_cond}"
+        f" AND {_WIN_USABLE} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+        (model, limit, offset)).fetchall()
 
 
 def _refresh_speed(con, model: str, par: int | None) -> None:
@@ -651,23 +945,75 @@ def _refresh_speed(con, model: str, par: int | None) -> None:
         multi_pool = []
     elif con.execute("SELECT 1 FROM requests WHERE model=? AND slot IS NOT NULL"
                      " LIMIT 1", (model,)).fetchone():
-        # both paths are journaled: one indexed query per path, its own bound
-        multi_pool = _spans(con.execute(
-            f"SELECT {_WIN_COLS} FROM requests WHERE model=? AND slot IS NOT NULL"
-            f" AND {_WIN_USABLE} ORDER BY ts DESC, id DESC LIMIT ?",
-            (model, _WINDOW_USES)).fetchall())
-        unsampled = _spans(con.execute(
-            f"SELECT {_WIN_COLS} FROM requests WHERE model=? AND slot IS NULL"
-            f" AND {_WIN_USABLE} ORDER BY ts DESC, id DESC LIMIT ?",
-            (model, _WINDOW_USES)).fetchall())
-        solo_pool, overlap = _split_overlaps(unsampled)
-        multi_pool = sorted(multi_pool + overlap, key=lambda m: (m[0], m[1]))
+        # both paths are journaled. Slot intervals are anchors: an unsampled
+        # request overlapping one took the slot path too, even when it does
+        # not overlap another unsampled request. Each path has its own 1000-use
+        # window, so keep reading pages until both are full or the rows run
+        # out — one 1000-row page of unsampled traffic can be entirely
+        # overlapping and leave the GEN window empty while older solo rows
+        # exist.
+        slot_rows: list = []
+        unsampled_rows: list = []
+        slot_off = unsampled_off = 0
+        slot_more = unsampled_more = True
+        slot_pages = unsampled_pages = 0
+        while True:
+            if slot_more:
+                page = _fetch_window_rows(
+                    con, model, "slot IS NOT NULL", _WINDOW_USES, slot_off)
+                slot_off += len(page)
+                slot_rows.extend(page)
+                slot_pages += 1
+                slot_more = len(page) == _WINDOW_USES \
+                    and slot_pages < _MAX_WINDOW_PAGES
+            if unsampled_more:
+                page = _fetch_window_rows(
+                    con, model, "slot IS NULL", _WINDOW_USES, unsampled_off)
+                unsampled_off += len(page)
+                unsampled_rows.extend(page)
+                unsampled_pages += 1
+                unsampled_more = len(page) == _WINDOW_USES \
+                    and unsampled_pages < _MAX_WINDOW_PAGES
+            solo_pool, multi_pool = _split_with_anchors(
+                _spans(unsampled_rows), _spans(slot_rows))
+            if len(solo_pool) >= _WINDOW_USES \
+                    and len(multi_pool) >= _WINDOW_USES:
+                break
+            if not unsampled_more and not solo_pool \
+                    and len(multi_pool) >= _WINDOW_USES:
+                # the unsampled source is exhausted and every row in it is
+                # already on the slot path: older slot rows cannot create a
+                # GEN candidate
+                break
+            if not slot_more and not unsampled_more:
+                break
+        solo_pool = sorted(solo_pool, key=lambda m: (m[0], m[1]))
+        multi_pool = sorted(multi_pool, key=lambda m: (m[0], m[1]))
     else:
+        # no slot was ever journaled for this model: one pool feeds both
+        # paths. Read it in pages too — a newest page can be all overlapping
+        # (or all solo) while the other path's rows sit just behind it.
         rows = con.execute(
             f"SELECT {_WIN_COLS} FROM requests WHERE model=? AND {_WIN_USABLE}"
             " ORDER BY ts DESC, id DESC LIMIT ?",
             (model, _FETCH_USES)).fetchall()
-        solo_pool, multi_pool = _split_overlaps(_spans(rows))
+        all_rows = list(rows)
+        offset = len(rows)
+        pages = 1
+        while True:
+            solo_pool, multi_pool = _split_overlaps(_spans(all_rows))
+            if len(solo_pool) >= _WINDOW_USES \
+                    and len(multi_pool) >= _WINDOW_USES:
+                break
+            if len(rows) < _FETCH_USES or pages >= _MAX_WINDOW_PAGES:
+                break
+            rows = con.execute(
+                f"SELECT {_WIN_COLS} FROM requests WHERE model=?"
+                f" AND {_WIN_USABLE} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+                (model, _FETCH_USES, offset)).fetchall()
+            offset += len(rows)
+            pages += 1
+            all_rows.extend(rows)
     # each path keeps its own window: the newest _WINDOW_USES uses of THAT
     # path — the pools arrive in decode-start order from the sort above, so
     # the tail is the recent end — then the two aggregates
@@ -680,10 +1026,11 @@ def _refresh_speed(con, model: str, par: int | None) -> None:
     solo_out = sum(o for _s, _e, o, _sl in solo_pool)
     solo_ms = sum(e - s for s, e, _o, _sl in solo_pool)
     # the slot path: the union of the decode intervals, overlaps counted
-    # once — merge the uses into connected runs and sum their lengths
+    # once — merge the uses into connected runs and sum their lengths. A run
+    # that starts exactly where the previous one ends is a new run (strict <).
     episodes: list = []  # [start, end] of the connected runs
     for s, e, _o, _sl in multi_pool:
-        if episodes and s <= episodes[-1][1]:
+        if episodes and s < episodes[-1][1]:
             episodes[-1][1] = max(episodes[-1][1], e)
         else:
             episodes.append([s, e])
@@ -704,14 +1051,15 @@ def _refresh_speed(con, model: str, par: int | None) -> None:
          multi_n, multi_out, multi_ms * 1000))
 
 
-def _rebuild_agg(con, par_map=None) -> None:
+def _rebuild_agg(con, par_map=None, refresh_speed: bool = True) -> None:
     """Recompute the hour rollups from the raw journal. Runs on the one-time
-    migration and after a reset only — neither the read path nor the 5 s
-    ingest ever needs it.
+    migration only — neither the read path nor the 5 s ingest ever needs it.
 
     `par_map` ({model id: declared slots}) is resolved by the caller, before
     the db lock: the window refresh needs it and the starter scan behind it
-    must not run while the journal is locked."""
+    must not run while the journal is locked. `refresh_speed=False` lets the
+    caller fold the rebuild into the one-time speed migration instead of
+    recomputing the windows twice."""
     if par_map is None:
         par_map = _parallel_map()
     con.execute("DELETE FROM agg_hour")
@@ -722,7 +1070,21 @@ def _rebuild_agg(con, par_map=None) -> None:
     for ts, mo, p, ru, out, pms, dms in con.execute(
             "SELECT ts, model, prompt_tokens, reused, output_tokens,"
             " prompt_ms, decode_ms FROM requests"):
-        h = _hour_start(ts)
+        h = _hour_start_safe(ts)
+        if h is None:
+            continue
+        try:
+            p = int(p or 0)
+            ru = int(ru or 0)
+            out = int(out or 0)
+            pms = float(pms or 0.0)
+            dms = float(dms or 0.0)
+            if not all(math.isfinite(v) for v in (p, ru, out, pms, dms)):
+                continue
+            if abs(pms) > _MAX_TIMING or abs(dms) > _MAX_TIMING:
+                continue
+        except (TypeError, ValueError, OverflowError):
+            continue
         a = hours.setdefault(h, [0, 0, 0, 0, 0.0, 0.0])
         a[0] += 1
         a[1] += p
@@ -730,56 +1092,58 @@ def _rebuild_agg(con, par_map=None) -> None:
         a[3] += out
         a[4] += pms
         a[5] += dms
-        m = models.setdefault((mo, h), [0, 0, 0, 0, 0.0, 0.0])
+        m = models.setdefault((mo, h), [0, 0, 0, 0, 0.0, 0.0, 0.0])
         m[0] += 1
         m[1] += p
         m[2] += ru
         m[3] += out
-        m[4] += dms
-        m[5] = max(m[5], ts)
+        m[4] += pms
+        m[5] += dms
+        m[6] = max(m[6], ts)
     con.executemany(
         "INSERT INTO agg_hour(hour, requests, prompt, reused, output,"
         " prompt_ms, decode_ms) VALUES(?,?,?,?,?,?,?)",
         [(h, *v) for h, v in hours.items()])
     con.executemany(
         "INSERT INTO agg_model(model, hour, requests, prompt, reused, output,"
-        " decode_ms, last_ts) VALUES(?,?,?,?,?,?,?,?)",
+        " prompt_ms, decode_ms, last_ts) VALUES(?,?,?,?,?,?,?,?,?)",
         [(mo, h, *v) for (mo, h), v in models.items()])
-    con.execute("INSERT INTO meta(key, value) VALUES('agg_v1', '1') "
-                "ON CONFLICT(key) DO UPDATE SET value='1'")
-    for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
-        _refresh_speed(con, mo, par_map.get(mo))
+    _set_meta(con, "agg_v1", "1")
+    if refresh_speed:
+        for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
+            _refresh_speed(con, mo, par_map.get(mo))
 
 
 # a reset must outlive the poll that follows it: the engine keeps a deque of
 # finished requests (maxlen 500) and re-offers every id in it, so rows a reset
-# deleted came straight back on the next tick — the in-memory seen-set masked
-# them only until its own ring rotated them out. The ids the reset deleted are
-# remembered for the process lifetime and the worker skips them; the newest
-# _RESET_IDS_CAP are kept, a wide margin over the ~500 the engine can still
-# re-offer. This guard dies with the process: making it durable would need the
-# ids in the db, and a service restart long after a reset usually means the
-# engine was restarted too — its deque then holds the new session's requests,
-# not the wiped ones.
+# deleted came straight back on the next tick. The guard is persistent
+# (reset_guard table) and every reset MERGES its ids into it — two resets in a
+# row must not resurrect the first one's rows. It is cleaned only by age
+# (retention), never by a reset.
 _RESET_IDS_CAP = 10000
 _RESET_IDS: set = set()
 
 
-def _remember_reset_ids(con, model: str | None) -> None:
-    """Keep the ids a reset is about to delete out of the journal.
+def _remember_reset_ids(con, model: str | None) -> set:
+    """Persist the ids a reset is about to delete; merge, never replace.
 
-    Runs BEFORE the DELETE: the rows are still there to be read. Each reset
-    replaces the guard with its own newest ids — the older batch has left the
-    engine's deque by then."""
+    Runs BEFORE the DELETE: the rows are still there to be read. `model is not
+    None` selects that model's rows (the empty string is the unnamed model);
+    None guards the whole journal. Returns the ids so the caller can update
+    the in-memory fast path only after the transaction commits."""
     sql = "SELECT id FROM requests"
     args: tuple = ()
-    if model:
+    if model is not None:
         sql += " WHERE model=?"
         args = (model,)
     ids = {rid for (rid,) in con.execute(
         sql + " ORDER BY ts DESC LIMIT ?", (*args, _RESET_IDS_CAP))}
-    _RESET_IDS.clear()
-    _RESET_IDS.update(ids)
+    now = time.time()
+    con.executemany(
+        "INSERT INTO reset_guard(id, ts) VALUES(?,?)"
+        " ON CONFLICT(id) DO UPDATE SET ts=excluded.ts",
+        [(rid, now) for rid in ids])
+    return ids
 
 
 def _forget_seen() -> None:
@@ -808,7 +1172,13 @@ def _forget_seen() -> None:
 
 
 def _mark_seen(rid: str) -> None:
-    """Remember a journaled id in the bounded memory (the deque evicts the set)."""
+    """Remember a journaled id in the bounded memory (the deque evicts the set).
+
+    Idempotent: a slot update must not append the same id again, or the deque
+    and set would drift apart (an eviction could drop an id still present in
+    the deque)."""
+    if rid in _SEEN_SET:
+        return
     if len(_SEEN_IDS) == _SEEN_IDS.maxlen:
         _SEEN_SET.discard(_SEEN_IDS[0])
     _SEEN_IDS.append(rid)
@@ -818,17 +1188,24 @@ def _mark_seen(rid: str) -> None:
 def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple[int, list]:
     """Journal every finished request; ids dedup across polls.
 
-    The insert is `ON CONFLICT(id) DO NOTHING`, not `INSERT OR IGNORE`: only
-    the dedup key may be an expected conflict, any other constraint error has
-    to surface (a NOT NULL or datatype slip used to vanish silently and leave
-    a hole in the journal).
+    The insert is an upsert on the dedup key: a slot that arrives after the
+    row was journaled fills the NULL slot (COALESCE keeps a slot already
+    known). Any other constraint error still surfaces instead of silently
+    leaving a hole.
 
     `slots` maps a request id to the slot the engine's telemetry showed it
     running on — the journal's proof it took the slot path. Rows that
     actually landed are added to the hour rollups as deltas in the same
     transaction, so reads sum the rollups instead of the journal.
-    Rows with no usable admission time (ts <= 0) are dropped: an epoch-0 row
-    would become the journal's first_ts and drag window=all back to 1970.
+    Rows with no usable admission time (non-finite or ts <= 0) or non-finite
+    token/timing fields are dropped individually: one broken record must not
+    sink the whole batch, and an epoch-0 row would drag window=all back to
+    1970.
+
+    In-memory dedup is updated only after the transaction commits: a rollback
+    must leave the ids re-offerable, otherwise the next tick would skip rows
+    the journal never stored.
+
     Returns (landed rows, the [(model, hour), …] the rollups grew by)."""
     if not reqs:
         return 0, []
@@ -838,23 +1215,41 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
         try:
             rid = str(r["id"])
             ts = float(r.get("time") or 0.0)
-            if ts <= 0:
+            if not math.isfinite(ts) or ts <= 0:
                 continue
+            if _hour_start_safe(ts) is None:
+                continue
+
+            def _tok(name: str) -> int:
+                v = float(r.get(name) or 0)
+                # SQLite integers are signed 64-bit; a finite but huge
+                # float would become a Python bigint and fail at execute
+                if not math.isfinite(v) or v >= 2 ** 63:
+                    raise ValueError(name)
+                return max(0, int(v))
+
+            def _timing(name: str) -> float:
+                v = float(r.get(name) or 0.0)
+                if not math.isfinite(v) or abs(v) > _MAX_TIMING:
+                    raise ValueError(name)
+                return max(0.0, v)
+
             slot = slots.get(rid)
             rows.append((
                 rid,
                 ts,
                 model or "",
-                max(0, int(r.get("prompt_tokens") or 0)),
-                max(0, int(r.get("reused") or 0)),
-                max(0, int(r.get("output_tokens") or 0)),
-                max(0.0, float(r.get("prompt_ms") or 0.0)),
-                max(0.0, float(r.get("decode_ms") or 0.0)),
-                max(0.0, float(r.get("duration_s") or 0.0)),
+                _tok("prompt_tokens"),
+                _tok("reused"),
+                _tok("output_tokens"),
+                _timing("prompt_ms"),
+                _timing("decode_ms"),
+                _timing("duration_s"),
                 str(r.get("finish") or ""),
-                int(slot) if isinstance(slot, int) and slot >= 0 else None,
+                int(slot) if isinstance(slot, int) and 0 <= slot < 2 ** 63 else None,
             ))
-        except (KeyError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError,
+                OSError):
             continue
     if not rows:
         return 0, []
@@ -862,31 +1257,66 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
     # (1 s timeout): resolve it before the db lock so a hung engine cannot
     # stall every stats read
     pars = _parallel_map()
-    par = pars.get(model)
+    landed_ids: list = []
+    conflict_ids: list = []
     with _db_lock, _db(pars) as con:
+        # The persistent guard is the source of truth (it survives restarts);
+        # the in-memory set is a fast path for ids reset in this process.
+        guard_ids: set = set()
+        existing: dict = {}
+        # rows already seen with no new slot need no SQL at all; only
+        # candidates (new ids, or a late slot) hit the guard/requests lookups
+        candidates = [row for row in rows
+                      if row[0] not in _RESET_IDS
+                      and (row[0] not in _SEEN_SET or row[10] is not None)]
+        ids = [row[0] for row in candidates]
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            marks = ",".join("?" for _ in chunk)
+            guard_ids.update(
+                rid for (rid,) in con.execute(
+                    f"SELECT id FROM reset_guard WHERE id IN ({marks})", chunk))
+            for rid, mo, sl in con.execute(
+                    f"SELECT id, model, slot FROM requests"
+                    f" WHERE id IN ({marks})", chunk):
+                existing[rid] = (mo, sl)
+        _RESET_IDS.update(guard_ids)
         hour_d: dict = {}
         model_d: dict = {}
+        touched: set = set()
+        upsert = (
+            "INSERT INTO requests(id, ts, model, prompt_tokens, reused,"
+            " output_tokens, prompt_ms, decode_ms, duration_s, finish, slot)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(id) DO UPDATE SET"
+            " slot=COALESCE(requests.slot, excluded.slot)")
         for row in rows:
-            # the engine re-delivers its whole deque every poll; ids already
-            # in the journal are skipped before sqlite touches them
-            if row[0] in _SEEN_SET:
-                continue
-            if row[0] in _RESET_IDS:
+            rid = row[0]
+            if rid in guard_ids or rid in _RESET_IDS:
                 # a reset wiped this id: the engine's deque still re-offers
                 # it, the wipe must stay in force
                 continue
-            if con.execute(
-                    "INSERT INTO requests(id, ts, model, prompt_tokens, reused,"
-                    " output_tokens, prompt_ms, decode_ms, duration_s, finish, slot)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?)"
-                    " ON CONFLICT(id) DO NOTHING",
-                    row).rowcount != 1:
-                # already journaled — the in-memory set does not survive a
-                # restart; remember it anyway so the next ticks stop
-                # re-offering it to sqlite
-                _mark_seen(row[0])
+            if rid in _SEEN_SET:
+                # already journaled; the only new fact worth a write is a
+                # slot that arrived after the insert (and only while the
+                # stored slot is still NULL)
+                ex = existing.get(rid)
+                if row[10] is not None and ex is not None and ex[1] is None:
+                    con.execute(upsert, row)
+                    touched.add(ex[0])
                 continue
-            _mark_seen(row[0])
+            if rid in existing:
+                # journaled before this process (or earlier in this batch):
+                # fill a late slot, never count the row again
+                ex_mo, ex_slot = existing[rid]
+                if row[10] is not None and ex_slot is None:
+                    con.execute(upsert, row)
+                    touched.add(ex_mo)
+                conflict_ids.append(rid)
+                continue
+            con.execute(upsert, row)
+            existing[rid] = (row[2], row[10])
+            landed_ids.append(rid)
             _rid, ts, mo, p, ru, out, pms, dms, _dur, _fin, _slot = row
             h = _hour_start(ts)
             a = hour_d.setdefault(h, [0, 0, 0, 0, 0.0, 0.0])
@@ -896,13 +1326,14 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
             a[3] += out
             a[4] += pms
             a[5] += dms
-            m = model_d.setdefault((mo, h), [0, 0, 0, 0, 0.0, 0.0])
+            m = model_d.setdefault((mo, h), [0, 0, 0, 0, 0.0, 0.0, 0.0])
             m[0] += 1
             m[1] += p
             m[2] += ru
             m[3] += out
-            m[4] += dms
-            m[5] = max(m[5], ts)
+            m[4] += pms
+            m[5] += dms
+            m[6] = max(m[6], ts)
         con.executemany(
             "INSERT INTO agg_hour(hour, requests, prompt, reused, output,"
             " prompt_ms, decode_ms) VALUES(?,?,?,?,?,?,?) "
@@ -914,17 +1345,24 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
             [(h, *v) for h, v in hour_d.items()])
         con.executemany(
             "INSERT INTO agg_model(model, hour, requests, prompt, reused,"
-            " output, decode_ms, last_ts) VALUES(?,?,?,?,?,?,?,?) "
+            " output, prompt_ms, decode_ms, last_ts) VALUES(?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(model, hour) DO UPDATE SET"
             " requests=requests+excluded.requests, prompt=prompt+excluded.prompt,"
             " reused=reused+excluded.reused, output=output+excluded.output,"
+            " prompt_ms=prompt_ms+excluded.prompt_ms,"
             " decode_ms=decode_ms+excluded.decode_ms,"
             " last_ts=MAX(last_ts, excluded.last_ts)",
             [(mo, h, *v) for (mo, h), v in model_d.items()])
-        # the rolling speed windows follow the new requests right away
-        for mo in {k[0] for k in model_d}:
-            _refresh_speed(con, mo, par)
-        return sum(a[0] for a in hour_d.values()), list(model_d.keys())
+        # the rolling speed windows follow the new requests and any late slot
+        for mo in {k[0] for k in model_d} | touched:
+            _refresh_speed(con, mo, pars.get(mo))
+        result = (sum(a[0] for a in hour_d.values()), list(model_d.keys()))
+    # commit succeeded: only now may the in-memory dedup claim these ids
+    for rid in landed_ids:
+        _mark_seen(rid)
+    for rid in conflict_ids:
+        _mark_seen(rid)
+    return result
 
 
 # ------------------------------------------------------------------ sampling
@@ -1030,11 +1468,21 @@ def _prune_old_rows(par_map=None) -> int:
         deleted += n
         if n < _PRUNE_CHUNK:
             break
+    # the reset guard is cleaned only by age, never by a reset: an id older
+    # than retention cannot still be in the engine's bounded deque after a
+    # restart, and keeping it forever would grow the table without bound
+    with _db_lock, _db(par_map) as con:
+        stale = [rid for (rid,) in con.execute(
+            "SELECT id FROM reset_guard WHERE ts<?", (cut,))]
+        con.execute("DELETE FROM reset_guard WHERE ts<?", (cut,))
+    for rid in stale:
+        _RESET_IDS.discard(rid)
     return deleted
 
 
-def _worker_loop():
+def _worker_loop(stop_event=None):
     global _last_err_log
+    stop = stop_event if stop_event is not None else _worker_stop
     # once per start: engine spellings -> starter ids. A broken journal must
     # not kill the worker before the loop starts (start_worker() would not
     # restart it): the stats API keeps answering from the old db, and the
@@ -1048,7 +1496,7 @@ def _worker_loop():
     last_meas: float | None = None    # ts of the last real turbostat sample
     last_cpu_w: float | None = None
     tick = 0
-    while True:
+    while not stop.is_set():
         t0 = time.monotonic()
         now = time.time()
         try:
@@ -1075,7 +1523,11 @@ def _worker_loop():
             if measured:
                 power = sum(g["power_w"] for g in measured)
                 if last_gpu is not None and 0 < now - last_gpu < 4 * _TICK_SEC:
-                    _add_energy(_hour_start(now), gpu_wh=power * (now - last_gpu) / 3600.0,
+                    # attribute the whole interval to the hour it started in:
+                    # the old code put a span crossing an hour boundary into
+                    # the later bucket, systematically shifting energy
+                    _add_energy(_hour_start(last_gpu),
+                                gpu_wh=power * (now - last_gpu) / 3600.0,
                                 gpu_s=now - last_gpu)
                 last_gpu = now
             # 3. CPU energy — every second tick. Two clocks: the hold window is
@@ -1094,7 +1546,10 @@ def _worker_loop():
                     w = last_cpu_w   # bridge a single hiccup, bounded by the hold
                 if w is not None and last_cpu is not None \
                         and 0 < now - last_cpu < _CPU_MAX_GAP_SEC:
-                    _add_energy(_hour_start(now), cpu_wh=w * (now - last_cpu) / 3600.0,
+                    # same hour attribution as GPU: the hour the interval
+                    # started in, not the hour it happened to end in
+                    _add_energy(_hour_start(last_cpu),
+                                cpu_wh=w * (now - last_cpu) / 3600.0,
                                 cpu_s=now - last_cpu)
                     last_cpu = now              # energy added: the cursor moves
                 elif last_cpu is None or now - last_cpu >= _CPU_MAX_GAP_SEC:
@@ -1107,6 +1562,9 @@ def _worker_loop():
             #    aggregates above are the long history and are never pruned
             if tick % _PRUNE_EVERY == 0:
                 _prune_old_rows(_parallel_map())
+            # the starter scan recovered: recompute windows that were split
+            # with unknown slot counts during the outage
+            _refresh_dirty_speeds()
         except Exception:
             # never let one bad tick kill the ledger thread — but never
             # swallow it either: a bare `pass` here cost a silent hole in the
@@ -1116,28 +1574,86 @@ def _worker_loop():
             if err_now - _last_err_log > _LOG_EVERY:
                 _last_err_log = err_now
                 _log.exception("usage ledger tick failed")
-        time.sleep(max(0.05, _TICK_SEC - (time.monotonic() - t0)))
+        stop.wait(max(0.05, _TICK_SEC - (time.monotonic() - t0)))
 
 
 def start_worker() -> None:
-    global _worker_started
-    if not _worker_started:
-        with _worker_lock:
-            if not _worker_started:
-                _worker_started = True
-                threading.Thread(target=_worker_loop, daemon=True,
-                                 name="rig-web-usage").start()
+    """Start the ledger thread once; a stopped worker can be started again."""
+    global _worker_started, _worker_thread, _worker_stop
+    if _worker_started:
+        return
+    with _worker_lock:
+        if _worker_started:
+            return
+        _worker_stop = threading.Event()
+        _worker_thread = threading.Thread(
+            target=_worker_loop, daemon=True, name="rig-web-usage")
+        _worker_started = True
+        try:
+            _worker_thread.start()
+        except Exception:
+            _worker_started = False
+            _worker_thread = None
+            raise
+
+
+def stop_worker(timeout: float = 2.0) -> None:
+    """Signal the ledger thread and wait briefly for it to finish.
+
+    Called by the app lifespan. The worker waits on the Event, so a normal
+    stop is immediate; the join timeout only bounds a tick stuck in sqlite.
+    """
+    global _worker_started, _worker_thread
+    with _worker_lock:
+        thread = _worker_thread
+        if thread is None:
+            _worker_started = False
+            return
+        _worker_stop.set()
+    if thread is not threading.current_thread():
+        thread.join(timeout)
+    with _worker_lock:
+        if _worker_thread is thread:
+            _worker_thread = None
+            _worker_started = False
 
 
 # -------------------------------------------------------------------- prices
+def _as_finite_float(value) -> float | None:
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return f if math.isfinite(f) else None
+
+
 def _migrate_prices(prices: dict) -> dict:
     """cached_factor (legacy) -> explicit price_cached_usd; the multiplier key
     disappears so the UI and the stored JSON have exactly one cached price.
-    Without a stored factor nothing is invented: the default fills in later."""
+    Without a stored factor nothing is invented: the default fills in later.
+
+    A legacy factor is a multiplier, so it is clamped to 0..1 and the derived
+    price to its configured limits. An explicit price_cached_usd always wins
+    over the factor (the API accepts both during the transition)."""
     factor = prices.pop("cached_factor", None)
-    if "price_cached_usd" not in prices and factor is not None:
-        prices["price_cached_usd"] = round(float(factor)
-                                           * prices.get("price_in_usd", DEFAULT_PRICES["price_in_usd"]), 6)
+    for key, (lo, hi) in _PRICE_LIMITS.items():
+        if key in prices:
+            value = _as_finite_float(prices[key])
+            if value is None:
+                prices.pop(key, None)
+            else:
+                prices[key] = min(hi, max(lo, value))
+    if prices.get("price_cached_usd") is None and factor is not None:
+        factor = _as_finite_float(factor)
+        if factor is not None:
+            factor = min(1.0, max(0.0, factor))
+            base = _as_finite_float(prices.get("price_in_usd"))
+            if base is None:
+                base = DEFAULT_PRICES["price_in_usd"]
+            lo_in, hi_in = _PRICE_LIMITS["price_in_usd"]
+            base = min(hi_in, max(lo_in, base))
+            lo, hi = _PRICE_LIMITS["price_cached_usd"]
+            prices["price_cached_usd"] = min(hi, max(lo, base * factor))
     return prices
 
 
@@ -1152,15 +1668,13 @@ def _default_prices() -> dict:
     # request — SystemExit is not an Exception and would kill the handler
     # thread instead of degrading
     if config.USD_RUB:
-        try:
-            prices["usd_rub"] = float(config.USD_RUB)
-        except ValueError:
-            pass
+        value = _as_finite_float(config.USD_RUB)
+        if value is not None:
+            prices["usd_rub"] = value
     if config.TARIFF_RUB_KWH:
-        try:
-            prices["tariff_rub_kwh"] = float(config.TARIFF_RUB_KWH)
-        except ValueError:
-            pass
+        value = _as_finite_float(config.TARIFF_RUB_KWH)
+        if value is not None:
+            prices["tariff_rub_kwh"] = value
     return prices
 
 
@@ -1196,13 +1710,22 @@ def set_prices(patch: dict) -> dict:
             prices = _read_prices(con)
         except Exception:
             prices = _default_prices()  # unreadable settings: start over
+        explicit_cached = False
         for key, (lo, hi) in _PRICE_LIMITS.items():
             if key in patch and patch[key] is not None:
-                prices[key] = min(hi, max(lo, float(patch[key])))
-        # legacy API shape: a cached_factor PUT rewrites the explicit cached price
-        if patch.get("cached_factor") is not None:
-            factor = min(1.0, max(0.0, float(patch["cached_factor"])))
-            prices["price_cached_usd"] = round(prices["price_in_usd"] * factor, 6)
+                value = _as_finite_float(patch[key])
+                if value is not None:
+                    prices[key] = min(hi, max(lo, value))
+                    if key == "price_cached_usd":
+                        explicit_cached = True
+        # legacy API shape: a cached_factor PUT rewrites the explicit cached
+        # price only when the caller did not send an explicit one
+        if patch.get("cached_factor") is not None and not explicit_cached:
+            factor = _as_finite_float(patch["cached_factor"])
+            if factor is not None:
+                factor = min(1.0, max(0.0, factor))
+                # full precision in storage; the UI rounds on output
+                prices["price_cached_usd"] = prices["price_in_usd"] * factor
         if "label" in patch and patch["label"] is not None:
             prices["label"] = str(patch["label"])[:48]
         con.execute("INSERT INTO meta(key, value) VALUES('prices', ?) "
@@ -1236,14 +1759,22 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
     if window == "custom":
         try:
             f, t = float(from_ts), float(to_ts)
-            if not 0 < f < t:
-                # explicit check: an assert would vanish under `python -O`
-                raise ValueError("custom window needs 0 < from < to")
-            # the end is clamped to now, not past it: a range reaching into
-            # the future must not draw the upcoming hour's empty bucket
-            custom = (max(f, t - 366 * 86400), min(t, now))
-        except (TypeError, ValueError):
+            if not math.isfinite(f) or not math.isfinite(t):
+                raise ValueError("custom window needs finite bounds")
+            if f <= 0 or t <= 0:
+                raise ValueError("custom window needs positive bounds")
+            # clamp both ends to now first, then cap the span: doing it in the
+            # old order let a far-future `to` push `from` past `to` (and
+            # time.localtime() then overflowed on 1e308)
+            t = min(t, now)
+            f = min(f, now)
+            f = max(f, t - 366 * 86400)
+            if not f < t:
+                raise ValueError("custom window needs from < to after clamp")
+            custom = (f, t)
+        except (TypeError, ValueError, OverflowError):
             window = "week"   # garbage parameters -> the default window
+            custom = None
     if window not in _WINDOWS and window != "custom":
         window = "week"
 
@@ -1255,6 +1786,11 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
         first_ts = con.execute(
             "SELECT MIN(t) FROM (SELECT MIN(hour) t FROM agg_hour UNION ALL "
             "SELECT MIN(hour) t FROM energy)").fetchone()[0]
+        first_ts = _as_finite_float(first_ts)
+        if first_ts is not None:
+            # a malformed legacy timestamp must not overflow localtime();
+            # a future first row is not a meaningful start either
+            first_ts = min(first_ts, now) if first_ts > 0 else None
         if window == "custom":
             frm, stop_ts = custom
             bucket = 3600 if stop_ts - frm <= 48 * 3600 else 86400
@@ -1366,6 +1902,7 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
         "speeds": [
             {
                 "model": s[0],
+                "model_raw": s[0] or "",
                 "requests": s[1],
                 "solo_requests": s[2],
                 # GEN path: requests that decoded without overlapping another
@@ -1386,6 +1923,7 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
         "by_model": [
             {
                 "model": mrow[0] or "—",
+                "model_raw": mrow[0] or "",
                 "requests": mrow[1], "prompt": mrow[2], "reused": min(mrow[3], mrow[2]),
                 "fresh": max(mrow[2] - min(mrow[3], mrow[2]), 0),
                 "output": mrow[4], "decode_ms": mrow[5], "last_ts": mrow[6],
@@ -1402,37 +1940,64 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
 
 
 def reset(model: str | None = None) -> dict:
-    """Wipe the journal; the price settings stay.
+    """Wipe the journal; the price settings and ComfyUI stage times stay.
 
-    Without a model: everything (requests + energy). With one: only that
-    model's request rows — energy is a whole-rig measurement and cannot be
-    attributed to a model, so it stays untouched. The hour rollups are
-    rebuilt from what is left (resets are rare; reads never rebuild).
+    `model is None` is the full reset: requests, energy and all rollups are
+    cleared. `model` is a raw journal value, so the empty string clears only
+    the unnamed rows; it is NOT the display placeholder "—".
+
+    A per-model reset subtracts that model's hourly rollup from agg_hour and
+    deletes its agg_model/agg_speed/requests rows. It must not rebuild the
+    other models from raw: raw is pruned after retention while agg_hour and
+    agg_model are the long history. Energy is a whole-rig measurement and
+    stays untouched.
 
     The wipe holds against the engine's own history: it keeps a deque of
-    finished requests and re-offers every id in it, so a reset that only
-    deleted rows came back on the next poll. The deleted ids are remembered
-    for the process lifetime (_remember_reset_ids) and _record_requests skips
-    them; the in-memory seen-set and the telemetry slot map are dropped with
-    the rows."""
+    finished requests and re-offers every id in it, so the deleted ids are
+    merged into the persistent reset_guard (never replaced) and
+    _record_requests skips them, across restarts too. The in-memory seen-set
+    and the telemetry slot map are dropped with the rows."""
     pars = _parallel_map()   # a cold first connect migrates: resolve before the lock
     with _db_lock, _db(pars) as con:
-        if model:
-            _remember_reset_ids(con, model)
+        if model is not None:
+            guarded_ids = _remember_reset_ids(con, model)
+            # subtract this model's contribution from the long hour rollups;
+            # agg_model is the per-model breakdown that makes it exact
+            rows = con.execute(
+                "SELECT hour, requests, prompt, reused, output, prompt_ms,"
+                " decode_ms FROM agg_model WHERE model=?", (model,)).fetchall()
+            for hour, rq, p, ru, out, pms, dms in rows:
+                con.execute(
+                    "UPDATE agg_hour SET requests=requests-?, prompt=prompt-?,"
+                    " reused=reused-?, output=output-?, prompt_ms=prompt_ms-?,"
+                    " decode_ms=decode_ms-? WHERE hour=?",
+                    (rq, p, ru, out, pms, dms, hour))
+            # drop only rows that are now empty; another model's history in
+            # the same hour keeps the row alive
+            con.execute(
+                "DELETE FROM agg_hour WHERE requests<=0 AND prompt<=0"
+                " AND reused<=0 AND output<=0 AND prompt_ms<=0.000001"
+                " AND decode_ms<=0.000001")
             rq = con.execute("DELETE FROM requests WHERE model=?",
                              (model,)).rowcount
-            _rebuild_agg(con, pars)
+            con.execute("DELETE FROM agg_model WHERE model=?", (model,))
+            con.execute("DELETE FROM agg_speed WHERE model=?", (model,))
             out = {"ok": True, "model": model,
                    "deleted": {"requests": rq or 0, "energy_rows": 0}}
         else:
             rq = con.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
             en = con.execute("SELECT COUNT(*) FROM energy").fetchone()[0]
-            _remember_reset_ids(con, None)
+            guarded_ids = _remember_reset_ids(con, None)
             con.execute("DELETE FROM requests")
             con.execute("DELETE FROM energy")
-            _rebuild_agg(con, pars)
+            con.execute("DELETE FROM agg_hour")
+            con.execute("DELETE FROM agg_model")
+            con.execute("DELETE FROM agg_speed")
             out = {"ok": True, "model": None,
                    "deleted": {"requests": rq, "energy_rows": en}}
+    # the guard rows are durable now; only then update the fast path (a
+    # rollback must not leave ids blocked in memory)
+    _RESET_IDS.update(guarded_ids)
     _forget_seen()
     return out
 
@@ -1445,7 +2010,7 @@ def save_comfy_stage_times(rows: list) -> None:
     rig-web restart; an empty list is a no-op."""
     if not rows:
         return
-    with _db() as con:
+    with _db_lock, _db() as con:
         con.executemany(
             "INSERT INTO comfy_stage_times(model, stage, runs, total_sec,"
             " last_sec, first, updated) VALUES(?,?,?,?,?,?,?)"
@@ -1458,14 +2023,15 @@ def save_comfy_stage_times(rows: list) -> None:
 
 
 def load_comfy_stage_times() -> list:
-    """The persisted stage aggregates; empty when the journal has none."""
-    try:
-        with _db() as con:
-            rows = con.execute(
-                "SELECT model, stage, runs, total_sec, last_sec, first"
-                " FROM comfy_stage_times").fetchall()
-    except sqlite3.Error:
-        return []
+    """The persisted stage aggregates; empty when the journal has none.
+
+    A SQLite failure raises: the caller must distinguish «no stages yet» from
+    «could not read», otherwise its next flush would overwrite the stored
+    history with a session-only base."""
+    with _db_lock, _db() as con:
+        rows = con.execute(
+            "SELECT model, stage, runs, total_sec, last_sec, first"
+            " FROM comfy_stage_times").fetchall()
     return [{"model": r[0], "stage": r[1], "runs": int(r[2] or 0),
              "total_sec": float(r[3] or 0.0), "last_sec": r[4],
              "first": r[5]}
@@ -1473,20 +2039,23 @@ def load_comfy_stage_times() -> list:
 
 
 def load_meta(key: str) -> str | None:
-    """A string from the meta table; None when absent or the journal is
-    unreadable (the caller treats that as "no value")."""
-    try:
-        with _db() as con:
-            row = con.execute("SELECT value FROM meta WHERE key=?",
-                              (key,)).fetchone()
-    except sqlite3.Error:
-        return None
+    """A string from the meta table; None only when the key is absent.
+
+    A SQLite failure raises: «no value yet» and «journal unavailable» must
+    not look the same to the caller (comfy.py keeps its stage base unloaded
+    and retries instead of overwriting history with a session-only base)."""
+    with _db_lock, _db() as con:
+        row = con.execute("SELECT value FROM meta WHERE key=?",
+                          (key,)).fetchone()
     return row[0] if row else None
 
 
 def save_meta(key: str, value: str) -> None:
-    """Upsert a string into the meta table."""
-    with _db() as con:
+    """Upsert a string into the meta table.
+
+    A SQLite failure raises (the caller decides whether to retry); there is
+    no «absent» case to confuse it with."""
+    with _db_lock, _db() as con:
         con.execute("INSERT INTO meta(key, value) VALUES(?,?)"
                     " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     (key, value))

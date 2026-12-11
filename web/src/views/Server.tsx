@@ -15,9 +15,12 @@ import { Badge, Card } from "../components/ui";
 import {
   ApiError,
   createTermSession,
+  errorText,
   fetchTermSessions,
   killTermSession,
+  powerAction,
   restartTermSession,
+  usePoll,
 } from "../api";
 
 type ConnState = "connecting" | "open" | "closed" | "exit";
@@ -56,8 +59,7 @@ function pluralSessions(n: number): string {
 }
 
 function errText(e: unknown): string {
-  if (e instanceof ApiError) return e.message;
-  return e instanceof Error ? e.message : String(e);
+  return errorText(e);
 }
 
 // ---------------------------------------------------------------------------
@@ -252,30 +254,60 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
   const [conns, setConns] = useState<Record<number, ConnState>>({});
   // second-click confirmation for the destructive strip buttons, like power
   const [armed, setArmed] = useState<{ id: number; act: "kill" | "restart" } | null>(null);
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   const armTimer = useRef(0);
   const deadRef = useRef(dead);
   deadRef.current = dead;
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const refreshBusy = useRef(false);
 
   useEffect(() => () => window.clearTimeout(armTimer.current), []);
 
-  const refresh = useCallback(async () => {
+  // drop connection-state entries together with their tabs: the record must
+  // not grow forever as sessions come and go
+  const dropConns = useCallback((ids: number[]) => {
+    if (ids.length === 0) return;
+    setConns((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of ids) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const refresh = useCallback(async (signal?: AbortSignal, isCurrent?: () => boolean) => {
+    // in-flight guard: direct refreshes (after an action) must not overlap
+    if (refreshBusy.current) return;
+    refreshBusy.current = true;
     try {
-      const d = await fetchTermSessions();
+      const d = await fetchTermSessions({ signal });
+      if (signal?.aborted || (isCurrent && !isCurrent())) return;
       setDisabled(false);
       setErr(null);
       const reg = d.sessions.map((s) => s.id);
-      setTabs((prev) => {
-        // drop tabs the registry no longer knows (killed in another window,
-        // server restarted) — except locally-dead ones, which wait for the
-        // user; then append sessions created elsewhere
-        const kept = prev.filter((id) => reg.includes(id) || deadRef.current.includes(id));
-        return [...kept, ...reg.filter((id) => !kept.includes(id))];
-      });
+      // drop tabs the registry no longer knows (killed in another window,
+      // server restarted) — except locally-dead ones, which wait for the
+      // user; then append sessions created elsewhere
+      const prev = tabsRef.current;
+      const kept = prev.filter((id) => reg.includes(id) || deadRef.current.includes(id));
+      const next = [...kept, ...reg.filter((id) => !kept.includes(id))];
+      setTabs(next);
+      dropConns(prev.filter((id) => !next.includes(id)));
     } catch (e) {
+      if (signal?.aborted || (isCurrent && !isCurrent())) return;
       if (e instanceof ApiError && e.status === 403) setDisabled(true);
       else setErr(errText(e));
+    } finally {
+      refreshBusy.current = false;
     }
-  }, []);
+  }, [dropConns]);
 
   // first load: attach to whatever the rig already has, or start one
   useEffect(() => {
@@ -309,13 +341,10 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
 
   // keep the strip in sync with the rig registry (sessions started or killed
   // in another window appear here too)
-  useEffect(() => {
-    if (!loaded || disabled) return;
-    const t = window.setInterval(() => {
-      void refresh();
-    }, 5000);
-    return () => window.clearInterval(t);
-  }, [loaded, disabled, refresh]);
+  usePoll((signal, isCurrent) => refresh(signal, isCurrent), 5000, {
+    enabled: loaded && !disabled,
+    immediate: false,
+  });
 
   // the active tab must exist: fall back to the last one
   useEffect(() => {
@@ -331,14 +360,28 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
     setConns((prev) => (prev[sid] === conn ? prev : { ...prev, [sid]: conn }));
   }, []);
 
+  const removeTab = useCallback((id: number) => {
+    setTabs((prev) => prev.filter((x) => x !== id));
+    setDead((prev) => prev.filter((x) => x !== id));
+    dropConns([id]);
+  }, [dropConns]);
+
   const createNew = async () => {
+    // a double click must not create two sessions/tabs
+    if (creatingRef.current) return;
+    creatingRef.current = true;
+    setCreating(true);
     try {
       const r = await createTermSession();
       setErr(null);
-      setTabs((prev) => [...prev, r.id]);
+      // idempotent by id: the same session is never appended twice
+      setTabs((prev) => (prev.includes(r.id) ? prev : [...prev, r.id]));
       setActiveId(r.id);
     } catch (e) {
       setErr(errText(e));
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
     }
   };
 
@@ -346,11 +389,13 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
     try {
       await killTermSession(id);
       setErr(null);
+      removeTab(id);
     } catch (e) {
       setErr(errText(e));
+      // 404 means the session is already gone, so the tab can go too. A
+      // network error (status 0) says nothing about the session: keep it.
+      if (e instanceof ApiError && e.status === 404) removeTab(id);
     }
-    setTabs((prev) => prev.filter((x) => x !== id));
-    setDead((prev) => prev.filter((x) => x !== id));
   };
 
   const restartTab = async (id: number) => {
@@ -358,31 +403,44 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
       const r = await restartTermSession(id);
       setErr(null);
       setTabs((prev) => prev.map((x) => (x === id ? r.id : x)));
+      dropConns([id]);
       setActiveId(r.id);
     } catch (e) {
-      // 404: the session is already gone — drop the tab and resync
       setErr(errText(e));
-      setTabs((prev) => prev.filter((x) => x !== id));
-      void refresh();
+      // only a confirmed-dead session removes the tab; a network failure
+      // leaves both the session and its tab in place
+      if (e instanceof ApiError && e.status === 404) {
+        removeTab(id);
+        void refresh();
+      }
     }
   };
 
   /** ⟳ on a dead tab: the session is over, so this just starts a replacement */
   const restartDeadTab = async (id: number) => {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
+    setCreating(true);
     try {
       const r = await createTermSession();
       setErr(null);
-      setTabs((prev) => prev.map((x) => (x === id ? r.id : x)));
+      setTabs((prev) => {
+        const next = prev.map((x) => (x === id ? r.id : x));
+        return next.filter((x, i) => next.indexOf(x) === i);
+      });
       setDead((prev) => prev.filter((x) => x !== id));
+      dropConns([id]);
       setActiveId(r.id);
     } catch (e) {
       setErr(errText(e));
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
     }
   };
 
   const dismissDeadTab = (id: number) => {
-    setTabs((prev) => prev.filter((x) => x !== id));
-    setDead((prev) => prev.filter((x) => x !== id));
+    removeTab(id);
   };
 
   const arm = (id: number, act: "kill" | "restart") => {
@@ -487,10 +545,10 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
           type="button"
           className="term-tab term-tab-add"
           title="новый терминал"
-          disabled={disabled || !loaded}
+          disabled={disabled || !loaded || creating}
           onClick={() => void createNew()}
         >
-          + терминал
+          {creating ? "создание…" : "+ терминал"}
         </button>
       </div>
 
@@ -526,12 +584,7 @@ export default function Server() {
     setArmed("");
     setMsg({ tone: "ok", text: "отправляю команду…" });
     try {
-      const r = await fetch("/api/power", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
-      });
-      const d = (await r.json()) as { ok?: boolean; error?: string };
+      const d = await powerAction(action);
       if (d.ok) {
         setMsg({
           tone: "warn",
@@ -541,10 +594,10 @@ export default function Server() {
               : "команда отправлена: сервер выключится через ~1 с",
         });
       } else {
-        setMsg({ tone: "err", text: `ошибка: ${d.error ?? r.status}` });
+        setMsg({ tone: "err", text: `ошибка: ${d.error ?? "неизвестная ошибка"}` });
       }
     } catch (e) {
-      setMsg({ tone: "err", text: `сервер не ответил: ${String(e)}` });
+      setMsg({ tone: "err", text: `сервер не ответил: ${errText(e)}` });
     }
   };
 

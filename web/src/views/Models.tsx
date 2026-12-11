@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
+  errorText,
   fetchModels,
   fetchState,
   fetchStats,
@@ -17,6 +18,7 @@ import {
   storageGet,
   storageRemove,
   storageSet,
+  usePoll,
   useSSE,
   type ModelItem,
   type ModelsResponse,
@@ -74,9 +76,8 @@ function errText(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.status === 409) return "конфликт: модель уже запущена или не запущена";
     if (e.status === 404) return "модель не найдена на риге";
-    return e.message;
   }
-  return e instanceof Error ? e.message : String(e);
+  return errorText(e);
 }
 
 function groupLabel(family: string): string {
@@ -105,36 +106,47 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const reloadDelay = useRef(0);
   useEffect(() => () => window.clearTimeout(reloadDelay.current), []);
 
+  // fetchModels with abort + sequence: a slow older answer must not replace
+  // a newer list (and must not touch state after unmount)
+  const reloadSeq = useRef(0);
+  const reloadCtl = useRef<AbortController | null>(null);
   const reload = useCallback(() => {
-    fetchModels()
+    const seq = ++reloadSeq.current;
+    reloadCtl.current?.abort();
+    const ctl = new AbortController();
+    reloadCtl.current = ctl;
+    fetchModels({ signal: ctl.signal })
       .then((m) => {
+        if (seq !== reloadSeq.current || ctl.signal.aborted) return;
         setModels(m);
         setListError(null);
       })
-      .catch((e) => setListError(errText(e)));
+      .catch((e) => {
+        if (seq !== reloadSeq.current || ctl.signal.aborted) return;
+        setListError(errText(e));
+      });
+  }, []);
+  useEffect(() => () => {
+    reloadCtl.current?.abort();
+    reloadSeq.current++;
   }, []);
 
   // rough journal-derived figures per model: the rolling speed window (last
   // 1000 uses) with its size; the cost lives in the Stats tab
   const [usage, setUsage] = useState<Record<string, { tps: number; tps_stream: number; requests: number; solo: number; multi: number }>>({});
-  useEffect(() => {
-    let stop = false;
-    const load = () =>
-      fetchStats("all")
-        .then((s) => {
-          if (stop) return;
-          const next: Record<string, { tps: number; tps_stream: number; requests: number; solo: number; multi: number }> = {};
-          for (const sp of s.speeds ?? []) next[sp.model] = { tps: sp.tps, tps_stream: sp.tps_stream, requests: sp.requests, solo: sp.solo_requests, multi: sp.multi_requests };
-          setUsage(next);
-        })
-        .catch(() => undefined);
-    load();
-    const t = window.setInterval(load, 30000);
-    return () => {
-      stop = true;
-      window.clearInterval(t);
-    };
-  }, []);
+  usePoll((signal, isCurrent) => {
+    return fetchStats("all", null, { signal })
+      .then((s) => {
+        if (!isCurrent()) return;
+        const next: Record<string, { tps: number; tps_stream: number; requests: number; solo: number; multi: number }> = {};
+        for (const sp of s.speeds ?? []) {
+          const key = sp.model_raw ?? sp.model;
+          next[key] = { tps: sp.tps, tps_stream: sp.tps_stream, requests: sp.requests, solo: sp.solo_requests, multi: sp.multi_requests };
+        }
+        setUsage(next);
+      })
+      .catch(() => undefined);
+  }, 30000);
 
   useEffect(() => {
     reload();
@@ -192,33 +204,26 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
     setNotice("ожидание загрузки снято — процесс на риге продолжает работать");
   }, []);
 
-  // poll /api/state while a start is in flight (contract: readiness via engine.model_id)
-  useEffect(() => {
+  // poll /api/state while a start is in flight (contract: readiness via
+  // engine.model_id)
+  usePoll(async (signal, isCurrent) => {
     if (!pending) return;
-    let stop = false;
-    const poll = async () => {
-      try {
-        const st = await fetchState();
-        if (stop) return;
-        const eng = st.strata?.engine;
-        if (eng?.up && eng.model_id === pending.id) {
-          finishPending(pending.id);
-          return;
-        }
-      } catch {
-        /* not ready yet — keep polling */
+    try {
+      const st = await fetchState({ signal });
+      if (!isCurrent()) return;
+      const eng = st.strata?.engine;
+      if (eng?.up && eng.model_id === pending.id) {
+        finishPending(pending.id);
+        return;
       }
-      // checked after a failed fetch too: a start that never matches must
-      // not outlive the timeout whatever the poll saw
-      if (Date.now() - pending.startedAt > PENDING_TIMEOUT_MS) expirePending(pending.id);
-    };
-    poll();
-    const t = window.setInterval(poll, 2000);
-    return () => {
-      stop = true;
-      window.clearInterval(t);
-    };
-  }, [pending, finishPending, expirePending]);
+    } catch {
+      /* not ready yet — keep polling */
+    }
+    if (!isCurrent()) return;
+    // checked after a failed fetch too: a start that never matches must
+    // not outlive the timeout whatever the poll saw
+    if (Date.now() - pending.startedAt > PENDING_TIMEOUT_MS) expirePending(pending.id);
+  }, 2000, { enabled: pending != null });
 
   // the live SSE snapshot can reveal readiness even faster
   useEffect(() => {
@@ -258,6 +263,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   // mode, so the old `models?.current ?? …` never fell through to the
   // snapshot — an empty string means "no current model" here
   const engineUp = snapshot?.strata?.engine?.up ?? false;
+  const engineKnown = snapshot?.strata?.engine?.known;
   const currentId = (engineUp && snapshot?.strata?.engine?.model_id) || models?.current || null;
 
   // the engine serves a model whose starter is not in the list (deleted from
@@ -320,7 +326,11 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
         <Card
           title="Модели"
           badge={
-            engineUp ? (
+            snapshot == null ? (
+              <Badge tone="dim">подключение…</Badge>
+            ) : engineKnown === false ? (
+              <Badge tone="warn">движок не отвечает</Badge>
+            ) : engineUp ? (
               <Badge tone="accent">{currentId ?? "—"}</Badge>
             ) : (
               <Badge tone="warn">движок остановлен</Badge>

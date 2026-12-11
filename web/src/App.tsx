@@ -2,7 +2,14 @@
 // status), view switching below it.
 
 import { Component, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
-import { fetchComfyStatus, storageGet, storageSet, useSSE, type StateSnapshot } from "./api";
+import {
+  fetchComfyStatus,
+  storageGet,
+  storageSet,
+  usePoll,
+  useSSE,
+  type StateSnapshot,
+} from "./api";
 import { Dashboard } from "./views/Dashboard";
 import { Models } from "./views/Models";
 import { Strata } from "./views/Strata";
@@ -178,59 +185,54 @@ export default function App() {
   }, []);
 
   const [newVer, setNewVer] = useState(false);
-  useEffect(() => {
+  usePoll(async (signal, isCurrent) => {
     if (!LOADED_BUNDLE) return;
-    let stop = false;
-    const check = async () => {
-      try {
-        const res = await fetch(`/index.html?cb=${Date.now()}`, { cache: "no-store" });
-        const html = await res.text();
-        const m = html.match(/index-([A-Za-z0-9_-]+)\.js/);
-        if (!stop && m && m[1] !== LOADED_BUNDLE) setNewVer(true);
-      } catch {
-        // the rig is unreachable: nothing to report, the next tick retries
-      }
-    };
-    const t = window.setInterval(check, 60000);
-    return () => {
-      stop = true;
-      window.clearInterval(t);
-    };
-  }, []);
+    try {
+      const res = await fetch(`/index.html?cb=${Date.now()}`, { cache: "no-store", signal });
+      const html = await res.text();
+      if (!isCurrent()) return;
+      const m = html.match(/index-([A-Za-z0-9_-]+)\.js/);
+      if (m && m[1] !== LOADED_BUNDLE) setNewVer(true);
+    } catch {
+      // the rig is unreachable: nothing to report, the next tick retries
+    }
+  }, 60000, { enabled: LOADED_BUNDLE != null });
 
   // the ComfyUI tab appears only where the image daemon is installed (the
   // backend answers «not installed» elsewhere); polled slowly — the install
-  // state changes with the hardware, not with the traffic
-  const [comfyOn, setComfyOn] = useState(false);
+  // state changes with the hardware, not with the traffic. `null` is the
+  // tri-state «still checking»: it must not read as «not installed».
+  const [comfyOn, setComfyOn] = useState<boolean | null>(null);
+  usePoll(async (signal, isCurrent) => {
+    try {
+      const s = await fetchComfyStatus({ signal });
+      if (isCurrent()) setComfyOn(!!s.installed);
+    } catch {
+      // keep the last known value; the initial null stays «checking»
+    }
+  }, 15000);
+
+  // a saved ComfyUI tab on a rig without the daemon must land on the
+  // dashboard, not on a dead tab with no active navigation item
   useEffect(() => {
-    let stop = false;
-    const check = () => {
-      fetchComfyStatus()
-        .then((s) => {
-          if (!stop) setComfyOn(s.installed);
-        })
-        .catch(() => undefined);
-    };
-    check();
-    const t = window.setInterval(check, 15000);
-    return () => {
-      stop = true;
-      window.clearInterval(t);
-    };
-  }, []);
+    if (tab === "comfy" && comfyOn === false) setTab("dashboard");
+  }, [tab, comfyOn]);
 
   const sse = useSSE<StateSnapshot>("/api/events", { event: "snapshot", bufferSize: 2400, historyUrl: "/api/history" });
   const latest = sse.latest;
   const engine = latest?.strata?.engine;
   const engineUp = engine?.up ?? false;
   // the pill ellipsises the model name on narrow screens where touch has
-  // no hover to reveal it — the same text goes into the title attribute
+  // no hover to reveal it — the same text goes into the title attribute.
+  // K1: up=false with known=false is «не отвечает», not «остановлен».
   const enginePillText =
     latest == null
       ? "подключение…"
-      : engineUp
-        ? `движок: ${engine?.model_id ?? "—"}`
-        : "движок остановлен";
+      : engine?.known === false
+        ? "движок не отвечает"
+        : engineUp
+          ? `движок: ${engine?.model_id ?? "—"}`
+          : "движок остановлен";
 
   return (
     <div className="app">
@@ -250,7 +252,7 @@ export default function App() {
         </div>
 
         <nav className="nav">
-          {(comfyOn ? [...TABS.slice(0, 3), COMFY_TAB, ...TABS.slice(3)] : TABS).map((t) => (
+          {(comfyOn === true ? [...TABS.slice(0, 3), COMFY_TAB, ...TABS.slice(3)] : TABS).map((t) => (
             <button
               key={t.id}
               type="button"
@@ -314,7 +316,13 @@ export default function App() {
             {tab === "strata" && <Strata snapshot={latest} points={sse.points} />}
             {tab === "stats" && <Stats />}
             {tab === "comfy" && (
-              comfyOn ? <Comfy latest={latest} points={sse.points} /> : <Dashboard points={sse.points} latest={latest} />
+              comfyOn === true ? (
+                <Comfy latest={latest} points={sse.points} />
+              ) : comfyOn === false ? (
+                <Dashboard points={sse.points} latest={latest} />
+              ) : (
+                <div className="hint">проверка ComfyUI…</div>
+              )
             )}
             {tab === "server" && (
               <Suspense fallback={<div className="hint">загрузка терминала…</div>}>

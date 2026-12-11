@@ -7,6 +7,8 @@
 # deploy.sh читает deploy/deploy.conf (set -a) и перекрывает им значения из
 # окружения; незаданные переменные берутся из окружения или из дефолтов
 # самого deploy.sh. Файла может не быть — тогда работают окружение и дефолты.
+# Исключение: в режиме --check экспортированные переменные важнее конфига,
+# чтобы guard-тесты не зависели от машинного файла.
 
 # Куда деплоить: хост/IP или user@host. user@host дополнительно определяет
 # RIG_USER без отдельного ssh-вызова; можно также использовать настроенный
@@ -17,28 +19,48 @@ RIG_HOST=192.168.1.6
 # один раз через ssh whoami.
 RIG_USER=
 
-# Каталог деплоя на риге. Не должен быть системным путём («/», «/home»,
-# «/home/<пользователь>») — rsync --delete вычищает содержимое каталога,
-# и deploy.sh отказывается деплоить в такой.
+# Каталог деплоя на риге. Только абсолютный путь, без сегментов «..» и
+# whitespace. На риге deploy.sh вычисляет realpath -m и дальше использует
+# канонический путь. Запрещены «/», «/home», «/home/<пользователь>»,
+# $RIG_HOME, $RIG_HOME/Strata и его потомки, системные префиксы — rsync
+# --delete мог бы вычистить их содержимое. Symlink на Strata тоже отсекается.
 RIG_DIR=/home/ashirin/rig-web
 
 # Домашний каталог пользователя на риге (дефолт: /home/<RIG_USER>).
 # Подставляется в юнит (Environment=HOME); для нестандартных случаев
-# (например root → /root) укажите явно.
+# (например root → /root) укажите явно. Канонизируется вместе с RIG_DIR.
 RIG_HOME=
+
+# Группа процесса в systemd-юните (Group=). Пусто — использовать RIG_USER.
+RIG_GROUP=
 
 # Порт health-check'а. ВНИМАНИЕ: это порт, на котором deploy.sh проверяет
 # приложение; сам порт приложения задаётся на риге (/etc/rig-web.env или
 # drop-in юнита) — меняйте оба согласованно.
 RIG_WEB_PORT=8090
 
-# Чем создавать venv на риге (python3, python3.12, ...).
+# Чем создавать venv на риге (python3, python3.12, ...). Версия/implementation
+# Python и сама команда сохраняются в .venv/.rigweb-python; при смене — пересоздание.
 RIG_PYTHON=python3
 
 # Каталог ComfyUI на риге (checkout с main.py). Нужен deploy.sh только для
 # узла зеркалирования прогресса (deploy/comfyui-progress-node -> custom_nodes).
 # Пусто — шаг пропускается: вкладка ComfyUI будет без пошагового прогресса.
+# Шаг необязательный: сбой копирования не обрывает деплой.
 COMFY_DIR=
 
-# Опции ssh: таймауты и keep-alive по умолчанию; сюда же можно добавить -i ключ.
-SSH_OPTS="-o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+# Опции ssh: BatchMode (не виснуть на запросе пароля), таймауты, keep-alive;
+# сюда же можно добавить -i ключ. Недостающие BatchMode/ConnectTimeout
+# deploy.sh добавит сам.
+SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+
+# Только для локальных проверок (deploy.sh --check): 1 — не ходить по ssh,
+# а канонизировать пути локальным realpath -m.
+# RIG_CHECK_LOCAL=1
+#
+# Альтернативный конфиг; пусто — не читать deploy/deploy.conf (для тестов).
+# RIG_DEPLOY_CONF=
+#
+# RIG_WEB_BUILD здесь не задаётся: deploy.sh выставляет git short SHA сам
+# (и для systemd, и для nohup-фолбэка), а /etc/rig-web.env не может его
+# переопределить.

@@ -14,11 +14,22 @@ import time
 
 import config
 
+from ._util import RateTracker, TTLCache
+
 _SYSFS_NET = "/sys/class/net"
 
 # `_PREV` is shared state: two collectors never run concurrently, because
 # collectors.collect_snapshot() holds one lock around the whole tick.
 _PREV = {"ts": 0.0, "rx": 0, "tx": 0}
+# Shortest interval two samples may be divided by: two calls a few
+# microseconds apart turn a small counter delta into a huge rate, and a zero dt
+# divides by zero. Below the floor the rate stays 0 and the baseline is kept,
+# so the next tick measures over the real gap.
+_MIN_DT = 0.05
+# Per-interface baselines: the first sample of a new NIC only establishes its
+# baseline, and a NIC that vanished is forgotten instead of producing a
+# negative/huge delta when the aggregate is compared.
+_RATE = RateTracker(min_dt=_MIN_DT)
 
 # Fallback filter, prefix matched: `br0` is a bridge (a literal "br-" never
 # matched it), `bond0` aggregates slaves that are already counted, `wg0` is a
@@ -27,11 +38,12 @@ _SKIP = re.compile(
     r"^(?:lo|veth|br[-0-9]|docker|virbr|tap|tun|vnet|wg\d+|bond|vpn|cni|kube|"
     r"ifb|dummy|nb-)")
 
-# Shortest interval two samples may be divided by: two calls a few
-# microseconds apart turn a small counter delta into a huge rate, and a zero dt
-# divides by zero. Below the floor the rate stays 0 and the baseline is kept,
-# so the next tick measures over the real gap.
-_MIN_DT = 0.05
+# The physical-NIC classification is stable for minutes; sysfs is not walked
+# twice a second.  The key includes the complete interface-name set, so a
+# hotplug changes the key and is picked up immediately (as a baseline only).
+_IFACE_CACHE_SEC = 45.0
+_IFACE_CACHE = TTLCache(_IFACE_CACHE_SEC)
+_MISSING = object()
 
 
 def _is_physical(iface: str) -> bool:
@@ -39,8 +51,7 @@ def _is_physical(iface: str) -> bool:
     return os.path.exists(os.path.join(_SYSFS_NET, iface, "device"))
 
 
-def _read_netdev(path="/proc/net/dev"):
-    """(rx_bytes, tx_bytes) summed over the interfaces worth counting."""
+def _read_netdev_rows(path="/proc/net/dev") -> list[tuple[str, int, int]]:
     rows = []
     with open(path) as f:
         for line in f.readlines()[2:]:
@@ -57,15 +68,42 @@ def _read_netdev(path="/proc/net/dev"):
                 rows.append((iface, int(parts[0]), int(parts[8])))
             except ValueError:
                 continue
+    return rows
+
+
+def _selected_ifaces(rows: list[tuple[str, int, int]], path: str) -> list[str]:
+    """Names worth counting, with the physical-NIC classification cached."""
+    all_names = tuple(sorted({iface for iface, _, _ in rows}))
+    if not all_names:
+        return []
+    key = (path, all_names)
+    cached = _IFACE_CACHE.get(key, _MISSING)
+    if cached is not _MISSING:
+        return list(cached)
     # the name filter always applies: on a hybrid host (physical NIC plus
     # docker/vnet/tap bridges with a device link) the sysfs check alone would
     # sum container traffic into the link
-    physical = [row for row in rows
-                if _is_physical(row[0]) and not _SKIP.match(row[0])]
+    physical = [iface for iface, _, _ in rows
+                if _is_physical(iface) and not _SKIP.match(iface)]
     # no device link at all (container, unmounted sysfs): fall back to the
     # name filter, which is then the only signal left
-    kept = physical or [row for row in rows if not _SKIP.match(row[0])]
-    return sum(r for _, r, _ in kept), sum(t for _, _, t in kept)
+    kept = physical or [iface for iface, _, _ in rows if not _SKIP.match(iface)]
+    _IFACE_CACHE.set(key, kept)
+    return list(kept)
+
+
+def _read_netdev_by_iface(path="/proc/net/dev") -> dict[str, tuple[int, int]]:
+    """{iface: (rx_bytes, tx_bytes)} for the interfaces worth counting."""
+    rows = _read_netdev_rows(path)
+    selected = set(_selected_ifaces(rows, path))
+    return {iface: (rx, tx) for iface, rx, tx in rows if iface in selected}
+
+
+def _read_netdev(path="/proc/net/dev"):
+    """(rx_bytes, tx_bytes) summed over the interfaces worth counting."""
+    counters = _read_netdev_by_iface(path)
+    return (sum(rx for rx, _ in counters.values()),
+            sum(tx for _, tx in counters.values()))
 
 
 def _fake():
@@ -80,27 +118,27 @@ def collect() -> dict:
     if config.FAKE:
         return _fake()  # synthetic: dev/CI only
     try:
-        rx, tx = _read_netdev()
-    except (OSError, ValueError):
-        # no reading: 0 rate, and _PREV is left untouched so the next tick
-        # measures from the last good sample
+        counters = _read_netdev_by_iface()
+    except Exception:  # noqa: BLE001 - no reading, keep the last baseline
+        # no reading: 0 rate, and the tracker is left untouched so the next
+        # tick measures from the last good sample
         return {"rx_mib_s": 0.0, "tx_mib_s": 0.0}
     now = time.monotonic()
-    if not _PREV["ts"]:
-        # first sample: establish the baseline, no rate yet. Without this
-        # branch _PREV["ts"] stays 0.0 forever and every tick returns early
-        # below — the real-mode net block would read zero traffic for the
-        # lifetime of the service (the smoke runs in fake mode and missed it)
-        _PREV.update(ts=now, rx=rx, tx=tx)
+    try:
+        rates = _RATE.update(counters, now=now)
+    except Exception:  # noqa: BLE001 - malformed counters: no rate this tick
         return {"rx_mib_s": 0.0, "tx_mib_s": 0.0}
-    dt = now - _PREV["ts"]
-    if dt < _MIN_DT:
-        # duplicate tick: no delta, and the baseline stays where it was so
-        # the next tick averages over the gap
-        return {"rx_mib_s": 0.0, "tx_mib_s": 0.0}
-    result = {
-        "rx_mib_s": round(max(0.0, (rx - _PREV["rx"]) / dt / 1048576.0), 2),
-        "tx_mib_s": round(max(0.0, (tx - _PREV["tx"]) / dt / 1048576.0), 2),
-    }
-    _PREV.update(ts=now, rx=rx, tx=tx)
+    if not rates:
+        # first sample (or a duplicate tick): baselines only, no rate
+        result = {"rx_mib_s": 0.0, "tx_mib_s": 0.0}
+    else:
+        # sum only keys that had a baseline: a hotplugged NIC contributes no
+        # full-counter spike, and a removed one cannot subtract from the sum
+        result = {
+            "rx_mib_s": round(sum(max(0.0, v[0]) for v in rates.values()) / 1048576.0, 2),
+            "tx_mib_s": round(sum(max(0.0, v[1]) for v in rates.values()) / 1048576.0, 2),
+        }
+    _PREV.update(ts=now,
+                 rx=sum(rx for rx, _ in counters.values()),
+                 tx=sum(tx for _, tx in counters.values()))
     return result

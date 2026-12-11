@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  errorText,
   fetchStats,
   fmtClock,
   fmtUsd,
@@ -15,6 +16,7 @@ import {
   storageGet,
   storageRemove,
   storageSet,
+  usePoll,
   type Prices,
   type StatsRange,
   type StatsResponse,
@@ -22,6 +24,19 @@ import {
 } from "../api";
 import { Badge, Card, Stats as StatRow } from "../components/ui";
 import { C } from "../palette";
+
+// phone breakpoint for the bar labels; a change listener (not a matchMedia
+// read in render) so the label density follows rotations/resizes
+function useNarrow(query = "(max-width: 700px)"): boolean {
+  const [narrow, setNarrow] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const onChange = () => setNarrow(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [query]);
+  return narrow;
+}
 
 const WINDOWS: { id: StatsWindow; label: string }[] = [
   { id: "day", label: "Сутки" },
@@ -143,8 +158,9 @@ function Bars({
   const bw = 100 / n;
   const pad = Math.min(bw * 0.15, 0.9);
   // eight labels across on desktop, six on phones — «05.12» at 12 px clips
-  // in a ~260 px plot; read at render, the chart re-renders on every tick
-  const every = Math.max(1, Math.ceil(n / (window.matchMedia("(max-width: 700px)").matches ? 6 : 8)));
+  // in a ~260 px plot; the breakpoint arrives through a change listener
+  const narrow = useNarrow();
+  const every = Math.max(1, Math.ceil(n / (narrow ? 6 : 8)));
   // average of the bucket sums over buckets that actually have data
   const activeN = totals.filter((t) => t > 0).length;
   const avg = showAvg && activeN > 0 ? totals.reduce((s, t) => s + t, 0) / activeN : 0;
@@ -376,28 +392,29 @@ export function Stats() {
   // one for up to the whole poll interval
   const loadSeq = useRef(0);
 
-  const load = useCallback(() => {
+  const load = useCallback((signal?: AbortSignal, isCurrent?: () => boolean) => {
     const r = win === "custom" ? range : null;
     if (win === "custom" && !r) return;
     const seq = ++loadSeq.current;
-    fetchStats(win, r)
+    return fetchStats(win, r, { signal })
       .then((d) => {
-        if (seq !== loadSeq.current) return;
+        if (signal?.aborted || (isCurrent && !isCurrent()) || seq !== loadSeq.current) return;
         setData(d);
         setError(null);
         if (!dirty.current) setForm(toForm(d.prices));
       })
       .catch((e) => {
-        if (seq !== loadSeq.current) return;
-        setError(e instanceof Error ? e.message : String(e));
+        if (signal?.aborted || (isCurrent && !isCurrent()) || seq !== loadSeq.current) return;
+        setError(errorText(e));
       });
   }, [win, range]);
 
+  // period changes reload immediately; the interval uses the latest closure
+  // through usePoll's ref
   useEffect(() => {
     load();
-    const t = window.setInterval(load, 10_000);
-    return () => window.clearInterval(t);
   }, [load]);
+  usePoll((signal, isCurrent) => load(signal, isCurrent), 10_000, { immediate: false });
 
   // ---------------------------------------------------------------- period
 
@@ -488,7 +505,7 @@ export function Stats() {
       showMsg("сохранено", 2500);
       load();
     } catch (e) {
-      showMsg(e instanceof Error ? e.message : String(e), 10_000);
+      showMsg(errorText(e), 10_000);
     } finally {
       setSaving(false);
     }
@@ -503,20 +520,25 @@ export function Stats() {
       showMsg("журнал очищен", 2500);
       load();
     } catch (e) {
-      showMsg(e instanceof Error ? e.message : String(e), 10_000);
+      showMsg(errorText(e), 10_000);
     }
   };
 
-  // per-model reset: only that model's requests; energy is whole-rig and stays
+  // per-model reset: only that model's requests; energy is whole-rig and stays.
+  // K3: key by model_raw (the display name is "—" for unnamed rows)
   const [confirmRow, setConfirmRow] = useState<string | null>(null);
-  const onResetModel = async (model: string) => {
+  const onResetModel = async (modelRaw: string, label: string) => {
+    if (typeof modelRaw !== "string") {
+      showMsg("сервер не отдал ключ модели; обновите страницу", 10_000);
+      return;
+    }
     try {
-      await resetStats(model);
+      await resetStats(modelRaw);
       setConfirmRow(null);
-      showMsg(`журнал «${model}» удалён`, 2500);
+      showMsg(`журнал «${label}» удалён`, 2500);
       load();
     } catch (e) {
-      showMsg(e instanceof Error ? e.message : String(e), 10_000);
+      showMsg(errorText(e), 10_000);
     }
   };
 
@@ -546,7 +568,7 @@ export function Stats() {
     return a.map((v) => (acc += v));
   };
   // speed comes from the rolling last-1000-uses window, not the selected one
-  const speedBy = new Map((data?.speeds ?? []).map((s) => [s.model, s]));
+  const speedBy = new Map((data?.speeds ?? []).map((s) => [s.model_raw ?? s.model, s]));
   // cost recomputed client-side so the «reused» toggle can drop cached
   // tokens: mirrors _usd_for on the server (fresh·in + reused·cached +
   // output·out), so with the toggle on the numbers match the API's
@@ -781,13 +803,17 @@ export function Stats() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.by_model.map((m) => {
-                    const sp = speedBy.get(m.model);
+                  {data.by_model.map((m, mi) => {
+                    // An old/partially upgraded backend may omit model_raw.
+                    // Never let that fall through to resetStats(undefined),
+                    // which means a FULL journal wipe — disable the row reset.
+                    const raw = typeof m.model_raw === "string" ? m.model_raw : null;
+                    const sp = speedBy.get(raw ?? "");
                     // the config's starter is gone from the rig: the journal
                     // row stays, but reads as archived (dimmed + badge)
                     const inactive = m.active === false;
                     return (
-                    <tr key={m.model} className={inactive ? "row-inactive" : undefined}>
+                    <tr key={`${raw ?? m.model}-${mi}`} className={inactive ? "row-inactive" : undefined}>
                       <td className={inactive ? "cmd cmd-cell" : "cmd"}>
                         {inactive ? (
                           <>
@@ -823,13 +849,19 @@ export function Stats() {
                       <td className="num">
                         <button
                           type="button"
-                          className={`btn btn-sm${confirmRow === m.model ? " btn-danger" : ""}`}
-                          onClick={() =>
-                            confirmRow === m.model ? onResetModel(m.model) : setConfirmRow(m.model)
-                          }
-                          onBlur={() => setConfirmRow((c) => (c === m.model ? null : c))}
+                          className={`btn btn-sm${raw !== null && confirmRow === raw ? " btn-danger" : ""}`}
+                          disabled={raw === null}
+                          title={raw === null
+                            ? "сервер не отдал ключ модели — обновите страницу"
+                            : undefined}
+                          onClick={() => {
+                            if (raw === null) return;
+                            if (confirmRow === raw) onResetModel(raw, m.model);
+                            else setConfirmRow(raw);
+                          }}
+                          onBlur={() => setConfirmRow((c) => (c === raw ? null : c))}
                         >
-                          {confirmRow === m.model ? "Точно?" : "Сброс"}
+                          {raw !== null && confirmRow === raw ? "Точно?" : "Сброс"}
                         </button>
                       </td>
                     </tr>

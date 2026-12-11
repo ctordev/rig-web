@@ -16,6 +16,7 @@ import {
   liveActive,
   monitorUrl,
   speedHist,
+  trailingMean,
   type MonitorLive,
   type MonitorRequest,
   type MonitorSlot,
@@ -78,6 +79,14 @@ const FINISH: Record<string, { label: string; tone: BadgeTone }> = {
 // cases side by side (the «Thinking» chip above a «thinking» badge)
 const cap = (s?: string | null): string => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
 
+// one tone per effective request state, shared by the progress rows and the
+// live-request table so the badge text and its colour cannot disagree
+function taskTone(state: string): BadgeTone {
+  if (state === "generating" || state === "decoding") return "ok";
+  if (state === "reading" || state === "thinking") return "info";
+  return "dim";
+}
+
 function slotStateClass(state: string | null | undefined): string {
   switch (state) {
     case "idle":
@@ -113,8 +122,20 @@ export function Strata({
   points: StateSnapshot[];
 }) {
   // live history of rates / active slots for the chart (500 ms ticks),
-  // shared with the dashboard's copy (speedHist in api.ts)
-  const hist = useMemo(() => speedHist(points), [points]);
+  // shared with the dashboard's copy (speedHist in api.ts). The raw series
+  // are used here: a reading the monitor did not provide is a gap, not a
+  // zero. A real measured zero (e.g. active=0) still draws a zero.
+  const hist = useMemo(() => {
+    const h = speedHist(points);
+    return {
+      ...h,
+      ans0: h.ans,
+      pre0: h.pre,
+      act0: h.act,
+      ansMean: trailingMean(h.times, h.ans, 30),
+      pcieMean: trailingMean(h.times, h.pcieTotal, 30),
+    };
+  }, [points]);
   // the PCIe charts exist only where a card has a throughput source (NVML
   // on NVIDIA, RSMI on AMD); elsewhere they are hidden, not drawn empty
   const pcieOk = (snapshot?.gpus ?? []).some((g) => g.pcie_counters === true);
@@ -141,18 +162,17 @@ export function Strata({
       });
     }
     const n = maxSlot + 1;
-    // zero-filled like the live rate charts: a tick where the monitor
-    // reported no rate for the slot (idle, between requests) plots 0, so
-    // the line rests at the bottom instead of leaving the right part of
-    // the 60 s window empty after the slot goes quiet
-    const series: number[][] = Array.from({ length: n }, () => []);
+    // null stays a gap: a slot that did not report a rate this tick (idle,
+    // absent, or a failed sensor) is not a measured zero. The chart draws
+    // the gap instead of a line dropping to the bottom.
+    const series: (number | null)[][] = Array.from({ length: n }, () => []);
     for (const p of win) {
       const bySlot = new Map<number, number>();
       (p.strata?.monitor?.work?.slots ?? []).forEach((s, idx) => {
         const k = typeof s.slot === "number" ? s.slot : idx;
         if (s.tok_s != null) bySlot.set(k, s.tok_s);
       });
-      for (let c = 0; c < n; c++) series[c].push(bySlot.get(c) ?? 0);
+      for (let c = 0; c < n; c++) series[c].push(bySlot.get(c) ?? null);
     }
     return { times, series };
   }, [points]);
@@ -222,16 +242,19 @@ export function Strata({
   const monitor = snapshot.strata?.monitor ?? null;
 
   if (!engine?.up) {
+    const unknown = engine?.known === false;
     return (
       <div className="strata">
         <Card title="Состояние инстанса">
           <EmptyState
-            title="Движок остановлен"
-            hint="Strata не отвечает — запустите модель на вкладке «Модели». Метрики системы на вкладке «Дашборд» продолжают собираться."
+            title={unknown ? "Состояние движка неизвестно" : "Движок остановлен"}
+            hint={unknown
+              ? "Strata не ответила на опрос (таймаут или некорректный ответ) — это не подтверждённая остановка. Повтор через несколько секунд; запуск и остановка моделей заблокированы, пока состояние неизвестно."
+              : "Strata не отвечает — запустите модель на вкладке «Модели». Метрики системы на вкладке «Дашборд» продолжают собираться."}
           />
           <Stats
             items={[
-              { label: "state", value: engine?.state ?? "stopped" },
+              { label: "state", value: engine?.state ?? (unknown ? "unknown" : "stopped") },
               { label: "модель", value: engine?.model_id ?? "—" },
             ]}
           />
@@ -279,7 +302,9 @@ export function Strata({
   const slots: MonitorSlot[] = work.slots ?? [];
   const liveReqs = work.requests ?? [];
 
-  const slotCount = work.slots_effective ?? engine.parallel ?? 16;
+  // last-resort fallback is the number of slots telemetry actually carries,
+  // never a hardcoded 16
+  const slotCount = work.slots_effective ?? engine.parallel ?? slots.length;
   // A model that declares no slots runs one request at a time and holds no slot
   // grid, so the «Слоты» card is an empty frame and «Живые запросы» repeats the
   // progress card line for line; both are dropped there. The engine's own live
@@ -287,7 +312,7 @@ export function Strata({
   // unknown (0) while the engine did start slots: some engines report no
   // parallel in /v1/models, and the config fallback can miss a starter form it
   // does not parse — telemetry names the slots it actually runs.
-  const soloEngine = (engine.parallel ?? 0) <= 1 && (work.slots_effective ?? 0) <= 1;
+  const soloEngine = slotCount <= 1;
   const byIndex = new Map<number, MonitorSlot>();
   slots.forEach((s, i) => {
     const key = typeof s.slot === "number" ? s.slot : i;
@@ -308,7 +333,7 @@ export function Strata({
   // a lone request runs on the engine's solo GEN path and holds no slot, so
   // the slot grid stays empty while work.active counts it
   const workActive = work.active ?? activeCount;
-  const soloCount = work.outside_slots ?? 0;
+  const soloCount = work.outside_slots ?? null;
   // current-task state for the progress card: live requests by phase, the queue
   // depth, and an error in the last two minutes of finished requests. A
   // slot-less (parallel=0) model names its phase once for the whole engine, in
@@ -337,7 +362,14 @@ export function Strata({
   const errRecent = recent.filter((r) => r.finish === "error" && snapshot.ts - (r.time ?? 0) < 120).length;
   const idleNow = !opActive && liveReqs.length === 0 && (work.queued ?? 0) === 0;
   const uptime = fmtUptime(inst.boot_time ?? null, snapshot.ts);
-  const cacheTokens = slots.reduce((s, c) => s + (c.held_tokens ?? 0), 0);
+  const heldKnown = slots
+    .map((c) => c.held_tokens)
+    .filter((v): v is number => v != null);
+  // A slot that did not report its cache makes the total unknown; summing
+  // only the known ones would present a partial number as the whole.
+  const cacheTokens = slots.length > 0 && heldKnown.length === slots.length
+    ? heldKnown.reduce((s, v) => s + v, 0)
+    : null;
 
   // rows across: items fit while k*natural + (k-1)*gap <= width, gap 18 px,
   // natural = max(330 px floor, 25% - 13.5 px) — the same numbers as the CSS
@@ -368,7 +400,13 @@ export function Strata({
           title="Инстанс · модель"
           badge={
             <>
-              {model.loaded === false ? <Badge tone="warn">модель не загружена</Badge> : <Badge tone="ok">загружена</Badge>}
+              {model.loaded == null ? (
+                <Badge tone="dim">неизвестно</Badge>
+              ) : model.loaded ? (
+                <Badge tone="ok">загружена</Badge>
+              ) : (
+                <Badge tone="warn">модель не загружена</Badge>
+              )}
               <a className="btn btn-sm" href={monitorUrl(engine?.port)} target="_blank" rel="noreferrer">
                 Стандартный монитор ↗
               </a>
@@ -435,7 +473,7 @@ export function Strata({
                   <tr><td colSpan={6} className="muted">нет данных об устройствах</td></tr>
                 )}
                 {devices.map((d, i) => (
-                  <tr key={d.index ?? i}>
+                  <tr key={`${d.index ?? "dev"}-${i}`}>
                     <td className="mono">#{d.index} · {d.name}</td>
                     <td className="mono">{gib(d.mem_used)} / {gib(d.mem_total, 0)} ГиБ</td>
                     <td className="num">{num(d.util)} %</td>
@@ -473,13 +511,12 @@ export function Strata({
             </Badge>
           }
         >
-          {/* an idle engine reports null rates (no measurement window
-              between requests) while the cumulative counter stays: the big
-              numbers show 0.0 like the chart legends below do, not a dash */}
+          {/* an idle engine reports null rates (no measurement window between
+              requests): that is «нет данных», not a measured 0 tok/s */}
           <Stats
             items={[
-              { label: "answer, tok/s", value: num(rates.answer_tok_s ?? 0, 1) },
-              { label: "prefill, tok/s", value: num(rates.prefill_tok_s ?? 0, 1) },
+              { label: "answer, tok/s", value: num(rates.answer_tok_s, 1) },
+              { label: "prefill, tok/s", value: num(rates.prefill_tok_s, 1) },
               { label: "окно замера", value: rates.answer_window_s != null ? `${num(rates.answer_window_s, 1)} с` : "—" },
             ]}
           />
@@ -567,16 +604,21 @@ export function Strata({
                    Thinking is the contradiction the user saw; a queued row
                    never takes it — it waits, no matter what the chip holds */
                 const state = isTracked && thinkingShown && effState(r) !== "queued" ? "thinking" : effState(r);
-                const total = r.prompt_tokens ?? lv?.prompt_total ?? lv?.prompt_tokens ?? 0;
-                const read = r.prompt_read ?? lv?.prompt_read ?? 0;
-                const gen = r.generated ?? lv?.generated ?? 0;
+                const total = r.prompt_tokens ?? lv?.prompt_total ?? lv?.prompt_tokens ?? null;
+                const read = r.prompt_read ?? lv?.prompt_read ?? null;
+                const gen = r.generated ?? lv?.generated ?? null;
                 const max = lv?.max_tokens ?? null;
                 const rate =
                   r.slot != null
                     ? slots.find((s) => s.request_id === r.id && s.slot === r.slot)?.tok_s ?? null
                     : lv?.tok_s ?? null;
-                const readPct = total > 0 ? Math.min(100, Math.round((read / total) * 100)) : 0;
-                const genPct = max && max > 0 ? Math.min(100, Math.round((gen / max) * 100)) : null;
+                // unknown counters stay unknown: no 0/0 and no invented 0 %
+                const readPct = total != null && total > 0 && read != null
+                  ? Math.min(100, Math.round((read / total) * 100))
+                  : null;
+                const genPct = max != null && max > 0 && gen != null
+                  ? Math.min(100, Math.round((gen / max) * 100))
+                  : null;
                 const waited =
                   state === "queued"
                     ? elapsedSince(r.queued_at, snapshot.ts)
@@ -584,26 +626,26 @@ export function Strata({
                       ? elapsedSince(r.admitted_at, snapshot.ts)
                       : null;
                 const nums =
-                  state === "reading" && total > 0
+                  state === "reading" && total != null && total > 0 && read != null && readPct != null
                     ? `${fmtTok(read)} / ${fmtTok(total)} токенов · ${readPct} %`
-                    : gen > 0
+                    : gen != null && gen > 0
                       ? `${fmtTok(gen)} токенов${max ? ` / ${fmtTok(max)}` : ""}${rate != null ? ` · ${num(rate, 1)} t/s` : ""}`
-                      : total > 0 || waited != null
-                        ? `${total > 0 ? `${fmtTok(total)} prompt${waited != null ? " · " : ""}` : ""}${waited != null ? `${num(waited, 1)} с` : ""}`
+                      : (total != null && total > 0) || waited != null
+                        ? `${total != null && total > 0 ? `${fmtTok(total)} prompt${waited != null ? " · " : ""}` : ""}${waited != null ? `${num(waited, 1)} с` : ""}`
                         : null;
                 const bar =
-                  state === "reading" && total > 0
+                  state === "reading" && readPct != null
                     ? readPct
                     : genPct != null && (state === "generating" || state === "thinking")
                       ? genPct
                       : null;
                 return (
                   <div
-                    key={r.id ?? ""}
+                    key={`${r.id ?? "req"}-${i}`}
                     className="task-row"
                     style={tailFrom >= 0 && i >= tailFrom ? { flex: `0 0 ${colW}px` } : undefined}
                   >
-                    <Badge tone={state === "generating" || state === "decoding" ? "ok" : "info"}>{cap(state)}</Badge>
+                    <Badge tone={taskTone(state)}>{cap(state)}</Badge>
                     <div className="task-body">
                       <div className="task-line">
                         {/* the coloured badge is the status; a Russian phrase
@@ -612,9 +654,10 @@ export function Strata({
                         {nums !== null && <span className="mono task-nums">{nums}</span>}
                       </div>
                       {/* the track is always there: a row whose bar appears
-                          mid-flight would otherwise grow the card */}
+                          mid-flight would otherwise grow the card. The fill
+                          appears only when a real percentage is known. */}
                       <div className="progress task-progress">
-                        <i style={{ width: `${bar ?? 0}%` }} />
+                        {bar != null && <i style={{ width: `${bar}%` }} />}
                       </div>
                     </div>
                     {r.slot != null && <span className="mono task-route">S{r.slot}</span>}
@@ -634,7 +677,7 @@ export function Strata({
           title={`Слоты (занято ${activeCount} из ${slotCount})`}
           badge={
             <>
-              {soloCount > 0 && (
+              {soloCount != null && soloCount > 0 && (
                 <Badge tone="info">solo: {num(soloCount)} вне слотов</Badge>
               )}
               <span className="legend-chip">
@@ -656,10 +699,10 @@ export function Strata({
             {cells.map((c, i) => {
               const state = c.state ?? "idle";
               const active = state !== "idle";
-              const held = c.held_tokens ?? 0;
+              const held = c.held_tokens ?? null;
               const slotNum = typeof c.slot === "number" ? c.slot : i;
               return (
-                <div key={slotNum} className={`slot-cell ${slotStateClass(state)}`}>
+                <div key={`${slotNum}-${i}`} className={`slot-cell ${slotStateClass(state)}`}>
                   <div className="slot-head">
                     <span className="slot-num">#{typeof c.slot === "number" ? c.slot : i}</span>
                     <span className="slot-grp">G{c.group ?? "–"}</span>
@@ -669,7 +712,7 @@ export function Strata({
                     <div className="slot-body">
                       <div className="slot-line">
                         <span className="slot-k">held</span>
-                        <span className="slot-v mono">{fmtTok(held)} tok</span>
+                        <span className="slot-v mono">{held != null ? `${fmtTok(held)} tok` : "—"}</span>
                       </div>
                       <div className="slot-line">
                         <span className="slot-k">tok/s</span>
@@ -702,7 +745,7 @@ export function Strata({
                     </div>
                   ) : (
                     <div className="slot-body slot-body-idle">
-                      {held > 0 ? <>кэш<br />{fmtTok(held)} tok</> : "ожидание"}
+                      {held != null && held > 0 ? <>кэш<br />{fmtTok(held)} tok</> : "ожидание"}
                     </div>
                   )}
                   {/* per-slot speed history lives inside the slot's plate now */}
@@ -727,8 +770,8 @@ export function Strata({
           </div>
           <div className="hint">
             кривые в плашках — послестопная скорость слота, tok/s · история 60 с ·
-            монитор обновляется раз в 1 с · простой слота рисуется нулём
-            {soloCount > 0 && " · сейчас solo-запрос вне слотов — кривые пустуют"}
+            монитор обновляется раз в 1 с · пропуски показаний рисуются разрывом
+            {soloCount != null && soloCount > 0 && " · сейчас solo-запрос вне слотов — кривые пустуют"}
           </div>
         </Card>
         )}
@@ -756,7 +799,7 @@ export function Strata({
                 {liveReqs.length === 0 && (
                   <tr><td colSpan={7} className="muted">нет активных запросов — движок простаивает</td></tr>
                 )}
-                {liveReqs.slice(0, LIVE_REQ_ROWS).map((r) => {
+                {liveReqs.slice(0, LIVE_REQ_ROWS).map((r, i) => {
                   const route = r.replica != null || r.slot != null
                     ? `${r.replica != null ? `R${r.replica}/` : ""}S${r.slot ?? "--"}`
                     : "solo";
@@ -770,15 +813,19 @@ export function Strata({
                       ? slots.find((s) => s.request_id === r.id && s.slot === r.slot)?.tok_s ?? null
                       : lv?.tok_s ?? null;
                   const out = r.generated ?? lv?.generated ?? null;
+                  // the badge text and tone both come from the same effective
+                  // state (queued guard + tracked live phase), not from two
+                  // different sources
+                  const eff = effState(r);
                   const promptLabel =
-                    (r.state === "reading" || lv?.state === "reading") && (r.prompt_read ?? lv?.prompt_read) != null
+                    eff === "reading" && (r.prompt_read ?? lv?.prompt_read) != null
                       ? `${num(r.prompt_read ?? lv?.prompt_read)}/${num(r.prompt_tokens ?? lv?.prompt_total)}`
                       : fmtTok(r.prompt_tokens ?? lv?.prompt_total);
                   return (
-                    <tr key={r.id ?? ""}>
+                    <tr key={`${r.id ?? "req"}-${i}`}>
                       <td className="mono">{r.id}</td>
-                      <td className={`mono ${r.state === "decoding" || lv?.state === "generating" ? "tone-ok" : r.state === "reading" || lv?.state === "reading" ? "tone-warn" : ""}`}>
-                        {cap(r.state)}
+                      <td className={`mono ${taskTone(eff) === "ok" ? "tone-ok" : taskTone(eff) === "info" ? "tone-warn" : ""}`}>
+                        {cap(eff)}
                       </td>
                       <td className="mono">
                         {route}
@@ -832,21 +879,24 @@ export function Strata({
                   {recent.length === 0 && (
                     <tr><td colSpan={10} className="muted">запросов ещё не было</td></tr>
                   )}
-                  {recent.slice(0, 10).map((r) => {
+                  {recent.slice(0, 10).map((r, i) => {
                     // clamp: an engine anomaly (reused > prompt_tokens) would
                   // otherwise print «120 %» as if it were a real cache share
-                  const reuse = r.prompt_tokens
-                    ? Math.max(0, Math.min(100, ((r.reused ?? 0) / r.prompt_tokens) * 100))
+                  const reuse = r.prompt_tokens != null && r.prompt_tokens > 0 && r.reused != null
+                    ? Math.max(0, Math.min(100, (r.reused / r.prompt_tokens) * 100))
                     : null;
                     // the engine web app's numbers: fresh tokens over the prefill
                     // window; decode over the decode window (the engine's own
-                    // decode_tok_s is output_tokens/(decode_ms/1000) too)
-                    const fresh = r.prompt_tokens != null ? Math.max(0, r.prompt_tokens - (r.reused ?? 0)) : 0;
-                    const prefillRate = fresh > 0 && r.prompt_ms ? fresh / (r.prompt_ms / 1000) : null;
+                    // decode_tok_s is output_tokens/(decode_ms/1000) too). An
+                    // unknown reused count makes fresh unknown, not full.
+                    const fresh = r.prompt_tokens != null && r.reused != null
+                    ? Math.max(0, r.prompt_tokens - r.reused)
+                    : null;
+                    const prefillRate = fresh != null && fresh > 0 && r.prompt_ms ? fresh / (r.prompt_ms / 1000) : null;
                     const decodeRate = r.output_tokens != null && r.decode_ms ? r.output_tokens / (r.decode_ms / 1000) : null;
                     const fin = FINISH[r.finish ?? ""];
                     return (
-                      <tr key={r.id ?? r.time}>
+                      <tr key={`${r.id ?? r.time ?? "recent"}-${i}`}>
                         <td className="mono">{fmtClock(r.time ?? null)}</td>
                         <td className="mono">{r.id}</td>
                         <td>

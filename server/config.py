@@ -1,5 +1,7 @@
 """Configuration from environment variables (see TASK.md, "Переменные окружения")."""
+import math
 import os
+import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -24,9 +26,12 @@ def _env_float(name: str, default: float) -> float:
     if not raw:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         raise SystemExit(f"{name}: expected a number, got {raw!r}") from None
+    if not math.isfinite(value):
+        raise SystemExit(f"{name}: expected a finite number, got {raw!r}")
+    return value
 
 
 def _env_int_min(name: str, default: int, minimum: int) -> int:
@@ -51,6 +56,9 @@ def _env_positive_float(name: str, default: float) -> float:
 
 HOST = os.environ.get("RIG_WEB_HOST", "0.0.0.0")
 PORT = _env_int("RIG_WEB_PORT", 8090)
+# Identity of the deployed tree for health-checks (K6).  Deploy renders the
+# git short sha; a plain source checkout answers "dev".
+BUILD = os.environ.get("RIG_WEB_BUILD", "dev") or "dev"
 # Strata starters and configs live in the terminal directory. The default
 # follows the user's home, so the same tree works for any rig user (on the
 # current rig: /home/ashirin/Strata/terminal).
@@ -90,8 +98,13 @@ LOG_DIR = Path(os.environ.get("RIG_WEB_LOG_DIR", "/tmp"))
 
 
 def log_path_for(model_id: str) -> Path:
-    """Log file a started model writes to (the live-log stream tails this)."""
-    return LOG_DIR / f"rig-web-{model_id}.log"
+    """Log file a started model writes to (the live-log stream tails this).
+
+    ``model_id`` приходит из имени стартера/конфига и не должен превращаться
+    в путь: разделители, ``..`` и прочие спецсимволы заменяются на ``_``.
+    """
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(model_id))
+    return LOG_DIR / f"rig-web-{safe}.log"
 
 
 # Usage & cost journal (SQLite) + editable price settings. The rsync in
@@ -111,6 +124,14 @@ TICK_SEC = _env_positive_float("RIG_WEB_TICK_SEC", 0.5)
 # Seconds of chart history kept server-side. The ring buffer holds
 # HISTORY_SEC / TICK_SEC points (defaults: 1200 / 0.5 = 2400 points).
 HISTORY_SEC = _env_positive_float("RIG_WEB_HISTORY_SEC", 1200)
+# Даже конечные env могут дать бесконечный/неподъёмный размер ring при
+# делении (1e308 / 1e-308).  Лучше понятный fail-fast, чем OverflowError в
+# events.deque уже после старта.
+_HISTORY_POINTS = HISTORY_SEC / TICK_SEC
+if not math.isfinite(_HISTORY_POINTS) or _HISTORY_POINTS > 1_000_000:
+    raise SystemExit(
+        "RIG_WEB_HISTORY_SEC/RIG_WEB_TICK_SEC: too many history points "
+        f"({_HISTORY_POINTS!r})")
 # Seconds between model-list polls (their own thread, see events.py).
 MODELS_POLL_SEC = _env_positive_float("RIG_WEB_MODELS_POLL_SEC", 5.0)
 # Seconds a stop may wait for the engine before it is declared failed.
@@ -122,6 +143,10 @@ STARTING_TTL_SEC = _env_positive_float("RIG_WEB_STARTING_TTL_SEC", 300.0)
 RETENTION_DAYS = _env_int_min("RIG_WEB_RETENTION_DAYS", 90, 1)
 # Concurrent live-log sessions (WS /ws/log), same cap policy.
 MAX_LOG_SESSIONS = _env_int_min("RIG_WEB_MAX_LOG_SESSIONS", 4, 1)
+# Concurrent interactive shells (REST/WS terminal).  Each session owns a pty,
+# three threads and up to 2 MiB of replay output, so an unbounded registry is
+# a trivial local DoS.
+MAX_TERM_SESSIONS = _env_int_min("RIG_WEB_MAX_TERM_SESSIONS", 8, 1)
 
 # -- GPU collector backend ------------------------------------------------------
 
@@ -155,10 +180,13 @@ for _price_name, _price_raw in (("RIG_WEB_USD_RUB", USD_RUB),
                                 ("RIG_WEB_TARIFF_RUB_KWH", TARIFF_RUB_KWH)):
     if _price_raw:
         try:
-            float(_price_raw)
+            _price_value = float(_price_raw)
         except ValueError:
             raise SystemExit(
                 f"{_price_name}: expected a number, got {_price_raw!r}") from None
+        if not math.isfinite(_price_value):
+            raise SystemExit(
+                f"{_price_name}: expected a finite number, got {_price_raw!r}")
 
 # -- start/stop helpers -----------------------------------------------------------
 

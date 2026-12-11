@@ -5,6 +5,8 @@ import psutil
 
 import config
 
+from ._util import TTLCache
+
 # hwmon chips that report the CPU package temperature, in preference order
 # (AMD k10temp with Tctl/Tdie first, then Intel coretemp Package id, then the
 # generic ones); a chip's unlabelled reading is the last resort.
@@ -18,6 +20,15 @@ _TEMP_LABELS = ("Tctl", "Tctl/Tdie", "Tdie", "Package id 0", "Physical id 0")
 # rig cores, not of whatever machine renders the UI (a 16-thread workstation
 # made the fake dashboard look nothing like production).
 _FAKE_CORES = 48
+
+# sensors_temperatures() walks hwmon and can be comparatively expensive; the
+# hub asks at 2 Hz while a temperature changes on a seconds scale. Cache the
+# selected reading (including None) briefly, so a dead sensor is not re-probed
+# on every tick.
+_TEMP_CACHE_SEC = 1.5
+_TEMP_CACHE = TTLCache(_TEMP_CACHE_SEC)
+_TEMP_KEY = "cpu"
+_MISSING = object()
 
 if not config.FAKE:
     # psutil.cpu_percent(percpu=True) has no baseline on its very first call
@@ -34,17 +45,28 @@ def _read_loadavg():
 
 def _cpu_temp():
     """CPU package temperature in °C, or None when the host has no sensor."""
+    cached = _TEMP_CACHE.get(_TEMP_KEY, _MISSING)
+    if cached is not _MISSING:
+        return cached
     try:
         chips = psutil.sensors_temperatures()
     except (AttributeError, OSError, RuntimeError):
-        return None
-    for want_label in (True, False):
-        for chip in _TEMP_CHIPS:
-            for e in chips.get(chip) or []:
-                # `e.current` as a truth value dropped a legitimate 0.0 °C
-                if e.current is not None and (e.label in _TEMP_LABELS) == want_label:
-                    return round(e.current, 1)
-    return None
+        chips = None
+    temp = None
+    if chips is not None:
+        for want_label in (True, False):
+            for chip in _TEMP_CHIPS:
+                for e in chips.get(chip) or []:
+                    # `e.current` as a truth value dropped a legitimate 0.0 °C
+                    if e.current is not None and (e.label in _TEMP_LABELS) == want_label:
+                        temp = round(e.current, 1)
+                        break
+                if temp is not None:
+                    break
+            if temp is not None:
+                break
+    _TEMP_CACHE.set(_TEMP_KEY, temp)
+    return temp
 
 
 def _fake():

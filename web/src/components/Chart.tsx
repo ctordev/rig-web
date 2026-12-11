@@ -54,9 +54,6 @@ export interface SeriesSpec {
   heat?: boolean;
   /** per-value stroke colour (gradient along the line); e.g. temperature */
   colorAt?: (v: number) => string;
-  /** ask for the standard area fill (line colour at 22 % alpha) even when
-   *  the series has no explicit fill — GPU power / memory use it */
-  fillAuto?: boolean;
 }
 
 export interface ChartProps {
@@ -96,15 +93,6 @@ export interface ChartProps {
   y2Range?: [number, number] | null;
   /** format legend values (default: fmtNum) */
   fmt?: (v: number | null) => string;
-  /** hide the latest values in the legend (when the card's own Stats row
-   *  already shows them — otherwise the numbers read twice) */
-  legendValues?: boolean;
-  /** per-series parenthesised note right after the label in the legend:
-   *  live context from the snapshot (GPU memory used/free GiB). It is
-   *  deliberately NOT part of the series definition — a label change
-   *  feeds specsKey and rebuilds the uPlot instance, while the note only
-   *  re-renders the chip */
-  legendNote?: (seriesIdx: number) => string | null;
   /** drop the legend entirely (the card labels its series elsewhere) */
   legend?: boolean;
   /** sparkline mode: no axes, grid, legend or cursor */
@@ -126,13 +114,13 @@ function toAligned(times: number[], values: (number | null)[][]): uPlot.AlignedD
   return [ms, ...values] as uPlot.AlignedData;
 }
 
-function lastNonNull(arr: (number | null)[] | undefined): number | null {
-  if (!arr) return null;
-  for (let i = arr.length - 1; i >= 0; i--) {
-    const v = arr[i];
-    if (v !== null && v !== undefined && Number.isFinite(v)) return v;
-  }
-  return null;
+/** Current legend value: the LAST slot only. A trailing null is the honest
+ *  "no reading now" state; scanning backwards would present an old sample as
+ *  current (the bug this helper replaces). */
+function lastShownValue(arr: (number | null)[] | undefined): number | null {
+  if (!arr || arr.length === 0) return null;
+  const v = arr[arr.length - 1];
+  return v !== null && v !== undefined && Number.isFinite(v) ? v : null;
 }
 
 // ---------------------------------------------------------------- heat line
@@ -205,8 +193,6 @@ export function Chart({
   yMinFixed = null,
   y2Range = null,
   fmt,
-  legendValues = true,
-  legendNote,
   legend: showLegend = true,
   compact = false,
   emptyHint = "нет данных",
@@ -370,7 +356,8 @@ export function Chart({
           stroke: "transparent",
           width: s.width ?? 1.6,
           scale: s.scale ?? "y",
-          spanGaps: true,
+          // null is a real gap: never let uPlot join the samples around it
+          spanGaps: false,
           pxAlign: 0,
           // uPlot's built-in rule shows a white marker at every sample once
           // their x-gap passes ~7 px — which the hub's stalled ticks during
@@ -394,155 +381,163 @@ export function Chart({
     let ox = 0;
     let oy = 0;
 
-    const collect = (si: number): { pts: Array<[number, number]>; vals: number[] } => {
+    type RawPoint = { x: number; y: number; value: number; ts: number };
+    type Segment = { pts: Array<[number, number]>; vals: number[] };
+
+    const collect = (si: number): Segment[] => {
       const xs = chart.data[0];
       const ys = chart.data[si];
-      let pts: Array<[number, number]> = [];
-      let vals: number[] = [];
-      const tsms: number[] = [];
-      if (!xs || !ys) return { pts, vals };
+      if (!xs || !ys) return [];
       const xMin = chart.scales.x.min ?? -Infinity;
       const xMax = chart.scales.x.max ?? Infinity;
       const span = Number.isFinite(xMin) && Number.isFinite(xMax) ? xMax - xMin : 0;
       const m = span * 0.05;
       const scale = (chart.series[si].scale ?? "y") as string;
-      // Off-window samples are dropped to keep the slice small, but two of
-      // them must survive as anchors: the nearest point LEFT of the margin
-      // and the nearest RIGHT of it. Without the left anchor a sparse series
-      // (per-request charts: one point per completed request) starts mid-plot
-      // with a hard vertical edge, because the segment that enters the view
-      // from the left border loses its first vertex; dense 2 Hz series never
-      // showed it — a sample always sat inside the margin. The visible
-      // points stay bit-identical for a related but simpler reason: the
-      // moving-average window (span/120) is always well below the margin
-      // (span/20), so an anchor never enters the average of a point inside
-      // the frame; margin-zone points wobble, but clip hides them.
-      //
-      // Cost note: the buffer holds up to 2400 samples (the full history)
-      // and only the window slice (~120-1800 of them at 2 Hz) is collected;
-      // most dashboard charts already receive a windowed slice from
-      // windowed(), so their collect() starts even smaller.
-      // xs ascends, so the window is a contiguous slice: lowerBound finds its
-      // left edge in log(n) instead of walking the whole buffer, and the scan
-      // STOPS at the first sample past xMax + m — that sample IS the right
-      // anchor, nothing after it can produce a vertex. Per paint and series
-      // this drops ~2000 loop iterations to ~window size (≈10-15x less work;
-      // with the overlay layer cache below the whole collect() now runs at
-      // the data rate, not at the 10 Hz ticker rate).
+      // Off-window samples are dropped to keep the slice small, but the
+      // nearest samples on both sides survive as anchors. Crucially the
+      // scan keeps NULL SLOTS: compacting them away would join the finite
+      // samples on either side into a line through a real outage.
       let start = lowerBound(xs, xMin - m);
-      // a buffer that is not ascending (timestamp jumped back after an engine
-      // restart) makes the binary search land anywhere: detect it with one
-      // comparison and fall back to the full scan the old code always did
-      if (start > 0 && start < xs.length && xs[start - 1] >= xMin - m) start = 0;
-      let anchorL = -1;
-      for (let i = start - 1; i >= 0; i--) {
-        const v = ys[i];
-        if (v != null && Number.isFinite(v)) {
-          anchorL = i; // nearest left-out sample with a real value
-          break;
+      const ordered = !(start > 0 && start < xs.length && xs[start - 1] >= xMin - m);
+      const indices: number[] = [];
+      if (!ordered) {
+        // timestamp jumped back after an engine restart: binary search is
+        // meaningless. Keep the extended window plus one finite anchor on
+        // each side, and every slot between them (nulls included).
+        let anchorL = -1;
+        let anchorR = -1;
+        let first = -1;
+        let last = -1;
+        for (let i = 0; i < xs.length; i++) {
+          const v = ys[i];
+          const finite = v != null && Number.isFinite(v);
+          if (xs[i] < xMin - m) {
+            if (finite) anchorL = i;
+          } else if (xs[i] > xMax + m) {
+            if (finite && anchorR < 0) anchorR = i;
+          } else {
+            if (first < 0) first = i;
+            last = i;
+          }
+        }
+        const edges = [first, last, anchorL, anchorR].filter((i) => i >= 0);
+        if (edges.length > 0) {
+          const from = Math.min(...edges);
+          const to = Math.max(...edges);
+          for (let i = from; i <= to; i++) indices.push(i);
+        }
+      } else {
+        let anchorL = -1;
+        for (let i = start - 1; i >= 0; i--) {
+          const v = ys[i];
+          if (v != null && Number.isFinite(v)) {
+            anchorL = i;
+            break;
+          }
+        }
+        const from = anchorL >= 0 ? anchorL : start;
+        for (let i = from; i < xs.length; i++) {
+          indices.push(i);
+          // first sample past the right margin is the anchor (or, when it is
+          // a null, proof that the line must stop here)
+          if (xs[i] > xMax + m) break;
         }
       }
-      let anchorR = -1;
-      const keep: number[] = [];
-      for (let i = start; i < xs.length; i++) {
+
+      // Keep one entry per source position, including nulls, then split into
+      // contiguous finite runs. A separate run is a separate Path2D below, so
+      // neither the stroke nor the fill can bridge a gap.
+      const samples: Array<RawPoint | null> = [];
+      for (const i of indices) {
         const v = ys[i];
-        if (v == null || !Number.isFinite(v)) continue; // spanGaps: skip, keep line
-        if (xs[i] < xMin - m) {
-          // only reachable in the non-ascending fallback (start reset to 0);
-          // with the binary-searched edge the loop starts inside the window
-          anchorL = i; // last left-out sample wins: xs is time-ordered
+        if (v == null || !Number.isFinite(v)) {
+          samples.push(null);
           continue;
         }
-        if (xs[i] > xMax + m) {
-          if (anchorR < 0) anchorR = i; // first right-out point is closest to xMax
-          // ascending buffer: every later sample is further right, stop here.
-          // A non-ascending neighbour falls through to the full scan instead
-          // of cutting samples that are still visible.
-          if (i + 1 >= xs.length || xs[i + 1] >= xs[i]) break;
-          continue;
-        }
-        keep.push(i);
-      }
-      if (anchorL >= 0) keep.unshift(anchorL);
-      if (anchorR >= 0) keep.push(anchorR);
-      for (const i of keep) {
-        const v = ys[i];
-        if (v == null || !Number.isFinite(v)) continue;
         const x = chart.valToPos(xs[i], "x") + ox;
         const y = chart.valToPos(v, scale) + oy;
-        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-        pts.push([x, y]);
-        vals.push(v);
-        tsms.push(xs[i]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          samples.push(null);
+          continue;
+        }
+        samples.push({ x, y, value: v, ts: xs[i] });
       }
-      // Two-stage smoothing, both stable against new arrivals:
-      //
-      // 1) causal moving average: value(t) = mean of the samples in
-      //    [t-W, t], W = max(1, windowSec/120) s — light by design: the
-      //    user asked for the smoothing to be less aggressive, so W only
-      //    takes the edge off the 1 Hz monitor steps. It depends only on
-      //    PAST samples, so a point's smoothed value is final the moment
-      //    its last sample arrives and never changes afterwards — the
-      //    curve behind the tip is frozen by construction in every phase
-      //    of history. The old bucket grid that followed the live data
-      //    span re-partitioned on every tick while the history was young:
-      //    the "jumps when points start appearing" on the 1 min window.
-      // 2) decimation on an epoch grid (multiples of b): finished buckets
-      //    hold fixed samples, so the warm curve stays frame-stable. While
-      //    the slice has <= 240 samples the raw smoothed points are drawn
-      //    instead — few enough for the spline, and the grid never has to
-      //    chase the growing data.
+      const rawSegments: RawPoint[][] = [];
+      let current: RawPoint[] = [];
+      for (const sample of samples) {
+        if (sample === null) {
+          if (current.length > 0) {
+            rawSegments.push(current);
+            current = [];
+          }
+          continue;
+        }
+        current.push(sample);
+      }
+      if (current.length > 0) rawSegments.push(current);
+
+      const spanSec = span / 1000;
       const winSec = windowSecRef.current;
       const wMs = (winSec != null ? Math.max(1, winSec / 120) : 1) * 1000;
-      const pre: number[] = new Array(vals.length + 1);
-      pre[0] = 0;
-      for (let i = 0; i < vals.length; i++) pre[i + 1] = pre[i] + vals[i];
-      let lo = 0;
-      for (let i = 0; i < vals.length; i++) {
-        while (tsms[i] - tsms[lo] > wMs) lo++;
-        vals[i] = (pre[i + 1] - pre[lo]) / (i + 1 - lo);
-        pts[i][1] = chart.valToPos(vals[i], scale) + oy;
-      }
-      const spanSec = span / 1000;
-      if (pts.length > 240 && spanSec > 0) {
-        let b = winSec != null ? Math.max(0.5, winSec / 240) : 0.5;
-        b = Math.max(b, spanSec / Math.max(48, (el.clientWidth || 320) / 8));
-        const bms = b * 1000;
-        const mp: Array<[number, number]> = [];
-        const mv: number[] = [];
-        let cur = NaN;
-        let st = 0;
-        let sv = 0;
-        let sc = 0;
-        const flush = () => {
-          if (sc === 0) return;
-          const t = st / sc;
-          const v = sv / sc;
-          const x = chart.valToPos(t, "x") + ox;
-          const y = chart.valToPos(v, scale) + oy;
-          if (Number.isFinite(x) && Number.isFinite(y)) {
-            mp.push([x, y]);
-            mv.push(v);
-          }
-        };
-        for (let i = 0; i < tsms.length; i++) {
-          const key = Math.floor(tsms[i] / bms);
-          if (key !== cur) {
-            flush();
-            cur = key;
-            st = 0;
-            sv = 0;
-            sc = 0;
-          }
-          st += tsms[i];
-          sv += vals[i];
-          sc++;
+      const out: Segment[] = [];
+      for (const raw of rawSegments) {
+        let pts: Array<[number, number]> = raw.map((r) => [r.x, r.y]);
+        let vals: number[] = raw.map((r) => r.value);
+        const tsms: number[] = raw.map((r) => r.ts);
+        // causal moving average, reset at every gap: smoothing must never
+        // borrow samples from the other side of a null
+        const pre: number[] = new Array(vals.length + 1);
+        pre[0] = 0;
+        for (let i = 0; i < vals.length; i++) pre[i + 1] = pre[i] + vals[i];
+        let lo = 0;
+        for (let i = 0; i < vals.length; i++) {
+          while (tsms[i] - tsms[lo] > wMs) lo++;
+          vals[i] = (pre[i + 1] - pre[lo]) / (i + 1 - lo);
+          pts[i][1] = chart.valToPos(vals[i], scale) + oy;
         }
-        flush();
-        pts = mp;
-        vals = mv;
+        // decimation is also per segment: a bucket must not average across a
+        // gap and recreate the line the null just removed
+        if (pts.length > 240 && spanSec > 0) {
+          let b = winSec != null ? Math.max(0.5, winSec / 240) : 0.5;
+          b = Math.max(b, spanSec / Math.max(48, (el.clientWidth || 320) / 8));
+          const bms = b * 1000;
+          const mp: Array<[number, number]> = [];
+          const mv: number[] = [];
+          let cur = NaN;
+          let st = 0;
+          let sv = 0;
+          let sc = 0;
+          const flush = () => {
+            if (sc === 0) return;
+            const t = st / sc;
+            const v = sv / sc;
+            const x = chart.valToPos(t, "x") + ox;
+            const y = chart.valToPos(v, scale) + oy;
+            if (Number.isFinite(x) && Number.isFinite(y)) {
+              mp.push([x, y]);
+              mv.push(v);
+            }
+          };
+          for (let i = 0; i < tsms.length; i++) {
+            const key = Math.floor(tsms[i] / bms);
+            if (key !== cur) {
+              flush();
+              cur = key;
+              st = 0;
+              sv = 0;
+              sc = 0;
+            }
+            st += tsms[i];
+            sv += vals[i];
+            sc++;
+          }
+          flush();
+          pts = mp;
+          vals = mv;
+        }
+        out.push({ pts, vals });
       }
-      return { pts, vals };
+      return out;
     };
 
     // One cached layer per series: the traced Path2D outline (stroke) and
@@ -555,11 +550,15 @@ export function Chart({
     // ticker 10 Hz) the ticker just shifts the cached paths. That is the
     // whole point: 19 charts x 4 series were re-tessellated 10 times a
     // second for data that changes twice a second.
-    type Layer = {
+    type PaintedSegment = {
       stroke: Path2D;
       fill: Path2D | null;
       strokeStyle: string | CanvasGradient;
       fillStyle: string | CanvasGradient | null;
+    };
+    type Layer = {
+      /** one entry per contiguous finite run — never a path across a null */
+      paths: PaintedSegment[];
       width: number;
       dash: number[];
     };
@@ -581,7 +580,6 @@ export function Chart({
             s.dash ? s.dash.join(",") : "",
             s.fill ?? "",
             s.heat ? 1 : 0,
-            s.fillAuto ? 1 : 0,
             s.scale ?? "y",
             fnId(s.colorAt),
           ].join("~"),
@@ -589,51 +587,49 @@ export function Chart({
         .join(";");
 
     const rebuildLayers = (ctx: CanvasRenderingContext2D, bottom: number) => {
-      const collected: { pts: Array<[number, number]>; vals: number[] }[] = [];
+      const collected: Segment[][] = [];
       for (let si = 1; si < chart.series.length; si++) collected.push(collect(si));
       layers = [];
       for (let k = 0; k < collected.length; k++) {
         const spec = specsRef.current[k];
-        const { pts, vals } = collected[k];
-        if (!spec || pts.length < 2) continue;
-        // area fill under the spline — every series gets one, by the same
-        // rule as the core cells: the line colour at 22 % alpha, as a
-        // gradient where the line colour varies along x; explicit spec.fill
-        // wins
-        let fillPath: Path2D | null = null;
-        let fillStyle: string | CanvasGradient | null = null;
-        const wants = spec.fill || spec.heat || spec.colorAt || spec.fillAuto;
-        if (wants) {
-          const plain = spec.fill && !spec.heat && !spec.colorAt;
-          const colorAt = (i: number): string => {
-            if (spec.heat) return withAlpha(heatColor(vals[i]), 0.22);
-            if (spec.colorAt) return withAlpha(spec.colorAt(vals[i]), 0.22);
-            return withAlpha(spec.color, 0.22);
-          };
-          fillPath = new Path2D();
-          traceSmooth(fillPath, pts);
-          fillPath.lineTo(pts[pts.length - 1][0], bottom);
-          fillPath.lineTo(pts[0][0], bottom);
-          fillPath.closePath();
-          fillStyle = plain ? (spec.fill as string) : gradAlongX(ctx, pts, colorAt);
+        if (!spec) continue;
+        const paths: PaintedSegment[] = [];
+        for (const { pts, vals } of collected[k]) {
+          if (pts.length < 2) continue;
+          // area fill under the spline — an explicit fill wins; heat/colorAt
+          // series use a gradient in their own colour. Each segment is closed
+          // separately, so the fill cannot bridge a gap either.
+          let fillPath: Path2D | null = null;
+          let fillStyle: string | CanvasGradient | null = null;
+          const wants = spec.fill || spec.heat || spec.colorAt;
+          if (wants) {
+            const plain = spec.fill && !spec.heat && !spec.colorAt;
+            const colorAt = (i: number): string => {
+              if (spec.heat) return withAlpha(heatColor(vals[i]), 0.22);
+              if (spec.colorAt) return withAlpha(spec.colorAt(vals[i]), 0.22);
+              return withAlpha(spec.color, 0.22);
+            };
+            fillPath = new Path2D();
+            traceSmooth(fillPath, pts);
+            fillPath.lineTo(pts[pts.length - 1][0], bottom);
+            fillPath.lineTo(pts[0][0], bottom);
+            fillPath.closePath();
+            fillStyle = plain ? (spec.fill as string) : gradAlongX(ctx, pts, colorAt);
+          }
+          // the spline itself: heat series get a load-coloured gradient
+          // stroke, the rest their solid colour
+          const path = new Path2D();
+          traceSmooth(path, pts);
+          const strokeStyle: string | CanvasGradient = spec.heat
+            ? gradAlongX(ctx, pts, (i) => heatColor(vals[i]))
+            : spec.colorAt
+              ? gradAlongX(ctx, pts, (i) => spec.colorAt!(vals[i]))
+              : spec.color;
+          paths.push({ stroke: path, fill: fillPath, strokeStyle, fillStyle });
         }
-        // the spline itself: heat series get a load-coloured gradient
-        // stroke, the rest their solid colour
-        const path = new Path2D();
-        traceSmooth(path, pts);
-        const strokeStyle: string | CanvasGradient = spec.heat
-          ? gradAlongX(ctx, pts, (i) => heatColor(vals[i]))
-          : spec.colorAt
-            ? gradAlongX(ctx, pts, (i) => spec.colorAt!(vals[i]))
-            : spec.color;
-        layers.push({
-          stroke: path,
-          fill: fillPath,
-          strokeStyle,
-          fillStyle,
-          width: spec.width ?? 1.6,
-          dash: spec.dash ?? [],
-        });
+        if (paths.length > 0) {
+          layers.push({ paths, width: spec.width ?? 1.6, dash: spec.dash ?? [] });
+        }
       }
     };
 
@@ -707,17 +703,21 @@ export function Chart({
       if (dx !== 0) ctx.translate(dx, 0);
       // pass 1: the area fills
       for (const L of layers) {
-        if (!L.fill || L.fillStyle == null) continue;
-        ctx.fillStyle = L.fillStyle;
-        ctx.fill(L.fill);
+        for (const P of L.paths) {
+          if (!P.fill || P.fillStyle == null) continue;
+          ctx.fillStyle = P.fillStyle;
+          ctx.fill(P.fill);
+        }
       }
-      // pass 2: the splines
+      // pass 2: the splines (one Path2D per contiguous segment)
       for (const L of layers) {
         ctx.lineWidth = L.width;
         ctx.lineJoin = "round";
         ctx.setLineDash(L.dash);
-        ctx.strokeStyle = L.strokeStyle;
-        ctx.stroke(L.stroke);
+        for (const P of L.paths) {
+          ctx.strokeStyle = P.strokeStyle;
+          ctx.stroke(P.stroke);
+        }
       }
       ctx.setLineDash([]);
       ctx.restore();
@@ -857,20 +857,20 @@ export function Chart({
     return (
       <div className="chart-legend">
         {specs.map((s, i) => {
-          const v = lastNonNull(values[i]);
-          const note = legendNote?.(i);
+          // last element only: a trailing null must read «—», not resurrect
+          // the previous finite sample as if it were current
+          const v = lastShownValue(values[i]);
           return (
             <span className="legend-chip" key={s.label}>
               <i style={{ background: s.colorAt && v != null ? s.colorAt(v) : s.color }} />
               {s.label}
-              {legendValues && <b>{fmt ? fmt(v) : fmtNum(v, 1)}</b>}
-              {note != null && ` (${note})`}
+              <b>{fmt ? fmt(v) : fmtNum(v, 1)}</b>
             </span>
           );
         })}
       </div>
     );
-  }, [specs, values, fmt, legendValues, legendNote, showLegend, compact]);
+  }, [specs, values, fmt, showLegend, compact]);
 
   return (
     <div className={compact ? "chart chart-compact" : fill ? "chart chart-fill" : "chart"}>

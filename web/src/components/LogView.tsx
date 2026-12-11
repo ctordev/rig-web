@@ -16,6 +16,15 @@ import "@xterm/xterm/css/xterm.css"; // styles are small; the JS stays lazy
 const RECONNECT_MS = 2000;
 const RETRY_NOFILE_MS = 3000; // output file missing: poke again soon
 const META_WAIT_MS = 5000;    // connected but silent: treat the socket as stuck
+const FAILURES_BEFORE_ERROR = 3; // consecutive WS failures = persistent outage
+
+/** The server writes UI-started model logs as <LOG_DIR>/rig-web-<id>.log.
+ *  LOG_DIR is configurable, so the old `/tmp/rig-web-` prefix check
+ *  mislabeled every custom-dir log as externally started. */
+function isUiLogPath(path: string): boolean {
+  const name = path.split(/[\\/]/).pop() ?? "";
+  return /^rig-web-.+\.log$/i.test(name);
+}
 
 const TERM_THEME = {
   background: "#0a0e16",
@@ -29,6 +38,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
   const termRef = useRef<XTerm | null>(null);
   const [path, setPath] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
+  const [streamError, setStreamError] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
 
   useEffect(() => {
@@ -36,6 +46,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     termRef.current = null;
     setPath(null);
     setNotFound(false);
+    setStreamError(null);
     setAtBottom(true);
     if (!host || !modelId) return;
 
@@ -67,13 +78,38 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
         });
     };
 
+    let failures = 0;
+
+    const queueReconnect = () => {
+      if (disposed) return;
+      if (reconnect !== null) window.clearTimeout(reconnect);
+      reconnect = window.setTimeout(() => {
+        reconnect = null;
+        connect();
+      }, RECONNECT_MS);
+    };
+
+    const noteFailure = () => {
+      failures += 1;
+      if (failures >= FAILURES_BEFORE_ERROR) {
+        setStreamError("поток лога недоступен — переподключение…");
+      }
+    };
+
     const connect = () => {
       if (disposed) return;
       if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const sock = new WebSocket(
-        `${proto}//${location.host}/ws/log?model=${encodeURIComponent(modelId)}`,
-      );
+      let sock: WebSocket;
+      try {
+        sock = new WebSocket(
+          `${proto}//${location.host}/ws/log?model=${encodeURIComponent(modelId)}`,
+        );
+      } catch {
+        noteFailure();
+        queueReconnect();
+        return;
+      }
       sock.binaryType = "arraybuffer";
       ws = sock;
       let gotMeta = false;
@@ -94,25 +130,34 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
             const ctl = JSON.parse(e.data) as { type?: string; path?: string | null; error?: string };
             if (ctl.type === "meta") {
               gotMeta = true;
+              failures = 0;
+              setStreamError(null);
               if (metaTimer !== null) window.clearTimeout(metaTimer);
               setNotFound(!!ctl.error);
               setPath(ctl.path ?? null);
               if (!ctl.error && !ctl.path) {
-                // no output file yet (model loading) — reconnect a bit later
-                reconnect = window.setTimeout(() => sock.close(), RETRY_NOFILE_MS);
+                // no output file yet (model loading) — reconnect a bit later.
+                // This is a healthy socket, so do not count it as a failure.
+                window.setTimeout(() => {
+                  if (!disposed && ws === sock) sock.close();
+                }, RETRY_NOFILE_MS);
               }
             }
           } catch {
             /* not control JSON — ignore */
           }
         } else {
+          gotMeta = true;
+          failures = 0;
+          setStreamError(null);
           term?.write(new Uint8Array(e.data as ArrayBuffer));
         }
       };
       sock.onclose = () => {
         if (metaTimer !== null) window.clearTimeout(metaTimer);
         if (disposed) return;
-        reconnect = window.setTimeout(connect, RECONNECT_MS);
+        if (!gotMeta) noteFailure();
+        queueReconnect();
       };
     };
 
@@ -129,10 +174,20 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     document.addEventListener("visibilitychange", onVisible);
 
     void (async () => {
-      const [{ Terminal }, { FitAddon }] = await Promise.all([
-        import("@xterm/xterm"),
-        import("@xterm/addon-fit"),
-      ]);
+      let modules: [
+        typeof import("@xterm/xterm"),
+        typeof import("@xterm/addon-fit"),
+      ];
+      try {
+        modules = await Promise.all([
+          import("@xterm/xterm"),
+          import("@xterm/addon-fit"),
+        ]);
+      } catch {
+        if (!disposed) setStreamError("не удалось загрузить компонент терминала");
+        return;
+      }
+      const [{ Terminal }, { FitAddon }] = modules;
       if (disposed) return;
       term = new Terminal({
         fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
@@ -195,16 +250,22 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
           className={`log-live${running ? " on" : ""}`}
           title={running ? "процесс движка работает" : "процесс остановлен"}
         />
-        <span className="log-path mono" title={path ?? undefined}>
-          {notFound
-            ? "модель не найдена"
-            : path
-              ? path
-              : modelId
-                ? "ожидание вывода…"
-                : "нет активной модели"}
+        <span
+          className="log-path mono"
+          title={streamError ?? path ?? undefined}
+          style={streamError ? { color: "var(--red)" } : undefined}
+        >
+          {streamError
+            ? streamError
+            : notFound
+              ? "модель не найдена"
+              : path
+                ? path
+                : modelId
+                  ? "ожидание вывода…"
+                  : "нет активной модели"}
         </span>
-        {path && !path.includes("/tmp/rig-web-") && (
+        {path && !isUiLogPath(path) && (
           <span
             className="log-mode-hint muted"
             title="модель запущена вне web UI — её вывод пишет в свой файл терминала"
@@ -223,7 +284,13 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
       </div>
       <div className="log-body log-term-wrap">
         <div className="log-term-host" ref={hostRef} />
-        {!modelId && <div className="log-empty muted">движок остановлен — вывод появится при запуске модели</div>}
+        {streamError ? (
+          <div className="log-empty" role="alert" style={{ color: "var(--red)", textAlign: "center" }}>
+            {streamError}
+          </div>
+        ) : !modelId ? (
+          <div className="log-empty muted">движок остановлен — вывод появится при запуске модели</div>
+        ) : null}
       </div>
     </div>
   );

@@ -70,6 +70,9 @@ _pidfd_send = getattr(signal, "pidfd_send_signal", None)
 # and creates/kills/restarts through the REST endpoints in app.py.
 _SESSIONS: dict[int, "TermSession"] = {}
 _session_seq = 0
+# Зарезервированные, но ещё не зарегистрированные сессии (fork/exec в
+# процессе): лимит не должен обходиться параллельными create/restart.
+_session_starting = 0
 _session_lock = threading.Lock()
 
 # per-session output budget: a chatty `cat` behind a slow client must not
@@ -80,6 +83,13 @@ _session_lock = threading.Lock()
 _OUT_MAX_BYTES = 2 * 1024 * 1024
 _OUT_QUEUE_MAX = 1024     # secondary chunk cap, the byte budget binds first
 _READ_CHUNK = 65536
+
+# stdin queue: терминальный ввод мал, но WebSocket-клиент может зафлудить
+# megabyte-кадрами быстрее, чем pty их съест.  Держим и байтовый, и чанковый
+# бюджет; переполнение отбрасывает новый ввод (не разрывая shell) и логируется
+# с троттлингом.
+_WQ_MAX_BYTES = 2 * 1024 * 1024
+_WQ_MAX_CHUNKS = 1024
 
 # A silent-but-alive client is NEVER dropped (sessions are shared and their
 # windows step away for hours); the nudge exists only so a half-open TCP
@@ -95,6 +105,14 @@ _MIN_DIM, _MAX_DIM = 2, 1000
 
 class TermError(RuntimeError):
     """The bridge could not be set up (reported to the client as an error)."""
+
+
+class TermLimitError(TermError):
+    """Достигнут RIG_WEB_MAX_TERM_SESSIONS."""
+
+
+class TermNotFound(TermError):
+    """Сессия исчезла до атомарного restart."""
 
 
 class _Resize:
@@ -127,58 +145,102 @@ class _Client:
         self.ws = ws
         self.loop = loop
         self.dropped = False
-        self._outq: asyncio.Queue = asyncio.Queue(maxsize=_OUT_QUEUE_MAX)
+        self._outq: collections.deque = collections.deque()
+        self._queued_bytes = 0
+        self._wake = asyncio.Event()
+        self._close_queued = False
         self._sender = loop.create_task(self._send_loop())
 
+    @staticmethod
+    def _size(item) -> int:
+        if isinstance(item, bytes):
+            return len(item)
+        if isinstance(item, str):
+            return len(item.encode("utf-8", "replace"))
+        return 0
+
+    def _drop_oldest_output(self) -> bool:
+        """Drop the oldest data item (control frames stay)."""
+        for idx, item in enumerate(self._outq):
+            if isinstance(item, bytes):
+                del self._outq[idx]
+                self._queued_bytes = max(0, self._queued_bytes - len(item))
+                return True
+        return False
+
     def push(self, data: bytes | str) -> None:
-        try:
-            self._outq.put_nowait(data)
-        except asyncio.QueueFull:
+        if self._close_queued:
+            return
+        if isinstance(data, bytes) and len(data) > _OUT_MAX_BYTES:
+            data = data[-_OUT_MAX_BYTES:]
+        self._outq.append(data)
+        self._queued_bytes += self._size(data)
+        while self._queued_bytes > _OUT_MAX_BYTES and self._drop_oldest_output():
             if not self.dropped:
                 self.dropped = True
-                _log.warning("term: client behind, dropping output chunks")
+                _log.warning("term: client behind, dropping oldest output")
+        # вторичный предел на число чанков: защита от потока крошечных
+        # control/пустых кадров, которые байтовый бюджет не ловят
+        while len(self._outq) > _OUT_QUEUE_MAX:
+            if not self._drop_oldest_output():
+                if self._outq and self._outq[0] is not _CLOSE:
+                    old = self._outq.popleft()
+                    self._queued_bytes = max(
+                        0, self._queued_bytes - self._size(old))
+                else:
+                    break
+        self._wake.set()
 
     def request_close(self, text: str | None = None) -> None:
         """Orderly shutdown: `text` (if any) goes out ahead of the close."""
-        try:
-            if text is not None:
-                self._outq.put_nowait(text)
-            self._outq.put_nowait(_CLOSE)
-        except asyncio.QueueFull:
-            # the farewell would be dropped: tear the sender down NOW rather
-            # than leave its task and the socket hanging
-            if not self._sender.done():
-                self._sender.cancel()
-            try:
-                asyncio.get_running_loop().create_task(self._close_ws())
-            except RuntimeError:
-                pass
+        if self._close_queued:
+            return
+        if text is not None:
+            self._outq.append(text)
+            self._queued_bytes += self._size(text)
+        self._outq.append(_CLOSE)
+        self._close_queued = True
+        self._wake.set()
 
     async def _send_loop(self) -> None:
-        while True:
-            item = await self._outq.get()
-            if item is _CLOSE:
-                break
-            try:
-                if isinstance(item, str):
-                    await self.ws.send_text(item)
-                else:
-                    await self.ws.send_bytes(item)
-            except Exception:
-                break
-        await self._close_ws()
+        try:
+            while True:
+                while not self._outq:
+                    self._wake.clear()
+                    await self._wake.wait()
+                closing = False
+                while self._outq:
+                    item = self._outq.popleft()
+                    self._queued_bytes = max(
+                        0, self._queued_bytes - self._size(item))
+                    if item is _CLOSE:
+                        closing = True
+                        break
+                    try:
+                        if isinstance(item, str):
+                            await self.ws.send_text(item)
+                        else:
+                            await self.ws.send_bytes(item)
+                    except Exception:
+                        closing = True
+                        break
+                if closing:
+                    break
+        finally:
+            await self._close_ws()
 
     async def keepalive(self) -> bool:
-        """Nudge the socket so a half-open TCP surfaces as an error.
+        """Поставить no-op кадр в очередь отправителя, не конкурируя с ним.
 
-        An empty binary frame is a no-op for xterm (and stays inside the
-        existing protocol); a dead transport raises here.
+        Раньше keepalive делал второй concurrent ``send_bytes`` с таймаутом
+        5 с.  На медленном, но живом клиенте он ложно отсоединял окно.
+        Теперь кадр проходит через ту же упорядоченную очередь, а реальную
+        смерть транспорта определяет sender/uvicorn ping.
         """
-        try:
-            await asyncio.wait_for(self.ws.send_bytes(b""), timeout=5.0)
-            return True
-        except Exception:
+        if self._sender.done() or self._close_queued:
             return False
+        self.push(b"")
+        return True
 
     def stop(self) -> None:
         """Force: drop the queue and close the socket now.
@@ -187,6 +249,7 @@ class _Client:
         backlog to a socket that is going away. Orderly shutdowns (the exit
         frame) go through request_close().
         """
+        self._close_queued = True
         if not self._sender.done():
             self._sender.cancel()
         try:
@@ -259,11 +322,18 @@ class TermSession:
         self._overflow = False
         self._notified = False
         self._last_out = time.monotonic()
+        # stdin byte accounting (queue itself is bounded by chunks)
+        self._wq_bytes = 0
+        self._wq_bytes_lock = threading.Lock()
+        self._stdin_drop_logged = 0.0
         # shared session: output lands in a ring (the recent screen for late
         # attachers) and fans out to every attached client
         self._ring: collections.deque = collections.deque()
         self._ring_bytes = 0
         self._clients: list = []
+        # close() теперь может прийти из threadpool (REST kill/restart), а
+        # attach/dispatch живут на event loop: список клиентов защищаем локом
+        self._clients_lock = threading.Lock()
 
         # resolve and check the shell BEFORE forking: a missing/broken
         # $SHELL used to produce a session that died instantly with no
@@ -311,11 +381,12 @@ class TermSession:
                 self._pidfd = _pidfd_open(self.pid)
         except OSError:
             self._pidfd = None  # old kernel: the _exited/_pid_lock guard stays
+        self._shell_start_ticks = self._read_start_ticks(self.pid)
 
         try:
-            # stdin + resize FIFO: unbounded on purpose — terminal input is
-            # tiny, and dropping it would corrupt the user's commands
-            self._wq: queue.Queue = queue.Queue()
+            # stdin + resize FIFO: bounded both by chunks and bytes; writer
+            # below releases the byte reservation as it drains items
+            self._wq: queue.Queue = queue.Queue(maxsize=_WQ_MAX_CHUNKS)
             self._writer = threading.Thread(target=self._write_pty, daemon=True)
             self._reaper = threading.Thread(target=self._reap, daemon=True)
             self._reader = threading.Thread(target=self._read_pty, daemon=True)
@@ -334,9 +405,7 @@ class TermSession:
         """Tear down a session that failed before the bridge went live."""
         self.closed = True
         self._signal(signal.SIGKILL)
-        wq = getattr(self, "_wq", None)
-        if wq is not None:
-            wq.put(None)
+        self._wake_writer()
         for name in ("_writer", "_reaper"):
             thread = getattr(self, name, None)
             if thread is not None and thread.is_alive():
@@ -390,7 +459,7 @@ class TermSession:
         # os.write() on the same number drops the write into a reused
         # descriptor. The writer exits on the None sentinel or within its
         # select timeout, so the join is bounded.
-        self._wq.put(None)
+        self._wake_writer()
         self._writer.join(timeout=3.0)
         if self._writer.is_alive():
             # join() cannot be interrupted, but the writer never blocks for
@@ -426,7 +495,9 @@ class TermSession:
                 self._overflow = True  # once per session, not once per chunk
                 _log.warning("term: output budget exceeded (pid %s), oldest data dropped",
                              self.pid)
-        for client in list(self._clients):
+        with self._clients_lock:
+            clients = list(self._clients)
+        for client in clients:
             client.push(data)
 
     def attach(self, ws: WebSocket, loop) -> _Client:
@@ -436,15 +507,21 @@ class TermSession:
         could overflow the client's queue and log a false «behind» warning.
         """
         client = _Client(ws, loop)
-        self._clients.append(client)
-        if self._ring:
-            client.push(b"".join(self._ring))
+        with self._clients_lock:
+            if self.closed:
+                client.request_close(json.dumps({"type": "exit"}))
+                return client
+            self._clients.append(client)
+            ring = b"".join(self._ring) if self._ring else b""
+        if ring:
+            client.push(ring)
         return client
 
     def detach(self, client) -> None:
         """Forget a websocket; the session and the shell live on."""
-        if client in self._clients:
-            self._clients.remove(client)
+        with self._clients_lock:
+            if client in self._clients:
+                self._clients.remove(client)
         client.stop()
 
     # ------------------------------------------------------------- input way
@@ -472,9 +549,18 @@ class TermSession:
             pass
         try:
             while True:
-                item = self._wq.get()
+                try:
+                    item = self._wq.get(timeout=0.5)
+                except queue.Empty:
+                    # close() may be unable to enqueue the sentinel into a
+                    # full queue; closed + empty is the same stop condition
+                    if self.closed:
+                        break
+                    continue
                 if item is None:
                     break
+                if isinstance(item, bytes):
+                    self._release_wq_bytes(len(item))
                 if self.closed:
                     continue  # session over: drain and discard
                 if isinstance(item, _Resize):
@@ -513,11 +599,54 @@ class TermSession:
                 pass
             self._writer_done.set()
 
+    def _wake_writer(self) -> None:
+        """Best-effort sentinel; writer also polls ``closed`` on timeout."""
+        try:
+            self._wq.put_nowait(None)
+        except (queue.Full, AttributeError):
+            pass
+
+    def _release_wq_bytes(self, size: int) -> None:
+        with self._wq_bytes_lock:
+            self._wq_bytes = max(0, self._wq_bytes - size)
+
+    def _note_stdin_drop(self, size: int) -> None:
+        now = time.monotonic()
+        if now - self._stdin_drop_logged >= 5.0:
+            self._stdin_drop_logged = now
+            _log.warning(
+                "term: stdin budget exceeded (pid %s), dropping %s bytes",
+                self.pid, size)
+
     def write(self, data: bytes) -> None:
-        """Queue stdin for the pty writer (non-blocking, order-preserving)."""
-        if self.closed:
+        """Queue stdin for the pty writer (non-blocking, order-preserving).
+
+        Очередь ограничена байтами и чанками.  При переполнении отбрасывается
+        новый ввод: это лучше, чем безграничная память или незаметная порча
+        уже принятой команды.
+        """
+        if self.closed or not data:
             return
-        self._wq.put(data)
+        if not isinstance(data, bytes):
+            data = bytes(data)
+        size = len(data)
+        if size > _WQ_MAX_BYTES:
+            self._note_stdin_drop(size)
+            return
+        with self._wq_bytes_lock:
+            if self._wq_bytes + size > _WQ_MAX_BYTES:
+                allowed = False
+            else:
+                self._wq_bytes += size
+                allowed = True
+        if not allowed:
+            self._note_stdin_drop(size)
+            return
+        try:
+            self._wq.put_nowait(data)
+        except queue.Full:
+            self._release_wq_bytes(size)
+            self._note_stdin_drop(size)
 
     def resize(self, cols, rows) -> None:
         """Queue a window-size change for the writer thread.
@@ -536,7 +665,10 @@ class TermSession:
             _log.debug("term: ignoring resize with bad dimensions cols=%r rows=%r",
                        cols, rows)
             return
-        self._wq.put(_Resize(size_cols, size_rows))
+        try:
+            self._wq.put_nowait(_Resize(size_cols, size_rows))
+        except queue.Full:
+            _log.debug("term: resize dropped, stdin queue is full (pid %s)", self.pid)
 
     # -------------------------------------------------------------- teardown
     # close() gives the shell this long to react to SIGHUP before the reaper
@@ -592,6 +724,55 @@ class TermSession:
                 except OSError:
                     pass
 
+    @staticmethod
+    def _read_start_ticks(pid: int) -> int:
+        """Поле starttime из /proc/<pid>/stat (0, если процесс недоступен)."""
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as fh:
+                stat = fh.read()
+        except OSError:
+            return 0
+        end = stat.rfind(b")")  # comm may hold spaces and parentheses
+        if end < 0:
+            return 0
+        fields = stat[end + 2:].split()
+        # после state (поле 3) starttime — поле 22, то есть индекс 19
+        if len(fields) <= 19:
+            return 0
+        try:
+            return int(fields[19])
+        except ValueError:
+            return 0
+
+    def _session_id_is_ours(self) -> bool:
+        """Можно ли ещё безопасно адресовать session id нашим pid.
+
+        Пока shell — zombie (WNOWAIT), pid не переиспользуется.  После reap
+        проверяем starttime: если номер уже занят другим лидером сессии, sweep
+        по session id мог бы задеть чужие процессы.
+        """
+        if not self._shell_start_ticks:
+            return True  # старый kernel/proc недоступен: лучший доступный путь
+        current = self._read_start_ticks(self.pid)
+        return current in (0, self._shell_start_ticks)
+
+    def _sweep_session_jobs(self) -> None:
+        """SIGKILL всем оставшимся процессам сессии, даже после смерти shell.
+
+        Вызывается из reaper после наблюдения выхода shell.  В отличие от
+        _signal(), не возвращается по _exited: фоновые job'ы переживают shell,
+        и именно их надо добить.  От переиспользования pid защищает проверка
+        starttime лидера сессии.
+        """
+        if not self._session_id_is_ours():
+            _log.warning("term: skip session sweep, pid %s was reused", self.pid)
+            return
+        for pid in self._session_pids():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
     def _session_pids(self) -> list[int]:
         """Pids of the live processes left in the shell's session.
 
@@ -646,12 +827,10 @@ class TermSession:
         """waitpid once; True when the shell is collected (or not ours)."""
         try:
             pid, _ = os.waitpid(self.pid, flags)
-        except ChildProcessError:
-            # already reaped by someone else: stop signalling this pid
+        except (ChildProcessError, OSError):
+            # already reaped by someone else / not our child: stop signalling
             self._note_exited()
-            return True
-        except OSError:
-            self._note_exited()
+            self._to_loop(self._shell_gone)
             return True
         if pid == self.pid:
             self._note_exited()
@@ -662,6 +841,40 @@ class TermSession:
             self._to_loop(self._shell_gone)
             return True
         return False
+
+    def _poll_shell(self) -> tuple[bool, bool]:
+        """(dead, pinned): заметить выход shell, по возможности не reaping.
+
+        WNOWAIT оставляет shell zombie, поэтому его pid/session id нельзя
+        переиспользовать, пока мы делаем SIGKILL-sweep фоновых job'ов.  На
+        системах без waitid/WNOWAIT остаётся старый waitpid (sweep делается
+        сразу после него, с проверкой starttime).
+        """
+        waitid = getattr(os, "waitid", None)
+        wnowait = getattr(os, "WNOWAIT", 0)
+        if waitid is not None and wnowait:
+            try:
+                info = waitid(os.P_PID, self.pid,
+                              os.WEXITED | os.WNOHANG | wnowait)
+            except (ChildProcessError, OSError):
+                info = None
+            else:
+                if info is None:
+                    return False, False
+                return True, True
+        return self._wait_pid(os.WNOHANG), False
+
+    def _reap_one(self) -> bool:
+        dead, pinned = self._poll_shell()
+        if not dead:
+            return False
+        # shell мог умереть раньше своих background jobs; добиваем их, пока
+        # session id ещё принадлежит нашему zombie (или сразу после fallback
+        # waitpid с проверкой starttime)
+        self._sweep_session_jobs()
+        if pinned and not self._wait_pid(os.WNOHANG):
+            return False  # гонка с другим reaper'ом: повторим на следующем тике
+        return True
 
     def _reap(self) -> None:
         """Collect the shell so a broken connection never leaves a zombie.
@@ -676,18 +889,18 @@ class TermSession:
         dedicated thread waits instead.
         """
         while not self.closed:
-            if self._wait_pid(os.WNOHANG):
+            if self._reap_one():
                 return
             time.sleep(0.2)
         deadline = time.monotonic() + self._KILL_GRACE_SEC
         while time.monotonic() < deadline:
-            if self._wait_pid(os.WNOHANG):
+            if self._reap_one():
                 return
             time.sleep(0.05)
         self._signal(signal.SIGKILL)
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
-            if self._wait_pid(os.WNOHANG):
+            if self._reap_one():
                 return
             time.sleep(0.05)
         _log.warning("term: pid %s survived SIGKILL", self.pid)
@@ -724,14 +937,22 @@ class TermSession:
         # hung session survived close() and the reaper waited forever
         self._signal(signal.SIGCONT)
         self._signal(signal.SIGHUP)
-        self._wq.put(None)  # wake the writer if it waits on the queue
-        for client in list(self._clients):
-            self._clients.remove(client)
-            client.request_close(exit_text)
+        self._wake_writer()  # wake the writer if it waits on the queue
+        with self._clients_lock:
+            clients = list(self._clients)
+            self._clients.clear()
+        if clients:
+            # close() может идти из threadpool (REST kill/restart): операции
+            # asyncio.Queue/Event конкретного клиента выполняем на его loop
+            self._to_loop(self._close_clients, clients, exit_text)
         with _session_lock:
             if _SESSIONS.get(self.sid) is self:
                 del _SESSIONS[self.sid]
         _log.info("term: session %s closed (pid %s)", self.sid, self.pid)
+
+    def _close_clients(self, clients, exit_text) -> None:
+        for client in clients:
+            client.request_close(exit_text)
 
 
 # --------------------------------------------------------------- registry
@@ -742,13 +963,40 @@ def _next_sid() -> int:
         return _session_seq
 
 
+def _reserve_session_locked() -> int:
+    """Занять слот и id под новую сессию; вызывается с _session_lock."""
+    global _session_seq, _session_starting
+    if len(_SESSIONS) + _session_starting >= config.MAX_TERM_SESSIONS:
+        raise TermLimitError(
+            f"слишком много терминальных сессий (максимум {config.MAX_TERM_SESSIONS})")
+    _session_seq += 1
+    _session_starting += 1
+    return _session_seq
+
+
+def _finish_session_reservation(sid: int, session: TermSession | None) -> None:
+    global _session_starting
+    with _session_lock:
+        _session_starting = max(0, _session_starting - 1)
+        if session is not None:
+            _SESSIONS[sid] = session
+
+
 def create_session(loop) -> int:
     """Fork a new shell session and register it; returns its id."""
-    sid = _next_sid()
-    session = TermSession(sid, loop)
     with _session_lock:
-        _SESSIONS[sid] = session
-    _log.info("term: session %s started (pid %s)", sid, session.pid)
+        sid = _reserve_session_locked()
+    try:
+        session = TermSession(sid, loop)
+    except TermError:
+        _finish_session_reservation(sid, None)
+        raise
+    except Exception as exc:
+        _finish_session_reservation(sid, None)
+        raise TermError(f"не удалось создать pty-сессию: {exc}") from exc
+    _finish_session_reservation(sid, session)
+    _log.info("term: session %s started (pid %s)", sid,
+              getattr(session, "pid", "?"))
     return sid
 
 
@@ -778,10 +1026,41 @@ def kill_session(sid: int) -> bool:
 
 
 def restart_session(sid: int, loop) -> int:
-    """Kill a session and start a replacement: the button for a hung
-    process. Returns the new session's id."""
-    kill_session(sid)
-    return create_session(loop)
+    """Kill a session and start a replacement atomically.
+
+    Старая сессия удаляется из реестра и слот резервируется под замену в
+    одной критической секции: два параллельных restart не создадут две
+    замены, а create не уведёт зарезервированный слот.  Старый shell
+    завершается уже после этого, вне _session_lock.
+    """
+    global _session_starting
+    with _session_lock:
+        old = _SESSIONS.get(sid)
+        if old is None or old.closed:
+            raise TermNotFound(f"сессия {sid} не найдена")
+        del _SESSIONS[sid]
+        try:
+            new_sid = _reserve_session_locked()
+        except Exception:
+            _SESSIONS[sid] = old  # откат: лимит важнее, старая ещё жива
+            raise
+    try:
+        old.close(json.dumps({"type": "exit"}))
+    except Exception:
+        _finish_session_reservation(new_sid, None)
+        raise
+    try:
+        session = TermSession(new_sid, loop)
+    except TermError:
+        _finish_session_reservation(new_sid, None)
+        raise
+    except Exception as exc:
+        _finish_session_reservation(new_sid, None)
+        raise TermError(f"не удалось создать pty-сессию: {exc}") from exc
+    _finish_session_reservation(new_sid, session)
+    _log.info("term: session %s restarted as %s (pid %s)",
+              sid, new_sid, getattr(session, "pid", "?"))
+    return new_sid
 
 
 # ------------------------------------------------------------------ bridge
@@ -847,14 +1126,42 @@ async def run_session(ws: WebSocket, sid: int | None) -> None:
                 await ws.close()
                 return
         if session is None:
-            session = get_session(create_session(asyncio.get_running_loop()))
-            assert session is not None
+            new_sid = create_session(asyncio.get_running_loop())
+            session = get_session(new_sid)
+            if session is None:
+                raise TermError(f"сессия {new_sid} исчезла сразу после создания")
+    except TermLimitError as exc:
+        _log.warning("term: session limit reached: %s", exc)
+        try:
+            await ws.send_text(json.dumps(
+                {"type": "error", "code": 429, "error": str(exc)}))
+        except Exception:
+            pass
+        try:
+            await ws.close(code=1013)
+        except Exception:
+            pass
+        return
     except TermError as exc:
         # pty/fork/exec could not be set up: the client gets the reason in
         # the terminal instead of a silently closed socket
         _log.error("term: cannot start a session: %s", exc)
         try:
             await ws.send_text(json.dumps({"type": "error", "error": str(exc)}))
+        except Exception:
+            pass
+        try:
+            await ws.close()
+        except Exception:
+            pass
+        return
+    except Exception as exc:
+        # не assert/пустой traceback наружу: любая неожиданная ошибка setup
+        # превращается в error-фрейм
+        _log.exception("term: unexpected session setup failure")
+        try:
+            await ws.send_text(json.dumps(
+                {"type": "error", "error": f"не удалось открыть сессию: {exc}"}))
         except Exception:
             pass
         try:
