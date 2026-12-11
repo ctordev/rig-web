@@ -480,8 +480,10 @@ export function Comfy({
             )}
           </div>
           <div className="speed-mini-grid speed-mini-grid-3">
+            {/* no titles above the charts: the legends carry the same text
+                («загрузка, %», «VRAM, ГиБ», «GPU N … °C») — a title would
+                only duplicate it */}
             <div className="speed-mini">
-              <div className="speed-mini-title">загрузка, %</div>
               <Chart
                 times={devHist.times}
                 values={[devHist.util]}
@@ -493,7 +495,6 @@ export function Comfy({
               />
             </div>
             <div className="speed-mini">
-              <div className="speed-mini-title">VRAM, ГиБ</div>
               <Chart
                 times={devHist.times}
                 values={[devHist.vram]}
@@ -505,7 +506,6 @@ export function Comfy({
               />
             </div>
             <div className="speed-mini">
-              <div className="speed-mini-title">температура, °C</div>
               <Chart
                 times={tempHist.times}
                 values={tempHist.series}
@@ -514,7 +514,7 @@ export function Comfy({
                 windowSec={60}
                 yLowerAt={20}
                 yMaxAtLeast={75}
-                fmt={(v) => fmtNum(v, 0)}
+                fmt={(v) => (v != null ? `${fmtNum(v, 0)} °C` : "—")}
                 emptyHint="карты процесса не видно"
               />
             </div>
