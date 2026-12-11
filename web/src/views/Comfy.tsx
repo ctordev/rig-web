@@ -100,11 +100,11 @@ function stageLabel(cls: string | null | undefined): string | null {
   return cls;
 }
 
-// what each operation does, in one line: the hint follows the run's stage
 // per-card line colors for the temperature chart of the process's active
 // cards (one series per card, the palette cycles when there are more)
 const GPU_COLORS = [C.blue, C.green, C.cyan, C.pink, C.violet, C.amber, C.red];
 
+// what each operation does, in one line: the hint follows the run's stage
 function stageHint(cls: string | null | undefined): string | null {
   if (!cls) return null;
   if (cls.includes("Loader")) return "веса модели читаются с диска в память/VRAM";
@@ -265,6 +265,9 @@ export function Comfy({
   }, [cfg, points]);
   // temperature history of those cards: one series per card
   const tempHist = useMemo(() => {
+    // no active card → no series at all, so the chart's placeholder shows
+    // (a non-empty times with zero series would draw a bare empty axis)
+    if (activeIdxs.length === 0) return { times: [], series: [] };
     const times: number[] = [];
     const perIdx = new Map<number, (number | null)[]>();
     for (const idx of activeIdxs) perIdx.set(idx, []);
