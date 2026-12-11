@@ -457,6 +457,41 @@ body {
   color: var(--text);
 }
 
+/* The numbers change width as they change value (5.5 % → 100.0 %) and the
+   table used to jitter with them: a fixed layout pins every column except
+   the process name, and the cells never wrap — a long name ellipsizes
+   instead. The widths leave room for the widest value AND the «↓/↑» mark. */
+.procs-table {
+  table-layout: fixed;
+}
+
+.procs-table th,
+.procs-table td {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.procs-table th:nth-child(1),
+.procs-table td:nth-child(1) {
+  width: 64px;
+}
+
+.procs-table th:nth-child(3),
+.procs-table td:nth-child(3) {
+  width: 76px;
+}
+
+.procs-table th:nth-child(4),
+.procs-table td:nth-child(4) {
+  width: 76px;
+}
+
+.procs-table th:nth-child(5),
+.procs-table td:nth-child(5) {
+  width: 92px;
+}
+
 @media (max-width: 880px) {
   .dash-row3 {
     grid-template-columns: minmax(0, 1fr);
