@@ -1,4 +1,4 @@
-"""ComfyUI integration: the image daemon's status, metrics and control.
+"""ComfyUI integration: the image daemon's status, statistics and control.
 
 ComfyUI runs as its own systemd unit (comfyui.service) on its own port; it
 fixes its CUDA device at launch and the GUI cannot move it, so switching the
@@ -6,29 +6,114 @@ card rewrites the unit's --cuda-device and restarts the unit — the one honest
 way to move the daemon. The unit lives on the rig (deployed by hand, not by
 rig-web's deploy): every call below degrades to "not installed" instead of
 raising, and the UI hides its tab entirely when that is the answer.
+
+The numbers come from the routes documented on docs.comfy.org:
+
+* ``/system_stats`` — OS, RAM, Python/torch versions, the package set
+  (frontend, workflow templates, …) and every visible device with its
+  total/free VRAM and torch's own allocation;
+* ``/queue`` — the live queue; each entry carries the prompt, so the model
+  files, sampler knobs and latent size of every running and pending job are
+  summarized here (the workflows themselves never leave the rig);
+* ``/history`` — the finished runs. History keeps the executor's messages with
+  millisecond timestamps, so a run's duration is derived from
+  ``execution_start`` → ``execution_success``;
+* ``/models``, ``/object_info``, ``/extensions``, ``/embeddings`` — the model
+  inventory and the node/extension counts;
+* the systemd unit — uptime, restarts, RSS, CPU and threads of the daemon.
+
+The ``/ws`` event bus is deliberately not used: ComfyUI addresses execution
+events (progress, execution_start/success) to the client that submitted the
+prompt, so a passive observer would see nothing but the broadcast `status`.
+The elapsed time of a running prompt is tracked locally instead — the moment
+its id first shows up in ``queue_running``.
 """
 import json
 import re
 import subprocess
+import threading
+import time
 import urllib.request
 from pathlib import Path
 
 PORT = 8188
 UNIT = "comfyui"
 UNIT_PATH = Path("/etc/systemd/system/comfyui.service")
+BASE = f"http://127.0.0.1:{PORT}"
 
+# folder_paths registers non-model trees too; they must not show up in the
+# inventory as "models" (custom_nodes would dwarf everything else)
+_NON_MODEL = {"custom_nodes", "datasets", "configs", "classifiers"}
+
+# input keys that name a model file inside a prompt's nodes
+_MODEL_KEYS = ("ckpt_name", "unet_name", "clip_name", "vae_name", "lora_name",
+               "control_net_name", "style_model_name", "clip_vision_name",
+               "audio_encoder_name", "upscale_model_name")
+
+_HISTORY_REFRESH_SEC = 30.0
+_INVENTORY_REFRESH_SEC = 300.0
+_KEPT = 500
+
+_lock = threading.Lock()
+_seen: dict[str, float] = {}       # prompt_id -> when it first appeared running
+_meta: dict[str, dict] = {}        # prompt_id -> summary parsed from /queue
+_history: dict = {"ts": 0.0, "items": [], "total": 0, "ok": 0, "err": 0,
+                  "avg_ms": None, "sec_per_step": None, "last_ms": None,
+                  "last_at": None, "cached_avg": None}
+_inventory: dict = {"ts": 0.0, "folders": [], "files": 0, "nodes": None,
+                    "extensions": None, "embeddings": None}
+_cpu_prev = {"ts": 0.0, "ns": 0}
+_refreshing = {"history": False, "inventory": False}
+_last_running = 0
+
+
+# --------------------------------------------------------------------- unit
 
 def installed() -> bool:
     return UNIT_PATH.is_file()
 
 
-def active() -> bool:
+def _unit_props() -> dict[str, str]:
+    """systemctl show as a dict; {} when the unit cannot be queried."""
+    props = ("ActiveState", "SubState", "Result", "NRestarts", "MainPID",
+             "MemoryCurrent", "CPUUsageNSec", "TasksCurrent",
+             "ExecMainStartTimestampMonotonic")
     try:
-        r = subprocess.run(["systemctl", "is-active", UNIT],
+        r = subprocess.run(["systemctl", "show", UNIT,
+                            *[f"--property={p}" for p in props]],
                            capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    return (r.stdout or "").strip() == "active"
+        return {}
+    out: dict[str, str] = {}
+    for line in (r.stdout or "").splitlines():
+        key, _, value = line.partition("=")
+        if key:
+            out[key] = value
+    return out
+
+
+def _num(value: str | None) -> float | None:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def active() -> bool:
+    return _unit_props().get("ActiveState") == "active"
+
+
+def _uptime_sec(mono_us: str | None) -> float | None:
+    """Seconds since the unit entered its active state."""
+    mono = _num(mono_us)
+    if not mono:
+        return None
+    try:
+        with open("/proc/uptime", "r", encoding="ascii") as fh:
+            boot = float(fh.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return max(0.0, boot - mono / 1_000_000)
 
 
 def unit_devices() -> list[int]:
@@ -56,9 +141,11 @@ def unit_default_device() -> int | None:
     return int(m.group(1)) if m else None
 
 
+# --------------------------------------------------------------------- http
+
 def _http(path: str, timeout: float = 3.0):
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}", timeout=timeout) as r:
+        with urllib.request.urlopen(f"{BASE}{path}", timeout=timeout) as r:
             return json.loads(r.read().decode())
     except Exception:  # noqa: BLE001 - absent daemon: no metrics, not an error
         return None
@@ -71,38 +158,405 @@ def _gib(value) -> float | None:
         return None
 
 
+# ------------------------------------------------------------------ prompts
+
+def _summarize_prompt(prompt: dict) -> dict:
+    """What is worth showing about one queued prompt: its model files, the
+    sampler knobs and the latent size. The full workflow stays on the rig."""
+    files: list[str] = []
+    loras: list[str] = []
+    primary = None
+    steps = cfg = sampler = seed = width = height = None
+    for node in (prompt or {}).values():
+        if not isinstance(node, dict):
+            continue
+        inp = node.get("inputs") or {}
+        for key in _MODEL_KEYS:
+            val = inp.get(key)
+            if not isinstance(val, str) or not val or val in files:
+                continue
+            files.append(val)
+            if key in ("ckpt_name", "unet_name") and primary is None:
+                primary = val
+            elif key == "lora_name":
+                loras.append(val)
+        if steps is None and isinstance(inp.get("steps"), (int, float)):
+            steps = int(inp["steps"])
+        if cfg is None and isinstance(inp.get("cfg"), (int, float)):
+            cfg = round(float(inp["cfg"]), 2)
+        if sampler is None and isinstance(inp.get("sampler_name"), str):
+            sampler = inp["sampler_name"]
+        if seed is None and isinstance(inp.get("seed"), (int, float)):
+            seed = int(inp["seed"])
+        if width is None and isinstance(inp.get("width"), (int, float)):
+            width = int(inp["width"])
+        if height is None and isinstance(inp.get("height"), (int, float)):
+            height = int(inp["height"])
+    return {
+        "files": files,
+        "primary": primary or (files[0] if files else ""),
+        "loras": loras,
+        "nodes": len(prompt or {}),
+        "steps": steps,
+        "cfg": cfg,
+        "sampler": sampler,
+        "seed": seed,
+        "width": width,
+        "height": height,
+    }
+
+
+def _queue_items(queue: dict | None) -> tuple[list[dict], list[dict]]:
+    """Running and pending queue entries as summaries."""
+    running: list[dict] = []
+    pending: list[dict] = []
+    for key, bucket in (("running", running), ("pending", pending)):
+        for item in (queue or {}).get(f"queue_{key}") or []:
+            try:
+                number, pid, prompt = item[0], str(item[1]), item[2]
+            except (TypeError, IndexError, KeyError):
+                continue
+            meta = _summarize_prompt(prompt if isinstance(prompt, dict) else {})
+            meta.update({"id": pid, "number": number})
+            bucket.append(meta)
+    return running, pending
+
+
+def _remember(items: list[dict]) -> None:
+    """Keep queue summaries (a finished run's history entry names the same
+    files) and cap both maps."""
+    now = time.time()
+    with _lock:
+        for it in items:
+            _meta[it["id"]] = it
+            _seen.setdefault(it["id"], now)
+        while len(_meta) > _KEPT:
+            _meta.pop(next(iter(_meta)), None)
+        while len(_seen) > _KEPT:
+            _seen.pop(next(iter(_seen)), None)
+
+
+# ------------------------------------------------------------------- history
+
+def _history_all() -> dict:
+    """Fetch and summarize /history (the daemon's in-memory run journal)."""
+    data = _http("/history?max_items=200", timeout=20.0)
+    if not isinstance(data, dict):
+        return {}
+    items: list[dict] = []
+    ok = err = 0
+    durations: list[float] = []
+    per_step: list[float] = []
+    cached: list[int] = []
+    last_at = last_ms = None
+    for pid, entry in data.items():
+        if not isinstance(entry, dict):
+            continue
+        prompt = entry.get("prompt") or []
+        prompt_dict = prompt[2] if len(prompt) > 2 and isinstance(prompt[2], dict) else {}
+        meta = _summarize_prompt(prompt_dict)
+        status = entry.get("status") or {}
+        start_ms = end_ms = None
+        cached_nodes = 0
+        error = ""
+        for msg in status.get("messages") or []:
+            try:
+                event, payload = msg[0], (msg[1] or {})
+            except (TypeError, IndexError):
+                continue
+            ts = payload.get("timestamp")
+            if event == "execution_start":
+                start_ms = ts or start_ms
+            elif event == "execution_cached":
+                cached_nodes = len(payload.get("nodes") or [])
+            elif event in ("execution_success", "execution_error", "execution_interrupted"):
+                end_ms = ts or end_ms
+            if event == "execution_error":
+                error = str(payload.get("exception_message")
+                            or payload.get("exception_type") or "")
+        status_str = status.get("status_str") or ("success" if status.get("completed") else "error")
+        if status_str == "success":
+            ok += 1
+        else:
+            err += 1
+        dur = None
+        sec_per_step = None
+        if start_ms and end_ms and end_ms >= start_ms:
+            dur = end_ms - start_ms
+            durations.append(dur)
+            last_ms = dur
+            if meta["steps"]:
+                sec_per_step = dur / 1000.0 / meta["steps"]
+                per_step.append(sec_per_step)
+        cached.append(cached_nodes)
+        outputs = entry.get("outputs") or {}
+        out_count = 0
+        for out in outputs.values():
+            if isinstance(out, dict):
+                for val in out.values():
+                    if isinstance(val, list):
+                        out_count += len(val)
+        at = (end_ms or start_ms or 0) / 1000.0
+        if at:
+            last_at = at
+        items.append({
+            "id": pid,
+            "at": at or None,
+            "ms": dur,
+            "sec_per_step": round(sec_per_step, 2) if sec_per_step else None,
+            "status": status_str,
+            "error": error[:200],
+            "model": meta["primary"],
+            "loras": meta["loras"],
+            "files": meta["files"],
+            "steps": meta["steps"],
+            "size": [meta["width"], meta["height"]]
+            if meta["width"] and meta["height"] else None,
+            "cached": cached_nodes,
+            "outputs": out_count,
+        })
+    items.sort(key=lambda r: r["at"] or 0, reverse=True)
+    return {
+        "ts": time.time(),
+        "items": items,
+        "total": len(items),
+        "ok": ok,
+        "err": err,
+        "avg_ms": round(sum(durations) / len(durations)) if durations else None,
+        "sec_per_step": round(sum(per_step) / len(per_step), 2) if per_step else None,
+        "last_ms": last_ms,
+        "last_at": last_at,
+        "cached_avg": round(sum(cached) / len(cached), 1) if cached else None,
+    }
+
+
+def _maybe_history(now: float) -> None:
+    """Stale-while-revalidate: a poll never waits on the heavy /history."""
+    with _lock:
+        stale = now - _history["ts"] > _HISTORY_REFRESH_SEC
+        if not stale or _refreshing["history"]:
+            return
+        _refreshing["history"] = True
+
+    def work() -> None:
+        try:
+            fresh = _history_all()
+            if fresh:
+                with _lock:
+                    _history.update(fresh)
+        finally:
+            with _lock:
+                _refreshing["history"] = False
+
+    threading.Thread(target=work, daemon=True, name="rig-web-comfy-history").start()
+
+
+# ----------------------------------------------------------------- inventory
+
+def _inventory_all() -> dict:
+    folders: list[dict] = []
+    total = 0
+    types = _http("/models", timeout=5.0)
+    for key in types if isinstance(types, list) else []:
+        if key in _NON_MODEL:
+            continue
+        files = _http(f"/models/{key}", timeout=5.0)
+        if not isinstance(files, list) or not files:
+            continue
+        folders.append({"key": key, "files": len(files)})
+        total += len(files)
+    folders.sort(key=lambda f: (-f["files"], f["key"]))
+    nodes = _http("/object_info", timeout=30.0)
+    ext = _http("/extensions", timeout=5.0)
+    emb = _http("/embeddings", timeout=5.0)
+    return {
+        "ts": time.time(),
+        "folders": folders,
+        "files": total,
+        "nodes": len(nodes) if isinstance(nodes, dict) else None,
+        "extensions": len(ext) if isinstance(ext, list) else None,
+        "embeddings": len(emb) if isinstance(emb, list) else None,
+    }
+
+
+def _maybe_inventory(now: float) -> None:
+    with _lock:
+        stale = now - _inventory["ts"] > _INVENTORY_REFRESH_SEC
+        if not stale or _refreshing["inventory"]:
+            return
+        _refreshing["inventory"] = True
+
+    def work() -> None:
+        try:
+            fresh = _inventory_all()
+            with _lock:
+                _inventory.update(fresh)
+        finally:
+            with _lock:
+                _refreshing["inventory"] = False
+
+    threading.Thread(target=work, daemon=True, name="rig-web-comfy-inventory").start()
+
+
+# -------------------------------------------------------------------- status
+
+def _not_installed() -> dict:
+    return {
+        "installed": False, "active": False, "state": "", "sub_state": "",
+        "devices_cfg": [], "default_device": None, "devices": [],
+        "queue_running": 0, "queue_pending": 0, "queue_remaining": None,
+        "running": [], "pending": [], "runs": [],
+        "history": {"total": 0, "ok": 0, "err": 0, "avg_ms": None,
+                    "sec_per_step": None, "last_ms": None, "last_at": None,
+                    "cached_avg": None},
+        "inventory": {"folders": [], "files": 0, "nodes": None,
+                      "extensions": None, "embeddings": None},
+        "packages": [], "argv": [],
+        "port": PORT,
+    }
+
+
 def status() -> dict:
-    """One poll for the tab: the unit, the versions and the queues."""
+    """One poll for the tab: the unit, the daemon's own statistics, the queue
+    and the recently finished runs."""
+    global _last_running
     if not installed():
-        return {"installed": False, "active": False, "devices_cfg": [],
-                "default_device": None, "devices": [], "queue_running": 0,
-                "queue_pending": 0}
-    stats = _http("/system_stats") if active() else None
-    queue = _http("/queue") if active() else None
+        return _not_installed()
+
+    now = time.time()
+    props = _unit_props()
+    state = props.get("ActiveState") or ("active" if active() else "inactive")
+    is_active = state == "active"
+
+    stats = _http("/system_stats") if is_active else None
+    queue = _http("/queue") if is_active else None
     system = (stats or {}).get("system") or {}
+
     devices = []
     for d in (stats or {}).get("devices") or []:
         devices.append({
             "name": str(d.get("name") or ""),
             "type": str(d.get("type") or ""),
+            "index": d.get("index"),
             "vram_total_gib": _gib(d.get("vram_total")),
             "vram_free_gib": _gib(d.get("vram_free")),
+            "torch_total_gib": _gib(d.get("torch_vram_total")),
+            "torch_free_gib": _gib(d.get("torch_vram_free")),
         })
+
+    running, pending = _queue_items(queue)
+    _remember(running + pending)
+    # the queue just drained: a run finished, so make the history refresh
+    # immediate instead of waiting out the interval
+    if _last_running and not running:
+        with _lock:
+            _history["ts"] = 0.0
+    _last_running = len(running)
+    _maybe_history(now)
+    _maybe_inventory(now)
+
+    # cpu: systemd exposes a cumulative counter; the poll computes a rate
+    cpu_ns = _num(props.get("CPUUsageNSec"))
+    cpu_pct = None
+    with _lock:
+        prev_ts, prev_ns = _cpu_prev["ts"], _cpu_prev["ns"]
+        if cpu_ns is not None and prev_ts and cpu_ns >= prev_ns:
+            dt = now - prev_ts
+            if dt > 0.2:
+                cpu_pct = round((cpu_ns - prev_ns) / 1e9 / dt * 100.0, 1)
+        if cpu_ns is not None:
+            _cpu_prev.update({"ts": now, "ns": cpu_ns})
+        history = dict(_history)
+        inventory = dict(_inventory)
+        seen = dict(_seen)
+
+    for job in running:
+        started = seen.get(job["id"])
+        job["started_at"] = started
+        job["elapsed_sec"] = round(now - started) if started else None
+
+    # history plus the runs still in flight: the table always shows the queue
+    merged = list(history["items"])
+    for job in running:
+        merged.insert(0, {
+            "id": job["id"], "at": job.get("started_at"), "ms": None,
+            "sec_per_step": None, "status": "running", "error": "", "model": job["primary"],
+            "loras": job["loras"], "files": job["files"], "steps": job["steps"],
+            "size": [job["width"], job["height"]] if job["width"] and job["height"] else None,
+            "cached": 0, "outputs": 0,
+        })
+    for job in pending:
+        merged.insert(0, {
+            "id": job["id"], "at": None, "ms": None,
+            "sec_per_step": None, "status": "pending", "error": "", "model": job["primary"],
+            "loras": job["loras"], "files": job["files"], "steps": job["steps"],
+            "size": [job["width"], job["height"]] if job["width"] and job["height"] else None,
+            "cached": 0, "outputs": 0,
+        })
+    merged.sort(key=lambda r: (r["status"] == "pending", -(r.get("at") or 0)))
+    merged = merged[:25]
+
+    packages = system.get("comfy_package_versions") or []
+    frontend = next((p for p in packages if "frontend" in str(p.get("name"))), {})
+    templates = next((p for p in packages if "templates" in str(p.get("name"))), {})
+
+    remaining = None
+    if is_active:
+        prompt = _http("/prompt")
+        if isinstance(prompt, dict):
+            remaining = (prompt.get("exec_info") or {}).get("queue_remaining")
+
+    up = _uptime_sec(props.get("ExecMainStartTimestampMonotonic"))
+    rss = _num(props.get("MemoryCurrent"))
     return {
         "installed": True,
-        "active": bool(stats is not None or active()),
+        "active": is_active,
+        "state": state,
+        "sub_state": props.get("SubState") or "",
+        "since": (now - up) if up is not None else None,
+        "uptime_sec": round(up) if up is not None else None,
+        "restarts": int(_num(props.get("NRestarts")) or 0),
+        "pid": int(_num(props.get("MainPID")) or 0) or None,
+        "rss_mib": round(rss / 2**20, 1) if rss else None,
+        "cpu_pct": cpu_pct,
+        "threads": int(_num(props.get("TasksCurrent")) or 0) or None,
+        "unit_result": props.get("Result") or "",
         "devices_cfg": unit_devices(),
         "default_device": unit_default_device(),
         "version": system.get("comfyui_version") or "",
         "python": system.get("python_version") or "",
         "torch": system.get("pytorch_version") or "",
+        "os": system.get("os") or "",
+        "embedded_python": system.get("embedded_python"),
+        "deploy_environment": system.get("deploy_environment") or "",
+        "argv": system.get("argv") or [],
+        "frontend": {"installed": frontend.get("installed") or "",
+                     "required": frontend.get("required")
+                     or system.get("required_frontend_version") or ""},
+        "templates": {"installed": templates.get("installed")
+                      or system.get("installed_templates_version") or "",
+                      "required": templates.get("required")
+                      or system.get("required_templates_version") or ""},
+        "packages": packages,
         "ram_total_gib": _gib(system.get("ram_total")),
         "ram_free_gib": _gib(system.get("ram_free")),
         "devices": devices,
-        "queue_running": len((queue or {}).get("queue_running") or []),
-        "queue_pending": len((queue or {}).get("queue_pending") or []),
+        "queue_running": len(running),
+        "queue_pending": len(pending),
+        "queue_remaining": remaining,
+        "running": running,
+        "pending": pending,
+        "runs": merged,
+        "history": {k: history.get(k) for k in
+                    ("total", "ok", "err", "avg_ms", "sec_per_step", "last_ms",
+                     "last_at", "cached_avg")},
+        "inventory": {k: inventory.get(k) for k in
+                      ("folders", "files", "nodes", "extensions", "embeddings")},
+        "port": PORT,
     }
 
+
+# ------------------------------------------------------------------ control
 
 def _systemctl(*args: str, timeout: int = 30) -> subprocess.CompletedProcess:
     return subprocess.run(["sudo", "-n", "systemctl", *args],

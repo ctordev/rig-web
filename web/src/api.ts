@@ -814,24 +814,111 @@ export function saveModelSettings(id: string, patch: ModelSettingsPatch, opts?: 
 export type ComfyDeviceMetric = {
   name: string;
   type: string;
+  /** device index in the daemon's own list */
+  index?: number | null;
   vram_total_gib: number | null;
   vram_free_gib: number | null;
+  /** torch's allocation on the card (system_stats torch_vram_*) */
+  torch_total_gib?: number | null;
+  torch_free_gib?: number | null;
 };
+
+/** a prompt as summarized from /queue: files and sampler knobs, no workflow */
+export type ComfyPromptSummary = {
+  id: string;
+  number?: number;
+  primary: string;
+  loras: string[];
+  files: string[];
+  nodes?: number;
+  steps: number | null;
+  cfg: number | null;
+  sampler: string | null;
+  seed: number | null;
+  width: number | null;
+  height: number | null;
+  /** first time rig-web saw the prompt running (epoch sec) */
+  started_at?: number | null;
+  elapsed_sec?: number | null;
+};
+
+export type ComfyRunStatus = "success" | "error" | "interrupted" | "running" | "pending" | string;
+
+/** one run from /history (or the queue) for the tab's table */
+export type ComfyRun = {
+  id: string;
+  at: number | null;
+  ms: number | null;
+  /** seconds per sampler step (ms / steps), when both are known */
+  sec_per_step?: number | null;
+  status: ComfyRunStatus;
+  error?: string;
+  model: string;
+  loras?: string[];
+  steps?: number | null;
+  size?: [number | null, number | null] | null;
+  cached?: number;
+  outputs?: number;
+};
+
+export type ComfyPackage = { name: string; installed: string; required: string };
 
 export type ComfyStatus = {
   installed: boolean;
   active: boolean;
+  /** systemd ActiveState/SubState */
+  state?: string;
+  sub_state?: string;
+  /** epoch seconds when the unit entered its active state */
+  since?: number | null;
+  uptime_sec?: number | null;
+  restarts?: number;
+  pid?: number | null;
+  rss_mib?: number | null;
+  cpu_pct?: number | null;
+  threads?: number | null;
+  unit_result?: string;
   /** the unit's --cuda-device list ([] = every visible card) */
   devices_cfg: number[];
   default_device: number | null;
   version?: string;
   python?: string;
   torch?: string;
+  os?: string;
+  embedded_python?: boolean | null;
+  deploy_environment?: string;
+  argv?: string[];
+  frontend?: { installed: string; required: string };
+  templates?: { installed: string; required: string };
+  packages?: ComfyPackage[];
   ram_total_gib?: number | null;
   ram_free_gib?: number | null;
   devices: ComfyDeviceMetric[];
   queue_running: number;
   queue_pending: number;
+  queue_remaining?: number | null;
+  running?: ComfyPromptSummary[];
+  pending?: ComfyPromptSummary[];
+  runs?: ComfyRun[];
+  history?: {
+    total: number;
+    ok: number;
+    err: number;
+    avg_ms: number | null;
+    /** average seconds per sampler step over runs with a known step count */
+    sec_per_step: number | null;
+    last_ms: number | null;
+    last_at: number | null;
+    cached_avg: number | null;
+  };
+  inventory?: {
+    folders: { key: string; files: number }[];
+    files: number;
+    nodes: number | null;
+    extensions: number | null;
+    embeddings: number | null;
+  };
+  port?: number;
 };
 
 export function fetchComfyStatus(opts?: RequestOptions): Promise<ComfyStatus> {

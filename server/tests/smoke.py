@@ -607,6 +607,15 @@ def check_comfy():
            and body.get("installed") is False and body.get("active") is False
            and body.get("devices") == [] and body.get("queue_running") == 0,
            f"status={status} body={body}")
+    # the statistics blocks stay present (empty) on a host without the unit:
+    # the tab renders its cards on every host, not only where ComfyUI lives
+    report("comfy status carries the statistics blocks",
+           isinstance(body, dict)
+           and isinstance(body.get("inventory"), dict)
+           and isinstance(body.get("history"), dict)
+           and body.get("packages") == [] and body.get("runs") == []
+           and body.get("running") == [] and body.get("pending") == [],
+           f"keys={sorted(body) if isinstance(body, dict) else body}")
     status, body = http("POST", "/api/comfy/action", {"action": "restart"})
     report("POST /api/comfy/action without the unit -> 404",
            status == 404 and isinstance(body, dict) and body.get("ok") is False,
