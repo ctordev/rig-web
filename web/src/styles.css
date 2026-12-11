@@ -2379,16 +2379,11 @@ a.btn {
   font-variant-numeric: tabular-nums;
 }
 
-/* a host without a PCIe throughput source (no NVML counters, AMD without
-   RSMI) hides the fourth mini chart instead of drawing it empty */
+/* three columns: the ComfyUI tab's live card (load, VRAM, the process's
+   card temperatures) and a dashboard host without a PCIe throughput source
+   (no NVML counters, AMD without RSMI), which hides its fourth mini chart */
 .speed-mini-grid.speed-mini-grid-3 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-/* the ComfyUI tab's live card: two charts (load, VRAM) — progress is a bar
-   above them, not a chart */
-.speed-mini-grid.speed-mini-grid-2 {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 /* ---- models table: family group rows ---- */.group-title {

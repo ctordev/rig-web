@@ -101,6 +101,10 @@ function stageLabel(cls: string | null | undefined): string | null {
 }
 
 // what each operation does, in one line: the hint follows the run's stage
+// per-card line colors for the temperature chart of the process's active
+// cards (one series per card, the palette cycles when there are more)
+const GPU_COLORS = [C.blue, C.green, C.cyan, C.pink, C.violet, C.amber, C.red];
+
 function stageHint(cls: string | null | undefined): string | null {
   if (!cls) return null;
   if (cls.includes("Loader")) return "веса модели читаются с диска в память/VRAM";
@@ -246,6 +250,41 @@ export function Comfy({
     }
     return { times, util, vram };
   }, [points, devIdx]);
+  // the cards the process actually involves: the unit's --cuda-device list,
+  // or — when the unit names none («all» cards visible, the device picked in
+  // the GUI) — the cards that showed any activity inside the SSE window
+  const activeIdxs = useMemo(() => {
+    if (cfg.length > 0) return cfg;
+    const set = new Set<number>();
+    for (const p of points) {
+      for (const g of p.gpus ?? []) {
+        if ((g.util_pct ?? 0) > 0 || (g.mem_used_mib ?? 0) > 0) set.add(g.idx);
+      }
+    }
+    return [...set].sort((a, b) => a - b);
+  }, [cfg, points]);
+  // temperature history of those cards: one series per card
+  const tempHist = useMemo(() => {
+    const times: number[] = [];
+    const perIdx = new Map<number, (number | null)[]>();
+    for (const idx of activeIdxs) perIdx.set(idx, []);
+    for (const p of points) {
+      if (!p.ts) continue;
+      times.push(p.ts);
+      for (const idx of activeIdxs) {
+        const g = (p.gpus ?? []).find((x) => x.idx === idx);
+        perIdx.get(idx)!.push(g?.temp_c ?? null);
+      }
+    }
+    return { times, series: activeIdxs.map((idx) => perIdx.get(idx)!) };
+  }, [points, activeIdxs]);
+  const tempSpecs = useMemo(
+    () => activeIdxs.map((idx, i) => ({
+      label: `GPU ${idx}`,
+      color: GPU_COLORS[i % GPU_COLORS.length],
+    })),
+    [activeIdxs],
+  );
   // the progress bar follows the SSE snapshot; the 2 s status poll's copy is
   // only a fallback for the moment before the first frame arrives
   const prog = latest?.comfy?.progress ?? st?.progress ?? null;
@@ -437,7 +476,7 @@ export function Comfy({
               </div>
             )}
           </div>
-          <div className="speed-mini-grid speed-mini-grid-2">
+          <div className="speed-mini-grid speed-mini-grid-3">
             <div className="speed-mini">
               <div className="speed-mini-title">загрузка, %</div>
               <Chart
@@ -462,9 +501,24 @@ export function Comfy({
                 yMinFixed={0}
               />
             </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">температура, °C</div>
+              <Chart
+                times={tempHist.times}
+                values={tempHist.series}
+                specs={tempSpecs}
+                height={110}
+                windowSec={60}
+                yLowerAt={20}
+                yMaxAtLeast={75}
+                fmt={(v) => fmtNum(v, 0)}
+                emptyHint="карты процесса не видно"
+              />
+            </div>
           </div>
           <div className="hint">
-            загрузка и VRAM — SSE-поток (0.5 с, окно 1 мин); прогресс — шаги
+            загрузка, VRAM и температуры — SSE-поток (0.5 с, окно 1 мин);
+            температура — карты, задействованные в процессе; прогресс — шаги
             текущей генерации (зеркало событий ComfyUI)
           </div>
         </Card>
