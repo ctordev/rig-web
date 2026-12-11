@@ -202,7 +202,7 @@ export default function App() {
         </div>
 
         <nav className="nav">
-          {(comfyOn ? [...TABS, COMFY_TAB] : TABS).map((t) => (
+          {(comfyOn ? [...TABS.slice(0, 3), COMFY_TAB, ...TABS.slice(3)] : TABS).map((t) => (
             <button
               key={t.id}
               type="button"

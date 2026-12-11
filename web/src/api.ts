@@ -812,8 +812,9 @@ export type ComfyDeviceMetric = {
 export type ComfyStatus = {
   installed: boolean;
   active: boolean;
-  /** the unit's --cuda-device (None when the unit does not name one) */
-  device: number | null;
+  /** the unit's --cuda-device list ([] = every visible card) */
+  devices_cfg: number[];
+  default_device: number | null;
   version?: string;
   python?: string;
   torch?: string;
@@ -839,12 +840,16 @@ export function comfyAction(
   }, opts);
 }
 
-/** rewrite the unit's --cuda-device and restart onto that card */
-export function comfySetDevice(index: number, opts?: RequestOptions): Promise<{ ok: boolean; device: number }> {
-  return request<{ ok: boolean; device: number }>("/api/comfy/device", {
+/** rewrite the unit's --cuda-device list (and the default card) and restart */
+export function comfySetDevices(
+  devices: number[],
+  def: number | null,
+  opts?: RequestOptions,
+): Promise<{ ok: boolean; devices: number[]; default: number | null }> {
+  return request<{ ok: boolean; devices: number[]; default: number | null }>("/api/comfy/device", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ index }),
+    body: JSON.stringify({ devices, default: def }),
   }, opts);
 }
 

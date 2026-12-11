@@ -612,8 +612,16 @@ def check_comfy():
     report("POST /api/comfy/action unknown -> 400",
            status == 400 and isinstance(body, dict) and body.get("ok") is False,
            f"status={status} body={body}")
-    status, body = http("POST", "/api/comfy/device", {"index": 99})
+    status, body = http("POST", "/api/comfy/device", {"devices": [99]})
     report("POST /api/comfy/device bad index -> 400",
+           status == 400 and isinstance(body, dict) and body.get("ok") is False,
+           f"status={status} body={body}")
+    status, body = http("POST", "/api/comfy/device", {"devices": []})
+    report("POST /api/comfy/device empty list -> 400",
+           status == 400 and isinstance(body, dict) and body.get("ok") is False,
+           f"status={status} body={body}")
+    status, body = http("POST", "/api/comfy/device", {"devices": [0, 1], "default": 2})
+    report("POST /api/comfy/device default outside the list -> 400",
            status == 400 and isinstance(body, dict) and body.get("ok") is False,
            f"status={status} body={body}")
 

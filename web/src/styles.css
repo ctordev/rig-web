@@ -2123,6 +2123,15 @@ a.btn {
   font-size: 12.5px;
 }
 
+.comfy-def {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
 /* ---- models table: family group rows ---- */.group-title {
   font-weight: 600;
   font-size: 14px;

@@ -555,7 +555,8 @@ class ComfyAction(BaseModel):
 
 
 class ComfyDevice(BaseModel):
-    index: int
+    devices: list[int]
+    default: int | None = None
 
 
 @app.get("/api/comfy/status")
@@ -578,15 +579,23 @@ def api_comfy_action(req: ComfyAction):
 
 @app.post("/api/comfy/device")
 def api_comfy_device(req: ComfyDevice):
-    if not (0 <= req.index <= 15):
-        return JSONResponse({"ok": False, "error": "индекс карты: 0 … 15"}, status_code=400)
+    if not req.devices or any(not (0 <= d <= 15) for d in req.devices):
+        return JSONResponse({"ok": False, "error": "карты: хотя бы одна, индексы 0 … 15"},
+                            status_code=400)
+    if len(set(req.devices)) != len(req.devices):
+        return JSONResponse({"ok": False, "error": "карты не должны повторяться"},
+                            status_code=400)
+    if req.default is not None and req.default not in req.devices:
+        return JSONResponse({"ok": False,
+                             "error": "карта по умолчанию должна быть среди выбранных"},
+                            status_code=400)
     if not comfy.installed():
         return JSONResponse({"ok": False, "error": "ComfyUI не установлен"}, status_code=404)
     try:
-        comfy.set_device(req.index)
+        comfy.set_devices(req.devices, req.default)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
-    return {"ok": True, "device": req.index}
+    return {"ok": True, "devices": req.devices, "default": req.default}
 
 
 # ---------------------------------------------------------------- terminal

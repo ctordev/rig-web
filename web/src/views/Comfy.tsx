@@ -1,14 +1,15 @@
 // ComfyUI tab: the image daemon's status and controls — the same role the
-// Strata tab plays for the engine. ComfyUI fixes its CUDA device at launch
-// (the GUI cannot move it), so the device switch rewrites the unit's
-// --cuda-device and restarts the daemon; the restart asks for a second
-// click, like the power buttons.
+// Strata tab plays for the engine. ComfyUI 0.48 takes a comma-separated
+// --cuda-device list: one instance then sees several cards and its nodes can
+// place parts of a pipeline on gpu:0 / gpu:1 (--default-device picks the
+// default). PARALLEL generations still need several instances — one queue
+// per instance — so this panel is about one daemon and the cards it sees.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   comfyAction,
-  comfySetDevice,
+  comfySetDevices,
   fetchComfyStatus,
   fmtNum,
   type ComfyStatus,
@@ -26,7 +27,10 @@ export function Comfy({ latest }: { latest: StateSnapshot | null }) {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [armedRestart, setArmedRestart] = useState(false);
-  const [device, setDevice] = useState<number | null>(null);
+  // the card list being edited; the daemon's own list initializes it once
+  const [sel, setSel] = useState<number[]>([]);
+  const [def, setDef] = useState<number | null>(null);
+  const inited = useRef(false);
   const armTimer = useRef(0);
   const gpus = latest?.gpus ?? [];
 
@@ -46,10 +50,14 @@ export function Comfy({ latest }: { latest: StateSnapshot | null }) {
     return () => window.clearInterval(t);
   }, [load]);
 
-  // the unit's own device is the default in the radio list
+  // initialize the editor from the unit once (a poll must not clobber the
+  // user's half-made selection); a successful save re-syncs it
   useEffect(() => {
-    if (st?.device != null) setDevice(st.device);
-  }, [st?.device]);
+    if (!st || inited.current) return;
+    inited.current = true;
+    setSel(st.devices_cfg);
+    setDef(st.default_device);
+  }, [st]);
 
   useEffect(() => () => window.clearTimeout(armTimer.current), []);
 
@@ -78,12 +86,21 @@ export function Comfy({ latest }: { latest: StateSnapshot | null }) {
     armTimer.current = window.setTimeout(() => setArmedRestart(false), 5000);
   };
 
-  const applyDevice = async () => {
-    if (device == null) return;
+  const toggleGpu = (idx: number) => {
+    setSel((prev) => {
+      const next = prev.includes(idx) ? prev.filter((x) => x !== idx) : [...prev, idx].sort((a, b) => a - b);
+      if (def != null && !next.includes(def)) setDef(null);
+      return next;
+    });
+  };
+
+  const applyDevices = async () => {
+    if (sel.length === 0) return;
     setBusy(true);
     setErr(null);
     try {
-      await comfySetDevice(device);
+      await comfySetDevices(sel, def);
+      inited.current = false; // re-sync from the unit on the next poll
       await load();
     } catch (e) {
       setErr(errText(e));
@@ -93,7 +110,8 @@ export function Comfy({ latest }: { latest: StateSnapshot | null }) {
   };
 
   const active = st?.active ?? false;
-  const dev = st?.devices?.[0];
+  const cfg = st?.devices_cfg ?? [];
+  const cardsLabel = cfg.length === 0 ? "все карты" : cfg.map((d) => `GPU ${d}`).join(", ");
 
   return (
     <div className="comfy-view">
@@ -120,7 +138,7 @@ export function Comfy({ latest }: { latest: StateSnapshot | null }) {
               { label: "в работе", value: fmtNum(st?.queue_running ?? 0, 0) },
               { label: "в очереди", value: fmtNum(st?.queue_pending ?? 0, 0) },
               { label: "порт", value: "8188" },
-              { label: "карта демона", value: st?.device != null ? `GPU ${st.device}` : "—" },
+              { label: "карты демона", value: cardsLabel },
             ]}
           />
           <div className="comfy-actions">
@@ -149,22 +167,37 @@ export function Comfy({ latest }: { latest: StateSnapshot | null }) {
           <div className="hint">интерфейс ComfyUI — на порту 8188; здесь состояние и управление демоном</div>
         </Card>
 
-        <Card title="Видеокарта демона">
-          <div className="hint">ComfyUI выбирает карту при запуске: смена карты переписывает юнит и перезапускает демон</div>
+        <Card title="Видеокарты демона">
+          <div className="hint">
+            ComfyUI видит только отмеченные карты и раскладывает по ним части пайплайна
+            (в нодах — выбор gpu:0/gpu:1); параллельные генерации — это несколько
+            инстансов, очередь у каждой своя
+          </div>
           <div className="comfy-gpus">
             {gpus.map((g) => (
-              <label key={g.idx} className={`comfy-gpu${device === g.idx ? " comfy-gpu-active" : ""}`}>
+              <label key={g.idx} className={`comfy-gpu${sel.includes(g.idx) ? " comfy-gpu-active" : ""}`}>
                 <input
-                  type="radio"
-                  name="comfy-gpu"
-                  checked={device === g.idx}
-                  onChange={() => setDevice(g.idx)}
+                  type="checkbox"
+                  checked={sel.includes(g.idx)}
+                  onChange={() => toggleGpu(g.idx)}
                 />
                 <span className="mono">GPU {g.idx}</span>
                 <span className="comfy-gpu-name">{g.name}</span>
                 <span className="comfy-gpu-mem mono">
                   {fmtNum((g.mem_used_mib ?? 0) / 1024, 1)} / {fmtNum((g.mem_total_mib ?? 0) / 1024, 1)} ГиБ
                 </span>
+                {sel.length > 1 && (
+                  <span className="comfy-def" title="карта по умолчанию (--default-device)">
+                    <input
+                      type="radio"
+                      name="comfy-default"
+                      checked={def === g.idx}
+                      disabled={!sel.includes(g.idx)}
+                      onChange={() => setDef(g.idx)}
+                    />
+                    <span>по умолчанию</span>
+                  </span>
+                )}
               </label>
             ))}
             {gpus.length === 0 && <div className="muted">карты не обнаружены</div>}
@@ -173,17 +206,19 @@ export function Comfy({ latest }: { latest: StateSnapshot | null }) {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy || device == null || device === st?.device}
-              onClick={() => void applyDevice()}
+              disabled={busy || sel.length === 0
+                || (sel.join(",") === cfg.join(",") && (def ?? -1) === (st?.default_device ?? -1))}
+              onClick={() => void applyDevices()}
             >
               применить и перезапустить
             </button>
           </div>
-          {dev && (
-            <div className="hint">
-              демон видит: {dev.name} · свободно {fmtNum(dev.vram_free_gib, 1)} / {fmtNum(dev.vram_total_gib, 1)} ГиБ VRAM
+          {(st?.devices ?? []).map((d, i) => (
+            <div className="hint" key={d.name + i}>
+              {cfg[i] != null ? `GPU ${cfg[i]}` : `cuda:${i}`}: {d.name} · свободно{" "}
+              {fmtNum(d.vram_free_gib, 1)} / {fmtNum(d.vram_total_gib, 1)} ГиБ VRAM
             </div>
-          )}
+          ))}
         </Card>
       </div>
     </div>
