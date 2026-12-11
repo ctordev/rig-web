@@ -120,6 +120,15 @@ def check_state():
     disk = body.get("disk", {})
     report("disk.read/write/io_pct/top",
            all(k in disk for k in ("read_mib_s", "write_mib_s", "io_pct", "top")))
+    fss = disk.get("fs") or []
+    root = next((f for f in fss if f.get("mount") == "/"), None) if isinstance(fss, list) else None
+    report("disk.fs lists the real filesystems with capacity",
+           isinstance(fss, list) and root is not None
+           and (root.get("total_gib") or 0) > 0
+           and (root.get("free_gib") or 0) >= 0
+           and all({"mount", "device", "fstype", "total_gib", "used_gib",
+                    "free_gib", "pct"} <= set(f) for f in fss),
+           f"fs={fss[:2]}")
     net = body.get("net", {})
     report("net.rx/tx_mib_s", "rx_mib_s" in net and "tx_mib_s" in net)
     st = body.get("strata", {})

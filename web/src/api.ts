@@ -195,6 +195,16 @@ export interface DiskTopProc {
   write_mib_s: number;
 }
 
+export interface DiskFs {
+  mount: string;
+  device: string;
+  fstype: string;
+  total_gib: number;
+  used_gib: number;
+  free_gib: number;
+  pct: number;
+}
+
 export interface DiskState {
   read_mib_s: number;
   write_mib_s: number;
@@ -202,6 +212,8 @@ export interface DiskState {
   io_pct: number;
   /** top readers/writers — during model load this is the strata process */
   top: DiskTopProc[];
+  /** real filesystems with capacity and free space (tmpfs/snaps filtered) */
+  fs: DiskFs[];
 }
 
 export interface NetState {

@@ -70,6 +70,7 @@ def _disk(d: dict) -> dict:
         "write_mib_s": d["write_mib_s"],
         "io_pct": d["io_pct"],
         "top": d["top"],
+        "fs": d["fs"],
     }}
 
 
@@ -90,7 +91,7 @@ _FALLBACKS = {
     "mem": {"mem": {"total_gib": 0.0, "used_gib": 0.0, "avail_gib": 0.0,
                     "swap_used_gib": 0.0, "hugepages_mib": 0.0}},
     "disk": {"disk": {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0,
-                      "top": []}},
+                      "top": [], "fs": []}},
     "net": {"net": {"rx_mib_s": 0.0, "tx_mib_s": 0.0}},
     "strata": {"strata": {"engine": {
         "up": False, "model_id": "", "state": "down",

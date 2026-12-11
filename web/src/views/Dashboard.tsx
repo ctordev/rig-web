@@ -268,6 +268,7 @@ export function Dashboard({
     top.sort((a, b) => b.read_mib_s + b.write_mib_s - (a.read_mib_s + a.write_mib_s));
     return top.slice(0, 8);
   }, [latest]);
+  const fss = latest?.disk?.fs ?? [];
 
   const cores = latest?.cpu?.cores_pct?.length ?? 0;
   const cpuNow = avg(latest?.cpu?.cores_pct);
@@ -579,6 +580,26 @@ export function Dashboard({
               Stats row and the rates badge were duplicates; the per-process
               table below stays — it shows what no legend can */}
           <Card title="Диск">
+            {fss.length > 0 && (
+              <div className="fs-list">
+                {fss.map((f) => (
+                  <div
+                    key={f.mount}
+                    className={`fs-row${f.pct >= 90 ? " crit" : f.pct >= 75 ? " warn" : ""}`}
+                    title={`${f.device} · ${f.fstype}`}
+                  >
+                    <span className="fs-mount mono" title={f.mount}>{f.mount}</span>
+                    <span className="fs-bar">
+                      <i style={{ width: `${Math.min(100, f.pct)}%` }} />
+                    </span>
+                    <span className="fs-space mono" title="свободно / всего">
+                      {fmtNum(f.free_gib, 1)} / {fmtNum(f.total_gib, 1)} ГиБ
+                    </span>
+                    <span className="fs-pct mono">{f.pct} %</span>
+                  </div>
+                ))}
+              </div>
+            )}
             <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={DISK_SPECS} height={110} windowSec={windowSec} y2Range={PCT_RANGE} fmt={(v) => fmtNum(v, 1)} />
             <Disclosure summary={`топ процессов · ${topProcs.length}`}>
               <div className="table-wrap">

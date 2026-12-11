@@ -1921,8 +1921,69 @@ a.btn {
   }
 }
 
-/* ---- models table: family group rows ---- */
-.group-title {
+/* filesystems on the «Диск» card: mount, busy bar, free/total, percent */
+.fs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.fs-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.fs-mount {
+  width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
+.fs-bar {
+  flex: 1 1 auto;
+  height: 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.fs-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+
+.fs-row.warn .fs-bar i {
+  background: #e5c07b;
+}
+
+.fs-row.crit .fs-bar i {
+  background: #e06c75;
+}
+
+.fs-space {
+  white-space: nowrap;
+}
+
+.fs-pct {
+  width: 38px;
+  text-align: right;
+  color: var(--text-dim);
+}
+
+@media (max-width: 700px) {
+  .fs-mount {
+    width: 64px;
+  }
+}
+
+/* ---- models table: family group rows ---- */.group-title {
   font-weight: 600;
   font-size: 14px;
   color: var(--text);

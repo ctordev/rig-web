@@ -94,6 +94,7 @@ def _compact(snap: dict) -> dict:
             "write_mib_s": disk.get("write_mib_s") or 0.0,
             "io_pct": disk.get("io_pct") or 0.0,
             "top": [],
+            "fs": disk.get("fs") or [],
         },
         "net": {
             "rx_mib_s": net.get("rx_mib_s") or 0.0,

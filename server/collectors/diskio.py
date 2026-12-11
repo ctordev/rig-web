@@ -45,6 +45,51 @@ _PARTITION = re.compile(
     r"^(?:sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|mmcblk\d+|nvme\d+n\d+)p?\d+$")
 
 
+# Real storage mounts for the «Диск» card: capacity and free space per
+# filesystem. The pseudo filesystems are not disks a model lives on, and
+# psutil's own filter is not enough for snaps (real loop devices with a
+# squashfs) — filtered by device and fstype here.
+_PSEUDO_FS = {"squashfs", "tmpfs", "devtmpfs", "efivarfs", "proc", "sysfs",
+              "cgroup", "cgroup2", "overlay", "ramfs", "autofs", "debugfs",
+              "securityfs", "pstore", "bpf", "tracefs", "fusectl",
+              "mqueue", "hugetlbfs", "configfs", "devpts", "binfmt_misc"}
+
+
+def _filesystems() -> list[dict]:
+    """[{mount, device, fstype, total_gib, used_gib, free_gib, pct}].
+
+    One row per mount point, real block devices only. A mount that cannot be
+    stat'ed (a removed removable, a vfat the kernel refuses) is skipped: not
+    a reading beats a fabricated zero."""
+    out = []
+    try:
+        parts = psutil.disk_partitions(all=False)
+    except Exception:  # noqa: BLE001 - /proc/mounts unreadable: no rows
+        return out
+    seen = set()
+    for p in parts:
+        if not p.device.startswith("/dev/") or p.device.startswith("/dev/loop"):
+            continue
+        if p.fstype.lower() in _PSEUDO_FS or p.mountpoint in seen:
+            continue
+        try:
+            u = psutil.disk_usage(p.mountpoint)
+        except OSError:
+            continue
+        seen.add(p.mountpoint)
+        out.append({
+            "mount": p.mountpoint,
+            "device": p.device,
+            "fstype": p.fstype,
+            "total_gib": round(u.total / 2**30, 1),
+            "used_gib": round(u.used / 2**30, 1),
+            "free_gib": round(u.free / 2**30, 1),
+            "pct": round(u.percent),
+        })
+    out.sort(key=lambda f: (f["mount"] != "/", f["mount"]))
+    return out
+
+
 def _whole_devices():
     """Whole disk names from /sys/block (partitions live one level down)."""
     try:
@@ -123,6 +168,9 @@ def _fake():
         "write_mib_s": round(write, 1),
         "io_pct": round(min(100.0, read / 4.0), 1),
         "top": top,
+        "fs": [{"mount": "/", "device": "/dev/fake0", "fstype": "ext4",
+                "total_gib": 512.0, "used_gib": 128.0, "free_gib": 384.0,
+                "pct": 25}],
     }
 
 
@@ -205,7 +253,7 @@ def collect() -> dict:
         prev = _PREV
         dt = now - prev["ts"]
         result = {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0,
-                  "top": prev["top"]}
+                  "top": prev["top"], "fs": _filesystems()}
         # dt guard: a second call in the same instant (or the hub and the
         # /api/state fallback interleaving) divides by ~zero — either a
         # ZeroDivisionError that dropped the whole block to zeros, or a spike
@@ -226,4 +274,5 @@ def collect() -> dict:
         return result
     except Exception:
         # no reading: a zeroed tick, never the synthetic collector output
-        return {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0, "top": []}
+        return {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0,
+                "top": [], "fs": []}
