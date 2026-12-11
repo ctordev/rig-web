@@ -1458,6 +1458,21 @@ a.btn {
   }
 }
 
+/* the ComfyUI tab keeps its first row side by side (merged card | charts)
+   where the shared dash-grid already stacks: at ~1000 px the two columns
+   still fit without squeezing, and the tab is read as one dashboard */
+@media (max-width: 1200px) {
+  .dash-grid.comfy-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .dash-grid.comfy-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 880px) {
   .topbar {
     gap: 12px;

@@ -23,7 +23,7 @@ import {
   type ComfyStatus,
   type StateSnapshot,
 } from "../api";
-import { Badge, Card, Disclosure, Stats } from "../components/ui";
+import { Badge, Card, Stats } from "../components/ui";
 import { Chart } from "../components/Chart";
 import { C } from "../palette";
 
@@ -228,7 +228,7 @@ export function Comfy({
   return (
     <div className="comfy-view">
       {err && <div className="alert alert-err">{err}</div>}
-      <div className="dash-grid">
+      <div className="dash-grid comfy-grid">
         <Card
           title="ComfyUI"
           badge={
@@ -346,7 +346,8 @@ export function Comfy({
             <div className="hint">шаблоны: установлены {st.templates.installed}, требуются {st.templates.required}</div>
           )}
           {st?.packages && st.packages.length > 0 && (
-            <Disclosure summary={`пакеты (${st.packages.length})`}>
+            <details className="disclosure">
+              <summary className="disclosure-summary">пакеты ({st.packages.length})</summary>
               <div className="comfy-pkgs">
                 {st.packages.map((p) => (
                   <div className="comfy-pkg" key={p.name}>
@@ -358,7 +359,7 @@ export function Comfy({
                   </div>
                 ))}
               </div>
-            </Disclosure>
+            </details>
           )}
           {st?.argv && st.argv.length > 0 && (
             <div className="hint mono comfy-argv">{st.argv.join(" ")}</div>
