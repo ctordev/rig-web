@@ -971,11 +971,22 @@ def check_progress_mirror():
             report("progress mirror folds step progress",
                    snap["pct"] == 25 and snap["value"] == 5 and snap["max"] == 20,
                    f"state={snap}")
-            write(1, "execution_success", {})  # stale seq: ignored
+            # 0.48 replaced `progress` with the combined `progress_state`
+            write(3, "progress_state",
+                  {"prompt_id": "p1",
+                   "nodes": {"7": {"value": 5, "max": 20},
+                             "9": {"value": 3, "max": 10}}})
+            comfy.poll_progress_file()
+            snap = comfy.progress_snapshot()
+            report("progress mirror folds progress_state (nodes summed)",
+                   snap["value"] == 8 and snap["max"] == 30 and snap["pct"] == 27
+                   and snap["prompt_id"] == "p1",
+                   f"state={snap}")
+            write(2, "execution_success", {})  # stale seq: ignored
             comfy.poll_progress_file()
             report("progress mirror ignores stale seq",
                    comfy.progress_snapshot()["state"] == "running")
-            write(3, "execution_success", {})
+            write(4, "execution_success", {})
             comfy.poll_progress_file()
             report("progress mirror folds execution_success into idle",
                    comfy.progress_snapshot()["state"] == "idle")

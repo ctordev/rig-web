@@ -611,6 +611,7 @@ def _apply_event(msg: dict) -> None:
                              node=None, value=0, max=0, pct=None, updated=now)
         elif typ == "executing" and data.get("node") is not None:
             _PROGRESS.update(state="running", node=str(data.get("node")),
+                             prompt_id=data.get("prompt_id") or _PROGRESS["prompt_id"],
                              updated=now)
         elif typ == "progress":
             try:
@@ -623,6 +624,26 @@ def _apply_event(msg: dict) -> None:
                 pct=round(value * 100 / mx) if mx > 0 else None,
                 node=(str(data.get("node")) if data.get("node") is not None
                       else _PROGRESS["node"]),
+                updated=now)
+        elif typ == "progress_state":
+            # ComfyUI 0.48 replaced the per-step `progress` event with one
+            # combined message: every active node's value/max in a dict. The
+            # bar shows the sum across nodes (a workflow with two samplers
+            # reads as one pipeline); an empty dict is a stall, not a reset.
+            nodes = data.get("nodes")
+            if not isinstance(nodes, dict) or not nodes:
+                return
+            try:
+                value = sum(int((n or {}).get("value") or 0)
+                            for n in nodes.values())
+                mx = sum(int((n or {}).get("max") or 0)
+                         for n in nodes.values())
+            except (TypeError, ValueError, AttributeError):
+                return
+            _PROGRESS.update(
+                state="running", value=value, max=mx,
+                pct=round(value * 100 / mx) if mx > 0 else None,
+                prompt_id=data.get("prompt_id") or _PROGRESS["prompt_id"],
                 updated=now)
         elif typ == "executed":
             # the last nodes are writing files: the steps are done

@@ -36,7 +36,7 @@ MIRROR = os.environ.get("RIGWEB_COMFY_PROGRESS", "/tmp/rigweb-comfy-progress.jso
 # status frames, …) is left alone — rig-web gets `status` from the /ws
 # broadcast already
 _TYPES = frozenset({
-    "execution_start", "executing", "progress", "executed",
+    "execution_start", "executing", "progress", "progress_state", "executed",
     "execution_success", "execution_error", "execution_interrupted",
 })
 
