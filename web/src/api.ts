@@ -881,6 +881,15 @@ export type ComfyProgress = {
   node_class?: string | null;
 };
 
+/** one stage's timing estimate from the run log (class, measured runs,
+ *  mean and last duration); the averages persist in the journal */
+export type ComfyStageTime = {
+  stage: string;
+  runs: number;
+  avg_sec: number;
+  last_sec: number | null;
+};
+
 export type ComfyStatus = {
   installed: boolean;
   active: boolean;
@@ -916,6 +925,9 @@ export type ComfyStatus = {
   queue_pending: number;
   /** the current run's step progress (WS-fed, see comfy.progress_loop) */
   progress?: ComfyProgress;
+  /** per-stage timing estimates from the run log (the journal-backed
+   *  averages), slowest first; refreshed by the status poll */
+  stage_times?: ComfyStageTime[];
   queue_remaining?: number | null;
   running?: ComfyPromptSummary[];
   pending?: ComfyPromptSummary[];

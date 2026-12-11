@@ -481,6 +481,10 @@ def check_engine_down():
         status, _ = http("GET", "/api/models", base=base)
         report("engine down: GET /api/models -> 200 (no 500)", status == 200,
                f"status={status}")
+        status, body = http("GET", "/api/comfy/status", base=base)
+        report("engine down: GET /api/comfy/status carries stage_times",
+               status == 200 and isinstance(body, dict)
+               and "stage_times" in body, f"status={status}")
     except Exception as exc:
         report("engine down: second instance", False, repr(exc))
     finally:
@@ -1006,11 +1010,33 @@ def check_progress_mirror():
             comfy.poll_progress_file()
             report("progress mirror folds execution_success into idle",
                    comfy.progress_snapshot()["state"] == "idle")
+            # the stage log: a class change closes the previous interval, a
+            # terminal event the last one; stage_times() quotes the merges
+            with comfy._nodes_lock:
+                comfy._NODE_CLASSES["p3"] = {"76:37": "UNETLoader",
+                                             "76:3": "KSampler"}
+            write(6, "execution_start", {"prompt_id": "p3"})
+            comfy.poll_progress_file()
+            write(7, "executing", {"node": "76:37", "prompt_id": "p3"})
+            comfy.poll_progress_file()
+            time.sleep(0.05)
+            write(8, "executing", {"node": "76:3", "prompt_id": "p3"})
+            comfy.poll_progress_file()
+            time.sleep(0.05)
+            write(9, "execution_success", {"prompt_id": "p3"})
+            comfy.poll_progress_file()
+            times = {t["stage"]: t for t in comfy.stage_times()}
+            report("stage log times each operation",
+                   {"UNETLoader", "KSampler"} <= set(times)
+                   and all(t["runs"] >= 1 for t in times.values()),
+                   f"times={times}")
         finally:
             (comfy._PROGRESS_FILE, comfy._mirror_mtime_ns,
              comfy._mirror_seq) = old
             with comfy._nodes_lock:
                 comfy._NODE_CLASSES.clear()
+            comfy._STAGE_OPEN.clear()
+            comfy._STAGE_LOG.clear()
 
 
 def check_json_finite():

@@ -33,6 +33,7 @@ broadcast status frames only. The elapsed time of a running prompt is tracked
 locally as well — the moment its id first shows up in ``queue_running``.
 """
 import asyncio
+import collections
 import json
 import logging
 import os
@@ -427,6 +428,7 @@ def _not_installed() -> dict:
         "progress": {"state": "idle", "prompt_id": None, "node": None,
                      "value": 0, "max": 0, "pct": None, "updated": 0.0,
                      "link": "down", "node_class": None},
+        "stage_times": [],
         "packages": [], "argv": [],
         "port": PORT,
     }
@@ -539,6 +541,7 @@ def status() -> dict:
 
     up = _uptime_sec(props.get("ExecMainStartTimestampMonotonic"))
     rss = _num(props.get("MemoryCurrent"))
+    flush_stages()   # persist the stage log before the UI reads it
     return {
         "installed": True,
         "active": is_active,
@@ -584,6 +587,7 @@ def status() -> dict:
         "inventory": {k: inventory.get(k) for k in
                       ("folders", "files", "nodes", "extensions", "embeddings")},
         "progress": progress_snapshot(),
+        "stage_times": stage_times(),
         "port": PORT,
     }
 
@@ -603,6 +607,9 @@ _PROGRESS: dict = {"state": "idle", "prompt_id": None, "node": None,
                    "link": "down"}
 _progress_lock = threading.Lock()
 _progress_task: "asyncio.Task | None" = None
+# the last prompt id seen in any event: terminal events without one close
+# the interval of the run they belong to
+_LAST_PROMPT: str | None = None
 
 
 _log = logging.getLogger("rig-web.comfy")
@@ -633,11 +640,14 @@ def progress_snapshot() -> dict:
 
 def _apply_event(msg: dict) -> None:
     """Fold one ComfyUI WebSocket message into the progress state."""
+    global _LAST_PROMPT
     typ = msg.get("type")
     data = msg.get("data") or {}
     now = time.time()
     with _progress_lock:
         _PROGRESS["updated"] = now
+        if data.get("prompt_id"):
+            _LAST_PROMPT = data["prompt_id"]
         if typ == "execution_start":
             _PROGRESS.update(state="running", prompt_id=data.get("prompt_id"),
                              node=None, value=0, max=0, pct=None, updated=now)
@@ -690,6 +700,13 @@ def _apply_event(msg: dict) -> None:
             _PROGRESS.update(state="interrupted", node=None, pct=None,
                              updated=now)
 
+    # stage timings: a terminal event closes the run's last interval, any
+    # other event re-checks the class of the node the run moved to
+    if typ in _TERMINAL:
+        _close_stage(data.get("prompt_id") or _LAST_PROMPT)
+    else:
+        _note_stage()
+
 
 # ---- progress mirror file ----------------------------------------------------
 # Written by the deploy/comfyui-progress-node custom node (ComfyUI sends
@@ -706,6 +723,122 @@ _mirror_seq = 0
 # resolves through it; pruned to the ids still in flight
 _NODE_CLASSES: dict = {}
 _nodes_lock = threading.Lock()
+
+# ---- stage timings ------------------------------------------------------------
+# In-memory log of how long each operation of a run lasted. A stage is the
+# class of the node the run is on (UNETLoader, CLIPTextEncode, KSampler, …):
+# every folded event re-checks it, a change closes the previous interval and
+# opens a new one, a terminal event closes the last one. Nothing persists
+# (process memory), but after a few runs the tab can quote approximate stage
+# durations and a rough total — the per-run log itself is too granular to show.
+_STAGE_LOG: "collections.deque" = collections.deque(maxlen=400)
+_STAGE_OPEN: dict = {}  # prompt id → {"stage": str, "start": float}
+_TERMINAL = frozenset({"execution_success", "execution_error",
+                       "execution_interrupted"})
+
+# journal-backed base: the cumulative aggregates loaded at startup and
+# rewritten by flush_stages(), so the estimates survive a rig-web restart
+_STAGE_BASE: dict = {}
+_STAGE_LOADED = False
+_STAGE_SAVED: list = []
+_stages_lock = threading.Lock()
+
+
+def _merge_stages() -> list:
+    """Merged per-stage rows: journal aggregates + the in-memory log since
+    this process started."""
+    agg: dict = {k: dict(v) for k, v in _STAGE_BASE.items()}
+    for e in _STAGE_LOG:
+        a = agg.setdefault(e["stage"], {"n": 0, "total": 0.0, "last": None})
+        a["n"] += 1
+        a["total"] += e["dur"]
+        a["last"] = e["dur"]
+    return [{"stage": k, "runs": a["n"], "total_sec": round(a["total"], 1),
+             "last_sec": round(a["last"], 1) if a["last"] is not None
+             else None}
+            for k, a in agg.items()]
+
+
+def _close_stage(pid) -> None:
+    if not pid:
+        return
+    open_ = _STAGE_OPEN.pop(pid, None)
+    if not open_:
+        return
+    now = time.time()
+    _STAGE_LOG.append({"prompt_id": pid, "stage": open_["stage"],
+                       "start": open_["start"], "end": now,
+                       "dur": max(0.0, now - open_["start"])})
+
+
+def _note_stage() -> None:
+    """Close/open stage intervals as the folded progress moves to a new node
+    class. Called after every event fold (mirror poll and /ws reader)."""
+    with _progress_lock:
+        pid = _PROGRESS.get("prompt_id")
+        state = _PROGRESS.get("state")
+        node = _PROGRESS.get("node")
+    if state != "running" or not pid:
+        return  # terminal folds are closed in _apply_event
+    with _nodes_lock:
+        m = _NODE_CLASSES.get(pid)
+    stage = (m or {}).get(node) if node else None
+    if stage is None:
+        return  # class not known yet: the open interval stays open
+    open_ = _STAGE_OPEN.get(pid)
+    if open_ and open_["stage"] == stage:
+        return
+    now = time.time()
+    if open_:
+        _STAGE_LOG.append({"prompt_id": pid, "stage": open_["stage"],
+                           "start": open_["start"], "end": now,
+                           "dur": max(0.0, now - open_["start"])})
+    # a killed run never sends a terminal event: its open interval would
+    # leak, so only the few most recent prompts stay open
+    while len(_STAGE_OPEN) > 8:
+        _STAGE_OPEN.pop(next(iter(_STAGE_OPEN)))
+    _STAGE_OPEN[pid] = {"stage": stage, "start": now}
+
+
+def stage_times() -> list:
+    """Per-class timing estimates for the UI, slowest first."""
+    rows = _merge_stages()
+    rows.sort(key=lambda x: -x["total_sec"] / max(1, x["runs"]))
+    return [{"stage": r["stage"], "runs": r["runs"],
+             "avg_sec": round(r["total_sec"] / max(1, r["runs"]), 1),
+             "last_sec": r["last_sec"]} for r in rows]
+
+
+def flush_stages() -> None:
+    """Persist the merged aggregates to the journal and reset the in-memory
+    log (the rows then live in the journal base, so the next process starts
+    from them). Called from status(): writes only when the merge changed."""
+    global _STAGE_LOADED, _STAGE_BASE, _STAGE_SAVED
+    with _stages_lock:
+        if not _STAGE_LOADED:
+            _STAGE_LOADED = True
+            try:
+                # lazy: collectors imports comfy (the comfyui plugin), and
+                # comfy is imported from collectors/__init__
+                from collectors import usage
+                _STAGE_BASE = {r["stage"]: {"n": r["runs"],
+                                            "total": r["total_sec"],
+                                            "last": r["last_sec"]}
+                               for r in usage.load_comfy_stage_times()}
+            except Exception:
+                pass  # no journal yet: the estimates start from zero
+        rows = _merge_stages()
+        if rows == _STAGE_SAVED:
+            return
+        try:
+            from collectors import usage
+            usage.save_comfy_stage_times(rows)
+        except Exception:
+            return
+        _STAGE_BASE = {r["stage"]: {"n": r["runs"], "total": r["total_sec"],
+                                    "last": r["last_sec"]} for r in rows}
+        _STAGE_LOG.clear()
+        _STAGE_SAVED = rows
 
 
 def poll_progress_file() -> None:

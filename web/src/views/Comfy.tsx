@@ -19,6 +19,8 @@ import {
   fetchComfyStatus,
   fmtClock,
   fmtNum,
+  storageGet,
+  storageSet,
   type ComfyRun,
   type ComfyStatus,
   type StateSnapshot,
@@ -98,6 +100,19 @@ function stageLabel(cls: string | null | undefined): string | null {
   return cls;
 }
 
+// what each operation does, in one line: the hint follows the run's stage
+function stageHint(cls: string | null | undefined): string | null {
+  if (!cls) return null;
+  if (cls.includes("Loader")) return "веса модели читаются с диска в память/VRAM";
+  if (cls === "KSampler") return "диффузия: N шагов удаления шума от шума к изображению";
+  if (cls === "VAEEncode") return "изображение переводится в латент (img2img)";
+  if (cls === "VAEDecode") return "латент переводится в изображение полного разрешения";
+  if (/^Save|^Preview/.test(cls)) return "запись изображения на диск";
+  if (cls === "CLIPTextEncode") return "промпт превращается в эмбеддинги";
+  if (/^Empty.*Latent/.test(cls)) return "создание латентного холста (размер и форма)";
+  return null;
+}
+
 function runTone(status: string): "ok" | "err" | "warn" | "info" | "dim" {
   if (status === "success") return "ok";
   if (status === "error") return "err";
@@ -121,6 +136,16 @@ export function Comfy({
   // the daemon's card settings live in a modal (the card itself keeps the
   // live device table and the button that opens it)
   const [gpuOpen, setGpuOpen] = useState(false);
+  // the stage window: a small panel under the progress bar, hidden by its
+  // button; the choice persists across reloads
+  const [stagesOpen, setStagesOpen] = useState(
+    () => storageGet("comfy-stages-open") !== "0",
+  );
+  const toggleStages = () =>
+    setStagesOpen((v) => {
+      storageSet("comfy-stages-open", v ? "0" : "1");
+      return !v;
+    });
   // the card list being edited; the daemon's own list initializes it once
   const [sel, setSel] = useState<number[]>([]);
   const [def, setDef] = useState<number | null>(null);
@@ -224,6 +249,7 @@ export function Comfy({
   // the progress bar follows the SSE snapshot; the 2 s status poll's copy is
   // only a fallback for the moment before the first frame arrives
   const prog = latest?.comfy?.progress ?? st?.progress ?? null;
+  const stageTotal = (st?.stage_times ?? []).reduce((s, t) => s + t.avg_sec, 0);
 
   const active = st?.active ?? false;
   const cardsLabel = cfg.length === 0 ? "все карты" : cfg.map((d) => `GPU ${d}`).join(", ");
@@ -375,6 +401,42 @@ export function Comfy({
               </span>
             </div>
           )}
+          {prog?.state === "running" && stageHint(prog.node_class) && (
+            <div className="hint comfy-stage-hint">{stageHint(prog.node_class)}</div>
+          )}
+          <div className="comfy-stages">
+            <div className="comfy-stages-head">
+              <span>стадии</span>
+              <button type="button" className="btn btn-sm" onClick={toggleStages}>
+                {stagesOpen ? "скрыть" : "показать"}
+              </button>
+            </div>
+            {stagesOpen && (
+              <div className="comfy-stages-body">
+                {(st?.stage_times ?? []).length === 0 && (
+                  <div className="muted">
+                    пока нет данных — длительности стадий копятся с каждым прогоном
+                  </div>
+                )}
+                {(st?.stage_times ?? []).map((t) => (
+                  <div
+                    className="comfy-stage-row"
+                    key={t.stage}
+                    title={stageHint(t.stage) ?? undefined}
+                  >
+                    <span className="comfy-stage-label">{stageLabel(t.stage)}</span>
+                    <span className="comfy-stage-cls mono">{t.stage}</span>
+                    <span className="comfy-stage-num mono">
+                      ~{fmtSec(t.avg_sec)} · {t.runs}×
+                    </span>
+                  </div>
+                ))}
+                {stageTotal > 0 && (
+                  <div className="comfy-stage-total mono">итого ~{fmtSec(stageTotal)}</div>
+                )}
+              </div>
+            )}
+          </div>
           <div className="speed-mini-grid speed-mini-grid-2">
             <div className="speed-mini">
               <div className="speed-mini-title">загрузка, %</div>
