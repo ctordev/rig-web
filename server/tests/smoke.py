@@ -533,10 +533,19 @@ def check_model_settings():
                and body.get("context") == 2000 and body.get("parallel") == 3
                and body.get("vram_reserve_mib") == 256, f"body={body}")
         status, _ = http("PUT", "/api/models/smoke-model/settings", {
-            "context": 0, "parallel": 3, "prefill": 150, "vram_reserve_mib": 0,
+            "context": 2000, "parallel": 0, "prefill": 150, "vram_reserve_mib": 256,
+            "gpus": [{"index": 0, "role": "main"}, {"index": 1, "role": "helper"}],
+        }, base=base)
+        disk = json.loads(config.read_text())
+        args2 = disk.get("args") or []
+        report("settings: 0 clears the flag (the engine's own default)",
+               status == 200 and "--parallel" not in args2 and "--max-context" in args2,
+               f"status={status} args={args2}")
+        status, _ = http("PUT", "/api/models/smoke-model/settings", {
+            "context": 10_000_000, "parallel": 3, "prefill": 150, "vram_reserve_mib": 0,
             "gpus": [{"index": 0, "role": "main"}],
         }, base=base)
-        report("settings: context 0 -> 400, file untouched",
+        report("settings: an out-of-range context -> 400, file untouched",
                status == 400 and json.loads(config.read_text()).get("gpu") == [1, 0],
                f"status={status}")
     except Exception as exc:

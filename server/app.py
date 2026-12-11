@@ -713,8 +713,31 @@ def _arg_get(args: list, key: str) -> int | None:
     return None
 
 
+def _arg_drop(args: list, key: str) -> list:
+    """Take the flag (and its value) out: 0 in the form means the engine's own
+    default, and writing an invalid 0 (parallel/prefill are 1-based) or a
+    stray value would change the start rather than clear it."""
+    flags = _ARG_FLAGS[key]
+    out: list = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in flags and i + 1 < len(args):
+            i += 2
+            continue
+        if isinstance(a, str) and any(a.startswith(f + "=") for f in flags):
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
 def _arg_set(args: list, key: str, value: int) -> list:
-    """Replace (or append) the flag's value; other arguments keep their order."""
+    """Replace (or append) the flag's value; other arguments keep their order.
+    A value of 0 clears the flag instead — the form's «0 = умолчание движка»."""
+    if value <= 0:
+        return _arg_drop(args, key)
     flags = _ARG_FLAGS[key]
     out: list = []
     replaced = False
@@ -817,13 +840,15 @@ def api_model_settings_write(model_id: str, req: ModelSettingsBody):
     if len(mains) != 1:
         return JSONResponse({"ok": False, "error": "ровно одна карта должна быть «main»"},
                             status_code=400)
-    if not (1 <= req.context <= _SETTINGS_MAX_CONTEXT):
-        return JSONResponse({"ok": False, "error": "контекст: 1 … 4 194 304"},
+    if not (0 <= req.context <= _SETTINGS_MAX_CONTEXT):
+        return JSONResponse({"ok": False, "error": "контекст: 0 … 4 194 304 (0 — умолчание)"},
                             status_code=400)
-    if not (1 <= req.parallel <= 256):
-        return JSONResponse({"ok": False, "error": "слотов: 1 … 256"}, status_code=400)
-    if not (1 <= req.prefill <= req.context):
-        return JSONResponse({"ok": False, "error": "prefill: 1 … контекст"},
+    if not (0 <= req.parallel <= 256):
+        return JSONResponse({"ok": False, "error": "слотов: 0 … 256 (0 — умолчание)"},
+                            status_code=400)
+    if not (0 <= req.prefill <= _SETTINGS_MAX_CONTEXT) or (
+            req.context > 0 and req.prefill > req.context):
+        return JSONResponse({"ok": False, "error": "prefill: 0 … контекст (0 — умолчание)"},
                             status_code=400)
     if not (0 <= req.vram_reserve_mib <= 65536):
         return JSONResponse({"ok": False, "error": "VRAM reserve: 0 … 65536 МиБ"},
