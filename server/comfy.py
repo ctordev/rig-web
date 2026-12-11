@@ -648,13 +648,14 @@ def progress_snapshot() -> dict:
     return snap
 
 
-def _apply_event(msg: dict, log_stages: bool = True) -> None:
-    """Fold one ComfyUI WebSocket message into the progress state.
-
-    log_stages=False folds the state but leaves the stage log alone: a batch
-    drain of the mirror ring folds every event but lets only the last one
-    touch the log (the states in between converge identically, and their
-    ~0 s intervals would only add noise)."""
+def _apply_event(msg: dict) -> None:
+    """Fold one ComfyUI WebSocket message into the progress state, and move
+    the run's stage interval with it. Every event of a batch drain is folded
+    with its own timestamp: a batch that hides two class transitions (a
+    loader finishing between two poll ticks) logs both stages with their
+    real durations — the old «only the last event» rule dropped every stage
+    that fitted inside one tick, and the table fell far short of the run's
+    wall time."""
     global _LAST_PROMPT
     typ = msg.get("type")
     data = msg.get("data") or {}
@@ -716,13 +717,14 @@ def _apply_event(msg: dict, log_stages: bool = True) -> None:
                              updated=now)
 
     # stage timings: a terminal event closes the run's last interval, any
-    # other event re-checks the class of the node the run moved to
-    if not log_stages:
-        return
+    # other event re-checks the class of the node the run moved to; the
+    # interval bounds are the events' own timestamps, not the poll's clock
+    ts = msg.get("ts")
+    ts = ts if isinstance(ts, (int, float)) else time.time()
     if typ in _TERMINAL:
-        _close_stage(data.get("prompt_id") or _LAST_PROMPT)
+        _close_stage(data.get("prompt_id") or _LAST_PROMPT, ts)
     else:
-        _note_stage()
+        _note_stage(ts)
 
 
 # ---- progress mirror file ----------------------------------------------------
@@ -828,20 +830,20 @@ def _merge_stages() -> list:
             for k, a in agg.items()]
 
 
-def _close_stage(pid) -> None:
+def _close_stage(pid, ts: float | None = None) -> None:
     if not pid:
         return
     open_ = _STAGE_OPEN.pop(pid, None)
     if not open_:
         return
-    now = time.time()
+    now = ts if ts is not None else time.time()
     _STAGE_LOG.append({"prompt_id": pid, "model": open_.get("model", "—"),
                        "stage": open_["stage"],
                        "start": open_["start"], "end": now,
                        "dur": max(0.0, now - open_["start"])})
 
 
-def _note_stage() -> None:
+def _note_stage(ts: float | None = None) -> None:
     """Close/open stage intervals as the folded progress moves to a new node
     class. Called after every event fold (mirror poll and /ws reader)."""
     with _progress_lock:
@@ -860,7 +862,7 @@ def _note_stage() -> None:
     open_ = _STAGE_OPEN.get(pid)
     if open_ and open_["stage"] == stage:
         return
-    now = time.time()
+    now = ts if ts is not None else time.time()
     if open_:
         _STAGE_LOG.append({"prompt_id": pid, "model": open_.get("model", "—"),
                            "stage": open_["stage"],
@@ -971,11 +973,11 @@ def poll_progress_file() -> None:
         return
     # the file carries the ring of the recent events (the old single-event
     # format is still accepted until the node is restarted onto it): drain
-    # the fresh ones, oldest first. Only the LAST event of the batch may
-    # touch the stage log — the states in between converge identically, and
-    # folding every burst event would log ~0 s intervals for the transitions
-    # inside one poll tick (and a cold start would replay a whole finished
-    # run into the log)
+    # the fresh ones, oldest first. Every event is folded — and moves the
+    # stage log — with its own timestamp: a batch hiding two class
+    # transitions (a loader finishing between two poll ticks) logs both
+    # stages with their real durations, and a cold start replays a run's
+    # past stages with the times they really happened
     events = msg.get("events")
     if not isinstance(events, list) or not events:
         events = [msg]
@@ -985,9 +987,8 @@ def poll_progress_file() -> None:
     if not fresh:
         return
     _mirror_seq = seq
-    last = len(fresh) - 1
-    for i, ev in enumerate(fresh):
-        _apply_event(ev, log_stages=(i == last))
+    for ev in fresh:
+        _apply_event(ev)
 
 
 async def progress_loop() -> None:

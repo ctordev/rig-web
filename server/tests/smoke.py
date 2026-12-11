@@ -1062,6 +1062,35 @@ def check_progress_mirror():
                    snap["state"] == "running" and snap["node"] == "76:9"
                    and snap["pct"] == 50 and snap["prompt_id"] == "p4",
                    f"state={snap}")
+            # a batch with two class transitions logs BOTH stages: every
+            # event is folded with its own timestamp, a loader that finishes
+            # between two poll ticks included. The batch must arrive as one
+            # ring file (the single-event writer below replaces the file, so
+            # it can never carry a batch); the durations must come from the
+            # events' own ts, not the poll's clock — the two events are half
+            # a second apart on paper and arrive in the same tick.
+            with comfy._nodes_lock:
+                comfy._NODE_CLASSES["p5"] = {"76:37": "UNETLoader",
+                                             "76:3": "KSampler"}
+            t0 = time.time()
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"seq": 14, "events": [
+                    {"seq": 13, "type": "executing", "ts": t0,
+                     "data": {"node": "76:37", "prompt_id": "p5"}},
+                    {"seq": 14, "type": "executing", "ts": t0 + 0.5,
+                     "data": {"node": "76:3", "prompt_id": "p5"}},
+                ]}, f)
+            time.sleep(0.005)  # the mtime guard must see a newer file
+            comfy.poll_progress_file()
+            write(15, "execution_success", {"prompt_id": "p5"})
+            comfy.poll_progress_file()
+            rows5 = {(t["model"], t["stage"]): t for t in comfy.stage_times()}
+            report("stage batch logs every transition, not just the last",
+                   rows5.get(("—", "UNETLoader"), {}).get("runs", 0) >= 1
+                   and rows5.get(("—", "KSampler"), {}).get("runs", 0) >= 1
+                   and rows5.get(("—", "UNETLoader"), {})
+                   .get("avg_sec", 0) >= 0.4,
+                   f"rows={ {k: (v['runs'], v['avg_sec']) for k, v in rows5.items()} }")
             # regression: flush_stages() persists the focused model under the
             # same `global` declaration as the stage aggregates — reading
             # _LAST_MODEL_SAVED without declaring it global raised
