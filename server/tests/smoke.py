@@ -992,10 +992,16 @@ def check_progress_mirror():
             snap = comfy.progress_snapshot()
             report("progress snapshot carries the node's class (stage)",
                    snap["node_class"] == "UNETLoader", f"state={snap}")
-            write(2, "execution_success", {})  # stale seq: ignored
+            # the writer process restarted: its counter began again, and a
+            # high-water mark from the old process would ignore every event
+            # of the new run (the tab sat at «простой» through a live run)
+            write(2, "executing", {"node": "76:8", "prompt_id": "p2"})
             comfy.poll_progress_file()
-            report("progress mirror ignores stale seq",
-                   comfy.progress_snapshot()["state"] == "running")
+            snap = comfy.progress_snapshot()
+            report("progress mirror accepts a restarted writer (seq reset)",
+                   snap["state"] == "running" and snap["node"] == "76:8"
+                   and snap["prompt_id"] == "p2",
+                   f"state={snap}")
             write(5, "execution_success", {})
             comfy.poll_progress_file()
             report("progress mirror folds execution_success into idle",

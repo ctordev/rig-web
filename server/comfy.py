@@ -731,7 +731,15 @@ def poll_progress_file() -> None:
     if not isinstance(msg, dict):
         return
     seq = msg.get("seq")
-    if not isinstance(seq, int) or seq <= _mirror_seq:
+    if not isinstance(seq, int):
+        return
+    if seq < _mirror_seq:
+        # the writer process restarted (ComfyUI unit restart) and its counter
+        # began again: a high-water mark from the old process would otherwise
+        # ignore every event of the new run — the tab sat at «простой» through
+        # a live generation
+        _mirror_seq = 0
+    if seq <= _mirror_seq:
         return
     _mirror_seq = seq
     _apply_event(msg)
