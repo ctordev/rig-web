@@ -2205,17 +2205,19 @@ a.btn {
 .comfy-stages-body {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   margin-top: 4px;
 }
 
 /* rows hug their content: the duration sits right after the node class,
-   not at the right edge of the card (the class keeps its ellipsis when a
-   name is long enough to hit the card width) */
+   not at the right edge of the card. The class column keeps a fixed width
+   (the longest class name, CLIPTextEncode) so the durations line up in
+   their own column with a visible gap instead of running into the names;
+   a longer name ellipsises once the row hits the card width */
 .comfy-stage-row {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 10px;
   width: fit-content;
   max-width: 100%;
 }
@@ -2227,7 +2229,7 @@ a.btn {
 
 .comfy-stage-cls {
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: 14ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
