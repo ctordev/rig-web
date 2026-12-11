@@ -1467,9 +1467,20 @@ a.btn {
   }
 }
 
+/* the queue sits under the ComfyUI card: the daemon card spans both rows
+   of the right column and stretches to the left column's height */
+.dash-grid.comfy-grid .comfy-daemon {
+  grid-row: span 2;
+}
+
 @media (max-width: 900px) {
   .dash-grid.comfy-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* one column: the daemon card is just another card in the stack */
+  .dash-grid.comfy-grid .comfy-daemon {
+    grid-row: auto;
   }
 }
 

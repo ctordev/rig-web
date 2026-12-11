@@ -361,7 +361,6 @@ export function Comfy({
               открыть ComfyUI
             </a>
           </div>
-          <div className="hint">интерфейс ComfyUI — на порту 8188; здесь состояние и управление демоном</div>
           <div className="comfy-sec comfy-sec-row">
             <span>видеокарты демона</span>
             <button type="button" className="btn btn-sm" onClick={() => setGpuOpen(true)}>
@@ -411,6 +410,7 @@ export function Comfy({
 
         <Card
           title="Демон, живьём"
+          className="comfy-daemon"
           badge={
             <Badge tone={devIdx != null ? "info" : "dim"}>
               {devIdx != null ? `GPU ${devIdx}` : "карта не выбрана"}
@@ -523,7 +523,6 @@ export function Comfy({
 
         <Card
           title="Очередь"
-          wide
           badge={<Badge tone={running.length ? "info" : "dim"}>{running.length + pending.length}</Badge>}
         >
           <Stats
