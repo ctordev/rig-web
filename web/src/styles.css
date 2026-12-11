@@ -2236,6 +2236,12 @@ a.btn {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+/* the ComfyUI tab's live card: two charts (load, VRAM) — progress is a bar
+   above them, not a chart */
+.speed-mini-grid.speed-mini-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 /* ---- models table: family group rows ---- */.group-title {
   font-weight: 600;
   font-size: 14px;

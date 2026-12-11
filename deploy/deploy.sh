@@ -104,6 +104,26 @@ rsync -a --delete -e "ssh $SSH_OPTS" \
   --exclude data --exclude .dev-data --exclude .env --exclude deploy/deploy.conf \
   "$HERE/" "$RIG_HOST:$RIG_DIR/"
 
+echo "== ComfyUI: узел зеркалирования прогресса"
+# ComfyUI адресует события выполнения только клиенту, поставившему задачу в
+# очередь, — пошаговый прогресс rig-web читает из файла-зеркала, который
+# пишет custom node deploy/comfyui-progress-node. Копируем его в custom_nodes
+# ComfyUI; демон подхватывает узел только после рестарта, и деплой его НЕ
+# делает (мог бы прервать генерацию) — если узел менялся, рестартаните вручную:
+#   sudo systemctl restart comfyui
+if [ -n "${COMFY_DIR:-}" ]; then
+  if ssh $SSH_OPTS "$RIG_HOST" "test -d \"$COMFY_DIR/custom_nodes\""; then
+    ssh $SSH_OPTS "$RIG_HOST" "mkdir -p \"$COMFY_DIR/custom_nodes/rigweb_progress\""
+    rsync -a -e "ssh $SSH_OPTS" "$HERE/deploy/comfyui-progress-node/" \
+      "$RIG_HOST:$COMFY_DIR/custom_nodes/rigweb_progress/"
+    echo "OK: узел -> $COMFY_DIR/custom_nodes/rigweb_progress (нужен рестарт comfyui)"
+  else
+    echo "WARN: COMFY_DIR='$COMFY_DIR' — каталога custom_nodes нет, узел не установлен"
+  fi
+else
+  echo "note: COMFY_DIR не задан — узел прогресса не ставится (в вкладке не будет пошагового прогресса)"
+fi
+
 echo "== venv и зависимости на риге"
 # --upgrade обязателен: requirements заданы как >=, а pip на существующем venv
 # без --upgrade считает их удовлетворёнными и ничего не поднимает — новый код

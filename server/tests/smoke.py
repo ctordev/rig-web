@@ -941,6 +941,49 @@ def check_usage_ledger():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_progress_mirror():
+    """comfy.poll_progress_file must fold the custom node's mirror file into
+    the progress state: ComfyUI addresses execution events to the prompt's
+    submitter only, so the mirror (deploy/comfyui-progress-node) is the only
+    step-progress source rig-web has. In-process, on a temp file."""
+    sys.path.insert(0, str(SERVER_DIR))
+    import comfy
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "progress.json")
+        old = (comfy._PROGRESS_FILE, comfy._mirror_mtime_ns, comfy._mirror_seq)
+        comfy._PROGRESS_FILE = path
+
+        def write(seq, typ, data):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"seq": seq, "type": typ, "data": data}, f)
+            time.sleep(0.005)  # the mtime guard must see a newer file
+
+        try:
+            write(1, "execution_start", {"prompt_id": "p1"})
+            comfy.poll_progress_file()
+            snap = comfy.progress_snapshot()
+            report("progress mirror folds execution_start",
+                   snap["state"] == "running" and snap["prompt_id"] == "p1",
+                   f"state={snap}")
+            write(2, "progress", {"value": 5, "max": 20, "node": "7"})
+            comfy.poll_progress_file()
+            snap = comfy.progress_snapshot()
+            report("progress mirror folds step progress",
+                   snap["pct"] == 25 and snap["value"] == 5 and snap["max"] == 20,
+                   f"state={snap}")
+            write(1, "execution_success", {})  # stale seq: ignored
+            comfy.poll_progress_file()
+            report("progress mirror ignores stale seq",
+                   comfy.progress_snapshot()["state"] == "running")
+            write(3, "execution_success", {})
+            comfy.poll_progress_file()
+            report("progress mirror folds execution_success into idle",
+                   comfy.progress_snapshot()["state"] == "idle")
+        finally:
+            (comfy._PROGRESS_FILE, comfy._mirror_mtime_ns,
+             comfy._mirror_seq) = old
+
+
 def check_json_finite():
     """json.loads accepts NaN/Infinity literals, so every other check would
     pass on a body no browser can parse; scan the raw text of the endpoints
@@ -989,6 +1032,7 @@ def main():
         check_root()
         check_model_settings()
         check_comfy()
+        check_progress_mirror()
         # last: it starts a second app instance of its own
         check_engine_down()
     except Exception as exc:

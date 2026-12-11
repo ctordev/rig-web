@@ -22,15 +22,20 @@ The numbers come from the routes documented on docs.comfy.org:
   inventory and the node/extension counts;
 * the systemd unit — uptime, restarts, RSS, CPU and threads of the daemon.
 
-The ``/ws`` event bus is deliberately not used: ComfyUI addresses execution
+The ``/ws`` event bus is NOT the progress source: ComfyUI addresses execution
 events (progress, execution_start/success) to the client that submitted the
-prompt, so a passive observer would see nothing but the broadcast `status`.
-The elapsed time of a running prompt is tracked locally instead — the moment
-its id first shows up in ``queue_running``.
+prompt, so a passive observer sees nothing but the broadcast `status`. The
+events come from a file mirror instead — the deploy/comfyui-progress-node
+custom node wraps ``PromptServer.send_sync`` and writes each execution event
+to a JSON file, which ``poll_progress_file()`` folds into the state below on
+every collector tick. The /ws reader stays for the link state and the
+broadcast status frames only. The elapsed time of a running prompt is tracked
+locally as well — the moment its id first shows up in ``queue_running``.
 """
 import asyncio
 import json
 import logging
+import os
 import re
 import subprocess
 import threading
@@ -565,11 +570,13 @@ def status() -> dict:
 # ------------------------------------------------------------------ control
 
 # ---- run progress -----------------------------------------------------------
-# ComfyUI keeps step-level progress only in its WebSocket events (executing /
-# progress / executed / execution_*); /queue counts jobs. One background
-# reader follows that stream, so every status poll (and every browser, and a
-# rig-web restarted mid-run) sees the same last state. A dropped stream resets
-# to idle: the truth after losing it is "unknown", not a frozen percent.
+# The step-level progress comes from the deploy/comfyui-progress-node custom
+# node: ComfyUI addresses execution events to the socket of the client that
+# submitted the prompt, so a passive /ws reader never sees them — the node
+# mirrors them to a JSON file that poll_progress_file() folds into the state
+# below on every collector tick. The background /ws reader keeps the link
+# state and the broadcast status frames. A lost mirror resets to idle: the
+# truth after losing it is "unknown", not a frozen percent.
 _PROGRESS: dict = {"state": "idle", "prompt_id": None, "node": None,
                    "value": 0, "max": 0, "pct": None, "updated": 0.0,
                    "link": "down"}
@@ -587,8 +594,8 @@ def _progress_snapshot() -> dict:
 
 def progress_snapshot() -> dict:
     """The run-progress block for the SSE snapshot (see collectors.comfyui).
-    Pure in-memory read: the WS reader keeps it current, so the 2 Hz tick
-    pays nothing for it."""
+    Pure in-memory read: the mirror poll and the /ws reader keep it current,
+    so the 2 Hz tick pays nothing for it."""
     return _progress_snapshot()
 
 
@@ -630,8 +637,52 @@ def _apply_event(msg: dict) -> None:
                              updated=now)
 
 
+# ---- progress mirror file ----------------------------------------------------
+# Written by the deploy/comfyui-progress-node custom node (ComfyUI sends
+# execution events to the prompt's submitter only — see the module docstring).
+# Each mirror write is {"seq", "type", "data", "ts"}; seq guards against
+# re-folding a file the mtime check lets through twice.
+_PROGRESS_FILE = os.environ.get("RIGWEB_COMFY_PROGRESS",
+                                "/tmp/rigweb-comfy-progress.json")
+_mirror_mtime_ns = 0
+_mirror_seq = 0
+
+
+def poll_progress_file() -> None:
+    """Fold newly mirrored events into the progress state.
+
+    Called from the collector on every 2 Hz tick: one stat() when nothing
+    changed, a read + fold when the node wrote. The fold is the same state
+    machine the /ws reader uses, so both sources agree on the semantics.
+    """
+    global _mirror_mtime_ns, _mirror_seq
+    try:
+        st = os.stat(_PROGRESS_FILE)
+    except OSError:
+        return  # no mirror yet (node not installed / daemon never ran)
+    if st.st_mtime_ns <= _mirror_mtime_ns:
+        return
+    _mirror_mtime_ns = st.st_mtime_ns
+    try:
+        with open(_PROGRESS_FILE, encoding="utf-8") as f:
+            msg = json.load(f)
+    except (OSError, ValueError):
+        return  # a half-written or corrupt mirror: next tick retries
+    if not isinstance(msg, dict):
+        return
+    seq = msg.get("seq")
+    if not isinstance(seq, int) or seq <= _mirror_seq:
+        return
+    _mirror_seq = seq
+    _apply_event(msg)
+
+
 async def progress_loop() -> None:
     """Keep a ComfyUI WebSocket open for the app's lifetime.
+
+    The link state and the broadcast `status` frames only: ComfyUI addresses
+    execution events to the prompt's submitter, the step progress comes from
+    the mirror file (poll_progress_file).
 
     Started from the app lifespan. Every failure is retried in a few seconds:
     a stopped daemon is normal (the status poll reports that), and a daemon

@@ -202,20 +202,6 @@ export function Comfy({
     }
     return { times, util, vram };
   }, [points, devIdx]);
-  // the progress series rides the SSE points too (the snapshot's comfy block,
-  // WS-fed): 0.5 s cadence like every other chart, and a full window after a
-  // reload instead of a ring that only existed while the tab was open
-  const progHist = useMemo(() => {
-    const times: number[] = [];
-    const vals: (number | null)[] = [];
-    for (const pt of points) {
-      if (!pt.ts) continue;
-      times.push(pt.ts);
-      const pr = pt.comfy?.progress;
-      vals.push(pr && pr.state === "running" ? pr.pct : null);
-    }
-    return { times, vals };
-  }, [points]);
   // the progress bar follows the SSE snapshot; the 2 s status poll's copy is
   // only a fallback for the moment before the first frame arrives
   const prog = latest?.comfy?.progress ?? st?.progress ?? null;
@@ -265,7 +251,7 @@ export function Comfy({
               </span>
             </div>
           )}
-          <div className="speed-mini-grid">
+          <div className="speed-mini-grid speed-mini-grid-2">
             <div className="speed-mini">
               <div className="speed-mini-title">загрузка, %</div>
               <Chart
@@ -273,7 +259,7 @@ export function Comfy({
                 values={[devHist.util]}
                 specs={[{ label: "загрузка, %", color: C.amber }]}
                 height={110}
-                windowSec={600}
+                windowSec={60}
                 yRange={[0, 100]}
                 fmt={(v) => fmtNum(v, 0)}
               />
@@ -285,27 +271,15 @@ export function Comfy({
                 values={[devHist.vram]}
                 specs={[{ label: "VRAM, ГиБ", color: C.violet }]}
                 height={110}
-                windowSec={600}
+                windowSec={60}
                 fmt={(v) => fmtNum(v, 1)}
                 yMinFixed={0}
               />
             </div>
-            <div className="speed-mini">
-              <div className="speed-mini-title">прогресс, %</div>
-              <Chart
-                times={progHist.times}
-                values={[progHist.vals]}
-                specs={[{ label: "прогресс, %", color: C.cyan }]}
-                height={110}
-                windowSec={600}
-                yRange={[0, 100]}
-                fmt={(v) => fmtNum(v, 0)}
-              />
-            </div>
           </div>
           <div className="hint">
-            загрузка, VRAM и прогресс — из SSE-потока (0.5 с); прогресс — шаги
-            текущей генерации из WebSocket ComfyUI
+            загрузка и VRAM — SSE-поток (0.5 с, окно 1 мин); прогресс — шаги
+            текущей генерации (зеркало событий ComfyUI)
           </div>
         </Card>
 
