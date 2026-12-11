@@ -27,3 +27,16 @@ Source lives here; the rig only receives deploys.
 - No `git push` to remotes; deploys go over ssh/rsync (see `deploy/README.md`).
 - The backend must degrade gracefully when the engine is down:
   `strata.engine.up=false`, UI shows "engine stopped", never a 500.
+
+## Никогда не проверять на живом прод-стенде
+
+- Прод: `http://192.168.1.6:8090`. На нём **запрещены любые проверки, способные
+  изменить или стереть данные**: деструктивные POST (`/api/stats/reset` и любые
+  reset/wipe-эндпоинты), мутации журнала `data/usage.db`, старт/стоп моделей
+  ради проверки и т.п. Это уже привело к потере журнала статистики
+  (2026-12-11: ручной `POST /api/stats/reset` по прод-порту стёр 3535 запросов;
+  бэкапа не было).
+- Такие проверки — только на временном инстансе: `RIG_WEB_FAKE=1` или отдельный
+  `RIG_WEB_DATA_DIR` на свободном порту (как в smoke).
+- После деплоя на проде — только безопасные GET/SSE и проверки на отдельном
+  инстансе.
