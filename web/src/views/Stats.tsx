@@ -21,6 +21,7 @@ import {
   type StatsWindow,
 } from "../api";
 import { Badge, Card, Stats as StatRow } from "../components/ui";
+import { C } from "../palette";
 
 const WINDOWS: { id: StatsWindow; label: string }[] = [
   { id: "day", label: "Сутки" },
@@ -656,12 +657,16 @@ export function Stats() {
                 if (!b) return [];
                 return [`запросы: ${plain.format(b.requests)}`];
               }}
+              // series colors are palette constants, not the CSS accents:
+              // after the Strata restyle --accent and --green are the same
+              // emerald, and fresh+output stacked in one color read as a
+              // single series (the dark cache gray disappeared the same way)
               series={[
                 ...(reusedOn
-                  ? [{ label: "reused (кэш)", color: "#3f4b63", values: maybeCum(buckets?.buckets.map((b) => b.reused) ?? []) }]
+                  ? [{ label: "reused (кэш)", color: C.dim, values: maybeCum(buckets?.buckets.map((b) => b.reused) ?? []) }]
                   : []),
-                { label: "prompt fresh", color: "var(--accent)", values: maybeCum(buckets?.buckets.map((b) => b.fresh) ?? []) },
-                { label: "вывод", color: "var(--green)", values: maybeCum(buckets?.buckets.map((b) => b.output) ?? []) },
+                { label: "prompt fresh", color: C.blue, values: maybeCum(buckets?.buckets.map((b) => b.fresh) ?? []) },
+                { label: "вывод", color: C.green, values: maybeCum(buckets?.buckets.map((b) => b.output) ?? []) },
               ]}
             />
           )}
