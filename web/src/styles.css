@@ -838,6 +838,11 @@ body {
   gap: 10px;
   max-height: 62vh;
   overflow: auto;
+  /* the list scrolls whenever the starters outgrow it (both the stacked
+     62vh cap and the full-height panel); a visible thin scrollbar makes
+     that obvious instead of an invisible overlay */
+  scrollbar-width: thin;
+  scrollbar-color: #39424a transparent;
 }
 
 .model-group {
@@ -3138,5 +3143,28 @@ select.field {
     flex: 1;
     height: auto;
     min-height: 0;
+  }
+}
+
+/* ---- phones: the ComfyUI tab's wide blocks scroll inside their card ----
+   The daemon's device chips (idx · name · VRAM · bar · util · temp · power)
+   and the stage table (max-content grid columns) are wider than a phone
+   viewport; stretching the page sideways is worse than the request tables'
+   own horizontal scroll, so both blocks scroll inside the card here. */
+@media (max-width: 640px) {
+  .comfy-devs {
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #39424a transparent;
+  }
+
+  .comfy-dev {
+    min-width: max-content;
+  }
+
+  .comfy-stages-body {
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #39424a transparent;
   }
 }
