@@ -325,46 +325,6 @@ export function Comfy({
               <div className="muted">{active ? "демон не отдал список устройств" : "демон остановлен"}</div>
             )}
           </div>
-          <div className="comfy-sec">система</div>
-          <Stats
-            items={[
-              { label: "os", value: st?.os || "—" },
-              { label: "python", value: st?.python?.split(" ")[0] || "—" },
-              { label: "torch", value: st?.torch || "—" },
-              {
-                label: "RAM",
-                value: st?.ram_total_gib != null && st?.ram_free_gib != null
-                  ? `${fmtNum(st.ram_total_gib - st.ram_free_gib, 0)} / ${fmtNum(st.ram_total_gib, 0)} ГиБ`
-                  : "—",
-              },
-            ]}
-          />
-          {st?.frontend && st.frontend.required && st.frontend.installed !== st.frontend.required && (
-            <div className="hint">фронтенд: установлен {st.frontend.installed}, требуется {st.frontend.required}</div>
-          )}
-          {st?.templates && st.templates.required && st.templates.installed !== st.templates.required && (
-            <div className="hint">шаблоны: установлены {st.templates.installed}, требуются {st.templates.required}</div>
-          )}
-          {st?.packages && st.packages.length > 0 && (
-            <details className="disclosure">
-              <summary className="disclosure-summary">пакеты ({st.packages.length})</summary>
-              <div className="comfy-pkgs">
-                {st.packages.map((p) => (
-                  <div className="comfy-pkg" key={p.name}>
-                    <span className="comfy-pkg-name">{p.name}</span>
-                    <span className="mono">
-                      {p.installed}
-                      {p.required && p.required !== p.installed ? ` → нужно ${p.required}` : ""}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </details>
-          )}
-          {st?.argv && st.argv.length > 0 && (
-            <div className="hint mono comfy-argv">{st.argv.join(" ")}</div>
-          )}
-          {st?.deploy_environment && <div className="hint">окружение: {st.deploy_environment}</div>}
         </Card>
 
         <Card
