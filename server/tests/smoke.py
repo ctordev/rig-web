@@ -982,17 +982,29 @@ def check_progress_mirror():
                    snap["value"] == 8 and snap["max"] == 30 and snap["pct"] == 27
                    and snap["prompt_id"] == "p1",
                    f"state={snap}")
+            # the stage: the node's class through the per-prompt map that
+            # status() keeps from the queue's prompt graphs
+            with comfy._nodes_lock:
+                comfy._NODE_CLASSES["p1"] = {"76:3": "KSampler",
+                                             "76:37": "UNETLoader"}
+            write(4, "executing", {"node": "76:37", "prompt_id": "p1"})
+            comfy.poll_progress_file()
+            snap = comfy.progress_snapshot()
+            report("progress snapshot carries the node's class (stage)",
+                   snap["node_class"] == "UNETLoader", f"state={snap}")
             write(2, "execution_success", {})  # stale seq: ignored
             comfy.poll_progress_file()
             report("progress mirror ignores stale seq",
                    comfy.progress_snapshot()["state"] == "running")
-            write(4, "execution_success", {})
+            write(5, "execution_success", {})
             comfy.poll_progress_file()
             report("progress mirror folds execution_success into idle",
                    comfy.progress_snapshot()["state"] == "idle")
         finally:
             (comfy._PROGRESS_FILE, comfy._mirror_mtime_ns,
              comfy._mirror_seq) = old
+            with comfy._nodes_lock:
+                comfy._NODE_CLASSES.clear()
 
 
 def check_json_finite():

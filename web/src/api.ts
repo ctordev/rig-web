@@ -876,6 +876,9 @@ export type ComfyProgress = {
   max: number;
   pct: number | null;
   updated: number;
+  /** class_type of the node the run is on (UNETLoader, KSampler, …): the
+   *  stage label; null while unknown or idle */
+  node_class?: string | null;
 };
 
 export type ComfyStatus = {

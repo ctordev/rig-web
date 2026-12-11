@@ -210,6 +210,12 @@ def _summarize_prompt(prompt: dict) -> dict:
         "seed": seed,
         "width": width,
         "height": height,
+        # node id → class_type: the progress stage reads the current node
+        # through this map (status() caches it per prompt id)
+        "classes": {
+            k: str((node.get("class_type") or ""))
+            for k, node in (prompt or {}).items() if isinstance(node, dict)
+        },
     }
 
 
@@ -420,7 +426,7 @@ def _not_installed() -> dict:
                       "extensions": None, "embeddings": None},
         "progress": {"state": "idle", "prompt_id": None, "node": None,
                      "value": 0, "max": 0, "pct": None, "updated": 0.0,
-                     "link": "down"},
+                     "link": "down", "node_class": None},
         "packages": [], "argv": [],
         "port": PORT,
     }
@@ -479,6 +485,21 @@ def status() -> dict:
         history = dict(_history)
         inventory = dict(_inventory)
         seen = dict(_seen)
+
+    # node → class maps for the in-flight jobs: the progress stage resolves
+    # the current node through them (progress_snapshot); the maps stay
+    # server-side, the jobs themselves go to the UI without them
+    keep = set()
+    for job in running + pending:
+        classes = job.pop("classes", None)
+        if classes:
+            with _nodes_lock:
+                _NODE_CLASSES[job["id"]] = classes
+        keep.add(job["id"])
+    with _nodes_lock:
+        pid = _PROGRESS.get("prompt_id")
+        for old in [p for p in _NODE_CLASSES if p not in keep and p != pid]:
+            del _NODE_CLASSES[old]
 
     for job in running:
         started = seen.get(job["id"])
@@ -595,8 +616,19 @@ def _progress_snapshot() -> dict:
 def progress_snapshot() -> dict:
     """The run-progress block for the SSE snapshot (see collectors.comfyui).
     Pure in-memory read: the mirror poll and the /ws reader keep it current,
-    so the 2 Hz tick pays nothing for it."""
-    return _progress_snapshot()
+    so the 2 Hz tick pays nothing for it. Carries the class of the node the
+    run is on (node_class), so the UI can name the stage (model load,
+    sampling, …) instead of a bare node id."""
+    with _progress_lock:
+        snap = dict(_PROGRESS)
+    cls = None
+    pid = snap.get("prompt_id")
+    if pid and snap.get("node"):
+        with _nodes_lock:
+            m = _NODE_CLASSES.get(pid)
+            cls = m.get(snap["node"]) if m else None
+    snap["node_class"] = cls
+    return snap
 
 
 def _apply_event(msg: dict) -> None:
@@ -667,6 +699,12 @@ _PROGRESS_FILE = os.environ.get("RIGWEB_COMFY_PROGRESS",
                                 "/tmp/rigweb-comfy-progress.json")
 _mirror_mtime_ns = 0
 _mirror_seq = 0
+
+# prompt id → {node id: class_type}, refreshed by status() from the queue's
+# prompt graphs: the progress stage (the class of the node the run is on)
+# resolves through it; pruned to the ids still in flight
+_NODE_CLASSES: dict = {}
+_nodes_lock = threading.Lock()
 
 
 def poll_progress_file() -> None:

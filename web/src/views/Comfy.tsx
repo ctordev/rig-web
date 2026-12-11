@@ -83,6 +83,21 @@ const RUN_LABEL: Record<string, string> = {
   pending: "ждёт",
 };
 
+// the run's current node class, in human words: a bare node id («76:37»)
+// says nothing about the stage; unknown classes pass through as-is (a node
+// type name reads fine)
+function stageLabel(cls: string | null | undefined): string | null {
+  if (!cls) return null;
+  if (cls.includes("Loader")) return "загрузка модели";
+  if (cls === "KSampler") return "сэмплинг";
+  if (cls === "VAEEncode") return "VAE-энкод";
+  if (cls === "VAEDecode") return "VAE-декод";
+  if (/^Save|^Preview/.test(cls)) return "сохранение";
+  if (cls === "CLIPTextEncode") return "текстовый энкодер";
+  if (/^Empty.*Latent/.test(cls)) return "латент";
+  return cls;
+}
+
 function runTone(status: string): "ok" | "err" | "warn" | "info" | "dim" {
   if (status === "success") return "ok";
   if (status === "error") return "err";
@@ -343,12 +358,15 @@ export function Comfy({
                 {prog.state === "running"
                   ? prog.pct != null
                     ? `генерация: ${prog.pct} % · шаг ${prog.value}/${prog.max}`
-                    : st?.running?.[0]?.elapsed_sec != null
-                      ? // before the sampler reports steps (model load,
-                        // pre-processing) the bar would sit at «…» forever —
-                        // the run's elapsed time is the honest feedback
-                        `генерация: ${fmtSec(st.running[0].elapsed_sec)}`
-                      : "генерация: …"
+                    : // before the sampler reports steps (model load,
+                      // pre-processing) the bar would sit at «…» forever —
+                      // the stage and the run's elapsed time are the honest
+                      // feedback there
+                      `генерация: ${stageLabel(prog.node_class) ?? "…"}${
+                        st?.running?.[0]?.elapsed_sec != null
+                          ? ` · ${fmtSec(st.running[0].elapsed_sec)}`
+                          : ""
+                      }`
                   : prog.state === "error"
                     ? "ошибка генерации"
                     : prog.state === "interrupted"
