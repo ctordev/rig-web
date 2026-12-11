@@ -88,6 +88,14 @@ const CPU_TEMP_SPEC: SeriesSpec[] = [
 // «Процессы» table columns; the header click sorts, «↓/↑» shows the state
 type ProcSortKey = "pid" | "name" | "cpu_pct" | "mem_pct" | "rss_mib";
 
+// the two rig daemons light up their row in both process tables: the
+// command line tells them apart (the image daemon runs under a venv python
+// whose name says nothing, but its path carries «comfyui»)
+function isHotProc(p: { name?: string; cmd: string }): boolean {
+  const hay = `${p.name ?? ""} ${p.cmd}`.toLowerCase();
+  return hay.includes("strata") || hay.includes("comfyui");
+}
+
 const PROC_COLS: { key: ProcSortKey; label: string; num: boolean }[] = [
   { key: "pid", label: "PID", num: false },
   { key: "name", label: "процесс", num: false },
@@ -609,7 +617,7 @@ export function Dashboard({
                 </thead>
                 <tbody>
                   {procsShown.map((p) => (
-                    <tr key={p.pid} className={p.name.includes("strata") || p.cmd.includes("strata") ? "hot" : ""}>
+                    <tr key={p.pid} className={isHotProc(p) ? "hot" : ""}>
                       <td className="mono">{p.pid}</td>
                       <td className="mono cmd" title={p.cmd}>{p.name}</td>
                       <td className="num">{fmtNum(p.cpu_pct, 1)}</td>
@@ -672,7 +680,7 @@ export function Dashboard({
                       </tr>
                     )}
                     {topProcs.map((p) => (
-                      <tr key={p.pid} className={p.cmd.toLowerCase().includes("strata") ? "hot" : ""}>
+                      <tr key={p.pid} className={isHotProc(p) ? "hot" : ""}>
                         <td className="mono">{p.pid}</td>
                         <td className="mono cmd" title={p.cmd}>{p.cmd}</td>
                         <td className="num">{fmtNum(p.read_mib_s, 1)}</td>
@@ -683,7 +691,7 @@ export function Dashboard({
                 </table>
               </div>
             </Disclosure>
-            <div className="hint">топ процессов по чтению/записи, без отбора по имени (строка strata подсвечена)</div>
+            <div className="hint">топ процессов по чтению/записи, без отбора по имени (строки strata и comfyui подсвечены)</div>
           </Card>
         </div>
 
