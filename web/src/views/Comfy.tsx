@@ -103,6 +103,9 @@ export function Comfy({
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [armedRestart, setArmedRestart] = useState(false);
+  // the daemon's card settings live in a modal (the card itself keeps the
+  // live device table and the button that opens it)
+  const [gpuOpen, setGpuOpen] = useState(false);
   // the card list being edited; the daemon's own list initializes it once
   const [sel, setSel] = useState<number[]>([]);
   const [def, setDef] = useState<number | null>(null);
@@ -179,6 +182,7 @@ export function Comfy({
     try {
       await comfySetDevices(sel, def);
       inited.current = false; // re-sync from the unit on the next poll
+      setGpuOpen(false);      // the unit restart is visible in the tab itself
       await load();
     } catch (e) {
       setErr(errText(e));
@@ -505,50 +509,13 @@ export function Comfy({
           </div>
         </Card>
 
-        <Card title="Видеокарты демона">
-          <div className="hint">
-            ComfyUI видит только отмеченные карты и раскладывает по ним части пайплайна
-            (в нодах — выбор gpu:0/gpu:1); параллельные генерации — это несколько
-            инстансов, очередь у каждой своя
-          </div>
-          <div className="comfy-gpus">
-            {gpus.map((g) => (
-              <label key={g.idx} className={`comfy-gpu${sel.includes(g.idx) ? " comfy-gpu-active" : ""}`}>
-                <input
-                  type="checkbox"
-                  checked={sel.includes(g.idx)}
-                  onChange={() => toggleGpu(g.idx)}
-                />
-                <span className="mono">GPU {g.idx}</span>
-                <span className="comfy-gpu-name">{g.name}</span>
-                <span className="comfy-gpu-mem mono">
-                  {fmtNum((g.mem_used_mib ?? 0) / 1024, 1)} / {fmtNum((g.mem_total_mib ?? 0) / 1024, 1)} ГиБ
-                </span>
-                {sel.length > 1 && (
-                  <span className="comfy-def" title="карта по умолчанию (--default-device)">
-                    <input
-                      type="radio"
-                      name="comfy-default"
-                      checked={def === g.idx}
-                      disabled={!sel.includes(g.idx)}
-                      onChange={() => setDef(g.idx)}
-                    />
-                    <span>по умолчанию</span>
-                  </span>
-                )}
-              </label>
-            ))}
-            {gpus.length === 0 && <div className="muted">карты не обнаружены</div>}
-          </div>
+        <Card
+          title="Видеокарты демона"
+          badge={<Badge tone={cfg.length ? "info" : "dim"}>{cardsLabel}</Badge>}
+        >
           <div className="comfy-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy || sel.length === 0
-                || (sel.join(",") === cfg.join(",") && (def ?? -1) === (st?.default_device ?? -1))}
-              onClick={() => void applyDevices()}
-            >
-              применить и перезапустить
+            <button type="button" className="btn" onClick={() => setGpuOpen(true)}>
+              настроить…
             </button>
           </div>
           <div className="table-wrap">
@@ -635,6 +602,71 @@ export function Comfy({
           </div>
         </Card>
       </div>
+
+      {gpuOpen && (
+        <div className="modal-backdrop" onClick={() => setGpuOpen(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div className="modal-head-text">
+                <div className="modal-title">Видеокарты демона</div>
+                <div className="modal-sub mono">
+                  сейчас: {cardsLabel}
+                  {st?.default_device != null ? ` · по умолчанию GPU ${st.default_device}` : ""}
+                </div>
+              </div>
+              <button type="button" className="btn btn-sm" onClick={() => setGpuOpen(false)}>
+                закрыть
+              </button>
+            </div>
+            <div className="hint">
+              ComfyUI видит только отмеченные карты и раскладывает по ним части пайплайна
+              (в нодах — выбор gpu:0/gpu:1); параллельные генерации — это несколько
+              инстансов, очередь у каждой своя
+            </div>
+            <div className="comfy-gpus">
+              {gpus.map((g) => (
+                <label key={g.idx} className={`comfy-gpu${sel.includes(g.idx) ? " comfy-gpu-active" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={sel.includes(g.idx)}
+                    onChange={() => toggleGpu(g.idx)}
+                  />
+                  <span className="mono">GPU {g.idx}</span>
+                  <span className="comfy-gpu-name">{g.name}</span>
+                  <span className="comfy-gpu-mem mono">
+                    {fmtNum((g.mem_used_mib ?? 0) / 1024, 1)} / {fmtNum((g.mem_total_mib ?? 0) / 1024, 1)} ГиБ
+                  </span>
+                  {sel.length > 1 && (
+                    <span className="comfy-def" title="карта по умолчанию (--default-device)">
+                      <input
+                        type="radio"
+                        name="comfy-default"
+                        checked={def === g.idx}
+                        disabled={!sel.includes(g.idx)}
+                        onChange={() => setDef(g.idx)}
+                      />
+                      <span>по умолчанию</span>
+                    </span>
+                  )}
+                </label>
+              ))}
+              {gpus.length === 0 && <div className="muted">карты не обнаружены</div>}
+            </div>
+            {err && <div className="alert alert-err">{err}</div>}
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy || sel.length === 0
+                  || (sel.join(",") === cfg.join(",") && (def ?? -1) === (st?.default_device ?? -1))}
+                onClick={() => void applyDevices()}
+              >
+                применить и перезапустить
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
