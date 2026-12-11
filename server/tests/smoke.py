@@ -108,6 +108,9 @@ def check_state():
     report("gpus: pcie rx/tx counters present",
            all("pcie_rx_mib_s" in g and "pcie_tx_mib_s" in g for g in gpus),
            f"gpu0 rx={gpus[0].get('pcie_rx_mib_s') if gpus else None}")
+    report("gpus: pcie_counters marks whether a source exists",
+           all(isinstance(g.get("pcie_counters"), bool) for g in gpus),
+           f"flags={[g.get('pcie_counters') for g in gpus]}")
     report("gpus: every contract field present on every card",
            all({"idx", "name", "util_pct", "mem_used_mib", "mem_total_mib",
                 "temp_c", "power_w", "power_limit", "pcie_rx_mib_s",

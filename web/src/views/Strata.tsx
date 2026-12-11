@@ -115,6 +115,9 @@ export function Strata({
   // live history of rates / active slots for the chart (500 ms ticks),
   // shared with the dashboard's copy (speedHist in api.ts)
   const hist = useMemo(() => speedHist(points), [points]);
+  // the PCIe charts exist only where a card has a throughput source (NVML
+  // on NVIDIA, RSMI on AMD); elsewhere they are hidden, not drawn empty
+  const pcieOk = (snapshot?.gpus ?? []).some((g) => g.pcie_counters === true);
 
   // per-slot decode speed history (60 s) from the SSE points; the monitor
   // cache behind it refreshes every 1 s, so the grid steps at that rate
@@ -477,7 +480,7 @@ export function Strata({
               { label: "окно замера", value: rates.answer_window_s != null ? `${num(rates.answer_window_s, 1)} с` : "—" },
             ]}
           />
-          <div className="speed-mini-grid">
+          <div className={`speed-mini-grid${pcieOk ? "" : " speed-mini-grid-3"}`}>
             <div className="speed-mini">
               <div className="speed-mini-title">answer, tok/s</div>
               <Chart times={hist.times} values={[hist.ans0, hist.ansMean]} specs={ANSWER_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 1)} yMinFixed={0} />
@@ -490,10 +493,12 @@ export function Strata({
               <div className="speed-mini-title">активных запросов</div>
               <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
             </div>
-            <div className="speed-mini">
-              <div className="speed-mini-title">pcie io, МиБ/с</div>
-              <Chart times={hist.times} values={[hist.pcieTotal, hist.pcieMean]} specs={PCIE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
-            </div>
+            {pcieOk && (
+              <div className="speed-mini">
+                <div className="speed-mini-title">pcie io, МиБ/с</div>
+                <Chart times={hist.times} values={[hist.pcieTotal, hist.pcieMean]} specs={PCIE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
+              </div>
+            )}
           </div>
         </Card>
 

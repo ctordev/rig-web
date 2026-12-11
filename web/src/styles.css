@@ -2132,6 +2132,29 @@ a.btn {
   color: var(--text-dim);
 }
 
+/* a host without a PCIe throughput source (no NVML counters, AMD without
+   RSMI) hides the fourth mini chart instead of drawing it empty */
+.speed-mini-grid.speed-mini-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* the GPU card's PCI slot when the card has no counter source: the link
+   state is all the card can tell, so it stands there instead of a chart */
+.chart-none {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 100px;
+  padding: 8px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  text-align: center;
+}
+
 /* ---- models table: family group rows ---- */.group-title {
   font-weight: 600;
   font-size: 14px;

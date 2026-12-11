@@ -73,11 +73,15 @@ def _compact(snap: dict) -> dict:
                 "temp_c": g.get("temp_c"),
                 "power_w": g.get("power_w"),
                 "power_limit": g.get("power_limit"),
-                # NVML PCIe link counters, the same None-means-gap rule: a
-                # host whose cards do not report them (AMD, consumer NVIDIA)
-                # keeps nulls and the charts show a gap, not zero traffic
+                # PCIe link throughput: NVML counters on NVIDIA, RSMI
+                # (librocm_smi64) on AMD; None stays a gap. A card that never
+                # answered any source has pcie_counters=false below and the UI
+                # hides its PCIe charts instead of drawing an empty one
                 "pcie_rx_mib_s": g.get("pcie_rx_mib_s"),
                 "pcie_tx_mib_s": g.get("pcie_tx_mib_s"),
+                # whether this card HAS a PCIe throughput source at all (the
+                # UI hides the charts for a card that never answered)
+                "pcie_counters": g.get("pcie_counters") is True,
             }
             for g in (snap.get("gpus") or [])
         ],

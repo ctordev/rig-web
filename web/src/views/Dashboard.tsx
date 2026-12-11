@@ -280,6 +280,10 @@ export function Dashboard({
     return top.slice(0, 8);
   }, [latest]);
   const fss = latest?.disk?.fs ?? [];
+  // the PCIe charts exist only where a card has a throughput source (NVML
+  // on NVIDIA, RSMI on AMD); a host without one hides them instead of
+  // drawing empty charts
+  const pcieOk = gpus.some((g) => g.pcie_counters === true);
 
   // «Процессы» block: the backend publishes the CPU and memory top lists
   // (union, ~80 rows); filtering and sorting happen here, ten rows shown
@@ -492,11 +496,13 @@ export function Dashboard({
               floor in the two-column row (.dash-speed), so the row stays at
               the CPU's natural height and the charts stretch into it instead
               of stretching the CPU */}
-          <div className="speed-mini-grid">
+          <div className={`speed-mini-grid${pcieOk ? "" : " speed-mini-grid-3"}`}>
             <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
             <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
-            <Chart times={strataHist.times} values={[strataHist.pcieTotal, strataHist.pcieMean]} specs={PCIE_AVG_SPECS} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+            {pcieOk && (
+              <Chart times={strataHist.times} values={[strataHist.pcieTotal, strataHist.pcieMean]} specs={PCIE_AVG_SPECS} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+            )}
           </div>
         </Card>
 
@@ -566,15 +572,26 @@ export function Dashboard({
                           yLowerAt={20}
                           fmt={(v) => fmtNum(v, 0)}
                         />
-                        <Chart
-                          times={times}
-                          values={[d.gpuPcieSum[i] ?? []]}
-                          specs={PCIE_SPECS}
-                          height={100}
-                          windowSec={windowSec}
-                          fmt={(v) => fmtNum(v, 0)}
-                          yMinFixed={0}
-                        />
+                        {g.pcie_counters ? (
+                          <Chart
+                            times={times}
+                            values={[d.gpuPcieSum[i] ?? []]}
+                            specs={PCIE_SPECS}
+                            height={100}
+                            windowSec={windowSec}
+                            fmt={(v) => fmtNum(v, 0)}
+                            yMinFixed={0}
+                          />
+                        ) : (
+                          <div className="chart-none">
+                            PCIe: у карты нет счётчиков трафика
+                            {g.pcie_gen != null && (
+                              <span className="mono">
+                                линк gen{g.pcie_gen}×{g.pcie_width ?? "?"}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div className="gpu-bars">

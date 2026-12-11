@@ -83,6 +83,84 @@ def _nvml():
         return _NVML["lib"]
 
 
+# A card's PCIe throughput source exists when its counters answered at least
+# once (NVML for NVIDIA, RSMI for AMD). Sticky on purpose: a busy driver can
+# miss one read, but the CHART must not blink in and out — once a card
+# answered, the chart stays. A card that never answers keeps False and its
+# PCIe charts are hidden in the UI (a missing source is not an empty reading,
+# which is what the user asked for).
+_PCIE_OK: dict[str, bool] = {}
+
+# RSMI (librocm_smi64) is the AMD source of PCIe traffic — the one btop uses
+# (rsmi_dev_pci_throughput_get returns bytes/s sent and received; the CLI
+# tools only print the link state). Optional: a rig without the package keeps
+# nulls and the UI hides the charts. Sonames are btop's candidate list.
+_RSMI: dict = {"lib": None, "tried": False}
+
+
+def _rsmi():
+    """Initialised librocm_smi64, or None when it is not installed."""
+    if _RSMI["tried"]:
+        return _RSMI["lib"]
+    _RSMI["tried"] = True
+    for name in ("/opt/rocm/lib/librocm_smi64.so", "librocm_smi64.so",
+                 "librocm_smi64.so.5", "librocm_smi64.so.1",
+                 "librocm_smi64.so.1.0"):
+        try:
+            lib = ctypes.CDLL(name)
+            if lib.rsmi_init(ctypes.c_uint64(0)) == 0:
+                _RSMI["lib"] = lib
+                break
+        except (OSError, AttributeError):
+            continue
+    if _RSMI["lib"] is None:
+        _log.debug("librocm_smi64 not found: AMD PCIe throughput stays empty")
+    return _RSMI["lib"]
+
+
+def _bdfid(slot: str) -> int | None:
+    """`0000:81:00.0` -> RSMI's bdfid (domain<<32 | bus<<8 | dev<<3 | fn)."""
+    try:
+        dom, rest = slot.split(":")
+        bus, devfn = rest.split(":")
+        dev, fn = devfn.split(".")
+        return (int(dom, 16) << 32) | (int(bus, 16) << 8) | (int(dev, 16) << 3) | int(fn, 16)
+    except (ValueError, AttributeError):
+        return None
+
+
+def _rsmi_throughput(lib, cards: list[dict]) -> None:
+    """Fill pcie_rx/tx (MiB/s) on the AMD cards through RSMI, matched by BDF:
+    RSMI numbers its devices in its own order, the sysfs slot is the common
+    ground between the two."""
+    if lib is None:
+        return
+    by_bdf: dict[int, int] = {}
+    try:
+        n = ctypes.c_uint32()
+        if lib.rsmi_num_monitor_devices(ctypes.byref(n)) != 0:
+            return
+        for i in range(n.value):
+            bdf = ctypes.c_uint64()
+            if lib.rsmi_dev_pci_id_get(i, ctypes.byref(bdf)) == 0:
+                by_bdf[bdf.value] = i
+    except (OSError, AttributeError):
+        return
+    for g in cards:
+        dev = by_bdf.get(_bdfid(g.get("_slot") or "") or -1)
+        if dev is None:
+            continue
+        sent = ctypes.c_uint64()
+        recv = ctypes.c_uint64()
+        try:
+            if lib.rsmi_dev_pci_throughput_get(dev, ctypes.byref(sent),
+                                               ctypes.byref(recv), None) == 0:
+                g["pcie_tx_mib_s"] = round(sent.value / 2**20, 1)
+                g["pcie_rx_mib_s"] = round(recv.value / 2**20, 1)
+        except (OSError, AttributeError):
+            pass
+
+
 def _pcie_counters(lib, cards: list[dict]) -> None:
     """Add pcie_rx_mib_s / pcie_tx_mib_s to each NVIDIA card in place.
 
@@ -108,6 +186,10 @@ def _pcie_counters(lib, cards: list[dict]) -> None:
                     tx = counter(0)  # NVML_PCIE_UTIL_TX_BYTES
             except Exception:
                 rx = tx = None
+        key = f"nv:{vendor_idx}"
+        if rx is not None or tx is not None:
+            _PCIE_OK[key] = True
+        g["pcie_counters"] = _PCIE_OK.get(key, False)
         g["pcie_rx_mib_s"] = rx
         g["pcie_tx_mib_s"] = tx
 
@@ -372,9 +454,36 @@ def _collect_amd() -> list[dict]:
         except OSError:
             pass
 
+        def _gen(speed: str | None) -> int | None:
+            try:
+                gt = float((speed or "").split()[0])
+            except (ValueError, IndexError):
+                return None
+            return {2.5: 1, 5.0: 2, 8.0: 3, 16.0: 4, 32.0: 5}.get(gt)
+
+        def _read(path) -> str | None:
+            try:
+                return path.read_text().strip()
+            except OSError:
+                return None
+
+        def _int(path) -> int | None:
+            v = _read(path)
+            try:
+                return int(v) if v is not None else None
+            except ValueError:
+                return None
+
         gpus.append({
             "idx": 0,  # renumbered by the caller across vendors
             "name": _amd_model_name(slot),
+            # the link state amdgpu does expose (sysfs), whatever the
+            # throughput answer is
+            "pcie_gen": _gen(_read(dev / "current_link_speed")),
+            "pcie_width": _int(dev / "current_link_width"),
+            "pcie_gen_max": _gen(_read(dev / "max_link_speed")),
+            "pcie_width_max": _int(dev / "max_link_width"),
+            "_slot": slot,  # the RSMI match key; stripped before the return
             # amdgpu sysfs has no PCIe link counters: null (no reading), not
             # a missing field — the live card and its history projection must
             # agree by shape
@@ -390,6 +499,14 @@ def _collect_amd() -> list[dict]:
             "power_w": power,
             "power_limit": cap,
         })
+    if gpus:
+        _rsmi_throughput(_rsmi(), gpus)
+    for g in gpus:
+        key = f"amd:{g.get('_slot') or ''}"
+        if g.get("pcie_rx_mib_s") is not None or g.get("pcie_tx_mib_s") is not None:
+            _PCIE_OK[key] = True
+        g["pcie_counters"] = _PCIE_OK.get(key, False)
+        g.pop("_slot", None)
     return gpus
 
 
@@ -438,6 +555,7 @@ def _fake():
             # tx (KV / sampled tokens back) stays an order lower
             "pcie_rx_mib_s": round(120.0 + 100.0 * (0.5 + 0.5 * math.sin(t / 7.0 + i)), 1),
             "pcie_tx_mib_s": round(18.0 + 14.0 * (0.5 + 0.5 * math.sin(t / 5.0 + 1.7 * i)), 1),
+            "pcie_counters": True,
         })
     return {"gpus": gpus}
 

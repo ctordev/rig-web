@@ -27,11 +27,20 @@ export interface GpuState {
   temp_c: number | null;
   power_w: number | null;
   power_limit: number | null;
-  /** PCIe link throughput (NVML): rx = host -> GPU, tx = GPU -> host.
-   *  Null when the vendor/driver does not report the counters (AMD sysfs
-   *  has none; consumer NVIDIA cards may refuse them too). */
+  /** PCIe link throughput: NVML counters on NVIDIA, RSMI on AMD.
+   *  Null when the driver does not report the counters. */
   pcie_rx_mib_s?: number | null;
   pcie_tx_mib_s?: number | null;
+  /** false when the card has no PCIe throughput source at all (the UI hides
+   *  the PCIe charts for it instead of drawing an empty one) */
+  pcie_counters?: boolean;
+  /** PCIe link state (read from AMD's sysfs; NVIDIA reports it in the
+   *  engine's device table): current generation and lane count, plus the
+   *  maximum the slot offers */
+  pcie_gen?: number | null;
+  pcie_width?: number | null;
+  pcie_gen_max?: number | null;
+  pcie_width_max?: number | null;
 }
 
 /** The GPUs the engine actually uses, as a set of host idx: the topology's
