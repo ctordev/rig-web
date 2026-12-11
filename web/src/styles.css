@@ -790,7 +790,11 @@ body {
 /* two-column layout: compact list left, engine log right */
 .models-split {
   display: grid;
-  grid-template-columns: minmax(300px, 430px) minmax(0, 1fr);
+  /* the model list grows with its content: a long model id must not be
+     truncated (the id keeps its ellipsis only as a last-resort fallback for
+     an absurd name). The log takes the rest and never drops below 320 px;
+     below 1100 px the split stacks as before. */
+  grid-template-columns: minmax(300px, max-content) minmax(320px, 1fr);
   gap: 10px;
   align-items: stretch;
 }
