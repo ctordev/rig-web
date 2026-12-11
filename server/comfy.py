@@ -813,14 +813,18 @@ def _merge_stages() -> list:
     agg: dict = {k: dict(v) for k, v in _STAGE_BASE.items()}
     for e in _STAGE_LOG:
         key = (e["model"], e["stage"])
-        a = agg.setdefault(key, {"n": 0, "total": 0.0, "last": None})
+        a = agg.setdefault(key, {"n": 0, "total": 0.0, "last": None,
+                                 "first": None})
         a["n"] += 1
         a["total"] += e["dur"]
         a["last"] = e["dur"]
+        # the moment the stage was first seen: the engine's execution order
+        a["first"] = e["start"] if a.get("first") is None else min(a["first"], e["start"])
     return [{"model": k[0], "stage": k[1], "runs": a["n"],
              "total_sec": round(a["total"], 1),
              "last_sec": round(a["last"], 1) if a["last"] is not None
-             else None}
+             else None,
+             "first": a.get("first")}
             for k, a in agg.items()]
 
 
@@ -870,9 +874,12 @@ def _note_stage() -> None:
 
 
 def stage_times() -> list:
-    """Per-model per-class timing estimates for the UI, slowest first."""
+    """Per-model per-class timing estimates for the UI, in the order the
+    engine runs them (the moment each stage was first seen); rows without a
+    first-seen moment (legacy journal rows) follow, alphabetically."""
     rows = _merge_stages()
-    rows.sort(key=lambda x: -x["total_sec"] / max(1, x["runs"]))
+    rows.sort(key=lambda x: (x.get("first") is None,
+                             x.get("first") or 0.0, x["stage"]))
     return [{"model": r["model"], "stage": r["stage"], "runs": r["runs"],
              "avg_sec": round(r["total_sec"] / max(1, r["runs"]), 1),
              "last_sec": r["last_sec"]} for r in rows]
@@ -892,7 +899,8 @@ def flush_stages() -> None:
                 from collectors import usage
                 _STAGE_BASE = {(r["model"], r["stage"]): {"n": r["runs"],
                                                           "total": r["total_sec"],
-                                                          "last": r["last_sec"]}
+                                                          "last": r["last_sec"],
+                                                          "first": r.get("first")}
                                for r in usage.load_comfy_stage_times()}
                 # the focused model survives a rig-web restart: pick it up
                 # from the journal until a run arrives and overwrites it
@@ -912,7 +920,8 @@ def flush_stages() -> None:
             else:
                 _STAGE_BASE = {(r["model"], r["stage"]): {"n": r["runs"],
                                                           "total": r["total_sec"],
-                                                          "last": r["last_sec"]}
+                                                          "last": r["last_sec"],
+                                                          "first": r.get("first")}
                                for r in rows}
                 _STAGE_LOG.clear()
                 _STAGE_SAVED = rows

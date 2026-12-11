@@ -125,6 +125,7 @@ CREATE TABLE IF NOT EXISTS comfy_stage_times(
   runs       INTEGER NOT NULL DEFAULT 0,
   total_sec  REAL NOT NULL DEFAULT 0,
   last_sec   REAL,
+  first      REAL,
   updated    REAL NOT NULL DEFAULT 0,
   PRIMARY KEY (model, stage)
 );
@@ -299,6 +300,12 @@ def _connect(par_map=None) -> sqlite3.Connection:
                 con.execute("DROP TABLE comfy_stage_times_old")
             con.execute("INSERT INTO meta(key, value) VALUES('comfy_stage_v2', '1')"
                         " ON CONFLICT(key) DO UPDATE SET value='1'")
+        # one-time: the stage rows carry the moment the stage was first seen,
+        # so the UI can list them in the engine's execution order; the idempotent
+        # ALTER fails harmlessly on a journal created with the column already
+        cols = {r[1] for r in con.execute("PRAGMA table_info(comfy_stage_times)")}
+        if cols and "first" not in cols:
+            con.execute("ALTER TABLE comfy_stage_times ADD COLUMN first REAL")
         # one-time: the request table's current shape — nothing ever queried
         # the plain ts index (the read path sums agg_hour, the window queries
         # walk (model, ts) or one of the partial per-path indexes), so it only
@@ -1441,13 +1448,13 @@ def save_comfy_stage_times(rows: list) -> None:
     with _db() as con:
         con.executemany(
             "INSERT INTO comfy_stage_times(model, stage, runs, total_sec,"
-            " last_sec, updated) VALUES(?,?,?,?,?,?)"
+            " last_sec, first, updated) VALUES(?,?,?,?,?,?,?)"
             " ON CONFLICT(model, stage) DO UPDATE SET runs=excluded.runs,"
             " total_sec=excluded.total_sec, last_sec=excluded.last_sec,"
-            " updated=excluded.updated",
+            " first=excluded.first, updated=excluded.updated",
             [(r.get("model") or "—", r["stage"], int(r.get("runs") or 0),
               float(r.get("total_sec") or 0.0), r.get("last_sec"),
-              time.time()) for r in rows])
+              r.get("first"), time.time()) for r in rows])
 
 
 def load_comfy_stage_times() -> list:
@@ -1455,12 +1462,13 @@ def load_comfy_stage_times() -> list:
     try:
         with _db() as con:
             rows = con.execute(
-                "SELECT model, stage, runs, total_sec, last_sec"
+                "SELECT model, stage, runs, total_sec, last_sec, first"
                 " FROM comfy_stage_times").fetchall()
     except sqlite3.Error:
         return []
     return [{"model": r[0], "stage": r[1], "runs": int(r[2] or 0),
-             "total_sec": float(r[3] or 0.0), "last_sec": r[4]}
+             "total_sec": float(r[3] or 0.0), "last_sec": r[4],
+             "first": r[5]}
             for r in rows]
 
 

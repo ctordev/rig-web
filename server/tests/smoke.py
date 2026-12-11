@@ -1034,6 +1034,11 @@ def check_progress_mirror():
                            and t["model"] == "qwenimage.safetensors"
                            for t in times.values()),
                    f"times={times}")
+            # the rows list in the order the engine ran the stages
+            order = [t["stage"] for t in comfy.stage_times()]
+            report("stage rows list in execution order",
+                   order.index("UNETLoader") < order.index("KSampler"),
+                   f"order={order}")
             # ring format (the node mirrors the last N events, not just the
             # newest): a batch drains in one poll — ring members at or below
             # the high-water mark are skipped, the state converges on the

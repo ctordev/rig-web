@@ -494,8 +494,9 @@ export function Comfy({
                     <span className="comfy-stage-label">{stageLabel(t.stage)}</span>
                     <span className="comfy-stage-cls mono">{t.stage}</span>
                     <span className="comfy-stage-num mono">
-                      ~{fmtSec(t.avg_sec)} · {t.runs}×
+                      ~{fmtSec(t.avg_sec)}
                     </span>
+                    <span className="comfy-stage-runs mono">{t.runs}×</span>
                   </div>
                 ))}
                 {stageGroupTotal > 0 && (
