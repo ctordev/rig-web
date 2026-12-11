@@ -2193,10 +2193,11 @@ a.btn {
   font-size: 12.5px;
 }
 
+/* the head carries the title and the toggle side by side: space-between
+   threw the button to the far edge of a wide card, away from «стадии» */
 .comfy-stages-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   color: var(--text-dim);
 }
@@ -2204,14 +2205,19 @@ a.btn {
 .comfy-stages-body {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  margin-top: 6px;
+  gap: 2px;
+  margin-top: 4px;
 }
 
+/* rows hug their content: the duration sits right after the node class,
+   not at the right edge of the card (the class keeps its ellipsis when a
+   name is long enough to hit the card width) */
 .comfy-stage-row {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
 }
 
 .comfy-stage-label {
@@ -2220,7 +2226,7 @@ a.btn {
 }
 
 .comfy-stage-cls {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2233,7 +2239,7 @@ a.btn {
 }
 
 .comfy-stage-total {
-  margin-top: 4px;
+  margin-top: 2px;
   color: var(--text-dim);
 }
 
