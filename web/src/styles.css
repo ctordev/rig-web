@@ -2216,35 +2216,35 @@ a.btn {
   color: var(--text-dim);
 }
 
+/* one grid for the whole table instead of one per row: each column sizes to
+   the widest cell in it, so a long class name never ellipsises and every
+   row's columns still line up — per-row fixed tracks (11em / 14ch) truncated
+   names in browsers whose mono font measures «ch» narrower than its letters */
 .comfy-stages-body {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin-top: 4px;
-}
-
-/* fixed grid tracks instead of per-row flex min-widths: with min-widths a
-   row whose label or class name outgrew its track (a wider browser font, a
-   zoomed UI) pushed that row's columns out of line and the table read as
-   crooked. Tracks are shared by every row, so the columns align whatever
-   the font metrics are; an over-long cell ellipsises */
-.comfy-stage-row {
   display: grid;
-  grid-template-columns: 11em 14ch auto;
-  gap: 10px;
+  grid-template-columns: auto auto auto;
+  gap: 3px 10px;
+  margin-top: 4px;
   max-width: 100%;
 }
 
+/* the row wrapper stops generating a box: its three spans join the table
+   grid above (the row's title tooltip still shows from the ancestor) */
+.comfy-stage-row {
+  display: contents;
+}
+
+.comfy-stages-body > .muted,
+.comfy-stages-body > .comfy-stage-total {
+  grid-column: 1 / -1;
+}
+
 .comfy-stage-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-dim);
 }
 
 .comfy-stage-cls {
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
