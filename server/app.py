@@ -613,22 +613,34 @@ async def ws_term(ws: WebSocket):
     await term.run_session(ws, sid)
 
 
-# --------------------------------------------------------------- starters
-# The starter editor: run-*.sh scripts and their strata-*.json configs are
-# the rig's launch knobs, and tweaking one used to mean ssh. Only those two
-# families, only directly inside the starters directory, only existing
-# regular files — this endpoint writes into the Strata install at the user's
-# explicit request, so it must not become a general file writer.
-_EDIT_MAX_BYTES = 256 * 1024
+# ---------------------------------------------------------- model settings
+# The starter knobs live in the run config's JSON: the GPU list and roles and
+# the context/parallel/prefill/VRAM-reserve arguments. The editor is a FORM
+# over exactly those — the rest of the config (paths, vision, kv, mtp…) stays
+# as the engine's setup wrote it, and nothing is written unless every value
+# passes the checks the engine would apply at start.
+_ARG_FLAGS = {
+    "context": ("--max-context", "--max-ctx"),
+    "parallel": ("--parallel",),
+    "prefill": ("--prefill",),
+    "vram_reserve_mib": ("--vram-reserve-mib",),
+}
+_SETTINGS_MAX_CONTEXT = 4 * 1024 * 1024
 
 
-def _editable_starter(name: str) -> Path | None:
+def _model_row(model_id: str) -> dict | None:
+    for row in models_ctl._scan_starters():
+        if model_id in (row.get("id"), row.get("name")):
+            return row
+    return None
+
+
+def _editable_config(name: str) -> Path | None:
     if not name or len(name) > 128 or name.startswith("."):
         return None
     if not all(ch.isalnum() or ch in "._-" for ch in name):
         return None
-    if not (fnmatch.fnmatch(name, config.STARTER_GLOB)
-            or fnmatch.fnmatch(name, "strata-*.json")):
+    if not fnmatch.fnmatch(name, "strata-*.json"):
         return None
     directory = Path(config.STRATA_DIR)
     path = directory / name
@@ -637,70 +649,219 @@ def _editable_starter(name: str) -> Path | None:
     return path
 
 
-@app.get("/api/starters")
-def api_starters():
-    directory = Path(config.STRATA_DIR)
+def _live_gpus() -> list[dict]:
+    """GPU indices and names straight from nvidia-smi.
+
+    A side-effect-free query on purpose: the gpu collector's collect() keeps
+    rate baselines in module state and may only run on the hub's tick — a
+    second caller would read its baseline and spike the sampled rates. An AMD
+    rig answers [] here and the form falls back to the config's own cards."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,name", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
     items = []
-    if directory.is_dir():
-        for p in sorted(directory.iterdir()):
-            if _editable_starter(p.name) is None:
-                continue
-            try:
-                st = p.stat()
-            except OSError:
-                continue
-            kind = "starter" if fnmatch.fnmatch(p.name, config.STARTER_GLOB) else "config"
-            items.append({"name": p.name, "kind": kind,
-                          "size": st.st_size, "mtime": int(st.st_mtime)})
-    return {"dir": str(directory), "items": items}
-
-
-@app.get("/api/starters/{name}")
-def api_starter_read(name: str):
-    path = _editable_starter(name)
-    if path is None:
-        return JSONResponse({"ok": False, "error": f"не редактируется: {name}"},
-                            status_code=404)
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        return JSONResponse({"ok": False, "error": f"не прочитать: {exc}"},
-                            status_code=500)
-    return {"ok": True, "name": name, "text": text}
-
-
-class StarterBody(BaseModel):
-    text: str
-
-
-@app.put("/api/starters/{name}")
-def api_starter_write(name: str, req: StarterBody):
-    path = _editable_starter(name)
-    if path is None:
-        return JSONResponse({"ok": False, "error": f"не редактируется: {name}"},
-                            status_code=404)
-    text = req.text
-    if len(text.encode("utf-8")) > _EDIT_MAX_BYTES:
-        return JSONResponse({"ok": False, "error": "файл больше 256 КиБ"},
-                            status_code=413)
-    if name.endswith(".json"):
+    for line in (out.stdout or "").splitlines():
+        if "," not in line:
+            continue
+        idx, name = line.split(",", 1)
         try:
-            json.loads(text)
-        except ValueError as exc:
-            return JSONResponse({"ok": False, "error": f"некорректный JSON: {exc}"},
-                                status_code=400)
-    # the previous version stays next to the file as <name>.bak, and the
-    # engine reads its config at start: a save never restarts anything
+            items.append({"idx": int(idx.strip()), "name": name.strip()})
+        except ValueError:
+            continue
+    return items
+
+
+def _config_args(raw: dict) -> list:
+    args = raw.get("args") or []
+    if isinstance(args, str):
+        args = args.split()
+    return [str(a) for a in args] if isinstance(args, (list, tuple)) else []
+
+
+def _config_gpus(raw: dict) -> list[int]:
+    gpus = raw.get("gpu")
+    if isinstance(gpus, int) and not isinstance(gpus, bool):
+        return [gpus]
+    out = []
+    if isinstance(gpus, (list, tuple)):
+        for x in gpus:
+            try:
+                out.append(int(x))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def _arg_get(args: list, key: str) -> int | None:
+    flags = _ARG_FLAGS[key]
+    for i, a in enumerate(args):
+        if a in flags:
+            raw = args[i + 1] if i + 1 < len(args) else ""
+            try:
+                return int(float(raw))
+            except (TypeError, ValueError):
+                return None
+        for f in flags:
+            if isinstance(a, str) and a.startswith(f + "="):
+                try:
+                    return int(float(a.split("=", 1)[1]))
+                except ValueError:
+                    return None
+    return None
+
+
+def _arg_set(args: list, key: str, value: int) -> list:
+    """Replace (or append) the flag's value; other arguments keep their order."""
+    flags = _ARG_FLAGS[key]
+    out: list = []
+    replaced = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in flags and i + 1 < len(args):
+            out += [a, str(value)]
+            replaced = True
+            i += 2
+            continue
+        if isinstance(a, str) and any(a.startswith(f + "=") for f in flags):
+            out.append(f"{flags[0]}={value}")
+            replaced = True
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    if not replaced:
+        out += [flags[0], str(value)]
+    return out
+
+
+@app.get("/api/models/{model_id}/settings")
+def api_model_settings(model_id: str):
+    row = _model_row(model_id)
+    path = _editable_config((row or {}).get("config") or "")
+    if row is None or path is None:
+        return JSONResponse({"ok": False, "error": "модель или её конфиг не найдены"},
+                            status_code=404)
     try:
-        if path.exists():
-            shutil.copy2(path, path.with_name(path.name + ".bak"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        return JSONResponse({"ok": False, "error": f"не прочитать конфиг: {exc}"},
+                            status_code=500)
+    if not isinstance(raw, dict):
+        raw = {}
+    roles = raw.get("gpu_roles")
+    roles = ({str(k): v for k, v in roles.items() if isinstance(v, str)}
+             if isinstance(roles, dict) else {})
+    order = _config_gpus(raw)
+    role_of: dict[int, str] = {}
+    for pos, idx in enumerate(order):
+        role = roles.get(str(idx))
+        if role not in ("main", "helper", "off"):
+            # a legacy hand-edited list defines the order: the engine's last
+            # card is Main there
+            role = "main" if pos == len(order) - 1 else "helper"
+        role_of[idx] = role
+    cards = raw.get("gpu_cards")
+    cards = cards if isinstance(cards, dict) else {}
+    live = _live_gpus()
+    seen = set()
+    items = []
+    for g in live:
+        idx = g["idx"]
+        seen.add(idx)
+        items.append({"index": idx,
+                      "name": g["name"] or str(cards.get(str(idx)) or f"GPU {idx}"),
+                      "role": role_of.get(idx, "off")})
+    # a card the config names but the collector did not answer for keeps its
+    # row: hiding it would silently drop it from the next save
+    for idx in order:
+        if idx not in seen:
+            items.append({"index": idx,
+                          "name": str(cards.get(str(idx)) or f"GPU {idx}"),
+                          "role": role_of.get(idx, "off")})
+    args = _config_args(raw)
+    return {"ok": True, "id": model_id, "starter": row.get("starter"),
+            "config": path.name,
+            "context": _arg_get(args, "context") or 0,
+            "parallel": _arg_get(args, "parallel") or 0,
+            "prefill": _arg_get(args, "prefill") or 0,
+            "vram_reserve_mib": _arg_get(args, "vram_reserve_mib") or 0,
+            "gpus": items}
+
+
+class SettingsGpu(BaseModel):
+    index: int
+    role: str
+
+
+class ModelSettingsBody(BaseModel):
+    context: int
+    parallel: int
+    prefill: int
+    vram_reserve_mib: int
+    gpus: list[SettingsGpu]
+
+
+@app.put("/api/models/{model_id}/settings")
+def api_model_settings_write(model_id: str, req: ModelSettingsBody):
+    row = _model_row(model_id)
+    path = _editable_config((row or {}).get("config") or "")
+    if row is None or path is None:
+        return JSONResponse({"ok": False, "error": "модель или её конфиг не найдены"},
+                            status_code=404)
+    role_of = {g.index: g.role for g in req.gpus if g.role in ("main", "helper", "off")}
+    mains = [i for i, r in role_of.items() if r == "main"]
+    if len(mains) != 1:
+        return JSONResponse({"ok": False, "error": "ровно одна карта должна быть «main»"},
+                            status_code=400)
+    if not (1 <= req.context <= _SETTINGS_MAX_CONTEXT):
+        return JSONResponse({"ok": False, "error": "контекст: 1 … 4 194 304"},
+                            status_code=400)
+    if not (1 <= req.parallel <= 256):
+        return JSONResponse({"ok": False, "error": "слотов: 1 … 256"}, status_code=400)
+    if not (1 <= req.prefill <= req.context):
+        return JSONResponse({"ok": False, "error": "prefill: 1 … контекст"},
+                            status_code=400)
+    if not (0 <= req.vram_reserve_mib <= 65536):
+        return JSONResponse({"ok": False, "error": "VRAM reserve: 0 … 65536 МиБ"},
+                            status_code=400)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        return JSONResponse({"ok": False, "error": f"не прочитать конфиг: {exc}"},
+                            status_code=500)
+    if not isinstance(raw, dict):
+        return JSONResponse({"ok": False, "error": "конфиг не объект JSON"},
+                            status_code=500)
+    # helpers first, Main last: the engine reads the visibility order that way
+    # (the same rule its own roles-to-list builder uses)
+    order = sorted(i for i, r in role_of.items() if r == "helper") + mains
+    names = {}
+    for g in _live_gpus():
+        names[g["idx"]] = g["name"]
+    raw["gpu"] = order
+    raw["gpu_roles"] = {str(i): role_of[i] for i in order}
+    raw["gpu_order"] = "as_given"
+    raw["gpu_cards"] = {str(i): (names.get(i) or f"GPU {i}") for i in order}
+    args = _config_args(raw)
+    args = _arg_set(args, "context", req.context)
+    args = _arg_set(args, "parallel", req.parallel)
+    args = _arg_set(args, "prefill", req.prefill)
+    args = _arg_set(args, "vram_reserve_mib", req.vram_reserve_mib)
+    raw["args"] = args
+    text = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
+    try:
+        shutil.copy2(path, path.with_name(path.name + ".bak"))
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, path)
     except OSError as exc:
         return JSONResponse({"ok": False, "error": f"не записать: {exc}"},
                             status_code=500)
-    return {"ok": True, "name": name}
+    return {"ok": True, "id": model_id, "config": path.name}
 
 
 # ------------------------------------------------------------------- SSE

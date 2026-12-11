@@ -450,20 +450,28 @@ def check_engine_down():
         shutil.rmtree(data_dir, ignore_errors=True)
 
 
-def check_starters():
-    """Starter editor: only the starter scripts and their run configs are
-    editable, JSON is validated before it lands on disk, traversal and other
-    files are refused. A second instance of its own, pointed at a throwaway
-    starters directory (the main one runs with a nonexistent Strata dir)."""
+def check_model_settings():
+    """The model-settings form's API: the knobs are read out of the run
+    config, the write touches only those keys (gpu list/roles and the arg
+    flags), a second Main and out-of-range numbers are refused, and the
+    previous config stays as .bak. A throwaway instance with its own
+    starters directory."""
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
-    data_dir = tempfile.mkdtemp(prefix="rigweb-smoke-starters-")
-    strata_dir = tempfile.mkdtemp(prefix="rigweb-smoke-strata-")
+    data_dir = tempfile.mkdtemp(prefix="rigweb-smoke-settings-")
+    strata_dir = tempfile.mkdtemp(prefix="rigweb-smoke-settings-strata-")
     script = Path(strata_dir) / "run-smoke.sh"
     config = Path(strata_dir) / "strata-smoke.json"
     script.write_text("#!/bin/sh\nexec serve/server.py --config strata-smoke.json\n")
-    config.write_text('{\n  "model_name": "smoke-model"\n}\n')
-    (Path(strata_dir) / "notes.txt").write_text("not editable\n")
+    config.write_text(json.dumps({
+        "model_name": "smoke-model",
+        "gpu": [1, 0],
+        "gpu_roles": {"0": "main", "1": "helper"},
+        "gpu_order": "as_given",
+        "port": 8080,
+        "args": ["--max-context", "1000", "--parallel", "2",
+                 "--prefill", "100", "--kv", "int8"],
+    }, indent=2) + "\n")
     env = dict(os.environ)
     env.update({
         "RIG_WEB_FAKE": "1",
@@ -480,46 +488,59 @@ def check_starters():
     )
     try:
         wait_ready(proc, base=base)
-        status, body = http("GET", "/api/starters", base=base)
-        items = body.get("items", []) if isinstance(body, dict) else []
-        names = [i.get("name") for i in items]
-        report("GET /api/starters lists the starter and its config, not other files",
-               status == 200 and "run-smoke.sh" in names and "strata-smoke.json" in names
-               and "notes.txt" not in names, f"names={names}")
-        kinds = {i["name"]: i["kind"] for i in items}
-        report("starters: kind marks a script vs a config",
-               kinds.get("run-smoke.sh") == "starter"
-               and kinds.get("strata-smoke.json") == "config", f"kinds={kinds}")
-        status, body = http("GET", "/api/starters/run-smoke.sh", base=base)
-        report("GET one starter returns its text",
+        status, body = http("GET", "/api/models/smoke-model/settings", base=base)
+        report("GET model settings reads the knobs out of the config",
                status == 200 and isinstance(body, dict)
-               and "--config" in (body.get("text") or ""), f"status={status}")
-        new_text = '{\n  "model_name": "smoke-model",\n  "port": 8080\n}\n'
-        status, body = http("PUT", "/api/starters/strata-smoke.json",
-                            {"text": new_text}, base=base)
-        report("PUT valid JSON lands on disk",
-               status == 200 and isinstance(body, dict) and body.get("ok") is True
-               and config.read_text() == new_text,
-               f"status={status} disk={config.read_text()!r}")
-        bak = Path(strata_dir) / "strata-smoke.json.bak"
-        report("save keeps the previous version as .bak",
-               bak.is_file() and "model_name" in bak.read_text())
-        status, body = http("PUT", "/api/starters/strata-smoke.json",
-                            {"text": "{broken"}, base=base)
-        report("PUT broken JSON -> 400 and the file is untouched",
-               status == 400 and config.read_text() == new_text,
-               f"status={status} disk={config.read_text()!r}")
-        pwned = Path("/tmp/rigweb-smoke-starters-pwned")
-        pwned.unlink(missing_ok=True)
-        status, _ = http("PUT", "/api/starters/..%2F..%2Ftmp%2Frigweb-smoke-starters-pwned",
-                         {"text": "x"}, base=base)
-        report("PUT a traversal path is refused and creates no file",
-               status in (404, 405) and not pwned.exists(),
-               f"status={status} leaked={pwned.exists()}")
-        status, _ = http("PUT", "/api/starters/notes.txt", {"text": "x"}, base=base)
-        report("PUT a non-editable file -> 404", status == 404, f"status={status}")
+               and body.get("context") == 1000 and body.get("parallel") == 2
+               and body.get("prefill") == 100 and body.get("vram_reserve_mib") == 0,
+               f"status={status} body={body}")
+        roles = {g.get("index"): g.get("role") for g in (body or {}).get("gpus", [])} \
+            if isinstance(body, dict) else {}
+        report("settings: the config's cards carry their roles",
+               roles.get(0) == "main" and roles.get(1) == "helper", f"roles={roles}")
+
+        status, _ = http("PUT", "/api/models/smoke-model/settings", {
+            "context": 2000, "parallel": 3, "prefill": 150, "vram_reserve_mib": 256,
+            "gpus": [{"index": 0, "role": "main"}, {"index": 1, "role": "main"}],
+        }, base=base)
+        report("settings: two Main cards -> 400", status == 400, f"status={status}")
+
+        status, body = http("PUT", "/api/models/smoke-model/settings", {
+            "context": 2000, "parallel": 3, "prefill": 150, "vram_reserve_mib": 256,
+            "gpus": [{"index": 0, "role": "main"}, {"index": 1, "role": "helper"},
+                     {"index": 99, "role": "off"}],
+        }, base=base)
+        disk = json.loads(config.read_text())
+        args = disk.get("args") or []
+        def flag(name):
+            try:
+                i = args.index(name)
+                return args[i + 1]
+            except (ValueError, IndexError):
+                return None
+        report("settings: a valid save rewrites the knobs and keeps the rest",
+               status == 200 and disk.get("gpu") == [1, 0]
+               and disk.get("gpu_roles") == {"0": "main", "1": "helper"}
+               and flag("--max-context") == "2000" and flag("--parallel") == "3"
+               and flag("--prefill") == "150" and flag("--vram-reserve-mib") == "256"
+               and flag("--kv") == "int8",
+               f"status={status} gpu={disk.get('gpu')} roles={disk.get('gpu_roles')} args={args}")
+        report("settings: save keeps the previous config as .bak",
+               (Path(strata_dir) / "strata-smoke.json.bak").is_file())
+        status, body = http("GET", "/api/models/smoke-model/settings", base=base)
+        report("settings: the read reflects the save",
+               status == 200 and isinstance(body, dict)
+               and body.get("context") == 2000 and body.get("parallel") == 3
+               and body.get("vram_reserve_mib") == 256, f"body={body}")
+        status, _ = http("PUT", "/api/models/smoke-model/settings", {
+            "context": 0, "parallel": 3, "prefill": 150, "vram_reserve_mib": 0,
+            "gpus": [{"index": 0, "role": "main"}],
+        }, base=base)
+        report("settings: context 0 -> 400, file untouched",
+               status == 400 and json.loads(config.read_text()).get("gpu") == [1, 0],
+               f"status={status}")
     except Exception as exc:
-        report("starters: second instance", False, repr(exc))
+        report("settings: second instance", False, repr(exc))
     finally:
         proc.terminate()
         try:
@@ -853,7 +874,7 @@ def main():
         check_usage_ledger()
         check_sse()
         check_root()
-        check_starters()
+        check_model_settings()
         # last: it starts a second app instance of its own
         check_engine_down()
     except Exception as exc:

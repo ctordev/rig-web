@@ -24,6 +24,7 @@ import {
 } from "../api";
 import { Badge, Card, EmptyState } from "../components/ui";
 import { LogView } from "../components/LogView";
+import { ModelSettingsPanel } from "../components/ModelSettings";
 
 interface PendingStart {
   id: string;
@@ -82,11 +83,20 @@ function groupLabel(family: string): string {
   return family.charAt(0).toUpperCase() + family.slice(1);
 }
 
+// a gear for the per-model settings form (GPU roles, context, slots…)
+const GEAR_ICON = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <circle cx="12" cy="12" r="3" />
+    <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+  </svg>
+);
+
 export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const [models, setModels] = useState<ModelsResponse | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [settingsId, setSettingsId] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingStart | null>(loadPending);
   const [now, setNow] = useState(() => Date.now());
   const pendingRef = useRef<PendingStart | null>(null);
@@ -386,6 +396,14 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                             )}
                           </div>
                         </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-icon"
+                          title="настройки модели: GPU и роли, контекст, слоты, prefill, VRAM reserve"
+                          onClick={() => setSettingsId(m.id)}
+                        >
+                          {GEAR_ICON}
+                        </button>
                         {isCurrent || m.running ? (
                           /* never disabled by a pending start: stopping the
                              running model while another loads is the way out
@@ -445,6 +463,17 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
           <LogView modelId={logModelId} running={pending !== null || engineUp} />
         </Card>
       </div>
+
+      {settingsId && (
+        <ModelSettingsPanel
+          modelId={settingsId}
+          onClose={() => setSettingsId(null)}
+          onSaved={(id) => {
+            setNotice(`настройки «${id}» сохранены — применятся со следующего запуска модели`);
+            reload();
+          }}
+        />
+      )}
     </div>
   );
 }

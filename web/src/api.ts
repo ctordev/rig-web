@@ -734,27 +734,43 @@ export function restartTermSession(
 }
 
 // ---------------------------------------------------------------------------
-// /api/starters  (starter editor: run-*.sh scripts and strata-*.json configs)
+// /api/models/<id>/settings  (form over the run config's starter knobs)
 // ---------------------------------------------------------------------------
 
-/** one editable file in the starters directory */
-export type StarterInfo = { name: string; kind: "starter" | "config"; size: number; mtime: number };
+export type ModelGpuRole = "main" | "helper" | "off";
 
-export function fetchStarters(opts?: RequestOptions): Promise<{ dir: string; items: StarterInfo[] }> {
-  return request<{ dir: string; items: StarterInfo[] }>("/api/starters", {}, opts);
+export type ModelGpu = { index: number; name: string; role: ModelGpuRole };
+
+export type ModelSettings = {
+  ok: boolean;
+  id: string;
+  starter: string;
+  config: string;
+  context: number;
+  parallel: number;
+  prefill: number;
+  vram_reserve_mib: number;
+  gpus: ModelGpu[];
+};
+
+export function fetchModelSettings(id: string, opts?: RequestOptions): Promise<ModelSettings> {
+  return request<ModelSettings>(`/api/models/${encodeURIComponent(id)}/settings`, {}, opts);
 }
 
-export function fetchStarterText(name: string, opts?: RequestOptions): Promise<{ ok: boolean; name: string; text: string }> {
-  return request<{ ok: boolean; name: string; text: string }>(
-    `/api/starters/${encodeURIComponent(name)}`, {}, opts);
-}
+export type ModelSettingsPatch = {
+  context: number;
+  parallel: number;
+  prefill: number;
+  vram_reserve_mib: number;
+  gpus: { index: number; role: ModelGpuRole }[];
+};
 
-/** the server validates JSON before writing, keeps the previous version as <name>.bak */
-export function saveStarterText(name: string, text: string, opts?: RequestOptions): Promise<{ ok: boolean }> {
-  return request<{ ok: boolean }>(`/api/starters/${encodeURIComponent(name)}`, {
+/** the server rewrites only these knobs of the run config and keeps a .bak */
+export function saveModelSettings(id: string, patch: ModelSettingsPatch, opts?: RequestOptions): Promise<{ ok: boolean; id: string }> {
+  return request<{ ok: boolean; id: string }>(`/api/models/${encodeURIComponent(id)}/settings`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify(patch),
   }, opts);
 }
 
