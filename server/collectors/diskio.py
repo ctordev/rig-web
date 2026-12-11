@@ -53,6 +53,9 @@ _PSEUDO_FS = {"squashfs", "tmpfs", "devtmpfs", "efivarfs", "proc", "sysfs",
               "cgroup", "cgroup2", "overlay", "ramfs", "autofs", "debugfs",
               "securityfs", "pstore", "bpf", "tracefs", "fusectl",
               "mqueue", "hugetlbfs", "configfs", "devpts", "binfmt_misc"}
+# The boot partitions are system furniture, not storage a model lives on:
+# the card lists data disks only (the user asked /boot/efi away)
+_BOOT_MOUNTS = {"/boot", "/boot/efi", "/efi"}
 
 
 def _filesystems() -> list[dict]:
@@ -71,6 +74,8 @@ def _filesystems() -> list[dict]:
         if not p.device.startswith("/dev/") or p.device.startswith("/dev/loop"):
             continue
         if p.fstype.lower() in _PSEUDO_FS or p.mountpoint in seen:
+            continue
+        if p.mountpoint.rstrip("/") in _BOOT_MOUNTS or p.mountpoint.startswith("/boot/efi"):
             continue
         try:
             u = psutil.disk_usage(p.mountpoint)
