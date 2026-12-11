@@ -503,11 +503,6 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
       </div>
 
       {err && <div className="hint power-msg power-err">ошибка терминала: {err}</div>}
-      <div className="hint">
-        shell-сессии живут на риге: переключение и закрытие вкладки их не убивает, опоздавшее окно
-        видит последний экран; ⟳ — перезапуск для зависшего процесса, × — закрыть сессию, оба —
-        подтверждение вторым нажатием за 5 с
-      </div>
     </Card>
   );
 }
