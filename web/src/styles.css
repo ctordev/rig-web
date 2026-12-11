@@ -3,30 +3,36 @@
    ========================================================================== */
 
 :root {
-  /* surfaces */
-  --bg: #0b0e14;
-  --bg-soft: #0d1119;
-  --card: #121722;
-  --card-2: #171d2a;
-  --border: #1f2735;
-  --border-soft: #1a2130;
+  /* surfaces — Strata's dark palette (its kit/tokens.css): neutral
+     charcoal, not blue-tinted */
+  --bg: #0e1113;
+  --bg-soft: #0a0c0e;
+  --card: #161a1d;
+  --card-2: #1d2226;
+  --border: #2a3036;
+  --border-soft: #22272c;
 
   /* text — faint must read fainter than dim: the values used to sit the
      other way around, and every "faint" label glowed brighter than the
      "dim" body text beside it */
-  --text: #e8ebf1;
-  --text-dim: #c1cbda;
-  --text-faint: #aab7c9;
+  --text: #eef1f3;
+  --text-dim: #c7cdd3;
+  --text-faint: #8e979f;
 
-  /* accents */
-  --accent: #5b9dff;
-  --accent-soft: rgba(91, 157, 255, 0.14);
+  /* accents — Strata's emerald identity; blue survives only as info */
+  --accent: #34d399;
+  --accent-rgb: 52, 211, 153;
+  --accent-hover: #4ade80;
+  --accent-ink: #052e20;
+  --accent-soft: rgba(var(--accent-rgb), 0.12);
+  --info: #3aa9ff;
+  --info-rgb: 58, 169, 255;
   --green: #34d399;
   --green-soft: rgba(52, 211, 153, 0.13);
-  --amber: #fbbf24;
-  --amber-soft: rgba(251, 191, 36, 0.13);
-  --red: #f87171;
-  --red-soft: rgba(248, 113, 113, 0.12);
+  --amber: #f5b53d;
+  --amber-soft: rgba(245, 181, 61, 0.13);
+  --red: #ff5a6e;
+  --red-soft: rgba(255, 90, 110, 0.12);
   --violet: #a78bfa;
   --cyan: #22d3ee;
   --pink: #f472b6;
@@ -34,14 +40,14 @@
   /* shape & type */
   --radius: 14px;
   --radius-sm: 9px;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 
   /* charts */
-  --chart-grid: #1c2330;
-  --chart-axis: #5d6879;
-  --chart-cursor: #3a465c;
+  --chart-grid: #22272c;
+  --chart-axis: #7c8698;
+  --chart-cursor: #39424a;
 }
 
 * {
@@ -55,10 +61,7 @@ body {
 }
 
 body {
-  background:
-    radial-gradient(1100px 500px at 85% -10%, rgba(91, 157, 255, 0.07), transparent 60%),
-    radial-gradient(900px 450px at -10% 0%, rgba(167, 139, 250, 0.05), transparent 55%),
-    var(--bg);
+  background: var(--bg);
   color: var(--text);
   font-family: var(--font);
   font-size: 15.5px;
@@ -113,9 +116,9 @@ body {
   display: grid;
   place-items: center;
   border-radius: 9px;
-  color: #0b0e14;
-  background: linear-gradient(135deg, var(--accent), var(--violet));
-  box-shadow: 0 3px 10px rgba(91, 157, 255, 0.35);
+  color: var(--accent-ink);
+  background: linear-gradient(135deg, var(--accent), #10b981);
+  box-shadow: 0 3px 10px rgba(var(--accent-rgb), 0.35);
 }
 
 .brand-logo svg {
@@ -170,7 +173,7 @@ body {
 .nav-item-active,
 .nav-item-active:hover {
   background: var(--accent-soft);
-  border-color: rgba(91, 157, 255, 0.25);
+  border-color: rgba(var(--accent-rgb), 0.25);
   color: var(--accent);
 }
 
@@ -283,7 +286,7 @@ body {
 }
 
 .engine-off {
-  border-color: rgba(248, 113, 113, 0.3);
+  border-color: rgba(255, 90, 110, 0.3);
   color: var(--red);
 }
 
@@ -369,7 +372,7 @@ body {
 .chip-active,
 .chip-active:hover {
   background: var(--accent-soft);
-  border-color: rgba(91, 157, 255, 0.4);
+  border-color: rgba(var(--accent-rgb), 0.4);
   color: var(--accent);
 }
 
@@ -437,7 +440,7 @@ body {
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: #0d1119;
+  background: #0a0c0e;
   color: var(--text);
   font-size: 13px;
 }
@@ -591,13 +594,13 @@ body {
 .badge-warn {
   background: var(--amber-soft);
   color: var(--amber);
-  border-color: rgba(251, 191, 36, 0.25);
+  border-color: rgba(245, 181, 61, 0.25);
 }
 
 .badge-err {
   background: var(--red-soft);
   color: var(--red);
-  border-color: rgba(248, 113, 113, 0.25);
+  border-color: rgba(255, 90, 110, 0.25);
 }
 
 .badge-info {
@@ -609,7 +612,7 @@ body {
 .badge-accent {
   background: var(--accent-soft);
   color: var(--accent);
-  border-color: rgba(91, 157, 255, 0.3);
+  border-color: rgba(var(--accent-rgb), 0.3);
 }
 
 .badge-dim {
@@ -630,8 +633,8 @@ body {
 
 .alert-err {
   background: var(--red-soft);
-  border-color: rgba(248, 113, 113, 0.3);
-  color: #fca5a5;
+  border-color: rgba(255, 90, 110, 0.3);
+  color: #ff8a98;
 }
 
 .alert-ok {
@@ -745,7 +748,7 @@ body {
 }
 
 .table tr.hot:hover {
-  background: rgba(91, 157, 255, 0.2);
+  background: rgba(var(--accent-rgb), 0.2);
 }
 
 .table tr.hot .cmd {
@@ -846,7 +849,7 @@ body {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #3a4658;
+  background: #39424a;
 }
 
 .model-dot.ok {
@@ -1007,7 +1010,7 @@ body {
   flex: 1 1 auto;
   width: 8px;
   border-radius: 4px;
-  background: var(--bg-soft, #1f2735);
+  background: var(--bg-soft, #2a3036);
   overflow: hidden;
 }
 
@@ -1040,7 +1043,7 @@ body {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #3a4658;
+  background: #39424a;
 }
 
 .log-live.on {
@@ -1064,7 +1067,7 @@ body {
   height: 62vh;
   position: relative;
   overflow: hidden;
-  background: #0a0e16;
+  background: #0a0c0e;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
@@ -1075,7 +1078,7 @@ body {
 }
 
 .log-term-host .xterm-viewport {
-  scrollbar-color: #2a3550 #0a0e16;
+  scrollbar-color: #39424a #0a0c0e;
 }
 
 .log-mode-hint {
@@ -1165,17 +1168,17 @@ a.btn {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #0a0f18;
+  color: var(--accent-ink);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: #74adff;
-  border-color: #74adff;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .btn-danger {
   background: transparent;
-  border-color: rgba(248, 113, 113, 0.4);
+  border-color: rgba(255, 90, 110, 0.4);
   color: var(--red);
 }
 
@@ -1394,8 +1397,8 @@ a.btn {
 }
 
 .slot-reading {
-  border-color: rgba(91, 157, 255, 0.45);
-  box-shadow: 0 0 12px rgba(91, 157, 255, 0.12);
+  border-color: rgba(var(--accent-rgb), 0.45);
+  box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.12);
 }
 
 .slot-reading .slot-state {
@@ -1412,7 +1415,7 @@ a.btn {
 }
 
 .slot-other {
-  border-color: rgba(251, 191, 36, 0.45);
+  border-color: rgba(245, 181, 61, 0.45);
 }
 
 .slot-other .slot-state {
@@ -1601,7 +1604,7 @@ a.btn {
 /* scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #2a3446 transparent;
+  scrollbar-color: #39424a transparent;
 }
 
 *::-webkit-scrollbar {
@@ -1610,7 +1613,7 @@ a.btn {
 }
 
 *::-webkit-scrollbar-thumb {
-  background: #2a3446;
+  background: #39424a;
   border-radius: 999px;
 }
 
@@ -2009,7 +2012,7 @@ a.btn {
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: #0d1119;
+  background: #0a0c0e;
   color: var(--text);
   font-size: 13.5px;
 }
@@ -2488,7 +2491,7 @@ a.btn {
   border: 1px solid var(--border);
   border-radius: 8px;
   overflow: hidden;
-  background: #0d1119;
+  background: #0a0c0e;
 }
 
 .term-host .xterm {
@@ -2503,7 +2506,7 @@ a.btn {
   align-items: center;
   justify-content: center;
   gap: 12px;
-  background: #0b0e14d9;
+  background: #0a0c0ed9;
   border-radius: 8px;
   font-size: 14.5px;
   color: var(--text-dim);
@@ -2642,9 +2645,9 @@ a.btn {
 .state-chip.idle.on i { background: var(--green); }
 
 .state-chip.reading.on {
-  color: #7cb3ff;
-  border-color: rgba(91, 157, 255, 0.5);
-  background: rgba(91, 157, 255, 0.1);
+  color: #4ade80;
+  border-color: rgba(var(--accent-rgb), 0.5);
+  background: rgba(var(--accent-rgb), 0.1);
 }
 .state-chip.reading.on i { background: var(--accent); }
 
@@ -2667,17 +2670,17 @@ a.btn {
 
 .state-chip.queued.on {
   color: var(--amber);
-  border-color: rgba(251, 191, 36, 0.5);
-  background: rgba(251, 191, 36, 0.08);
+  border-color: rgba(245, 181, 61, 0.5);
+  background: rgba(245, 181, 61, 0.08);
 }
 .state-chip.queued.on i { background: var(--amber); }
 
 .state-chip.error.on {
-  color: #f87171;
-  border-color: rgba(248, 113, 113, 0.5);
-  background: rgba(248, 113, 113, 0.08);
+  color: #ff5a6e;
+  border-color: rgba(255, 90, 110, 0.5);
+  background: rgba(255, 90, 110, 0.08);
 }
-.state-chip.error.on i { background: #f87171; }
+.state-chip.error.on i { background: #ff5a6e; }
 
 .task-row {
   display: flex;
