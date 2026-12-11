@@ -144,11 +144,43 @@ function saveTab(tab: TabId): void {
   storageSet(TAB_KEY, tab);
 }
 
+// the hash of the bundle this page loaded: a deploy replaces the file on
+// the server silently and an open tab keeps rendering yesterday's UI from
+// memory — that is how an already-fixed table kept reading «crooked» and a
+// restored tab kept staying hidden. Poll the served index once a minute and,
+// when its hash differs from the loaded one, offer the reload.
+const LOADED_BUNDLE: string | null = (() => {
+  const src = document.querySelector("script[src*='assets/index-']")?.getAttribute("src") ?? "";
+  const m = src.match(/index-([A-Za-z0-9_-]+)\.js/);
+  return m ? m[1] : null;
+})();
+
 export default function App() {
   const [tab, setTab] = useState<TabId>(loadTab);
   useEffect(() => {
     saveTab(tab);
   }, [tab]);
+
+  const [newVer, setNewVer] = useState(false);
+  useEffect(() => {
+    if (!LOADED_BUNDLE) return;
+    let stop = false;
+    const check = async () => {
+      try {
+        const res = await fetch(`/index.html?cb=${Date.now()}`, { cache: "no-store" });
+        const html = await res.text();
+        const m = html.match(/index-([A-Za-z0-9_-]+)\.js/);
+        if (!stop && m && m[1] !== LOADED_BUNDLE) setNewVer(true);
+      } catch {
+        // the rig is unreachable: nothing to report, the next tick retries
+      }
+    };
+    const t = window.setInterval(check, 60000);
+    return () => {
+      stop = true;
+      window.clearInterval(t);
+    };
+  }, []);
 
   // the ComfyUI tab appears only where the image daemon is installed (the
   // backend answers «not installed» elsewhere); polled slowly — the install
@@ -241,6 +273,16 @@ export default function App() {
             <span className="dot" />
             {enginePillText}
           </span>
+          {newVer && (
+            <button
+              type="button"
+              className="btn btn-sm ver-chip"
+              title="на сервере сборка новее, страница показывает старую"
+              onClick={() => window.location.reload()}
+            >
+              новая версия · обновить
+            </button>
+          )}
           <Clock />
         </div>
       </header>

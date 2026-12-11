@@ -252,6 +252,14 @@ body {
   font-size: 14.5px;
 }
 
+/* the deploy-replace nudge: shown only while the served bundle differs from
+   the one this page loaded, so an open tab never keeps selling yesterday's
+   UI as today's */
+.ver-chip {
+  border-color: rgba(245, 181, 61, 0.45);
+  color: var(--amber);
+}
+
 .engine-pill {
   display: inline-flex;
   align-items: center;
