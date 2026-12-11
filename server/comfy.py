@@ -30,6 +30,7 @@ its id first shows up in ``queue_running``.
 """
 import asyncio
 import json
+import logging
 import re
 import subprocess
 import threading
@@ -413,7 +414,8 @@ def _not_installed() -> dict:
         "inventory": {"folders": [], "files": 0, "nodes": None,
                       "extensions": None, "embeddings": None},
         "progress": {"state": "idle", "prompt_id": None, "node": None,
-                     "value": 0, "max": 0, "pct": None, "updated": 0.0},
+                     "value": 0, "max": 0, "pct": None, "updated": 0.0,
+                     "link": "down"},
         "packages": [], "argv": [],
         "port": PORT,
     }
@@ -569,9 +571,13 @@ def status() -> dict:
 # rig-web restarted mid-run) sees the same last state. A dropped stream resets
 # to idle: the truth after losing it is "unknown", not a frozen percent.
 _PROGRESS: dict = {"state": "idle", "prompt_id": None, "node": None,
-                   "value": 0, "max": 0, "pct": None, "updated": 0.0}
+                   "value": 0, "max": 0, "pct": None, "updated": 0.0,
+                   "link": "down"}
 _progress_lock = threading.Lock()
 _progress_task: "asyncio.Task | None" = None
+
+
+_log = logging.getLogger("rig-web.comfy")
 
 
 def _progress_snapshot() -> dict:
@@ -585,6 +591,7 @@ def _apply_event(msg: dict) -> None:
     data = msg.get("data") or {}
     now = time.time()
     with _progress_lock:
+        _PROGRESS["updated"] = now
         if typ == "execution_start":
             _PROGRESS.update(state="running", prompt_id=data.get("prompt_id"),
                              node=None, value=0, max=0, pct=None, updated=now)
@@ -633,6 +640,9 @@ async def progress_loop() -> None:
         try:
             async with websockets.connect(url, open_timeout=3,
                                           max_size=2 ** 22) as ws:
+                with _progress_lock:
+                    _PROGRESS["link"] = "up"
+                _log.info("comfy: progress stream up")
                 async for raw in ws:
                     if isinstance(raw, (bytes, bytearray)):
                         continue
@@ -643,10 +653,12 @@ async def progress_loop() -> None:
                     if isinstance(msg, dict):
                         _apply_event(msg)
         except asyncio.CancelledError:
+            with _progress_lock:
+                _PROGRESS["link"] = "down"
             raise
         except Exception:  # noqa: BLE001 - daemon down/restarting: retry
             with _progress_lock:
-                _PROGRESS.update(state="idle", node=None, pct=None)
+                _PROGRESS.update(state="idle", node=None, pct=None, link="down")
             await asyncio.sleep(3.0)
 
 
