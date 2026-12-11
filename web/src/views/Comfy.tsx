@@ -341,9 +341,14 @@ export function Comfy({
               </div>
               <span className="mono">
                 {prog.state === "running"
-                  ? `генерация: ${prog.pct != null ? `${prog.pct} %` : "…"}${
-                      prog.max ? ` · шаг ${prog.value}/${prog.max}` : ""
-                    }`
+                  ? prog.pct != null
+                    ? `генерация: ${prog.pct} % · шаг ${prog.value}/${prog.max}`
+                    : st?.running?.[0]?.elapsed_sec != null
+                      ? // before the sampler reports steps (model load,
+                        // pre-processing) the bar would sit at «…» forever —
+                        // the run's elapsed time is the honest feedback
+                        `генерация: ${fmtSec(st.running[0].elapsed_sec)}`
+                      : "генерация: …"
                   : prog.state === "error"
                     ? "ошибка генерации"
                     : prog.state === "interrupted"
