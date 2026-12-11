@@ -1232,7 +1232,9 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             if not 0 < f < t:
                 # explicit check: an assert would vanish under `python -O`
                 raise ValueError("custom window needs 0 < from < to")
-            custom = (max(f, t - 366 * 86400), min(t, now + 3600))
+            # the end is clamped to now, not past it: a range reaching into
+            # the future must not draw the upcoming hour's empty bucket
+            custom = (max(f, t - 366 * 86400), min(t, now))
         except (TypeError, ValueError):
             window = "week"   # garbage parameters -> the default window
     if window not in _WINDOWS and window != "custom":

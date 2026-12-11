@@ -411,8 +411,10 @@ export function Stats() {
       f = t;
       t = s;
     }
-    // the «to» day is inclusive: the range ends at the start of the next day
-    const r = { from: f, to: Math.min(t + 86400, nowS + 3600) };
+    // the «to» day is inclusive: the range ends at the start of the next day;
+    // clamped to now, not past it — an open day's range must not carry the
+    // upcoming hour's empty bucket onto the axis
+    const r = { from: f, to: Math.min(t + 86400, nowS) };
     setRange(r);
     setWin("custom");
     setBackTo(null);
