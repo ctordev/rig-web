@@ -100,6 +100,22 @@ def check_state():
     report("state has 'comfy.progress' (idle by default)",
            isinstance(cprog, dict) and cprog.get("state") == "idle",
            f"comfy={body.get('comfy')}")
+    # the fallback is indistinguishable from a real idle state by value — the
+    # one shape bug this block ever had (a wrapped collect() output) survived
+    # a green smoke on exactly that. Guard the contract at the source: the
+    # collector's flat block must feed the registry's extractor without a
+    # KeyError, and the snapshot must carry that very block
+    sys.path.insert(0, str(SERVER_DIR))
+    try:
+        import collectors
+        from collectors import comfyui
+        block = collectors._comfy(comfyui.collect())
+        snap = collectors.collect_snapshot()
+        report("comfyui collector shape feeds the extractor",
+               snap.get("comfy") == block["comfy"],
+               f"collector={block} snapshot={snap.get('comfy')}")
+    except Exception as exc:
+        report("comfyui collector shape feeds the extractor", False, repr(exc))
     cpu = body.get("cpu", {})
     report("cpu.load1/5/15 + cores_pct + temp_c",
            all(k in cpu for k in ("load1", "load5", "load15", "cores_pct", "temp_c")),
