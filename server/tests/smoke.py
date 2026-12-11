@@ -1034,6 +1034,29 @@ def check_progress_mirror():
                            and t["model"] == "qwenimage.safetensors"
                            for t in times.values()),
                    f"times={times}")
+            # ring format (the node mirrors the last N events, not just the
+            # newest): a batch drains in one poll — ring members at or below
+            # the high-water mark are skipped, the state converges on the
+            # newest event of the ring
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"seq": 12, "events": [
+                    {"seq": 5, "type": "executing",
+                     "data": {"node": "76:1", "prompt_id": "p1"}},
+                    {"seq": 10, "type": "execution_start",
+                     "data": {"prompt_id": "p4"}},
+                    {"seq": 11, "type": "executing",
+                     "data": {"node": "76:9", "prompt_id": "p4"}},
+                    {"seq": 12, "type": "progress",
+                     "data": {"value": 5, "max": 10, "node": "76:9",
+                              "prompt_id": "p4"}},
+                ]}, f)
+            time.sleep(0.005)  # the mtime guard must see a newer file
+            comfy.poll_progress_file()
+            snap = comfy.progress_snapshot()
+            report("mirror ring drains a batch, state on the newest event",
+                   snap["state"] == "running" and snap["node"] == "76:9"
+                   and snap["pct"] == 50 and snap["prompt_id"] == "p4",
+                   f"state={snap}")
         finally:
             (comfy._PROGRESS_FILE, comfy._mirror_mtime_ns,
              comfy._mirror_seq) = old
