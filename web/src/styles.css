@@ -2220,9 +2220,12 @@ a.btn {
    the widest cell in it, so a long class name never ellipsises and every
    row's columns still line up — per-row fixed tracks (11em / 14ch) truncated
    names in browsers whose mono font measures «ch» narrower than its letters */
+/* max-content, not auto: auto tracks absorb the leftover card width and
+   stretch the columns apart again — the table must stay as wide as its
+   content, whatever the card is */
 .comfy-stages-body {
   display: grid;
-  grid-template-columns: auto auto auto;
+  grid-template-columns: max-content max-content max-content;
   gap: 3px 10px;
   margin-top: 4px;
   max-width: 100%;
