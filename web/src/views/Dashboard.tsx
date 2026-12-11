@@ -621,6 +621,61 @@ export function Dashboard({
             </div>
           </Card>
 
+          {/* «Процессы»: the backend's CPU+memory top lists, filtered and
+              sorted in the browser; ten rows of the filtered set */}
+          <Card
+            title="Процессы"
+            badge={<Badge tone="dim">показано {procsShown.length} из {procsFiltered.length} (всего {procsTotal})</Badge>}
+          >
+            <div className="procs-toolbar">
+              <input
+                type="search"
+                className="procs-filter"
+                placeholder="фильтр: имя, PID, команда"
+                value={procFilter}
+                onChange={(e) => setProcFilter(e.target.value)}
+              />
+              <span className="hint">клик по заголовку — сортировка</span>
+            </div>
+            <div className="table-wrap">
+              <table className="table procs-table">
+                <thead>
+                  <tr>
+                    {PROC_COLS.map((c) => (
+                      <th
+                        key={c.key}
+                        className={`procs-sort${c.num ? " num" : ""}`}
+                        onClick={() => toggleProcSort(c.key)}
+                        title="сортировать"
+                      >
+                        {c.label}
+                        {procSort === c.key ? (procDesc ? " ↓" : " ↑") : ""}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {procsShown.map((p) => (
+                    <tr key={p.pid} className={p.name.includes("strata") || p.cmd.includes("strata") ? "hot" : ""}>
+                      <td className="mono">{p.pid}</td>
+                      <td className="mono cmd" title={p.cmd}>{p.name}</td>
+                      <td className="num">{fmtNum(p.cpu_pct, 1)}</td>
+                      <td className="num">{fmtNum(p.mem_pct, 1)}</td>
+                      <td className="num">{fmtNum(p.rss_mib, 1)}</td>
+                    </tr>
+                  ))}
+                  {procsShown.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="muted">
+                        {procFilter.trim() ? "ничего не найдено" : "нет данных о процессах"}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
           {/* same story: чтение/запись/%io all have a legend series, so the
               Stats row and the rates badge were duplicates; the per-process
               table below stays — it shows what no legend can */}
@@ -675,65 +730,10 @@ export function Dashboard({
                 </table>
               </div>
             </Disclosure>
-            <div className="hint">скорость чтения процессов strata — это скорость загрузки модели</div>
+            <div className="hint">топ процессов по чтению/записи, без отбора по имени (строка strata подсвечена)</div>
           </Card>
         </div>
 
-        {/* «Процессы»: the backend's CPU+memory top lists, filtered and
-            sorted in the browser; ten rows of the filtered set */}
-        <Card
-          wide
-          title="Процессы"
-          badge={<Badge tone="dim">показано {procsShown.length} из {procsFiltered.length} (всего {procsTotal})</Badge>}
-        >
-          <div className="procs-toolbar">
-            <input
-              type="search"
-              className="procs-filter"
-              placeholder="фильтр: имя, PID, команда"
-              value={procFilter}
-              onChange={(e) => setProcFilter(e.target.value)}
-            />
-            <span className="hint">клик по заголовку — сортировка</span>
-          </div>
-          <div className="table-wrap">
-            <table className="table procs-table">
-              <thead>
-                <tr>
-                  {PROC_COLS.map((c) => (
-                    <th
-                      key={c.key}
-                      className={`procs-sort${c.num ? " num" : ""}`}
-                      onClick={() => toggleProcSort(c.key)}
-                      title="сортировать"
-                    >
-                      {c.label}
-                      {procSort === c.key ? (procDesc ? " ↓" : " ↑") : ""}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {procsShown.map((p) => (
-                  <tr key={p.pid} className={p.name.includes("strata") || p.cmd.includes("strata") ? "hot" : ""}>
-                    <td className="mono">{p.pid}</td>
-                    <td className="mono cmd" title={p.cmd}>{p.name}</td>
-                    <td className="num">{fmtNum(p.cpu_pct, 1)}</td>
-                    <td className="num">{fmtNum(p.mem_pct, 1)}</td>
-                    <td className="num">{fmtNum(p.rss_mib, 1)}</td>
-                  </tr>
-                ))}
-                {procsShown.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="muted">
-                      {procFilter.trim() ? "ничего не найдено" : "нет данных о процессах"}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </Card>
       </div>
     </div>
   );

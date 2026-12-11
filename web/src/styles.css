@@ -394,19 +394,18 @@ body {
   grid-column: 1 / -1;
 }
 
-/* RAM·сеть | Диск: two cards on one full-width row (RAM and the network
-   share a card now, so the row is two wide columns) */
+/* RAM·сеть | Процессы | Диск: three cards on one full-width row */
 .dash-row3 {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
-/* RAM·сеть: two charts in one card, side by side */
+/* RAM·сеть: the memory chart and the network chart, one under the other */
 .duo-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
@@ -414,6 +413,14 @@ body {
   margin-bottom: 2px;
   font-size: 12px;
   color: var(--text-dim);
+}
+
+/* three cards with a five-column process table need room: below 1400 px the
+   row stacks instead of squeezing the table */
+@media (max-width: 1400px) {
+  .dash-row3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* «Процессы»: filter box + a sortable table (header click toggles «↓/↑») */

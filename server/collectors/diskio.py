@@ -1,8 +1,8 @@
 """Disk I/O collector: /proc/diskstats deltas + per-process read/write rates.
 
-Top processes by IO rate = "model load speed" while an engine loads weights:
-processes whose names match strata/engine are listed first, then the global
-top-5 by IO rate.
+The per-process table is the busiest readers/writers by IO rate — no name
+filter: it is about the disk, and during a model load the engine simply wins
+on merit.
 """
 import math
 import os
@@ -19,7 +19,6 @@ import config
 _PREV = {"ts": 0.0, "r": 0, "w": 0, "io": {},
          "proc_ts": 0.0, "proc": {}, "top": []}
 _MIB = 2048.0  # 512-byte sectors per MiB (diskstats fields 5/9 are sectors)
-_PROC_FILTER = config.proc_filters()  # RIG_WEB_PROC_FILTER, default "strata,engine"
 _TOP_N = 5
 # below this total disk rate the per-process walk is skipped: it answers one
 # question — which processes move data — and on an idle disk the answer is
@@ -185,14 +184,10 @@ def _process_rates_and_snapshot(now, prev_proc):
     loops read the same counters, so one pass serves both."""
     rows = []
     proc_map = {}
-    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+    for proc in psutil.process_iter(["pid", "name"]):
         try:
             pid = proc.info["pid"]
             name = proc.info["name"] or ""
-            # comm is truncated to 15 chars and a venv engine can show as
-            # python3.x — the full cmdline carries the venv path with the
-            # product name, so the filter matches both spellings
-            cmdline = " ".join(proc.info["cmdline"] or [])
             io = proc.io_counters()
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
@@ -211,17 +206,12 @@ def _process_rates_and_snapshot(now, prev_proc):
         if r < 0.01 and w < 0.01:
             continue
         rows.append({"pid": pid, "cmd": name, "read_mib_s": round(r, 1),
-                     "write_mib_s": round(w, 1),
-                     "_match": f"{name} {cmdline}".lower()})
+                     "write_mib_s": round(w, 1)})
     rows.sort(key=lambda x: -(x["read_mib_s"] + x["write_mib_s"]))
-    filtered = [row for row in rows if any(k in row["_match"] for k in _PROC_FILTER)]
-    filtered = filtered[:_TOP_N]
-    shown = {row["pid"] for row in filtered}
-    others = [row for row in rows if row["pid"] not in shown][:_TOP_N]
-    out = filtered + others
-    for row in out:
-        row.pop("_match", None)  # the API shape stays {pid, cmd, rates}
-    return out, proc_map
+    # the busiest readers/writers, whatever their name: the table is about
+    # the disk, not about the engine (the UI still highlights strata rows,
+    # but the ranking is honest and a backup/rsync gets its place)
+    return rows[:_TOP_N], proc_map
 
 
 def _refresh_top(now: float, result: dict, total_rate: float) -> None:
