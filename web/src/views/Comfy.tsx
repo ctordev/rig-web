@@ -213,7 +213,6 @@ export function Comfy({
   const active = st?.active ?? false;
   const cardsLabel = cfg.length === 0 ? "все карты" : cfg.map((d) => `GPU ${d}`).join(", ");
   const hist = st?.history;
-  const inv = st?.inventory;
   const running = st?.running ?? [];
   const pending = st?.pending ?? [];
   const runs = st?.runs ?? [];
@@ -495,42 +494,6 @@ export function Comfy({
           </div>
         </Card>
 
-        <Card title="Модели и узлы">
-          <Stats
-            items={[
-              { label: "файлов моделей", value: inv ? String(inv.files) : "—" },
-              { label: "типы нод", value: inv?.nodes != null ? String(inv.nodes) : "—" },
-              { label: "расширения", value: inv?.extensions != null ? String(inv.extensions) : "—" },
-              { label: "эмбеддинги", value: inv?.embeddings != null ? String(inv.embeddings) : "—" },
-            ]}
-          />
-          {inv && inv.folders.length > 0 ? (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>папка</th>
-                    <th className="num">файлов</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {inv.folders.map((f) => (
-                    <tr key={f.key}>
-                      <td className="mono">{f.key}</td>
-                      <td className="num">{f.files}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="muted">{active ? "список моделей ещё собирается" : "демон остановлен"}</div>
-          )}
-          <div className="hint">
-            считаются только папки моделей с файлами (custom_nodes, datasets и configs отброшены);
-            инвентарь обновляется раз в 5 минут
-          </div>
-        </Card>
       </div>
 
       {gpuOpen && (
