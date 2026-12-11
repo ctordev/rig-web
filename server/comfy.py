@@ -583,7 +583,7 @@ def status() -> dict:
                      "last_at", "cached_avg")},
         "inventory": {k: inventory.get(k) for k in
                       ("folders", "files", "nodes", "extensions", "embeddings")},
-        "progress": _progress_snapshot(),
+        "progress": progress_snapshot(),
         "port": PORT,
     }
 
@@ -656,6 +656,7 @@ def _apply_event(msg: dict) -> None:
                 pct=round(value * 100 / mx) if mx > 0 else None,
                 node=(str(data.get("node")) if data.get("node") is not None
                       else _PROGRESS["node"]),
+                prompt_id=data.get("prompt_id") or _PROGRESS["prompt_id"],
                 updated=now)
         elif typ == "progress_state":
             # ComfyUI 0.48 replaced the per-step `progress` event with one
