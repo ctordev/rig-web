@@ -466,6 +466,16 @@ export interface StrataState {
   monitor: MonitorSnapshot | null;
 }
 
+export interface ProcInfo {
+  pid: number;
+  name: string;
+  cpu_pct: number;
+  mem_pct: number;
+  rss_mib: number;
+  /** full command line (server-side, only for the listed rows) */
+  cmd: string;
+}
+
 export interface StateSnapshot {
   /** epoch seconds */
   ts: number;
@@ -474,6 +484,8 @@ export interface StateSnapshot {
   mem: MemState;
   disk: DiskState;
   net: NetState;
+  /** top processes by CPU and memory (the «Процессы» block sorts/filters) */
+  procs?: { top: ProcInfo[]; total: number };
   strata: StrataState;
 }
 

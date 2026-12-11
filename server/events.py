@@ -45,6 +45,7 @@ def _compact(snap: dict) -> dict:
     mem = snap.get("mem") or {}
     disk = snap.get("disk") or {}
     net = snap.get("net") or {}
+    procs = snap.get("procs") or {}
     strata = snap.get("strata") or {}
     engine = strata.get("engine") or {}
     mon = strata.get("monitor") or None
@@ -99,6 +100,10 @@ def _compact(snap: dict) -> dict:
         "net": {
             "rx_mib_s": net.get("rx_mib_s") or 0.0,
             "tx_mib_s": net.get("tx_mib_s") or 0.0,
+        },
+        "procs": {
+            "top": procs.get("top") or [],
+            "total": procs.get("total") or 0,
         },
         "strata": {
             "engine": {

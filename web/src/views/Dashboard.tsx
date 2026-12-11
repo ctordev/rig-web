@@ -113,6 +113,17 @@ const MEM_SPECS: SeriesSpec[] = [
   { label: "hugepages, ГиБ", color: C.amber, dash: [5, 3] },
 ];
 
+// «Процессы» table columns; the header click sorts, «↓/↑» shows the state
+type ProcSortKey = "pid" | "name" | "cpu_pct" | "mem_pct" | "rss_mib";
+
+const PROC_COLS: { key: ProcSortKey; label: string; num: boolean }[] = [
+  { key: "pid", label: "PID", num: false },
+  { key: "name", label: "процесс", num: false },
+  { key: "cpu_pct", label: "CPU, %", num: true },
+  { key: "mem_pct", label: "RAM, %", num: true },
+  { key: "rss_mib", label: "RSS, МиБ", num: true },
+];
+
 const DISK_SPECS: SeriesSpec[] = [
   { label: "чтение, МиБ/с", color: C.cyan, fill: FILL.cyan },
   { label: "запись, МиБ/с", color: C.pink, fill: FILL.pink },
@@ -269,6 +280,36 @@ export function Dashboard({
     return top.slice(0, 8);
   }, [latest]);
   const fss = latest?.disk?.fs ?? [];
+
+  // «Процессы» block: the backend publishes the CPU and memory top lists
+  // (union, ~80 rows); filtering and sorting happen here, ten rows shown
+  const procs = latest?.procs?.top ?? [];
+  const procsTotal = latest?.procs?.total ?? 0;
+  const [procFilter, setProcFilter] = useState("");
+  const [procSort, setProcSort] = useState<ProcSortKey>("cpu_pct");
+  const [procDesc, setProcDesc] = useState(true);
+  const procsFiltered = useMemo(() => {
+    const q = procFilter.trim().toLowerCase();
+    const rows = q
+      ? procs.filter((p) => p.name.toLowerCase().includes(q)
+          || String(p.pid).includes(q)
+          || p.cmd.toLowerCase().includes(q))
+      : procs;
+    const dir = procDesc ? -1 : 1;
+    return [...rows].sort((a, b) => {
+      if (procSort === "name") return dir * a.name.localeCompare(b.name);
+      return dir * ((a[procSort] as number) - (b[procSort] as number));
+    });
+  }, [procs, procFilter, procSort, procDesc]);
+  const procsShown = procsFiltered.slice(0, 10);
+  const toggleProcSort = (k: ProcSortKey) => {
+    if (k === procSort) {
+      setProcDesc((v) => !v);
+    } else {
+      setProcSort(k);
+      setProcDesc(k !== "name");
+    }
+  };
 
   const cores = latest?.cpu?.cores_pct?.length ?? 0;
   const cpuNow = avg(latest?.cpu?.cores_pct);
@@ -552,13 +593,14 @@ export function Dashboard({
           </Card>
         )}
 
-        {/* RAM | Сеть | Диск share one row to save vertical space */}
+        {/* RAM + сеть share one card (they were two half-cards of the same
+            row); Диск keeps the second column; «Процессы» owns a full row */}
         <div className="dash-row3">
           {/* the live numbers live in the chart legends only; the badge keeps
               what no legend shows — the total (the scale for the used/avail
               values), and the swap, which surfaces only when actually used */}
           <Card
-            title="RAM"
+            title="RAM · сеть"
             badge={
               (latest?.mem?.swap_used_gib ?? 0) > 0.1 ? (
                 <Badge tone="warn">swap {fmtNum(latest?.mem?.swap_used_gib, 1)} ГиБ</Badge>
@@ -567,13 +609,16 @@ export function Dashboard({
               )
             }
           >
-            <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
-          </Card>
-
-          {/* the numbers live in the chart legend only; the Stats row was
-              its exact duplicate (rx/tx) */}
-          <Card title="Сеть">
-            <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} />
+            <div className="duo-grid">
+              <div>
+                <div className="mini-caption">память, ГиБ</div>
+                <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
+              </div>
+              <div>
+                <div className="mini-caption">сеть, МиБ/с</div>
+                <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} />
+              </div>
+            </div>
           </Card>
 
           {/* same story: чтение/запись/%io all have a legend series, so the
@@ -633,6 +678,62 @@ export function Dashboard({
             <div className="hint">скорость чтения процессов strata — это скорость загрузки модели</div>
           </Card>
         </div>
+
+        {/* «Процессы»: the backend's CPU+memory top lists, filtered and
+            sorted in the browser; ten rows of the filtered set */}
+        <Card
+          wide
+          title="Процессы"
+          badge={<Badge tone="dim">показано {procsShown.length} из {procsFiltered.length} (всего {procsTotal})</Badge>}
+        >
+          <div className="procs-toolbar">
+            <input
+              type="search"
+              className="procs-filter"
+              placeholder="фильтр: имя, PID, команда"
+              value={procFilter}
+              onChange={(e) => setProcFilter(e.target.value)}
+            />
+            <span className="hint">клик по заголовку — сортировка</span>
+          </div>
+          <div className="table-wrap">
+            <table className="table procs-table">
+              <thead>
+                <tr>
+                  {PROC_COLS.map((c) => (
+                    <th
+                      key={c.key}
+                      className={`procs-sort${c.num ? " num" : ""}`}
+                      onClick={() => toggleProcSort(c.key)}
+                      title="сортировать"
+                    >
+                      {c.label}
+                      {procSort === c.key ? (procDesc ? " ↓" : " ↑") : ""}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {procsShown.map((p) => (
+                  <tr key={p.pid} className={p.name.includes("strata") || p.cmd.includes("strata") ? "hot" : ""}>
+                    <td className="mono">{p.pid}</td>
+                    <td className="mono cmd" title={p.cmd}>{p.name}</td>
+                    <td className="num">{fmtNum(p.cpu_pct, 1)}</td>
+                    <td className="num">{fmtNum(p.mem_pct, 1)}</td>
+                    <td className="num">{fmtNum(p.rss_mib, 1)}</td>
+                  </tr>
+                ))}
+                {procsShown.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="muted">
+                      {procFilter.trim() ? "ничего не найдено" : "нет данных о процессах"}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Card>
       </div>
     </div>
   );

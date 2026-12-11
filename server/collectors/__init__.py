@@ -13,7 +13,7 @@ import time
 
 import config
 
-from . import cpu, diskio, gpu, mem, net, strata
+from . import cpu, diskio, gpu, mem, net, procs, strata
 
 _log = logging.getLogger("rig-web.collectors")
 
@@ -78,6 +78,10 @@ def _net(d: dict) -> dict:
     return {"net": {"rx_mib_s": d["rx_mib_s"], "tx_mib_s": d["tx_mib_s"]}}
 
 
+def _procs(d: dict) -> dict:
+    return {"procs": {"top": d["top"], "total": d["total"]}}
+
+
 def _strata(d: dict) -> dict:
     return {"strata": d["strata"]}
 
@@ -93,6 +97,7 @@ _FALLBACKS = {
     "disk": {"disk": {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0,
                       "top": [], "fs": []}},
     "net": {"net": {"rx_mib_s": 0.0, "tx_mib_s": 0.0}},
+    "procs": {"procs": {"top": [], "total": 0}},
     "strata": {"strata": {"engine": {
         "up": False, "model_id": "", "state": "down",
         "context": 0, "parallel": 0, "port": config.ENGINE_PORT},
@@ -105,6 +110,7 @@ REGISTRY = [
     (mem.collect, _mem, _FALLBACKS["mem"]),
     (diskio.collect, _disk, _FALLBACKS["disk"]),
     (net.collect, _net, _FALLBACKS["net"]),
+    (procs.collect, _procs, _FALLBACKS["procs"]),
     (strata.collect, _strata, _FALLBACKS["strata"]),
 ]
 

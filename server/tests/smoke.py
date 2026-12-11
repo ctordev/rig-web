@@ -131,6 +131,14 @@ def check_state():
            f"fs={fss[:2]}")
     net = body.get("net", {})
     report("net.rx/tx_mib_s", "rx_mib_s" in net and "tx_mib_s" in net)
+    pr = body.get("procs") or {}
+    top = pr.get("top") or []
+    report("procs.top lists processes with cpu/mem, sorted by cpu",
+           isinstance(top, list) and (pr.get("total") or 0) > 0 and len(top) > 0
+           and all({"pid", "name", "cpu_pct", "mem_pct", "rss_mib", "cmd"} <= set(r)
+                   for r in top[:5])
+           and all(a["cpu_pct"] >= b["cpu_pct"] for a, b in zip(top, top[1:])),
+           f"total={pr.get('total')} top={len(top)}")
     st = body.get("strata", {})
     eng = st.get("engine", {})
     report("strata.engine.up=true (fake)", eng.get("up") is True)
