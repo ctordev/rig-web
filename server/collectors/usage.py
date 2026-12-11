@@ -115,15 +115,18 @@ CREATE TABLE IF NOT EXISTS energy(
   cpu_meas_s REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
--- ComfyUI run stage timings: cumulative per-class aggregates (runs, total
--- seconds, last duration) flushed from comfy.py's in-memory log, so the
--- tab's stage estimates survive a rig-web restart
+-- ComfyUI run stage timings: cumulative per-model per-class aggregates
+-- (runs, total seconds, last duration) flushed from comfy.py's in-memory
+-- log, so the tab's stage estimates survive a rig-web restart. Keyed by
+-- model: a different model loads and samples differently.
 CREATE TABLE IF NOT EXISTS comfy_stage_times(
-  stage      TEXT PRIMARY KEY,
+  model      TEXT NOT NULL DEFAULT '—',
+  stage      TEXT NOT NULL,
   runs       INTEGER NOT NULL DEFAULT 0,
   total_sec  REAL NOT NULL DEFAULT 0,
   last_sec   REAL,
-  updated    REAL NOT NULL DEFAULT 0
+  updated    REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (model, stage)
 );
 -- hour rollups: the read path (get_stats, polled constantly by the UI) sums
 -- these ~24-rows-a-day tables instead of re-scanning the raw request journal;
@@ -280,6 +283,22 @@ def _connect(par_map=None) -> sqlite3.Connection:
             except sqlite3.OperationalError:
                 pass
         con.executescript(_SCHEMA)   # idempotent CREATE IF NOT EXISTS
+        # one-time: the stage table shipped keyed by stage alone; the
+        # estimates are per model now — rebuild with (model, stage) as the
+        # key, the rows it carries under «—» (the model was not known then)
+        if not con.execute("SELECT 1 FROM meta WHERE key='comfy_stage_v2'").fetchone():
+            cols = {r[1] for r in con.execute("PRAGMA table_info(comfy_stage_times)")}
+            if cols and "model" not in cols:
+                con.execute("ALTER TABLE comfy_stage_times"
+                            " RENAME TO comfy_stage_times_old")
+                con.executescript(_SCHEMA)   # recreates it in the new shape
+                con.execute(
+                    "INSERT INTO comfy_stage_times(model, stage, runs, total_sec,"
+                    " last_sec, updated) SELECT '—', stage, runs, total_sec,"
+                    " last_sec, updated FROM comfy_stage_times_old")
+                con.execute("DROP TABLE comfy_stage_times_old")
+            con.execute("INSERT INTO meta(key, value) VALUES('comfy_stage_v2', '1')"
+                        " ON CONFLICT(key) DO UPDATE SET value='1'")
         # one-time: the request table's current shape — nothing ever queried
         # the plain ts index (the read path sums agg_hour, the window queries
         # walk (model, ts) or one of the partial per-path indexes), so it only
@@ -1410,7 +1429,7 @@ def reset(model: str | None = None) -> dict:
 
 
 def save_comfy_stage_times(rows: list) -> None:
-    """Upsert the cumulative per-stage timings of ComfyUI runs.
+    """Upsert the cumulative per-model per-stage timings of ComfyUI runs.
 
     comfy.py keeps the per-run log in memory and flushes the merged
     aggregates here, so the estimates the ComfyUI tab quotes survive a
@@ -1419,12 +1438,12 @@ def save_comfy_stage_times(rows: list) -> None:
         return
     with _db() as con:
         con.executemany(
-            "INSERT INTO comfy_stage_times(stage, runs, total_sec, last_sec,"
-            " updated) VALUES(?,?,?,?,?)"
-            " ON CONFLICT(stage) DO UPDATE SET runs=excluded.runs,"
+            "INSERT INTO comfy_stage_times(model, stage, runs, total_sec,"
+            " last_sec, updated) VALUES(?,?,?,?,?,?)"
+            " ON CONFLICT(model, stage) DO UPDATE SET runs=excluded.runs,"
             " total_sec=excluded.total_sec, last_sec=excluded.last_sec,"
             " updated=excluded.updated",
-            [(r["stage"], int(r.get("runs") or 0),
+            [(r.get("model") or "—", r["stage"], int(r.get("runs") or 0),
               float(r.get("total_sec") or 0.0), r.get("last_sec"),
               time.time()) for r in rows])
 
@@ -1434,10 +1453,10 @@ def load_comfy_stage_times() -> list:
     try:
         with _db() as con:
             rows = con.execute(
-                "SELECT stage, runs, total_sec, last_sec"
+                "SELECT model, stage, runs, total_sec, last_sec"
                 " FROM comfy_stage_times").fetchall()
     except sqlite3.Error:
         return []
-    return [{"stage": r[0], "runs": int(r[1] or 0),
-             "total_sec": float(r[2] or 0.0), "last_sec": r[3]}
+    return [{"model": r[0], "stage": r[1], "runs": int(r[2] or 0),
+             "total_sec": float(r[3] or 0.0), "last_sec": r[4]}
             for r in rows]

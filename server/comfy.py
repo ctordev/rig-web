@@ -488,20 +488,24 @@ def status() -> dict:
         inventory = dict(_inventory)
         seen = dict(_seen)
 
-    # node → class maps for the in-flight jobs: the progress stage resolves
-    # the current node through them (progress_snapshot); the maps stay
-    # server-side, the jobs themselves go to the UI without them
+    # node → class maps and models for the in-flight jobs: the progress
+    # stage resolves the current node and its model through them
+    # (progress_snapshot); the maps stay server-side, the jobs themselves go
+    # to the UI without them
     keep = set()
     for job in running + pending:
         classes = job.pop("classes", None)
-        if classes:
-            with _nodes_lock:
+        with _nodes_lock:
+            if classes:
                 _NODE_CLASSES[job["id"]] = classes
+            _RUN_MODELS[job["id"]] = job.get("primary") or "—"
         keep.add(job["id"])
     with _nodes_lock:
         pid = _PROGRESS.get("prompt_id")
         for old in [p for p in _NODE_CLASSES if p not in keep and p != pid]:
             del _NODE_CLASSES[old]
+        for old in [p for p in _RUN_MODELS if p not in keep and p != pid]:
+            del _RUN_MODELS[old]
 
     for job in running:
         started = seen.get(job["id"])
@@ -726,34 +730,72 @@ _nodes_lock = threading.Lock()
 
 # ---- stage timings ------------------------------------------------------------
 # In-memory log of how long each operation of a run lasted. A stage is the
-# class of the node the run is on (UNETLoader, CLIPTextEncode, KSampler, …):
-# every folded event re-checks it, a change closes the previous interval and
-# opens a new one, a terminal event closes the last one. Nothing persists
-# (process memory), but after a few runs the tab can quote approximate stage
-# durations and a rough total — the per-run log itself is too granular to show.
+# class of the node the run is on (UNETLoader, CLIPTextEncode, KSampler, …)
+# of one model: every folded event re-checks it, a change closes the previous
+# interval and opens a new one, a terminal event closes the last one. The log
+# lives in process memory; flush_stages() merges it with the journal
+# aggregates and persists, so the tab's estimates survive a rig-web restart.
+# The aggregates are keyed per model: a different model loads and samples
+# differently, and its numbers must not mix with another's.
 _STAGE_LOG: "collections.deque" = collections.deque(maxlen=400)
-_STAGE_OPEN: dict = {}  # prompt id → {"stage": str, "start": float}
+_STAGE_OPEN: dict = {}  # prompt id → {"stage": str, "model": str, "start": float}
 _TERMINAL = frozenset({"execution_success", "execution_error",
                        "execution_interrupted"})
 
+# prompt id → the run's primary model file. status() caches it from the
+# queue; _ensure_prompt() fetches it straight from the queue when the events
+# name a prompt the status poll has not caught up with yet (the poll lags
+# the run by up to two seconds and stops while the tab is not open — without
+# the fetch the first stages of a run would go unlabelled)
+_RUN_MODELS: dict = {}
+_PROMPT_SEEN: set = set()  # pids whose queue lookup already ran (failures too)
+
 # journal-backed base: the cumulative aggregates loaded at startup and
 # rewritten by flush_stages(), so the estimates survive a rig-web restart
-_STAGE_BASE: dict = {}
+_STAGE_BASE: dict = {}   # (model, stage) → {"n", "total", "last"}
 _STAGE_LOADED = False
 _STAGE_SAVED: list = []
 _stages_lock = threading.Lock()
 
 
+def _ensure_prompt(pid) -> None:
+    """Cache the node → class map and the model of a prompt the events name.
+
+    One GET per pid, straight from the daemon's queue; failures are
+    remembered so a dead daemon cannot trigger a retry storm."""
+    if pid in _PROMPT_SEEN:
+        return
+    _PROMPT_SEEN.add(pid)
+    if len(_PROMPT_SEEN) > 64:
+        _PROMPT_SEEN.clear()
+    queue = _http("/queue") or {}
+    for item in (queue.get("queue_running") or []) + (queue.get("queue_pending") or []):
+        try:
+            if str(item[1]) != pid:
+                continue
+            meta = _summarize_prompt(item[2] if isinstance(item[2], dict) else {})
+        except (TypeError, IndexError, KeyError):
+            continue
+        with _nodes_lock:
+            _NODE_CLASSES[pid] = meta.pop("classes", None) or {}
+            _RUN_MODELS[pid] = meta.get("primary") or "—"
+            while len(_RUN_MODELS) > 32:
+                _RUN_MODELS.pop(next(iter(_RUN_MODELS)))
+        return
+
+
 def _merge_stages() -> list:
-    """Merged per-stage rows: journal aggregates + the in-memory log since
-    this process started."""
+    """Merged per-model per-stage rows: journal aggregates + the in-memory
+    log since this process started."""
     agg: dict = {k: dict(v) for k, v in _STAGE_BASE.items()}
     for e in _STAGE_LOG:
-        a = agg.setdefault(e["stage"], {"n": 0, "total": 0.0, "last": None})
+        key = (e["model"], e["stage"])
+        a = agg.setdefault(key, {"n": 0, "total": 0.0, "last": None})
         a["n"] += 1
         a["total"] += e["dur"]
         a["last"] = e["dur"]
-    return [{"stage": k, "runs": a["n"], "total_sec": round(a["total"], 1),
+    return [{"model": k[0], "stage": k[1], "runs": a["n"],
+             "total_sec": round(a["total"], 1),
              "last_sec": round(a["last"], 1) if a["last"] is not None
              else None}
             for k, a in agg.items()]
@@ -766,7 +808,8 @@ def _close_stage(pid) -> None:
     if not open_:
         return
     now = time.time()
-    _STAGE_LOG.append({"prompt_id": pid, "stage": open_["stage"],
+    _STAGE_LOG.append({"prompt_id": pid, "model": open_.get("model", "—"),
+                       "stage": open_["stage"],
                        "start": open_["start"], "end": now,
                        "dur": max(0.0, now - open_["start"])})
 
@@ -780,8 +823,10 @@ def _note_stage() -> None:
         node = _PROGRESS.get("node")
     if state != "running" or not pid:
         return  # terminal folds are closed in _apply_event
+    _ensure_prompt(pid)
     with _nodes_lock:
         m = _NODE_CLASSES.get(pid)
+        model = _RUN_MODELS.get(pid) or "—"
     stage = (m or {}).get(node) if node else None
     if stage is None:
         return  # class not known yet: the open interval stays open
@@ -790,21 +835,22 @@ def _note_stage() -> None:
         return
     now = time.time()
     if open_:
-        _STAGE_LOG.append({"prompt_id": pid, "stage": open_["stage"],
+        _STAGE_LOG.append({"prompt_id": pid, "model": open_.get("model", "—"),
+                           "stage": open_["stage"],
                            "start": open_["start"], "end": now,
                            "dur": max(0.0, now - open_["start"])})
     # a killed run never sends a terminal event: its open interval would
     # leak, so only the few most recent prompts stay open
     while len(_STAGE_OPEN) > 8:
         _STAGE_OPEN.pop(next(iter(_STAGE_OPEN)))
-    _STAGE_OPEN[pid] = {"stage": stage, "start": now}
+    _STAGE_OPEN[pid] = {"stage": stage, "model": model, "start": now}
 
 
 def stage_times() -> list:
-    """Per-class timing estimates for the UI, slowest first."""
+    """Per-model per-class timing estimates for the UI, slowest first."""
     rows = _merge_stages()
     rows.sort(key=lambda x: -x["total_sec"] / max(1, x["runs"]))
-    return [{"stage": r["stage"], "runs": r["runs"],
+    return [{"model": r["model"], "stage": r["stage"], "runs": r["runs"],
              "avg_sec": round(r["total_sec"] / max(1, r["runs"]), 1),
              "last_sec": r["last_sec"]} for r in rows]
 
@@ -821,9 +867,9 @@ def flush_stages() -> None:
                 # lazy: collectors imports comfy (the comfyui plugin), and
                 # comfy is imported from collectors/__init__
                 from collectors import usage
-                _STAGE_BASE = {r["stage"]: {"n": r["runs"],
-                                            "total": r["total_sec"],
-                                            "last": r["last_sec"]}
+                _STAGE_BASE = {(r["model"], r["stage"]): {"n": r["runs"],
+                                                          "total": r["total_sec"],
+                                                          "last": r["last_sec"]}
                                for r in usage.load_comfy_stage_times()}
             except Exception:
                 pass  # no journal yet: the estimates start from zero
@@ -835,8 +881,10 @@ def flush_stages() -> None:
             usage.save_comfy_stage_times(rows)
         except Exception:
             return
-        _STAGE_BASE = {r["stage"]: {"n": r["runs"], "total": r["total_sec"],
-                                    "last": r["last_sec"]} for r in rows}
+        _STAGE_BASE = {(r["model"], r["stage"]): {"n": r["runs"],
+                                                  "total": r["total_sec"],
+                                                  "last": r["last_sec"]}
+                       for r in rows}
         _STAGE_LOG.clear()
         _STAGE_SAVED = rows
 

@@ -1011,10 +1011,12 @@ def check_progress_mirror():
             report("progress mirror folds execution_success into idle",
                    comfy.progress_snapshot()["state"] == "idle")
             # the stage log: a class change closes the previous interval, a
-            # terminal event the last one; stage_times() quotes the merges
+            # terminal event the last one; stage_times() quotes the merges,
+            # keyed per model (the run's model rides along)
             with comfy._nodes_lock:
                 comfy._NODE_CLASSES["p3"] = {"76:37": "UNETLoader",
                                              "76:3": "KSampler"}
+                comfy._RUN_MODELS["p3"] = "qwenimage.safetensors"
             write(6, "execution_start", {"prompt_id": "p3"})
             comfy.poll_progress_file()
             write(7, "executing", {"node": "76:37", "prompt_id": "p3"})
@@ -1028,13 +1030,17 @@ def check_progress_mirror():
             times = {t["stage"]: t for t in comfy.stage_times()}
             report("stage log times each operation",
                    {"UNETLoader", "KSampler"} <= set(times)
-                   and all(t["runs"] >= 1 for t in times.values()),
+                   and all(t["runs"] >= 1
+                           and t["model"] == "qwenimage.safetensors"
+                           for t in times.values()),
                    f"times={times}")
         finally:
             (comfy._PROGRESS_FILE, comfy._mirror_mtime_ns,
              comfy._mirror_seq) = old
             with comfy._nodes_lock:
                 comfy._NODE_CLASSES.clear()
+                comfy._RUN_MODELS.clear()
+            comfy._PROMPT_SEEN.clear()
             comfy._STAGE_OPEN.clear()
             comfy._STAGE_LOG.clear()
 
