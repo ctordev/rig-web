@@ -187,8 +187,8 @@ export function Comfy({
     }
   };
 
-  // live history for the charts: the daemon's card comes from the SSE
-  // points (500 ms), the progress from our own polls of the WS-fed status
+  // live history for the charts: everything from the SSE points (500 ms) —
+  // the daemon's card metrics and the run progress both ride the snapshot
   const devHist = useMemo(() => {
     const times: number[] = [];
     const util: (number | null)[] = [];
@@ -202,17 +202,23 @@ export function Comfy({
     }
     return { times, util, vram };
   }, [points, devIdx]);
-  const [progRing, setProgRing] = useState<{ t: number; v: number | null }[]>([]);
-  useEffect(() => {
-    if (!st) return;
-    const pr = st.progress;
-    const v = pr && (pr.state === "running" || pr.state === "error" || pr.state === "interrupted")
-      ? pr.pct
-      : null;
-    setProgRing((prev) => [...prev.slice(-599), { t: Date.now() / 1000, v }]);
-  }, [st]);
-  const progTimes = progRing.map((x) => x.t);
-  const progVals = progRing.map((x) => x.v);
+  // the progress series rides the SSE points too (the snapshot's comfy block,
+  // WS-fed): 0.5 s cadence like every other chart, and a full window after a
+  // reload instead of a ring that only existed while the tab was open
+  const progHist = useMemo(() => {
+    const times: number[] = [];
+    const vals: (number | null)[] = [];
+    for (const pt of points) {
+      if (!pt.ts) continue;
+      times.push(pt.ts);
+      const pr = pt.comfy?.progress;
+      vals.push(pr && pr.state === "running" ? pr.pct : null);
+    }
+    return { times, vals };
+  }, [points]);
+  // the progress bar follows the SSE snapshot; the 2 s status poll's copy is
+  // only a fallback for the moment before the first frame arrives
+  const prog = latest?.comfy?.progress ?? st?.progress ?? null;
 
   const active = st?.active ?? false;
   const cardsLabel = cfg.length === 0 ? "все карты" : cfg.map((d) => `GPU ${d}`).join(", ");
@@ -233,6 +239,76 @@ export function Comfy({
     <div className="comfy-view">
       {err && <div className="alert alert-err">{err}</div>}
       <div className="dash-grid">
+        <Card
+          title="Демон, живьём"
+          badge={
+            <Badge tone={devIdx != null ? "info" : "dim"}>
+              {devIdx != null ? `GPU ${devIdx}` : "карта не выбрана"}
+            </Badge>
+          }
+        >
+          {prog && (
+            <div className="comfy-progress">
+              <div className="comfy-progress-bar">
+                <i style={{ width: `${prog.pct ?? 0}%` }} />
+              </div>
+              <span className="mono">
+                {prog.state === "running"
+                  ? `генерация: ${prog.pct != null ? `${prog.pct} %` : "…"}${
+                      prog.max ? ` · шаг ${prog.value}/${prog.max}` : ""
+                    }`
+                  : prog.state === "error"
+                    ? "ошибка генерации"
+                    : prog.state === "interrupted"
+                      ? "прервано"
+                      : "простой"}
+              </span>
+            </div>
+          )}
+          <div className="speed-mini-grid">
+            <div className="speed-mini">
+              <div className="speed-mini-title">загрузка, %</div>
+              <Chart
+                times={devHist.times}
+                values={[devHist.util]}
+                specs={[{ label: "загрузка, %", color: C.amber }]}
+                height={110}
+                windowSec={600}
+                yRange={[0, 100]}
+                fmt={(v) => fmtNum(v, 0)}
+              />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">VRAM, ГиБ</div>
+              <Chart
+                times={devHist.times}
+                values={[devHist.vram]}
+                specs={[{ label: "VRAM, ГиБ", color: C.violet }]}
+                height={110}
+                windowSec={600}
+                fmt={(v) => fmtNum(v, 1)}
+                yMinFixed={0}
+              />
+            </div>
+            <div className="speed-mini">
+              <div className="speed-mini-title">прогресс, %</div>
+              <Chart
+                times={progHist.times}
+                values={[progHist.vals]}
+                specs={[{ label: "прогресс, %", color: C.cyan }]}
+                height={110}
+                windowSec={600}
+                yRange={[0, 100]}
+                fmt={(v) => fmtNum(v, 0)}
+              />
+            </div>
+          </div>
+          <div className="hint">
+            загрузка, VRAM и прогресс — из SSE-потока (0.5 с); прогресс — шаги
+            текущей генерации из WebSocket ComfyUI
+          </div>
+        </Card>
+
         <Card
           title="ComfyUI"
           badge={
@@ -268,24 +344,6 @@ export function Comfy({
               { label: "порт", value: String(st?.port ?? 8188) },
             ]}
           />
-          {active && st?.progress && (
-            <div className="comfy-progress">
-              <div className="comfy-progress-bar">
-                <i style={{ width: `${st.progress.pct ?? 0}%` }} />
-              </div>
-              <span className="mono">
-                {st.progress.state === "running"
-                  ? `генерация: ${st.progress.pct != null ? `${st.progress.pct} %` : "…"}${
-                      st.progress.max ? ` · шаг ${st.progress.value}/${st.progress.max}` : ""
-                    }`
-                  : st.progress.state === "error"
-                    ? "ошибка генерации"
-                    : st.progress.state === "interrupted"
-                      ? "прервано"
-                      : "простой"}
-              </span>
-            </div>
-          )}
           <div className="comfy-actions">
             {!active && (
               <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void doAction("start")}>
@@ -564,58 +622,6 @@ export function Comfy({
           {(st?.devices ?? []).length === 0 && (
             <div className="muted">{active ? "демон не отдал список устройств" : "демон остановлен"}</div>
           )}
-        </Card>
-
-        <Card
-          title="Демон, живьём"
-          badge={
-            <Badge tone={devIdx != null ? "info" : "dim"}>
-              {devIdx != null ? `GPU ${devIdx}` : "карта не выбрана"}
-            </Badge>
-          }
-        >
-          <div className="speed-mini-grid">
-            <div className="speed-mini">
-              <div className="speed-mini-title">загрузка, %</div>
-              <Chart
-                times={devHist.times}
-                values={[devHist.util]}
-                specs={[{ label: "загрузка, %", color: C.amber }]}
-                height={110}
-                windowSec={600}
-                yRange={[0, 100]}
-                fmt={(v) => fmtNum(v, 0)}
-              />
-            </div>
-            <div className="speed-mini">
-              <div className="speed-mini-title">VRAM, ГиБ</div>
-              <Chart
-                times={devHist.times}
-                values={[devHist.vram]}
-                specs={[{ label: "VRAM, ГиБ", color: C.violet }]}
-                height={110}
-                windowSec={600}
-                fmt={(v) => fmtNum(v, 1)}
-                yMinFixed={0}
-              />
-            </div>
-            <div className="speed-mini">
-              <div className="speed-mini-title">прогресс, %</div>
-              <Chart
-                times={progTimes}
-                values={[progVals]}
-                specs={[{ label: "прогресс, %", color: C.cyan }]}
-                height={110}
-                windowSec={600}
-                yRange={[0, 100]}
-                fmt={(v) => fmtNum(v, 0)}
-              />
-            </div>
-          </div>
-          <div className="hint">
-            загрузка и VRAM — карта, на которой демон (из SSE, 0.5 с); прогресс — шаги
-            текущей генерации из WebSocket ComfyUI (опрос статуса — 2 с)
-          </div>
         </Card>
 
         <Card title="Модели и узлы">

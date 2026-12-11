@@ -47,6 +47,7 @@ def _compact(snap: dict) -> dict:
     net = snap.get("net") or {}
     procs = snap.get("procs") or {}
     strata = snap.get("strata") or {}
+    comfy = snap.get("comfy") or {}
     engine = strata.get("engine") or {}
     mon = strata.get("monitor") or None
     record = {
@@ -119,6 +120,10 @@ def _compact(snap: dict) -> dict:
             },
             "monitor": None,
         },
+        # the ComfyUI run progress (WS-fed, see comfy.py): the ComfyUI tab's
+        # progress chart is built from these points, so it survives a reload
+        # like every other series
+        "comfy": {"progress": comfy.get("progress")},
     }
     if mon:
         work = mon.get("work") or {}

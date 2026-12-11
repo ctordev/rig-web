@@ -496,6 +496,10 @@ export interface StateSnapshot {
   /** top processes by CPU and memory (the «Процессы» block sorts/filters) */
   procs?: { top: ProcInfo[]; total: number };
   strata: StrataState;
+  /** ComfyUI run progress riding the snapshot (WS-fed, comfy.py): the
+   *  ComfyUI tab's progress bar and chart update at the same 0.5 s as the
+   *  rest of the dashboard instead of a slow status poll */
+  comfy?: { progress?: ComfyProgress };
 }
 
 // ---------------------------------------------------------------------------

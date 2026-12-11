@@ -94,6 +94,12 @@ def check_state():
         return
     for key in ("ts", "cpu", "gpus", "mem", "disk", "net", "strata"):
         report(f"state has '{key}'", key in body)
+    # the ComfyUI run progress rides the snapshot at the SSE cadence (the
+    # ComfyUI tab's progress bar and chart read it from here)
+    cprog = (body.get("comfy") or {}).get("progress")
+    report("state has 'comfy.progress' (idle by default)",
+           isinstance(cprog, dict) and cprog.get("state") == "idle",
+           f"comfy={body.get('comfy')}")
     cpu = body.get("cpu", {})
     report("cpu.load1/5/15 + cores_pct + temp_c",
            all(k in cpu for k in ("load1", "load5", "load15", "cores_pct", "temp_c")),
@@ -325,7 +331,7 @@ def check_history():
     if not isinstance(pts, list):
         return
     report("history: already filled by the hub", len(pts) >= 1, f"points={len(pts)}")
-    fields = ("cpu", "gpus", "mem", "disk", "net", "strata")
+    fields = ("cpu", "gpus", "mem", "disk", "net", "strata", "comfy")
     report("history: every point carries ts + compact snapshot fields",
            all(isinstance(p, dict) and isinstance(p.get("ts"), (int, float))
                and set(fields) <= set(p) for p in pts),

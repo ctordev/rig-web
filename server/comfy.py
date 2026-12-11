@@ -585,6 +585,13 @@ def _progress_snapshot() -> dict:
         return dict(_PROGRESS)
 
 
+def progress_snapshot() -> dict:
+    """The run-progress block for the SSE snapshot (see collectors.comfyui).
+    Pure in-memory read: the WS reader keeps it current, so the 2 Hz tick
+    pays nothing for it."""
+    return _progress_snapshot()
+
+
 def _apply_event(msg: dict) -> None:
     """Fold one ComfyUI WebSocket message into the progress state."""
     typ = msg.get("type")

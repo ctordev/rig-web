@@ -13,7 +13,7 @@ import time
 
 import config
 
-from . import cpu, diskio, gpu, mem, net, procs, strata
+from . import comfyui, cpu, diskio, gpu, mem, net, procs, strata
 
 _log = logging.getLogger("rig-web.collectors")
 
@@ -86,6 +86,10 @@ def _strata(d: dict) -> dict:
     return {"strata": d["strata"]}
 
 
+def _comfy(d: dict) -> dict:
+    return {"comfy": {"progress": d["progress"]}}
+
+
 # a broken collector reads as zeros / empty lists / engine down — never as a
 # missing block, so the frontend contract (TASK.md) stays whole
 _FALLBACKS = {
@@ -102,6 +106,9 @@ _FALLBACKS = {
         "up": False, "model_id": "", "state": "down",
         "context": 0, "parallel": 0, "port": config.ENGINE_PORT},
         "monitor": None}},
+    "comfy": {"comfy": {"progress": {
+        "state": "idle", "prompt_id": None, "node": None, "value": 0,
+        "max": 0, "pct": None, "updated": 0.0, "link": "down"}}},
 }
 
 REGISTRY = [
@@ -112,6 +119,7 @@ REGISTRY = [
     (net.collect, _net, _FALLBACKS["net"]),
     (procs.collect, _procs, _FALLBACKS["procs"]),
     (strata.collect, _strata, _FALLBACKS["strata"]),
+    (comfyui.collect, _comfy, _FALLBACKS["comfy"]),
 ]
 
 
