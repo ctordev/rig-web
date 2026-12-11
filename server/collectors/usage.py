@@ -1460,3 +1460,23 @@ def load_comfy_stage_times() -> list:
     return [{"model": r[0], "stage": r[1], "runs": int(r[2] or 0),
              "total_sec": float(r[3] or 0.0), "last_sec": r[4]}
             for r in rows]
+
+
+def load_meta(key: str) -> str | None:
+    """A string from the meta table; None when absent or the journal is
+    unreadable (the caller treats that as "no value")."""
+    try:
+        with _db() as con:
+            row = con.execute("SELECT value FROM meta WHERE key=?",
+                              (key,)).fetchone()
+    except sqlite3.Error:
+        return None
+    return row[0] if row else None
+
+
+def save_meta(key: str, value: str) -> None:
+    """Upsert a string into the meta table."""
+    with _db() as con:
+        con.execute("INSERT INTO meta(key, value) VALUES(?,?)"
+                    " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value))

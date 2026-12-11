@@ -310,7 +310,8 @@ export function Comfy({
     }
     return map;
   }, [st?.stage_times]);
-  const focusModel = st?.running?.[0]?.primary ?? st?.runs?.[0]?.model ?? null;
+  const focusModel = st?.running?.[0]?.primary ?? st?.current_model
+    ?? st?.runs?.[0]?.model ?? null;
   const stageRows = useMemo(
     () => (focusModel ? stageGroups.get(focusModel) ?? [] : []),
     [stageGroups, focusModel],

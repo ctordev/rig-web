@@ -930,6 +930,9 @@ export type ComfyStatus = {
   /** per-stage timing estimates from the run log (the journal-backed
    *  averages), slowest first; refreshed by the status poll */
   stage_times?: ComfyStageTime[];
+  /** the model the daemon ran last (the stage window focuses on it);
+   *  null when rig-web has not seen a run yet */
+  current_model?: string | null;
   queue_remaining?: number | null;
   running?: ComfyPromptSummary[];
   pending?: ComfyPromptSummary[];

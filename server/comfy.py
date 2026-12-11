@@ -429,6 +429,7 @@ def _not_installed() -> dict:
                      "value": 0, "max": 0, "pct": None, "updated": 0.0,
                      "link": "down", "node_class": None},
         "stage_times": [],
+        "current_model": None,
         "packages": [], "argv": [],
         "port": PORT,
     }
@@ -492,6 +493,7 @@ def status() -> dict:
     # stage resolves the current node and its model through them
     # (progress_snapshot); the maps stay server-side, the jobs themselves go
     # to the UI without them
+    global _LAST_MODEL
     keep = set()
     for job in running + pending:
         classes = job.pop("classes", None)
@@ -500,6 +502,8 @@ def status() -> dict:
                 _NODE_CLASSES[job["id"]] = classes
             _RUN_MODELS[job["id"]] = job.get("primary") or "—"
         keep.add(job["id"])
+    if running and running[0].get("primary"):
+        _LAST_MODEL = running[0]["primary"]
     with _nodes_lock:
         pid = _PROGRESS.get("prompt_id")
         for old in [p for p in _NODE_CLASSES if p not in keep and p != pid]:
@@ -592,6 +596,8 @@ def status() -> dict:
                       ("folders", "files", "nodes", "extensions", "embeddings")},
         "progress": progress_snapshot(),
         "stage_times": stage_times(),
+        # the model the stage window focuses on (see _LAST_MODEL)
+        "current_model": _LAST_MODEL,
         "port": PORT,
     }
 
@@ -757,11 +763,18 @@ _TERMINAL = frozenset({"execution_success", "execution_error",
 _RUN_MODELS: dict = {}
 _PROMPT_SEEN: set = set()  # pids whose queue lookup already ran (failures too)
 
+# the primary model file of the run rig-web saw last: the stage window
+# focuses on it, and it survives in process memory so a ComfyUI history
+# reset (the daemon's own restart empties /history) does not blank the
+# window between runs
+_LAST_MODEL: "str | None" = None
+
 # journal-backed base: the cumulative aggregates loaded at startup and
 # rewritten by flush_stages(), so the estimates survive a rig-web restart
 _STAGE_BASE: dict = {}   # (model, stage) → {"n", "total", "last"}
 _STAGE_LOADED = False
 _STAGE_SAVED: list = []
+_LAST_MODEL_SAVED: "str | None" = None  # what the journal already carries
 _stages_lock = threading.Lock()
 
 
@@ -770,6 +783,7 @@ def _ensure_prompt(pid) -> None:
 
     One GET per pid, straight from the daemon's queue; failures are
     remembered so a dead daemon cannot trigger a retry storm."""
+    global _LAST_MODEL
     if pid in _PROMPT_SEEN:
         return
     _PROMPT_SEEN.add(pid)
@@ -788,6 +802,8 @@ def _ensure_prompt(pid) -> None:
             _RUN_MODELS[pid] = meta.get("primary") or "—"
             while len(_RUN_MODELS) > 32:
                 _RUN_MODELS.pop(next(iter(_RUN_MODELS)))
+        if meta.get("primary"):
+            _LAST_MODEL = meta["primary"]
         return
 
 
@@ -866,7 +882,7 @@ def flush_stages() -> None:
     """Persist the merged aggregates to the journal and reset the in-memory
     log (the rows then live in the journal base, so the next process starts
     from them). Called from status(): writes only when the merge changed."""
-    global _STAGE_LOADED, _STAGE_BASE, _STAGE_SAVED
+    global _STAGE_LOADED, _STAGE_BASE, _STAGE_SAVED, _LAST_MODEL
     with _stages_lock:
         if not _STAGE_LOADED:
             _STAGE_LOADED = True
@@ -878,22 +894,38 @@ def flush_stages() -> None:
                                                           "total": r["total_sec"],
                                                           "last": r["last_sec"]}
                                for r in usage.load_comfy_stage_times()}
+                # the focused model survives a rig-web restart: pick it up
+                # from the journal until a run arrives and overwrites it
+                last = usage.load_meta("comfy_last_model")
+                if last:
+                    _LAST_MODEL = last
+                    _LAST_MODEL_SAVED = last
             except Exception:
                 pass  # no journal yet: the estimates start from zero
         rows = _merge_stages()
         if rows == _STAGE_SAVED:
-            return
-        try:
-            from collectors import usage
-            usage.save_comfy_stage_times(rows)
-        except Exception:
-            return
-        _STAGE_BASE = {(r["model"], r["stage"]): {"n": r["runs"],
-                                                  "total": r["total_sec"],
-                                                  "last": r["last_sec"]}
-                       for r in rows}
-        _STAGE_LOG.clear()
-        _STAGE_SAVED = rows
+            pass
+        else:
+            try:
+                from collectors import usage
+                usage.save_comfy_stage_times(rows)
+            except Exception:
+                return
+            _STAGE_BASE = {(r["model"], r["stage"]): {"n": r["runs"],
+                                                      "total": r["total_sec"],
+                                                      "last": r["last_sec"]}
+                           for r in rows}
+            _STAGE_LOG.clear()
+            _STAGE_SAVED = rows
+        # the stage window focuses on the model seen last; persist it so a
+        # restart does not blank the window between runs
+        if _LAST_MODEL and _LAST_MODEL != _LAST_MODEL_SAVED:
+            try:
+                from collectors import usage
+                usage.save_meta("comfy_last_model", _LAST_MODEL)
+                _LAST_MODEL_SAVED = _LAST_MODEL
+            except Exception:
+                pass
 
 
 def poll_progress_file() -> None:
