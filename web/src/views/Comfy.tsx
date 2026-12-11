@@ -22,12 +22,14 @@ import {
   storageGet,
   storageSet,
   type ComfyRun,
+  type ComfyStageTime,
   type ComfyStatus,
   type StateSnapshot,
 } from "../api";
 import { Badge, Card, Stats } from "../components/ui";
 import { Chart } from "../components/Chart";
-import { C } from "../palette";
+import { tempColor } from "../components/heat";
+import { C, FILL } from "../palette";
 
 function errText(e: unknown): string {
   if (e instanceof ApiError) return e.message;
@@ -285,13 +287,37 @@ export function Comfy({
     () => activeIdxs.map((idx, i) => ({
       label: `GPU ${idx}`,
       color: GPU_COLORS[i % GPU_COLORS.length],
+      // the line (and its area fill) is coloured by the value, like the
+      // dashboard's temperature charts: cool green → warm amber → hot red
+      colorAt: tempColor,
     })),
     [activeIdxs],
   );
   // the progress bar follows the SSE snapshot; the 2 s status poll's copy is
   // only a fallback for the moment before the first frame arrives
   const prog = latest?.comfy?.progress ?? st?.progress ?? null;
-  const stageTotal = (st?.stage_times ?? []).reduce((s, t) => s + t.avg_sec, 0);
+  // the stage estimates are keyed per model (a different model loads and
+  // samples differently): group them by model, and let the user switch when
+  // more than one has measurements; the default is the group with the most
+  // measured stages
+  const stageGroups = useMemo(() => {
+    const map = new Map<string, ComfyStageTime[]>();
+    for (const t of st?.stage_times ?? []) {
+      const arr = map.get(t.model) ?? [];
+      arr.push(t);
+      map.set(t.model, arr);
+    }
+    return [...map.entries()].sort(
+      (a, b) => b[1].reduce((s, t) => s + t.runs, 0)
+        - a[1].reduce((s, t) => s + t.runs, 0),
+    );
+  }, [st?.stage_times]);
+  const [stageModel, setStageModel] = useState<string | null>(null);
+  const stageRows = useMemo(() => {
+    if (stageGroups.length === 0) return [];
+    return (stageGroups.find(([m]) => m === stageModel) ?? stageGroups[0])[1];
+  }, [stageGroups, stageModel]);
+  const stageGroupTotal = stageRows.reduce((s, t) => s + t.avg_sec, 0);
 
   const active = st?.active ?? false;
   const cardsLabel = cfg.length === 0 ? "все карты" : cfg.map((d) => `GPU ${d}`).join(", ");
@@ -410,7 +436,7 @@ export function Comfy({
 
         <Card
           title="Демон, живьём"
-          className="comfy-daemon"
+          className="comfy-daemon speed-card"
           badge={
             <Badge tone={devIdx != null ? "info" : "dim"}>
               {devIdx != null ? `GPU ${devIdx}` : "карта не выбрана"}
@@ -449,18 +475,30 @@ export function Comfy({
           <div className="comfy-stages">
             <div className="comfy-stages-head">
               <span>стадии</span>
+              {stageGroups.length > 1 && (
+                <select
+                  className="field comfy-stage-model"
+                  value={stageModel ?? stageGroups[0][0]}
+                  onChange={(e) => setStageModel(e.target.value)}
+                  title="модель, для которой показаны оценки"
+                >
+                  {stageGroups.map(([m]) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+              )}
               <button type="button" className="btn btn-sm" onClick={toggleStages}>
                 {stagesOpen ? "скрыть" : "показать"}
               </button>
             </div>
             {stagesOpen && (
               <div className="comfy-stages-body">
-                {(st?.stage_times ?? []).length === 0 && (
+                {stageRows.length === 0 && (
                   <div className="muted">
                     пока нет данных — длительности стадий копятся с каждым прогоном
                   </div>
                 )}
-                {(st?.stage_times ?? []).map((t) => (
+                {stageRows.map((t) => (
                   <div
                     className="comfy-stage-row"
                     key={t.stage}
@@ -473,8 +511,8 @@ export function Comfy({
                     </span>
                   </div>
                 ))}
-                {stageTotal > 0 && (
-                  <div className="comfy-stage-total mono">итого ~{fmtSec(stageTotal)}</div>
+                {stageGroupTotal > 0 && (
+                  <div className="comfy-stage-total mono">итого ~{fmtSec(stageGroupTotal)}</div>
                 )}
               </div>
             )}
@@ -482,13 +520,15 @@ export function Comfy({
           <div className="speed-mini-grid speed-mini-grid-3">
             {/* no titles above the charts: the legends carry the same text
                 («загрузка, %», «VRAM, ГиБ», «GPU N … °C») — a title would
-                only duplicate it */}
+                only duplicate it. fill stretches the plots into whatever
+                free height the stretched card leaves (like the Strata tab) */}
             <div className="speed-mini">
               <Chart
                 times={devHist.times}
                 values={[devHist.util]}
-                specs={[{ label: "загрузка, %", color: C.amber }]}
+                specs={[{ label: "загрузка, %", color: C.amber, fill: FILL.amber }]}
                 height={110}
+                fill
                 windowSec={60}
                 yRange={[0, 100]}
                 fmt={(v) => fmtNum(v, 0)}
@@ -498,8 +538,9 @@ export function Comfy({
               <Chart
                 times={devHist.times}
                 values={[devHist.vram]}
-                specs={[{ label: "VRAM, ГиБ", color: C.violet }]}
+                specs={[{ label: "VRAM, ГиБ", color: C.violet, fill: FILL.violet }]}
                 height={110}
+                fill
                 windowSec={60}
                 fmt={(v) => fmtNum(v, 1)}
                 yMinFixed={0}
@@ -511,6 +552,7 @@ export function Comfy({
                 values={tempHist.series}
                 specs={tempSpecs}
                 height={110}
+                fill
                 windowSec={60}
                 yLowerAt={20}
                 yMaxAtLeast={75}

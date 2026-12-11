@@ -881,9 +881,11 @@ export type ComfyProgress = {
   node_class?: string | null;
 };
 
-/** one stage's timing estimate from the run log (class, measured runs,
- *  mean and last duration); the averages persist in the journal */
+/** one stage's timing estimate from the run log (model, class, measured
+ *  runs, mean and last duration); the averages persist in the journal,
+ *  keyed per model — a different model loads and samples differently */
 export type ComfyStageTime = {
+  model: string;
   stage: string;
   runs: number;
   avg_sec: number;

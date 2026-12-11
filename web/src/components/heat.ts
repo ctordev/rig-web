@@ -48,3 +48,30 @@ export function heatGradient(): string {
   const parts = STOPS.map(([p, rgb]) => `rgb(${rgb.join(",")}) ${p}%`);
   return `linear-gradient(90deg,${parts.join(",")})`;
 }
+
+/** °C -> "rgb(...)" temperature line colour: green below 40 °C, amber
+ *  around 60, red at 80+. One ramp for the dashboard's temperature charts
+ *  and the ComfyUI tab's process-card temperatures — the same stops the
+ *  files used to duplicate. */
+const TEMP_STOPS: [number, [number, number, number]][] = [
+  [40, [74, 222, 128]], // #4ade80 — cool
+  [60, [251, 191, 36]], // #fbbf24 — warm
+  [80, [239, 68, 68]],  // #ef4444 — hot
+];
+
+export function tempColor(v: number): string {
+  const c = Math.max(TEMP_STOPS[0][0],
+                     Math.min(TEMP_STOPS[TEMP_STOPS.length - 1][0], v));
+  let a = TEMP_STOPS[0];
+  let b = TEMP_STOPS[TEMP_STOPS.length - 1];
+  for (let i = 0; i < TEMP_STOPS.length - 1; i++) {
+    if (c >= TEMP_STOPS[i][0] && c <= TEMP_STOPS[i + 1][0]) {
+      a = TEMP_STOPS[i];
+      b = TEMP_STOPS[i + 1];
+      break;
+    }
+  }
+  const t = b[0] === a[0] ? 0 : (c - a[0]) / (b[0] - a[0]);
+  const rgb = a[1].map((av, i) => Math.round(av + (b[1][i] - av) * t));
+  return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+}

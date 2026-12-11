@@ -2198,6 +2198,16 @@ a.btn {
   color: var(--text-dim);
 }
 
+/* the model selector in the stage window head: compact, the model name is
+   the option text (a long file name gets ellipsised by the select itself) */
+.comfy-stage-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 46%;
+  font-size: 12px;
+  padding: 2px 6px;
+}
+
 .comfy-stages-body {
   display: flex;
   flex-direction: column;

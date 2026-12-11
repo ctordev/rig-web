@@ -6,7 +6,7 @@ import type { MonitorRequest, StateSnapshot } from "../api";
 import { effRequestState, fmtNum, liveActive, speedHist } from "../api";
 import { Chart, type SeriesSpec } from "../components/Chart";
 import { CpuCores } from "../components/CpuCores";
-import { heatGradient } from "../components/heat";
+import { heatGradient, tempColor } from "../components/heat";
 import { Badge, Card, Disclosure, Stats } from "../components/ui";
 import { C, FILL } from "../palette";
 
@@ -21,28 +21,6 @@ const PCT_RANGE: [number, number] = [0, 100];
 // the util line is coloured by load (heat); the legend chip gradient is
 // derived from the same stops (heat.ts) so the two cannot drift apart
 const HEAT_GRADIENT = heatGradient();
-
-// temperature line colour: green below 40 °C, amber around 60, red at 80+
-const TEMP_STOPS: [number, [number, number, number]][] = [
-  [40, [74, 222, 128]],
-  [60, [251, 191, 36]],
-  [80, [239, 68, 68]],
-];
-function tempColor(v: number): string {
-  const c = Math.max(TEMP_STOPS[0][0], Math.min(TEMP_STOPS[TEMP_STOPS.length - 1][0], v));
-  let a = TEMP_STOPS[0];
-  let b = TEMP_STOPS[TEMP_STOPS.length - 1];
-  for (let i = 0; i < TEMP_STOPS.length - 1; i++) {
-    if (c >= TEMP_STOPS[i][0] && c <= TEMP_STOPS[i + 1][0]) {
-      a = TEMP_STOPS[i];
-      b = TEMP_STOPS[i + 1];
-      break;
-    }
-  }
-  const t = b[0] === a[0] ? 0 : (c - a[0]) / (b[0] - a[0]);
-  const rgb = a[1].map((av, i) => Math.round(av + (b[1][i] - av) * t));
-  return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
-}
 
 // ------------------------------------------------------------- gpu side bars
 // Memory and power as vertical bars on the card's right edge, full height:
