@@ -398,15 +398,21 @@ body {
 }
 
 /* RAM·сеть | Процессы | Диск: three cards on one full-width row */
-/* two cards (Процессы + Диск) after the RAM · сеть card left the row */
 .dash-row3 {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
-/* a five-column process table needs room: below 1400 px the
+/* RAM·сеть: the memory chart and the network chart, one under the other */
+.duo-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+/* three cards with a five-column process table need room: below 1400 px the
    row stacks instead of squeezing the table */
 @media (max-width: 1400px) {
   .dash-row3 {

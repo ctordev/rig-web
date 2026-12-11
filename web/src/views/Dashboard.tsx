@@ -88,6 +88,17 @@ const CPU_TEMP_SPEC: SeriesSpec[] = [
 // «Процессы» table columns; the header click sorts, «↓/↑» shows the state
 type ProcSortKey = "pid" | "name" | "cpu_pct" | "mem_pct" | "rss_mib";
 
+const MEM_SPECS: SeriesSpec[] = [
+  { label: "занято, ГиБ", color: C.blue, fill: FILL.blue },
+  { label: "доступно, ГиБ", color: C.green, fill: FILL.green },
+  { label: "hugepages, ГиБ", color: C.amber, dash: [5, 3] },
+];
+
+const NET_SPECS: SeriesSpec[] = [
+  { label: "rx, МиБ/с", color: C.green, fill: FILL.green },
+  { label: "tx, МиБ/с", color: C.blue, fill: FILL.blue },
+];
+
 // the two rig daemons light up their row in both process tables: the
 // command line tells them apart (the image daemon runs under a venv python
 // whose name says nothing, but its path carries «comfyui»)
@@ -578,10 +589,31 @@ export function Dashboard({
           </Card>
         )}
 
-        {/* the RAM · сеть card is gone: the memory and network charts were
-            the whole of it and the row read as three charts where two tables
-            matter; «Процессы» and «Диск» now share the row */}
+        {/* RAM + сеть share one card, network and memory charts inside it;
+            the captions above them («память, ГиБ», «сеть, МиБ/с») are gone —
+            the chart legends carry the same text; Диск keeps the third
+            column; «Процессы» the middle one */}
         <div className="dash-row3">
+          <Card
+            title="RAM · сеть"
+            badge={
+              (latest?.mem?.swap_used_gib ?? 0) > 0.1 ? (
+                <Badge tone="warn">swap {fmtNum(latest?.mem?.swap_used_gib, 1)} ГиБ</Badge>
+              ) : (
+                <Badge tone="dim">всего {fmtNum(latest?.mem?.total_gib, 0)} ГиБ</Badge>
+              )
+            }
+          >
+            <div className="duo-grid">
+              <div>
+                <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} />
+              </div>
+              <div>
+                <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} />
+              </div>
+            </div>
+          </Card>
+
           {/* «Процессы»: the backend's CPU+memory top lists, filtered and
               sorted in the browser; ten rows of the filtered set */}
           <Card
