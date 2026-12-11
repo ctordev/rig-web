@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import collectors
+import comfy
 import config
 import engine_stream
 import strata as models_ctl
@@ -542,6 +543,50 @@ def api_power(req: PowerRequest):
         return JSONResponse({"ok": False, "error": f"не удалось запустить: {exc}"},
                             status_code=502)
     return JSONResponse({"ok": True, "action": req.action, "delay_s": 1})
+
+
+# ----------------------------------------------------------------- ComfyUI
+# The image daemon is its own unit on its own port; these endpoints are the
+# tab's poll and its controls. Everything degrades to «not installed» (the UI
+# hides the tab entirely then), and the privileged actions go through the
+# same passwordless sudo the power buttons use.
+class ComfyAction(BaseModel):
+    action: str
+
+
+class ComfyDevice(BaseModel):
+    index: int
+
+
+@app.get("/api/comfy/status")
+def api_comfy_status():
+    return comfy.status()
+
+
+@app.post("/api/comfy/action")
+def api_comfy_action(req: ComfyAction):
+    if req.action not in ("start", "stop", "restart"):
+        return JSONResponse({"ok": False, "error": "start|stop|restart"}, status_code=400)
+    if not comfy.installed():
+        return JSONResponse({"ok": False, "error": "ComfyUI не установлен"}, status_code=404)
+    try:
+        state = comfy.action(req.action)
+    except Exception as exc:  # noqa: BLE001 - sudo/systemctl failure: say why
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+    return {"ok": True, "state": state}
+
+
+@app.post("/api/comfy/device")
+def api_comfy_device(req: ComfyDevice):
+    if not (0 <= req.index <= 15):
+        return JSONResponse({"ok": False, "error": "индекс карты: 0 … 15"}, status_code=400)
+    if not comfy.installed():
+        return JSONResponse({"ok": False, "error": "ComfyUI не установлен"}, status_code=404)
+    try:
+        comfy.set_device(req.index)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+    return {"ok": True, "device": req.index}
 
 
 # ---------------------------------------------------------------- terminal

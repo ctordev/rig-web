@@ -2,11 +2,12 @@
 // status), view switching below it.
 
 import { Component, Suspense, lazy, useEffect, useState, type ReactNode } from "react";
-import { storageGet, storageSet, useSSE, type StateSnapshot } from "./api";
+import { fetchComfyStatus, storageGet, storageSet, useSSE, type StateSnapshot } from "./api";
 import { Dashboard } from "./views/Dashboard";
 import { Models } from "./views/Models";
 import { Strata } from "./views/Strata";
 import { Stats } from "./views/Stats";
+import { Comfy } from "./views/Comfy";
 
 // xterm is heavy; keep it out of the main bundle until the tab is opened
 const Server = lazy(() => import("./views/Server"));
@@ -48,7 +49,7 @@ class ChunkErrorBoundary extends Component<{ children: ReactNode }, { failed: bo
   }
 }
 
-type TabId = "dashboard" | "models" | "strata" | "stats" | "server";
+type TabId = "dashboard" | "models" | "strata" | "stats" | "comfy" | "server";
 
 const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
   {
@@ -106,6 +107,20 @@ const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
   },
 ];
 
+// the ComfyUI tab exists only where the image daemon is installed: the status
+// poll decides, so a rig without it never shows a dead button
+const COMFY_TAB: { id: TabId; label: string; icon: JSX.Element } = {
+  id: "comfy",
+  label: "ComfyUI",
+  icon: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <circle cx="9" cy="10" r="1.6" />
+      <path d="m3 17 5-4 4 3 3-2 6 5" />
+    </svg>
+  ),
+};
+
 function Clock() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -119,7 +134,8 @@ const TAB_KEY = "rigweb.tab";
 
 function loadTab(): TabId {
   const saved = storageGet(TAB_KEY);
-  return saved === "models" || saved === "strata" || saved === "stats" || saved === "server"
+  return saved === "models" || saved === "strata" || saved === "stats"
+    || saved === "comfy" || saved === "server"
     ? saved
     : "dashboard";
 }
@@ -133,6 +149,27 @@ export default function App() {
   useEffect(() => {
     saveTab(tab);
   }, [tab]);
+
+  // the ComfyUI tab appears only where the image daemon is installed (the
+  // backend answers «not installed» elsewhere); polled slowly — the install
+  // state changes with the hardware, not with the traffic
+  const [comfyOn, setComfyOn] = useState(false);
+  useEffect(() => {
+    let stop = false;
+    const check = () => {
+      fetchComfyStatus()
+        .then((s) => {
+          if (!stop) setComfyOn(s.installed);
+        })
+        .catch(() => undefined);
+    };
+    check();
+    const t = window.setInterval(check, 15000);
+    return () => {
+      stop = true;
+      window.clearInterval(t);
+    };
+  }, []);
 
   const sse = useSSE<StateSnapshot>("/api/events", { event: "snapshot", bufferSize: 2400, historyUrl: "/api/history" });
   const latest = sse.latest;
@@ -165,7 +202,7 @@ export default function App() {
         </div>
 
         <nav className="nav">
-          {TABS.map((t) => (
+          {(comfyOn ? [...TABS, COMFY_TAB] : TABS).map((t) => (
             <button
               key={t.id}
               type="button"
@@ -218,6 +255,9 @@ export default function App() {
             {tab === "models" && <Models snapshot={latest} />}
             {tab === "strata" && <Strata snapshot={latest} points={sse.points} />}
             {tab === "stats" && <Stats />}
+            {tab === "comfy" && (
+              comfyOn ? <Comfy latest={latest} /> : <Dashboard points={sse.points} latest={latest} />
+            )}
             {tab === "server" && (
               <Suspense fallback={<div className="hint">загрузка терминала…</div>}>
                 <Server />

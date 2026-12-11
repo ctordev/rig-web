@@ -799,6 +799,56 @@ export function saveModelSettings(id: string, patch: ModelSettingsPatch, opts?: 
 }
 
 // ---------------------------------------------------------------------------
+// /api/comfy/*  (the image daemon: status poll + controls)
+// ---------------------------------------------------------------------------
+
+export type ComfyDeviceMetric = {
+  name: string;
+  type: string;
+  vram_total_gib: number | null;
+  vram_free_gib: number | null;
+};
+
+export type ComfyStatus = {
+  installed: boolean;
+  active: boolean;
+  /** the unit's --cuda-device (None when the unit does not name one) */
+  device: number | null;
+  version?: string;
+  python?: string;
+  torch?: string;
+  ram_total_gib?: number | null;
+  ram_free_gib?: number | null;
+  devices: ComfyDeviceMetric[];
+  queue_running: number;
+  queue_pending: number;
+};
+
+export function fetchComfyStatus(opts?: RequestOptions): Promise<ComfyStatus> {
+  return request<ComfyStatus>("/api/comfy/status", {}, opts);
+}
+
+export function comfyAction(
+  action: "start" | "stop" | "restart",
+  opts?: RequestOptions,
+): Promise<{ ok: boolean; state: string }> {
+  return request<{ ok: boolean; state: string }>("/api/comfy/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action }),
+  }, opts);
+}
+
+/** rewrite the unit's --cuda-device and restart onto that card */
+export function comfySetDevice(index: number, opts?: RequestOptions): Promise<{ ok: boolean; device: number }> {
+  return request<{ ok: boolean; device: number }>("/api/comfy/device", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ index }),
+  }, opts);
+}
+
+// ---------------------------------------------------------------------------
 // /api/stats  (usage & cost journal, server/collectors/usage.py)
 // ---------------------------------------------------------------------------
 

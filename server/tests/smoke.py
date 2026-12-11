@@ -594,6 +594,30 @@ def check_model_settings():
         shutil.rmtree(strata_dir, ignore_errors=True)
 
 
+def check_comfy():
+    """ComfyUI integration on a host without the unit: the poll answers the
+    «not installed» shape, a valid action is refused (nothing to control) and
+    a bad device index never reaches systemctl."""
+    status, body = http("GET", "/api/comfy/status")
+    report("GET /api/comfy/status -> 200 with the not-installed shape",
+           status == 200 and isinstance(body, dict)
+           and body.get("installed") is False and body.get("active") is False
+           and body.get("devices") == [] and body.get("queue_running") == 0,
+           f"status={status} body={body}")
+    status, body = http("POST", "/api/comfy/action", {"action": "restart"})
+    report("POST /api/comfy/action without the unit -> 404",
+           status == 404 and isinstance(body, dict) and body.get("ok") is False,
+           f"status={status} body={body}")
+    status, body = http("POST", "/api/comfy/action", {"action": "nuke"})
+    report("POST /api/comfy/action unknown -> 400",
+           status == 400 and isinstance(body, dict) and body.get("ok") is False,
+           f"status={status} body={body}")
+    status, body = http("POST", "/api/comfy/device", {"index": 99})
+    report("POST /api/comfy/device bad index -> 400",
+           status == 400 and isinstance(body, dict) and body.get("ok") is False,
+           f"status={status} body={body}")
+
+
 def check_stats():
     status, body = http("GET", "/api/stats?window=day")
     report("GET /api/stats?window=day -> 200", status == 200, f"status={status}")
@@ -918,6 +942,7 @@ def main():
         check_sse()
         check_root()
         check_model_settings()
+        check_comfy()
         # last: it starts a second app instance of its own
         check_engine_down()
     except Exception as exc:
