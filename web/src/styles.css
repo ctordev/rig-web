@@ -2167,6 +2167,75 @@ a.btn {
   color: var(--text-dim);
 }
 
+/* a section head with an action on the right (the cards' «настроить…») */
+.comfy-sec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* the daemon's devices as compact chips: idx · name · VRAM + bar · util ·
+   temp · power — one line each, replacing the eight-column table */
+.comfy-devs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.comfy-dev {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 12.5px;
+}
+
+.comfy-dev-idx {
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.comfy-dev-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
+.comfy-dev-mem {
+  white-space: nowrap;
+}
+
+.comfy-dev-bar {
+  width: 44px;
+  height: 5px;
+  flex: 0 0 auto;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.comfy-dev-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.comfy-dev-num {
+  min-width: 3.6em;
+  text-align: right;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
 .comfy-def {
   display: inline-flex;
   align-items: center;

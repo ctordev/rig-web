@@ -23,7 +23,7 @@ import {
   type ComfyStatus,
   type StateSnapshot,
 } from "../api";
-import { Badge, Card, Stats } from "../components/ui";
+import { Badge, Card, Disclosure, Stats } from "../components/ui";
 import { Chart } from "../components/Chart";
 import { C } from "../palette";
 
@@ -241,27 +241,19 @@ export function Comfy({
             items={[
               { label: "версия", value: st?.version || "—" },
               { label: "uptime", value: fmtSec(st?.uptime_sec) },
-              { label: "перезапуски", value: fmtNum(st?.restarts ?? 0, 0) },
               { label: "pid", value: st?.pid ? String(st.pid) : "—" },
+              { label: "CPU", value: st?.cpu_pct != null ? `${fmtNum(st.cpu_pct, 1)} %` : "—" },
             ]}
           />
           <Stats
             items={[
-              { label: "CPU", value: st?.cpu_pct != null ? `${fmtNum(st.cpu_pct, 1)} %` : "—" },
               {
                 label: "RSS",
                 value: st?.rss_mib != null ? `${fmtNum(st.rss_mib / 1024, 1)} ГиБ` : "—",
               },
               { label: "потоки", value: st?.threads ? String(st.threads) : "—" },
-              { label: "карты демона", value: cardsLabel },
-            ]}
-          />
-          <Stats
-            items={[
-              { label: "в работе", value: fmtNum(st?.queue_running ?? 0, 0) },
-              { label: "в очереди", value: fmtNum(st?.queue_pending ?? 0, 0) },
-              { label: "осталось", value: st?.queue_remaining != null ? String(st.queue_remaining) : "—" },
               { label: "порт", value: String(st?.port ?? 8188) },
+              { label: "перезапуски", value: fmtNum(st?.restarts ?? 0, 0) },
             ]}
           />
           <div className="comfy-actions">
@@ -288,6 +280,51 @@ export function Comfy({
             </a>
           </div>
           <div className="hint">интерфейс ComfyUI — на порту 8188; здесь состояние и управление демоном</div>
+          <div className="comfy-sec comfy-sec-row">
+            <span>видеокарты демона</span>
+            <button type="button" className="btn btn-sm" onClick={() => setGpuOpen(true)}>
+              настроить…
+            </button>
+          </div>
+          <div className="comfy-devs">
+            {(st?.devices ?? []).map((d, i) => {
+              const phys = cfg[i] ?? i;
+              const live = gpus.find((g) => g.idx === phys);
+              const usedGiB = live?.mem_used_mib != null
+                ? live.mem_used_mib / 1024
+                : d.vram_total_gib != null
+                  ? d.vram_total_gib - (d.vram_free_gib ?? 0)
+                  : null;
+              const totalGiB = live?.mem_total_mib != null
+                ? live.mem_total_mib / 1024
+                : d.vram_total_gib ?? null;
+              const pct = usedGiB != null && totalGiB ? Math.min(100, (usedGiB / totalGiB) * 100) : 0;
+              return (
+                <div className="comfy-dev" key={d.name + i}>
+                  <span className="comfy-dev-idx mono">GPU {phys}</span>
+                  <span className="comfy-dev-name" title={d.name}>{d.name}</span>
+                  <span className="comfy-dev-mem mono">
+                    {usedGiB != null && totalGiB != null
+                      ? `${fmtNum(usedGiB, 1)} / ${fmtNum(totalGiB, 1)} ГиБ`
+                      : "—"}
+                  </span>
+                  <span className="comfy-dev-bar" title="VRAM"><i style={{ width: `${pct}%` }} /></span>
+                  <span className="comfy-dev-num mono">
+                    {live?.util_pct != null ? `${fmtNum(live.util_pct, 0)} %` : "—"}
+                  </span>
+                  <span className="comfy-dev-num mono">
+                    {live?.temp_c != null ? `${fmtNum(live.temp_c, 0)} °C` : "—"}
+                  </span>
+                  <span className="comfy-dev-num mono">
+                    {live?.power_w != null ? `${fmtNum(live.power_w, 0)} Вт` : "—"}
+                  </span>
+                </div>
+              );
+            })}
+            {(st?.devices ?? []).length === 0 && (
+              <div className="muted">{active ? "демон не отдал список устройств" : "демон остановлен"}</div>
+            )}
+          </div>
           <div className="comfy-sec">система</div>
           <Stats
             items={[
@@ -295,23 +332,11 @@ export function Comfy({
               { label: "python", value: st?.python?.split(" ")[0] || "—" },
               { label: "torch", value: st?.torch || "—" },
               {
-                label: "embedded python",
-                value: st?.embedded_python == null ? "—" : st.embedded_python ? "да" : "нет",
+                label: "RAM",
+                value: st?.ram_total_gib != null && st?.ram_free_gib != null
+                  ? `${fmtNum(st.ram_total_gib - st.ram_free_gib, 0)} / ${fmtNum(st.ram_total_gib, 0)} ГиБ`
+                  : "—",
               },
-            ]}
-          />
-          <Stats
-            items={[
-              {
-                label: "RAM всего",
-                value: st?.ram_total_gib != null ? `${fmtNum(st.ram_total_gib, 0)} ГиБ` : "—",
-              },
-              {
-                label: "RAM свободно",
-                value: st?.ram_free_gib != null ? `${fmtNum(st.ram_free_gib, 0)} ГиБ` : "—",
-              },
-              { label: "фронтенд", value: st?.frontend?.installed || "—" },
-              { label: "шаблоны", value: st?.templates?.installed || "—" },
             ]}
           />
           {st?.frontend && st.frontend.required && st.frontend.installed !== st.frontend.required && (
@@ -321,17 +346,19 @@ export function Comfy({
             <div className="hint">шаблоны: установлены {st.templates.installed}, требуются {st.templates.required}</div>
           )}
           {st?.packages && st.packages.length > 0 && (
-            <div className="comfy-pkgs">
-              {st.packages.map((p) => (
-                <div className="comfy-pkg" key={p.name}>
-                  <span className="comfy-pkg-name">{p.name}</span>
-                  <span className="mono">
-                    {p.installed}
-                    {p.required && p.required !== p.installed ? ` → нужно ${p.required}` : ""}
-                  </span>
-                </div>
-              ))}
-            </div>
+            <Disclosure summary={`пакеты (${st.packages.length})`}>
+              <div className="comfy-pkgs">
+                {st.packages.map((p) => (
+                  <div className="comfy-pkg" key={p.name}>
+                    <span className="comfy-pkg-name">{p.name}</span>
+                    <span className="mono">
+                      {p.installed}
+                      {p.required && p.required !== p.installed ? ` → нужно ${p.required}` : ""}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </Disclosure>
           )}
           {st?.argv && st.argv.length > 0 && (
             <div className="hint mono comfy-argv">{st.argv.join(" ")}</div>
@@ -505,62 +532,6 @@ export function Comfy({
             время считается по сообщениям исполнителя (execution_start → execution_success); полная история
             хранится в памяти ComfyUI и обнуляется при его перезапуске
           </div>
-        </Card>
-
-        <Card
-          title="Видеокарты демона"
-          badge={<Badge tone={cfg.length ? "info" : "dim"}>{cardsLabel}</Badge>}
-        >
-          <div className="comfy-actions">
-            <button type="button" className="btn" onClick={() => setGpuOpen(true)}>
-              настроить…
-            </button>
-          </div>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>gpu</th>
-                  <th>устройство</th>
-                  <th className="num">vram</th>
-                  <th className="num">свободно</th>
-                  <th className="num">torch</th>
-                  <th className="num">util</th>
-                  <th className="num">тем.</th>
-                  <th className="num">вт</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(st?.devices ?? []).map((d, i) => {
-                  const phys = cfg[i] ?? i;
-                  const live = gpus.find((g) => g.idx === phys);
-                  return (
-                    <tr key={d.name + i}>
-                      <td className="mono">GPU {phys}</td>
-                      <td className="cmd" title={d.name}>
-                        {d.name}
-                      </td>
-                      <td className="num mono">
-                        {live
-                          ? `${fmtNum((live.mem_used_mib ?? 0) / 1024, 1)} / ${fmtNum((live.mem_total_mib ?? 0) / 1024, 1)} ГиБ`
-                          : d.vram_total_gib != null
-                            ? `${fmtNum(d.vram_total_gib - (d.vram_free_gib ?? 0), 1)} / ${fmtNum(d.vram_total_gib, 1)} ГиБ`
-                            : "—"}
-                      </td>
-                      <td className="num mono">{fmtNum(d.vram_free_gib, 1)} ГиБ</td>
-                      <td className="num mono">{fmtNum(d.torch_total_gib, 1)} ГиБ</td>
-                      <td className="num">{live?.util_pct != null ? `${fmtNum(live.util_pct, 0)} %` : "—"}</td>
-                      <td className="num">{live?.temp_c != null ? `${fmtNum(live.temp_c, 0)} °C` : "—"}</td>
-                      <td className="num">{live?.power_w != null ? `${fmtNum(live.power_w, 0)} Вт` : "—"}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          {(st?.devices ?? []).length === 0 && (
-            <div className="muted">{active ? "демон не отдал список устройств" : "демон остановлен"}</div>
-          )}
         </Card>
 
         <Card title="Модели и узлы">
