@@ -297,9 +297,10 @@ export function Comfy({
   // only a fallback for the moment before the first frame arrives
   const prog = latest?.comfy?.progress ?? st?.progress ?? null;
   // the stage estimates are keyed per model (a different model loads and
-  // samples differently): group them by model, and let the user switch when
-  // more than one has measurements; the default is the group with the most
-  // measured stages
+  // samples differently): the window shows the model the daemon runs on now
+  // — the run in flight, else the most recently finished one (ComfyUI keeps
+  // its model loaded, so the next run measures against it). Another model's
+  // numbers are never shown in its place.
   const stageGroups = useMemo(() => {
     const map = new Map<string, ComfyStageTime[]>();
     for (const t of st?.stage_times ?? []) {
@@ -307,16 +308,13 @@ export function Comfy({
       arr.push(t);
       map.set(t.model, arr);
     }
-    return [...map.entries()].sort(
-      (a, b) => b[1].reduce((s, t) => s + t.runs, 0)
-        - a[1].reduce((s, t) => s + t.runs, 0),
-    );
+    return map;
   }, [st?.stage_times]);
-  const [stageModel, setStageModel] = useState<string | null>(null);
-  const stageRows = useMemo(() => {
-    if (stageGroups.length === 0) return [];
-    return (stageGroups.find(([m]) => m === stageModel) ?? stageGroups[0])[1];
-  }, [stageGroups, stageModel]);
+  const focusModel = st?.running?.[0]?.primary ?? st?.runs?.[0]?.model ?? null;
+  const stageRows = useMemo(
+    () => (focusModel ? stageGroups.get(focusModel) ?? [] : []),
+    [stageGroups, focusModel],
+  );
   const stageGroupTotal = stageRows.reduce((s, t) => s + t.avg_sec, 0);
 
   const active = st?.active ?? false;
@@ -475,18 +473,6 @@ export function Comfy({
           <div className="comfy-stages">
             <div className="comfy-stages-head">
               <span>стадии</span>
-              {stageGroups.length > 1 && (
-                <select
-                  className="field comfy-stage-model"
-                  value={stageModel ?? stageGroups[0][0]}
-                  onChange={(e) => setStageModel(e.target.value)}
-                  title="модель, для которой показаны оценки"
-                >
-                  {stageGroups.map(([m]) => (
-                    <option key={m} value={m}>{m}</option>
-                  ))}
-                </select>
-              )}
               <button type="button" className="btn btn-sm" onClick={toggleStages}>
                 {stagesOpen ? "скрыть" : "показать"}
               </button>
