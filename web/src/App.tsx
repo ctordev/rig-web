@@ -1,7 +1,7 @@
 // App shell: one compact horizontal topbar (brand + tab navigation + live
 // status), view switching below it.
 
-import { Component, Suspense, lazy, useEffect, useState, type ReactNode } from "react";
+import { Component, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
 import { fetchComfyStatus, storageGet, storageSet, useSSE, type StateSnapshot } from "./api";
 import { Dashboard } from "./views/Dashboard";
 import { Models } from "./views/Models";
@@ -161,6 +161,22 @@ export default function App() {
     saveTab(tab);
   }, [tab]);
 
+  // The Models tab stretches its panels to the full viewport height minus
+  // the topbar. The topbar's height depends on the font/zoom, so expose it
+  // as --topbar-h (measured with a ResizeObserver) instead of hardcoding a
+  // pixel value that drifts when the user zooms the UI.
+  const topbarRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = topbarRef.current;
+    if (!el) return;
+    const apply = () =>
+      document.documentElement.style.setProperty("--topbar-h", `${el.offsetHeight}px`);
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const [newVer, setNewVer] = useState(false);
   useEffect(() => {
     if (!LOADED_BUNDLE) return;
@@ -218,7 +234,7 @@ export default function App() {
 
   return (
     <div className="app">
-      <header className="topbar">
+      <header className="topbar" ref={topbarRef}>
         <div className="brand">
           <div className="brand-logo" aria-hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">

@@ -37,6 +37,10 @@
   --cyan: #22d3ee;
   --pink: #f472b6;
 
+  /* the view wrapper's top padding: shared so the Models full-height calc
+     can subtract the exact same amount the wrapper adds above it */
+  --view-pad-top: 14px;
+
   /* shape & type */
   --radius: 14px;
   --radius-sm: 9px;
@@ -299,7 +303,7 @@ body {
 }
 
 .view {
-  padding-top: 14px;
+  padding-top: var(--view-pad-top, 14px);
   animation: fade-in 0.18s ease-out;
 }
 
@@ -3086,4 +3090,53 @@ select.field {
 .price-msg {
   font-size: 13.5px;
   color: var(--text-dim);
+}
+
+/* ---- Models: full-height panels where the split keeps two columns -------
+   At the end of the file on purpose: the overrides must win the cascade
+   against the base .model-list / .log-body rules regardless of source
+   order. The section fills the viewport under the sticky top bar (its
+   height rides in --topbar-h, measured in App so a zoomed font cannot
+   miscount it) minus main's bottom padding — both panels stretch to the
+   full screen height and scroll inside their own bodies. Where the panels
+   stack (max-width: 1100 px) the query is off and both keep their natural
+   62vh sizes. */
+@media (min-width: 1101px) {
+  .models {
+    /* fill exactly: viewport minus the sticky topbar, the view wrapper's
+       top padding, and main's bottom padding — no stray document scroll */
+    height: calc(100vh - var(--topbar-h, 45px) - var(--view-pad-top, 14px) - 24px);
+    min-height: 480px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .models > .models-split {
+    flex: 1;
+    min-height: 0;
+  }
+
+  /* both panels are cards: the head stays put, the body takes the rest */
+  .models-split > .card {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .model-list {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+  }
+
+  .log-card > .log-view {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .log-body {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
 }
