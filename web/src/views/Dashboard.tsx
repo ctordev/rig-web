@@ -560,8 +560,10 @@ export function Dashboard({
                         yRange={PCT_RANGE}
                         fmt={(v) => fmtNum(v, 0)}
                       />
-                      {/* row 2: температура | PCI-обмен */}
-                      <div className="gpu-grid">
+                      {/* row 2: температура | PCI-обмен — the PCIe chart
+                          only where the card has a throughput source;
+                          otherwise the temperature chart takes the row */}
+                      <div className={`gpu-grid${g.pcie_counters ? "" : " gpu-grid-1"}`}>
                         <Chart
                           times={times}
                           values={[d.gpuTemp[i] ?? []]}
@@ -572,7 +574,7 @@ export function Dashboard({
                           yLowerAt={20}
                           fmt={(v) => fmtNum(v, 0)}
                         />
-                        {g.pcie_counters ? (
+                        {g.pcie_counters && (
                           <Chart
                             times={times}
                             values={[d.gpuPcieSum[i] ?? []]}
@@ -582,15 +584,6 @@ export function Dashboard({
                             fmt={(v) => fmtNum(v, 0)}
                             yMinFixed={0}
                           />
-                        ) : (
-                          <div className="chart-none">
-                            PCIe: у карты нет счётчиков трафика
-                            {g.pcie_gen != null && (
-                              <span className="mono">
-                                линк gen{g.pcie_gen}×{g.pcie_width ?? "?"}
-                              </span>
-                            )}
-                          </div>
                         )}
                       </div>
                     </div>
