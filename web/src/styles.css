@@ -2157,6 +2157,16 @@ a.btn {
   transition: width 0.4s ease;
 }
 
+/* section divider inside the merged ComfyUI card: the daemon's counters and
+   controls above, the machine's below */
+.comfy-sec {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
 .comfy-def {
   display: inline-flex;
   align-items: center;
