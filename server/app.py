@@ -748,10 +748,8 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-def _build_allowed_hosts() -> set:
-    """The Host values this machine answers on. DNS rebinding sends
-    Host == Origin == attacker.com from a page that resolved to the rig,
-    which slips the Origin check above; a Host allowlist closes that hole."""
+def _static_allowed_hosts() -> set:
+    """Host names this machine answers on regardless of the network state."""
     hosts = {"localhost", "127.0.0.1", "::1"}
     try:
         hosts.add(socket.gethostname().lower())
@@ -761,17 +759,40 @@ def _build_allowed_hosts() -> set:
         h = raw.strip().lower()
         if h:
             hosts.add(h)
-    try:
-        for addrs in psutil.net_if_addrs().values():
-            for a in addrs:
-                if a.family == socket.AF_INET:
-                    hosts.add(a.address)
-    except Exception:
-        pass
     return hosts
 
 
-_ALLOWED_HOSTS = _build_allowed_hosts()
+_STATIC_ALLOWED_HOSTS = _static_allowed_hosts()
+# Interface addresses change under a running service (a LAN that came up
+# after boot, DHCP), and one psutil hiccup at import must not leave every
+# LAN-IP write a 403 for the life of the process — the router refused the
+# UI's own buttons from http://<lan-ip>:8090 after such a start. The
+# dynamic half is rebuilt at most this often; a failed refresh keeps the
+# last known set.
+_IFACE_ALLOWED_HOSTS: tuple[float, frozenset] = (0.0, frozenset())
+_IFACE_ALLOWED_TTL_SEC = 30.0
+
+
+def _allowed_hosts() -> set:
+    """The Host values this machine answers on. DNS rebinding sends
+    Host == Origin == attacker.com from a page that resolved to the rig,
+    which slips the Origin check above; a Host allowlist closes that hole."""
+    global _IFACE_ALLOWED_HOSTS
+    now = time.monotonic()
+    stamp, addrs = _IFACE_ALLOWED_HOSTS
+    if now - stamp > _IFACE_ALLOWED_TTL_SEC:
+        try:
+            fresh = frozenset(
+                a.address
+                for if_addrs in psutil.net_if_addrs().values()
+                for a in if_addrs
+                if a.family == socket.AF_INET
+            )
+            _IFACE_ALLOWED_HOSTS = (now, fresh)
+            addrs = fresh
+        except Exception:
+            pass  # keep the last known addresses
+    return _STATIC_ALLOWED_HOSTS | set(addrs)
 
 
 class SameOriginWrites:
@@ -837,7 +858,7 @@ class SameOriginWrites:
             # rebinding: Host == Origin on the attacker's own domain passes
             # the check above; the Host must be one this machine answers on
             h_host, _ = _host_and_port(headers.get("host", ""))
-            if error is None and h_host.lower() not in _ALLOWED_HOSTS:
+            if error is None and h_host.lower() not in _allowed_hosts():
                 error = (f"host not allowed: {headers.get('host', '')!r} "
                          f"(DNS-rebinding guard)")
             site = headers.get("sec-fetch-site")

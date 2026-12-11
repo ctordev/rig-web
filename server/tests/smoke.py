@@ -543,6 +543,24 @@ def check_write_protection():
     report("reset with an empty JSON body -> 200 ({} is assumed)",
            status == 200 and isinstance(body, dict) and body.get("ok") is True,
            f"status={status} body={body}")
+    # the DNS-rebinding guard must keep this machine's own LAN addresses: an
+    # interface that came up after the service started (or one psutil hiccup
+    # at import) used to leave them out, and every UI button 403'd when the
+    # page was opened by IP instead of by hostname
+    import psutil  # noqa: E402  (the app's own dependency)
+    import socket as _socket
+    lan = [a.address for ifs in psutil.net_if_addrs().values() for a in ifs
+           if a.family == _socket.AF_INET and not a.address.startswith("127.")]
+    if lan:
+        host = f"{lan[0]}:{PORT}"
+        status, body = http("POST", "/api/stats/reset", {"model": None},
+                            headers={"Host": host})
+        report("reset with Host = this machine's LAN address -> 200",
+               status == 200 and isinstance(body, dict) and body.get("ok") is True,
+               f"host={host} status={status} body={body}")
+    else:
+        report("reset with Host = this machine's LAN address -> 200 "
+               "(skipped: no non-loopback IPv4)", True)
 
 
 def check_root():
