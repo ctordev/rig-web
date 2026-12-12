@@ -49,6 +49,113 @@
   --chart-grid: #22272c;
   --chart-axis: #7c8698;
   --chart-cursor: #39424a;
+
+  /* series & chip identity colours that had no token (palette.ts points at
+     these as var(--…)); the rgb triplets feed the translucent tints (badges,
+     glows, borders) so a theme swap follows the hue, not a frozen literal */
+  --blue: #3aa9ff;
+  --pink: #f472b6;
+  --dim: #7c8698;
+  /* the slot legend's solid "Reading" dot — a periwinkle that matches no other
+     token; kept as its own variable so the dark theme stays byte-identical */
+  --slot-read: #5b9dff;
+  --green-rgb: 52, 211, 153;
+  --amber-rgb: 245, 181, 61;
+  --red-rgb: 255, 90, 110;
+  --cyan-rgb: 34, 211, 238;
+  --violet-rgb: 167, 139, 250;
+  --blue-rgb: 58, 169, 255;
+  --pink-rgb: 244, 114, 182;
+  /* soft chart-area fills, read from JS via getComputedStyle — kept as plain
+     rgba (no nested var) so the computed value resolves directly */
+  --blue-soft: rgba(58, 169, 255, 0.13);
+  --cyan-soft: rgba(34, 211, 238, 0.13);
+  --violet-soft: rgba(167, 139, 250, 0.13);
+  --pink-soft: rgba(244, 114, 182, 0.13);
+
+  /* neutral chrome & solid status hues that are not the main accents */
+  --scrollbar-thumb: #39424a;
+  --hover-bg: rgba(255, 255, 255, 0.02);
+  --track-bg: rgba(255, 255, 255, 0.08);
+  --backdrop: rgba(4, 7, 12, 0.66);
+  --btn-hover: #1c2333;
+  --accent-deep: #10b981;
+  --warn-solid: #e5c07b;
+  --danger-solid: #e06c75;
+  --ok-text: #6ee7b7;
+  --err-text: #ff8a98;
+}
+
+/* Light theme — Strata's own light tokens (serve/web/tokens.css) mapped onto
+   the same variable names, deepened just enough for 4.5:1 on white. Dark stays
+   the default (:root); this applies only under [data-theme="light"]. The
+   terminal keeps its dark palette in both themes — a terminal is a terminal,
+   and Strata keeps code blocks dark too. */
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* surfaces */
+  --bg: #f9fafb;
+  --bg-soft: #eef1f4;
+  --card: #ffffff;
+  --card-2: #f4f6f8;
+  --border: #dee5ee;
+  --border-soft: #e8ecf1;
+
+  /* text — primary near-black, then a readable ramp */
+  --text: #221e1f;
+  --text-dim: #454e59;
+  --text-faint: #6f6f6f;
+
+  /* accents — the same emerald identity, deepened for white backgrounds */
+  --accent: #10b981;
+  --accent-rgb: 16, 185, 129;
+  --accent-hover: #0c8a60;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(var(--accent-rgb), 0.12);
+  --accent-deep: #0c8a60;
+  --green: #10b981;
+  --green-rgb: 16, 185, 129;
+  --green-soft: rgba(16, 185, 129, 0.14);
+  --amber: #d97706;
+  --amber-rgb: 217, 119, 6;
+  --amber-soft: rgba(217, 119, 6, 0.14);
+  --red: #dc2626;
+  --red-rgb: 220, 38, 38;
+  --red-soft: rgba(220, 38, 38, 0.12);
+  --violet: #7c3aed;
+  --violet-rgb: 124, 58, 237;
+  --violet-soft: rgba(124, 58, 237, 0.13);
+  --cyan: #0891b2;
+  --cyan-rgb: 8, 145, 178;
+  --cyan-soft: rgba(8, 145, 178, 0.13);
+  --blue: #0284c7;
+  --blue-rgb: 2, 132, 199;
+  --blue-soft: rgba(2, 132, 199, 0.13);
+  --pink: #db2777;
+  --pink-rgb: 219, 39, 119;
+  --pink-soft: rgba(219, 39, 119, 0.13);
+  --dim: #6b7280;
+  --slot-read: #0284c7;
+
+  /* shape & type */
+  --shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+
+  /* charts */
+  --chart-grid: #e6eaf0;
+  --chart-axis: #6b7280;
+  --chart-cursor: #94a3b8;
+
+  /* neutral chrome & solid status hues */
+  --scrollbar-thumb: #b6bec9;
+  --hover-bg: rgba(15, 23, 42, 0.05);
+  --track-bg: rgba(15, 23, 42, 0.09);
+  --backdrop: rgba(15, 23, 42, 0.4);
+  --btn-hover: #e8ecf1;
+  --warn-solid: #b45309;
+  --danger-solid: #dc2626;
+  --ok-text: #0c8a60;
+  --err-text: #b01a2e;
 }
 
 * {
@@ -118,7 +225,7 @@ body {
   place-items: center;
   border-radius: 9px;
   color: var(--accent-ink);
-  background: linear-gradient(135deg, var(--accent), #10b981);
+  background: linear-gradient(135deg, var(--accent), var(--accent-deep));
   box-shadow: 0 3px 10px rgba(var(--accent-rgb), 0.35);
 }
 
@@ -220,7 +327,7 @@ body {
 
 .conn-on .dot {
   background: var(--green);
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
+  box-shadow: 0 0 8px rgba(var(--green-rgb), 0.8);
   animation: pulse-soft 2.4s ease-in-out infinite;
 }
 
@@ -257,7 +364,7 @@ body {
    the one this page loaded, so an open tab never keeps selling yesterday's
    UI as today's */
 .ver-chip {
-  border-color: rgba(245, 181, 61, 0.45);
+  border-color: rgba(var(--amber-rgb), 0.45);
   color: var(--amber);
 }
 
@@ -287,7 +394,7 @@ body {
 
 .engine-on .dot {
   background: var(--green);
-  box-shadow: 0 0 7px rgba(52, 211, 153, 0.8);
+  box-shadow: 0 0 7px rgba(var(--green-rgb), 0.8);
 }
 
 .engine-off .dot {
@@ -295,7 +402,7 @@ body {
 }
 
 .engine-off {
-  border-color: rgba(255, 90, 110, 0.3);
+  border-color: rgba(var(--red-rgb), 0.3);
   color: var(--red);
 }
 
@@ -464,7 +571,7 @@ body {
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: #0a0c0e;
+  background: var(--bg-soft);
   color: var(--text);
   font-size: 13px;
 }
@@ -609,25 +716,25 @@ body {
 .badge-ok {
   background: var(--green-soft);
   color: var(--green);
-  border-color: rgba(52, 211, 153, 0.25);
+  border-color: rgba(var(--green-rgb), 0.25);
 }
 
 .badge-warn {
   background: var(--amber-soft);
   color: var(--amber);
-  border-color: rgba(245, 181, 61, 0.25);
+  border-color: rgba(var(--amber-rgb), 0.25);
 }
 
 .badge-err {
   background: var(--red-soft);
   color: var(--red);
-  border-color: rgba(255, 90, 110, 0.25);
+  border-color: rgba(var(--red-rgb), 0.25);
 }
 
 .badge-info {
-  background: rgba(34, 211, 238, 0.1);
+  background: rgba(var(--cyan-rgb), 0.1);
   color: var(--cyan);
-  border-color: rgba(34, 211, 238, 0.22);
+  border-color: rgba(var(--cyan-rgb), 0.22);
 }
 
 .badge-accent {
@@ -654,14 +761,14 @@ body {
 
 .alert-err {
   background: var(--red-soft);
-  border-color: rgba(255, 90, 110, 0.3);
-  color: #ff8a98;
+  border-color: rgba(var(--red-rgb), 0.3);
+  color: var(--err-text);
 }
 
 .alert-ok {
   background: var(--green-soft);
-  border-color: rgba(52, 211, 153, 0.3);
-  color: #6ee7b7;
+  border-color: rgba(var(--green-rgb), 0.3);
+  color: var(--ok-text);
 }
 
 /* --------------------------------------------------------------- tables -- */
@@ -741,7 +848,7 @@ body {
 }
 
 .table tbody tr:hover {
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--hover-bg);
 }
 
 .table .num {
@@ -839,7 +946,7 @@ body {
      62vh cap and the full-height panel); a visible thin scrollbar makes
      that obvious instead of an invisible overlay */
   scrollbar-width: thin;
-  scrollbar-color: #39424a transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 .model-group {
@@ -875,12 +982,12 @@ body {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #39424a;
+  background: var(--scrollbar-thumb);
 }
 
 .model-dot.ok {
   background: var(--green);
-  box-shadow: 0 0 6px rgba(52, 211, 153, 0.5);
+  box-shadow: 0 0 6px rgba(var(--green-rgb), 0.5);
 }
 
 .model-dot.warn {
@@ -1069,12 +1176,12 @@ body {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #39424a;
+  background: var(--scrollbar-thumb);
 }
 
 .log-live.on {
   background: var(--green);
-  box-shadow: 0 0 6px rgba(52, 211, 153, 0.5);
+  box-shadow: 0 0 6px rgba(var(--green-rgb), 0.5);
 }
 
 .log-path {
@@ -1173,6 +1280,20 @@ body {
   border-radius: 6px;
 }
 
+/* the theme toggle: a compact icon button that sits with the topbar's other
+   controls; the sun/moon glyph inherits currentColor so it follows the theme */
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 7px;
+  color: var(--text-dim);
+}
+
+.theme-toggle:hover {
+  color: var(--text);
+}
+
 /* an anchor dressed as a button (the «Монитор ↗» links): no underline,
    same box as the button it sits next to */
 a.btn {
@@ -1183,7 +1304,7 @@ a.btn {
 
 .btn:hover:not(:disabled) {
   border-color: var(--chart-cursor);
-  background: #1c2333;
+  background: var(--btn-hover);
 }
 
 .btn:disabled {
@@ -1204,7 +1325,7 @@ a.btn {
 
 .btn-danger {
   background: transparent;
-  border-color: rgba(255, 90, 110, 0.4);
+  border-color: rgba(var(--red-rgb), 0.4);
   color: var(--red);
 }
 
@@ -1432,8 +1553,8 @@ a.btn {
 }
 
 .slot-decoding {
-  border-color: rgba(52, 211, 153, 0.5);
-  box-shadow: 0 0 12px rgba(52, 211, 153, 0.12);
+  border-color: rgba(var(--green-rgb), 0.5);
+  box-shadow: 0 0 12px rgba(var(--green-rgb), 0.12);
 }
 
 .slot-decoding .slot-state {
@@ -1441,7 +1562,7 @@ a.btn {
 }
 
 .slot-other {
-  border-color: rgba(245, 181, 61, 0.45);
+  border-color: rgba(var(--amber-rgb), 0.45);
 }
 
 .slot-other .slot-state {
@@ -1630,7 +1751,7 @@ a.btn {
 /* scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #39424a transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -1639,7 +1760,7 @@ a.btn {
 }
 
 *::-webkit-scrollbar-thumb {
-  background: #39424a;
+  background: var(--scrollbar-thumb);
   border-radius: 999px;
 }
 
@@ -1913,7 +2034,7 @@ a.btn {
   align-items: flex-start;
   justify-content: center;
   padding: 8vh 16px 16px;
-  background: rgba(4, 7, 12, 0.66);
+  background: var(--backdrop);
   overflow-y: auto;
 }
 
@@ -2011,7 +2132,7 @@ a.btn {
 .settings-warn {
   margin-top: 4px;
   font-size: 12.5px;
-  color: #e5c07b;
+  color: var(--warn-solid);
 }
 
 .settings-grid {
@@ -2032,7 +2153,7 @@ a.btn {
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: #0a0c0e;
+  background: var(--bg-soft);
   color: var(--text);
   font-size: 13.5px;
 }
@@ -2101,7 +2222,7 @@ a.btn {
   flex: 1 1 auto;
   height: 7px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--track-bg);
   overflow: hidden;
 }
 
@@ -2113,11 +2234,11 @@ a.btn {
 }
 
 .fs-row.warn .fs-bar i {
-  background: #e5c07b;
+  background: var(--warn-solid);
 }
 
 .fs-row.crit .fs-bar i {
-  background: #e06c75;
+  background: var(--danger-solid);
 }
 
 .fs-space {
@@ -2194,7 +2315,7 @@ a.btn {
 .comfy-progress-bar {
   height: 8px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--track-bg);
   overflow: hidden;
 }
 
@@ -2310,7 +2431,7 @@ a.btn {
   padding: 5px 9px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--hover-bg);
   font-size: 12.5px;
 }
 
@@ -2338,7 +2459,7 @@ a.btn {
   height: 5px;
   flex: 0 0 auto;
   border-radius: 3px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--track-bg);
   overflow: hidden;
 }
 
@@ -2465,11 +2586,11 @@ a.btn {
 }
 
 .power-msg.power-warn {
-  color: #e5c07b;
+  color: var(--warn-solid);
 }
 
 .power-msg.power-err {
-  color: #e06c75;
+  color: var(--danger-solid);
 }
 
 .power-hint {
@@ -2648,12 +2769,12 @@ a.btn {
 
 .state-chip.idle.on {
   color: var(--green);
-  border-color: rgba(52, 211, 153, 0.45);
+  border-color: rgba(var(--green-rgb), 0.45);
 }
 .state-chip.idle.on i { background: var(--green); }
 
 .state-chip.reading.on {
-  color: #4ade80;
+  color: var(--accent-hover);
   border-color: rgba(var(--accent-rgb), 0.5);
   background: rgba(var(--accent-rgb), 0.1);
 }
@@ -2664,31 +2785,31 @@ a.btn {
    alive; cyan matches the badge tone the row uses for it */
 .state-chip.thinking.on {
   color: var(--cyan);
-  border-color: rgba(34, 211, 238, 0.5);
-  background: rgba(34, 211, 238, 0.08);
+  border-color: rgba(var(--cyan-rgb), 0.5);
+  background: rgba(var(--cyan-rgb), 0.08);
 }
 .state-chip.thinking.on i { background: var(--cyan); }
 
 .state-chip.generating.on {
   color: var(--green);
-  border-color: rgba(52, 211, 153, 0.5);
-  background: rgba(52, 211, 153, 0.08);
+  border-color: rgba(var(--green-rgb), 0.5);
+  background: rgba(var(--green-rgb), 0.08);
 }
 .state-chip.generating.on i { background: var(--green); }
 
 .state-chip.queued.on {
   color: var(--amber);
-  border-color: rgba(245, 181, 61, 0.5);
-  background: rgba(245, 181, 61, 0.08);
+  border-color: rgba(var(--amber-rgb), 0.5);
+  background: rgba(var(--amber-rgb), 0.08);
 }
 .state-chip.queued.on i { background: var(--amber); }
 
 .state-chip.error.on {
-  color: #ff5a6e;
-  border-color: rgba(255, 90, 110, 0.5);
-  background: rgba(255, 90, 110, 0.08);
+  color: var(--red);
+  border-color: rgba(var(--red-rgb), 0.5);
+  background: rgba(var(--red-rgb), 0.08);
 }
-.state-chip.error.on i { background: #ff5a6e; }
+.state-chip.error.on i { background: var(--red); }
 
 .task-row {
   display: flex;
@@ -3125,7 +3246,7 @@ select.field {
   .comfy-devs {
     overflow-x: auto;
     scrollbar-width: thin;
-    scrollbar-color: #39424a transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 
   .comfy-dev {
@@ -3135,6 +3256,6 @@ select.field {
   .comfy-stages-body {
     overflow-x: auto;
     scrollbar-width: thin;
-    scrollbar-color: #39424a transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 }

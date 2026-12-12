@@ -678,16 +678,16 @@ export function Strata({
                 <Badge tone="info">solo: {num(soloCount)} вне слотов</Badge>
               )}
               <span className="legend-chip">
-                <i style={{ background: "#7c8698" }} />Idle
+                <i style={{ background: "var(--dim)" }} />Idle
               </span>
               <span className="legend-chip">
-                <i style={{ background: "#5b9dff" }} />Reading
+                <i style={{ background: "var(--slot-read)" }} />Reading
               </span>
               <span className="legend-chip">
-                <i style={{ background: "#34d399" }} />Decoding
+                <i style={{ background: "var(--green)" }} />Decoding
               </span>
               <span className="legend-chip">
-                <i style={{ background: "#a78bfa" }} />кэш {fmtTok(cacheTokens)} tok
+                <i style={{ background: "var(--violet)" }} />кэш {fmtTok(cacheTokens)} tok
               </span>
             </>
           }

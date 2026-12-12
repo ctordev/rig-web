@@ -12,6 +12,13 @@ import { lastValue, type StateSnapshot } from "../api";
 import { heatColor, heatRgba } from "./heat";
 import { gradAlongX, traceThrough } from "./spline";
 
+// NOTE: the grid keeps its dark cell palette in BOTH themes, like the
+// terminal. The heat ramp (heat.ts) is calibrated for dark cells — a pale
+// green load line on a light cell nearly vanishes — and Strata keeps code
+// blocks dark too, so a dark instrument panel in a light UI is the house
+// style. Do not "fix" these literals to CSS vars without a light-calibrated
+// ramp to go with them.
+
 const WINDOW_SEC = 10;      // history depth of one cell
 // extra history kept LEFT of the window: the slice boundary steps with each
 // 500 ms sample, and when the oldest sample drops out the leftmost segment

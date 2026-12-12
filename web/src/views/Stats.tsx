@@ -194,7 +194,7 @@ function Bars({
                     const h = Math.min(Math.max((v / top) * 100, 1.6), 100 - acc);
                     acc += h;
                     return (
-                      <rect key={s.label} x={i * bw + pad} y={100 - acc} width={Math.max(bw - pad * 2, 0.4)} height={h} fill={s.color} />
+                      <rect key={s.label} x={i * bw + pad} y={100 - acc} width={Math.max(bw - pad * 2, 0.4)} height={h} style={{ fill: s.color }} />
                     );
                   });
                 })()}
@@ -213,7 +213,7 @@ function Bars({
                 pts.push(`${(i + 0.5) * bw},${y(s.values[i] ?? 0)}`);
               }
               return (
-                <polyline key={s.label} points={pts.join(" ")} className="bars-line" stroke={s.color} vectorEffect="non-scaling-stroke" />
+                <polyline key={s.label} points={pts.join(" ")} className="bars-line" style={{ stroke: s.color }} vectorEffect="non-scaling-stroke" />
               );
             })}
             {labels.map((_, i) => (

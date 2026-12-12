@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { fmtNum } from "../api";
+import { useTheme } from "../theme";
 import { heatColor } from "./heat";
 import { gradAlongX, traceSmooth } from "./spline";
 
@@ -107,6 +108,16 @@ function cssVar(name: string, fallback: string): string {
   return v || fallback;
 }
 
+// Series colours arrive as CSS variable references ("var(--green)") so a theme
+// swap re-colours them; the canvas cannot paint a var(), so resolve it to the
+// concrete colour the computed style reports before any stroke/fill/alpha math.
+// Plain hex / rgb / gradient strings pass through untouched.
+function resolveColor(c: string): string {
+  if (typeof c !== "string") return c;
+  const m = /^var\(\s*(--[\w-]+)\s*\)$/.exec(c.trim());
+  return m ? cssVar(m[1], "#888888") : c;
+}
+
 const AXIS_FONT = '11px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 
 function toAligned(times: number[], values: (number | null)[][]): uPlot.AlignedData {
@@ -197,6 +208,7 @@ export function Chart({
   compact = false,
   emptyHint = "нет данных",
 }: ChartProps) {
+  const theme = useTheme();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   // the y axis is a fixed 46 px column — a third of a 146 px mini chart.
   // Narrow containers rebuild the chart with a slimmer axis (the uPlot
@@ -593,6 +605,9 @@ export function Chart({
       for (let k = 0; k < collected.length; k++) {
         const spec = specsRef.current[k];
         if (!spec) continue;
+        // series colours are var() references; the canvas needs concrete ones
+        const color = resolveColor(spec.color);
+        const fillColor = spec.fill ? resolveColor(spec.fill as string) : null;
         const paths: PaintedSegment[] = [];
         for (const { pts, vals } of collected[k]) {
           if (pts.length < 2) continue;
@@ -607,14 +622,14 @@ export function Chart({
             const colorAt = (i: number): string => {
               if (spec.heat) return withAlpha(heatColor(vals[i]), 0.22);
               if (spec.colorAt) return withAlpha(spec.colorAt(vals[i]), 0.22);
-              return withAlpha(spec.color, 0.22);
+              return withAlpha(color, 0.22);
             };
             fillPath = new Path2D();
             traceSmooth(fillPath, pts);
             fillPath.lineTo(pts[pts.length - 1][0], bottom);
             fillPath.lineTo(pts[0][0], bottom);
             fillPath.closePath();
-            fillStyle = plain ? (spec.fill as string) : gradAlongX(ctx, pts, colorAt);
+            fillStyle = plain ? (fillColor as string) : gradAlongX(ctx, pts, colorAt);
           }
           // the spline itself: heat series get a load-coloured gradient
           // stroke, the rest their solid colour
@@ -624,7 +639,7 @@ export function Chart({
             ? gradAlongX(ctx, pts, (i) => heatColor(vals[i]))
             : spec.colorAt
               ? gradAlongX(ctx, pts, (i) => spec.colorAt!(vals[i]))
-              : spec.color;
+              : color;
           paths.push({ stroke: path, fill: fillPath, strokeStyle, fillStyle });
         }
         if (paths.length > 0) {
@@ -774,7 +789,7 @@ export function Chart({
       chartRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [compact, height, fill, specsKey, yKey, y2Key, narrowAxis]);
+  }, [compact, height, fill, specsKey, yKey, y2Key, narrowAxis, theme]);
 
   // push new data on every tick
   useEffect(() => {

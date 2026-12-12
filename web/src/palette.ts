@@ -1,21 +1,32 @@
-// Chart/series color palette — mirrors the CSS design tokens in styles.css.
+// Chart/series colour palette.
+//
+// These are CSS variable REFERENCES, not literal hex, so a theme swap
+// re-colours every chart from one source of truth (styles.css: `:root` is the
+// dark palette, `[data-theme="light"]` the light one). Consumers that paint
+// through CSS — legend swatches, GpuBar, inline `style=` — resolve var()
+// natively. The canvas consumers (Chart.tsx, CpuCores.tsx) cannot: they run
+// each value through resolveColor()/getComputedStyle first, because a canvas
+// stroke/fill rejects a var(). Keep the two lists in sync with the --series /
+// --*-soft variables in styles.css.
 
 export const C = {
-  blue: "#3aa9ff",
-  green: "#34d399",
-  amber: "#f5b53d",
-  red: "#ff5a6e",
-  violet: "#a78bfa",
-  cyan: "#22d3ee",
-  pink: "#f472b6",
-  dim: "#7c8698",
+  blue: "var(--blue)",
+  green: "var(--green)",
+  amber: "var(--amber)",
+  red: "var(--red)",
+  violet: "var(--violet)",
+  cyan: "var(--cyan)",
+  pink: "var(--pink)",
+  dim: "var(--dim)",
 };
 
+// soft area fills under a line; also var() references (Chart.tsx resolves them
+// for the canvas). Each maps to the matching --<colour>-soft token.
 export const FILL = {
-  blue: "rgba(58, 169, 255, 0.13)",
-  green: "rgba(52, 211, 153, 0.13)",
-  amber: "rgba(245, 181, 61, 0.13)",
-  cyan: "rgba(34, 211, 238, 0.13)",
-  violet: "rgba(167, 139, 250, 0.13)",
-  pink: "rgba(244, 114, 182, 0.13)",
+  blue: "var(--blue-soft)",
+  green: "var(--green-soft)",
+  amber: "var(--amber-soft)",
+  cyan: "var(--cyan-soft)",
+  violet: "var(--violet-soft)",
+  pink: "var(--pink-soft)",
 };
