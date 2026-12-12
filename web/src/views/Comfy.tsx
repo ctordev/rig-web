@@ -20,6 +20,7 @@ import {
   fetchComfyStatus,
   fmtClock,
   fmtNum,
+  pcieSum,
   storageGet,
   storageSet,
   usePoll,
@@ -351,6 +352,29 @@ export function Comfy({
     })),
     [activeIdxs],
   );
+  // PCIe throughput of the cards the process involves, summed the way the
+  // Strata tab sums its engine devices. If any of them has no throughput
+  // source (AMD without RSMI counters), the whole chart is hidden — a
+  // partial sum would understate the link.
+  const pcieHist = useMemo(() => {
+    const used = new Set(activeIdxs);
+    const ok = activeIdxs.length > 0 && activeIdxs.every((idx) => {
+      const g = gpus.find((x) => x.idx === idx);
+      return g?.pcie_counters === true;
+    });
+    if (!ok) {
+      return { ok: false, times: [] as number[], vals: [] as (number | null)[] };
+    }
+    const times: number[] = [];
+    const vals: (number | null)[] = [];
+    for (const p of points) {
+      if (!p.ts) continue;
+      times.push(p.ts);
+      const { rx, tx } = pcieSum(p.gpus, used);
+      vals.push(rx != null || tx != null ? (rx ?? 0) + (tx ?? 0) : null);
+    }
+    return { ok: true, times, vals };
+  }, [points, activeIdxs, gpus]);
   // the progress bar follows the SSE snapshot; the 2 s status poll's copy is
   // only a fallback for the moment before the first frame arrives
   const prog = latest?.comfy?.progress ?? st?.progress ?? null;
@@ -595,7 +619,7 @@ export function Comfy({
               </div>
             )}
           </div>
-          <div className="speed-mini-grid speed-mini-grid-3">
+          <div className={`speed-mini-grid${pcieHist.ok ? "" : " speed-mini-grid-3"}`}>
             {/* no titles above the charts: the legends carry the same text
                 («загрузка, %», «VRAM, ГиБ», «GPU N … °C») — a title would
                 only duplicate it. fill stretches the plots into whatever
@@ -638,6 +662,20 @@ export function Comfy({
                 emptyHint="карты процесса не видно"
               />
             </div>
+            {pcieHist.ok && (
+              <div className="speed-mini">
+                <Chart
+                  times={pcieHist.times}
+                  values={[pcieHist.vals]}
+                  specs={[{ label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan }]}
+                  height={110}
+                  fill
+                  windowSec={60}
+                  fmt={(v) => fmtNum(v, 0)}
+                  yMinFixed={0}
+                />
+              </div>
+            )}
           </div>
         </Card>
 
