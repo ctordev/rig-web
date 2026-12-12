@@ -293,16 +293,14 @@ export function Comfy({
   // the daemon's card metrics and the run progress both ride the snapshot
   const devHist = useMemo(() => {
     const times: number[] = [];
-    const util: (number | null)[] = [];
     const vram: (number | null)[] = [];
     for (const p of points) {
       if (!p.ts) continue;
       times.push(p.ts);
       const g = devIdx == null ? undefined : (p.gpus ?? []).find((x) => x.idx === devIdx);
-      util.push(g?.util_pct ?? null);
       vram.push(g?.mem_used_mib != null ? g.mem_used_mib / 1024 : null);
     }
-    return { times, util, vram };
+    return { times, vram };
   }, [points, devIdx]);
   // the cards the process actually involves: the unit's --cuda-device list,
   // or — when the unit names none («all» cards visible, the device picked in
@@ -349,6 +347,30 @@ export function Comfy({
       // the line (and its area fill) is coloured by the value, like the
       // dashboard's temperature charts: cool green → warm amber → hot red
       colorAt: tempColor,
+    })),
+    [activeIdxs],
+  );
+  // utilisation, one series per involved card — the temperature chart's
+  // shape: the load chart used to follow only the first pinned card
+  const utilHist = useMemo(() => {
+    if (activeIdxs.length === 0) return { times: [] as number[], series: [] as (number | null)[][] };
+    const times: number[] = [];
+    const perIdx = new Map<number, (number | null)[]>();
+    for (const idx of activeIdxs) perIdx.set(idx, []);
+    for (const p of points) {
+      if (!p.ts) continue;
+      times.push(p.ts);
+      for (const idx of activeIdxs) {
+        const g = (p.gpus ?? []).find((x) => x.idx === idx);
+        perIdx.get(idx)!.push(g?.util_pct ?? null);
+      }
+    }
+    return { times, series: activeIdxs.map((idx) => perIdx.get(idx)!) };
+  }, [points, activeIdxs]);
+  const utilSpecs = useMemo(
+    () => activeIdxs.map((idx, i) => ({
+      label: `GPU ${idx}`,
+      color: GPU_COLORS[i % GPU_COLORS.length],
     })),
     [activeIdxs],
   );
@@ -626,9 +648,9 @@ export function Comfy({
                 free height the stretched card leaves (like the Strata tab) */}
             <div className="speed-mini">
               <Chart
-                times={devHist.times}
-                values={[devHist.util]}
-                specs={[{ label: "загрузка, %", color: C.amber, fill: FILL.amber }]}
+                times={utilHist.times}
+                values={utilHist.series}
+                specs={utilSpecs}
                 height={110}
                 fill
                 windowSec={60}
