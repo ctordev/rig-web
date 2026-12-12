@@ -69,7 +69,7 @@ _KEPT = 500
 # Prompt graphs are resolved off the hot paths (the collector tick and the
 # asyncio WS reader): the queue lookup gets its own timeout/retries and a
 # daemon worker, so a wedged ComfyUI can never stall an SSE snapshot.
-_QUEUE_RESOLVE_TIMEOUT = 2.0
+_QUEUE_RESOLVE_TIMEOUT = 10.0
 _QUEUE_RESOLVE_RETRIES = 3
 _QUEUE_RETRY_COOLDOWN_SEC = 30.0
 _NODE_CLASSES_MAX = 64
@@ -906,10 +906,18 @@ def _apply_event(msg: dict) -> None:
         with _progress_lock:
             if pid:
                 _LAST_PROMPT = pid
-            _PROGRESS.update(
-                state="running",
-                node=str(node) if node is not None else None,
-                prompt_id=pid or _PROGRESS["prompt_id"], updated=now)
+            if node is None:
+                # ComfyUI's end-of-execution marker. It often arrives right
+                # after execution_success, and folding it as a running node
+                # left the bar stuck at "генерация: …" (empty node class)
+                # for the whole stale window.
+                _PROGRESS.update(state="idle", prompt_id=None, node=None,
+                                 value=0, max=0, pct=None, updated=now)
+            else:
+                _PROGRESS.update(
+                    state="running",
+                    node=str(node),
+                    prompt_id=pid or _PROGRESS["prompt_id"], updated=now)
     elif typ == "progress":
         try:
             value = int(data.get("value") or 0)
@@ -986,7 +994,7 @@ def _apply_event(msg: dict) -> None:
     if (not isinstance(ts, (int, float))
             or not math.isfinite(float(ts))):
         ts = time.time()
-    if typ in _TERMINAL:
+    if typ in _TERMINAL or (typ == "executing" and data.get("node") is None):
         with _progress_lock:
             last_pid = _LAST_PROMPT
         _close_stage(pid or last_pid, ts)
@@ -1125,6 +1133,30 @@ def _update_open_model(pid: str, model: str) -> None:
             open_["model"] = model
 
 
+def _backfill_stages(pid: str, classes: dict, model: str) -> None:
+    """Name the node intervals a run recorded before its prompt resolved.
+
+    The resolver is asynchronous (a long node can block ComfyUI's HTTP for
+    tens of seconds), and /queue may only answer after the run's early nodes
+    already changed. Those intervals are kept by node id; fill their class and
+    model now so a slow resolver never costs a stage. Covers the open interval
+    and the unflushed log; already-merged journal rows cannot be renamed."""
+    with _stages_lock:
+        open_ = _STAGE_OPEN.get(pid)
+        if open_:
+            if not open_.get("stage"):
+                open_["stage"] = classes.get(open_.get("node"))
+            if model not in (None, "", "—") and open_.get("model") in (None, "", "—"):
+                open_["model"] = model
+        for entry in _STAGE_LOG:
+            if entry.get("prompt_id") != pid:
+                continue
+            if not entry.get("stage"):
+                entry["stage"] = classes.get(entry.get("node"))
+            if model not in (None, "", "—") and entry.get("model") in (None, "", "—"):
+                entry["model"] = model
+
+
 def _store_prompt_graph(pid: str, prompt: dict, queue_pids=None) -> bool:
     """Cache the class map/model of one resolved prompt (resolver thread)."""
     global _LAST_MODEL
@@ -1135,6 +1167,7 @@ def _store_prompt_graph(pid: str, prompt: dict, queue_pids=None) -> bool:
         _put_node_classes_locked(pid, classes, keep=queue_pids or ())
         _put_run_model_locked(pid, model, keep=queue_pids or ())
     _update_open_model(pid, model)
+    _backfill_stages(pid, classes, model)
     if meta.get("primary"):
         _LAST_MODEL = meta["primary"]
     return True
@@ -1299,8 +1332,9 @@ def _ensure_prompt(pid) -> None:
 def _append_stage_locked(pid: str, open_: dict, end: float) -> None:
     _STAGE_LOG.append({
         "prompt_id": pid,
+        "node": open_.get("node"),
         "model": open_.get("model", "—"),
-        "stage": open_["stage"],
+        "stage": open_.get("stage"),
         "start": open_["start"],
         "end": end,
         "dur": max(0.0, end - open_["start"]),
@@ -1318,6 +1352,8 @@ def _merge_stages_locked(entries=None) -> list:
                      "last": v["last"], "first": v.get("first")}
                  for k, v in _STAGE_BASE.items()}
     for e in (_STAGE_LOG if entries is None else entries):
+        if not e.get("stage"):
+            continue
         key = (e["model"], e["stage"])
         a = agg.setdefault(key, {"n": 0, "samples": [], "last": None,
                                  "first": None})
@@ -1362,8 +1398,15 @@ def _close_all_stages(ts: float | None = None) -> None:
 
 
 def _note_stage(ts: float | None = None) -> None:
-    """Close/open stage intervals as the folded progress moves to a new node
-    class. Called after every run-event fold (mirror poll and /ws reader)."""
+    """Close/open the run's node intervals as the folded progress moves.
+
+    The class map arrives asynchronously (the resolver fetches the prompt),
+    so an interval is keyed by node id and named later: when the resolver
+    fills the map, ``_backfill_stages`` names every interval of that prompt
+    (and its model), so a slow /queue never costs a stage — a long diffusion
+    node used to lose the row the user was waiting for.
+
+    Called after every run-event fold (mirror poll and /ws reader)."""
     with _progress_lock:
         pid = _PROGRESS.get("prompt_id")
         state = _PROGRESS.get("state")
@@ -1374,22 +1417,23 @@ def _note_stage(ts: float | None = None) -> None:
     with _nodes_lock:
         m = _NODE_CLASSES.get(pid)
         model = _RUN_MODELS.get(pid) or "—"
-    stage = (m or {}).get(node) if node else None
+    cls = (m or {}).get(node) if node else None
     now = ts if ts is not None else time.time()
     if not isinstance(now, (int, float)) or not math.isfinite(float(now)):
         now = time.time()
     with _stages_lock:
         open_ = _STAGE_OPEN.get(pid)
-        if stage is None:
-            # An unknown class must close the previous interval, not stretch
-            # it across an unrelated node (COMFY-2). A later resolver result
-            # opens a fresh interval from the next event.
+        if node is None:
+            # the end-of-execution marker: nothing to name, close the
+            # interval the run was in
             if open_:
                 _append_stage_locked(pid, open_, now)
                 _STAGE_OPEN.pop(pid, None)
             return
-        if open_ and open_["stage"] == stage:
-            # The model often arrives just after the first node event.
+        if open_ and open_.get("node") == node:
+            # same node: fill in what the resolver has learned since
+            if cls and not open_.get("stage"):
+                open_["stage"] = cls
             if model not in (None, "", "—") and open_.get("model") in (None, "", "—"):
                 open_["model"] = model
             return
@@ -1399,7 +1443,8 @@ def _note_stage(ts: float | None = None) -> None:
         # leak, so only the few most recent prompts stay open
         while len(_STAGE_OPEN) > 8:
             _STAGE_OPEN.pop(next(iter(_STAGE_OPEN)))
-        _STAGE_OPEN[pid] = {"stage": stage, "model": model, "start": now}
+        _STAGE_OPEN[pid] = {"node": node, "stage": cls, "model": model,
+                            "start": now}
 
 
 def stage_times() -> list:
@@ -1486,8 +1531,16 @@ def flush_stages() -> None:
                 return
             batch = list(_STAGE_LOG)
             _STAGE_LOG.clear()
+            # an interval whose class the resolver has not named yet must
+            # not reach the journal: the merge would drop its node id and
+            # the stage would stay blank forever. Keep it (bounded) until
+            # the prompt resolves and _backfill_stages names it.
+            pending = [e for e in batch if not e.get("stage")]
+            resolved = [e for e in batch if e.get("stage")]
+            if len(pending) > 200:
+                pending = pending[-200:]
             old_base = _STAGE_BASE
-            rows = _merge_stages_locked(batch)
+            rows = _merge_stages_locked(resolved)
             # Publish the tentative base so readers see this batch while the
             # journal write is in flight; roll it back on failure.
             _STAGE_BASE = _stage_base_from_rows(rows)
@@ -1512,6 +1565,15 @@ def flush_stages() -> None:
                 return
             with _stages_lock:
                 _STAGE_SAVED = rows
+
+        if pending:
+            with _stages_lock:
+                # keep the unresolved intervals at the head of the log, in
+                # their original order, ahead of anything appended since
+                current = list(_STAGE_LOG)
+                _STAGE_LOG.clear()
+                _STAGE_LOG.extend(pending)
+                _STAGE_LOG.extend(current)
 
         # the stage window focuses on the model seen last; persist it so a
         # restart does not blank the window between runs
