@@ -120,9 +120,9 @@
      (the token exists so a future ink change cannot sink the logo again) */
   --logo-ink: #ffffff;
   /* the active tab's emerald text is too light on white; deep emerald,
-     and both tab states a step darker still for the light background */
-  --nav-active-ink: #0a6e4d;
-  --nav-ink: #3a434e;
+     and both control states (tabs, window chips) a step darker still */
+  --ctl-active-ink: #0a6e4d;
+  --ctl-ink: #3a434e;
   --accent-soft: rgba(var(--accent-rgb), 0.12);
   --accent-deep: #0c8a60;
   --green: #10b981;
@@ -277,7 +277,7 @@ body {
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--nav-ink, var(--text-dim));
+  color: var(--ctl-ink, var(--text-dim));
   font: inherit;
   font-size: 14.5px;
   font-weight: 500;
@@ -296,7 +296,7 @@ body {
 .nav-item-active:hover {
   background: var(--accent-soft);
   border-color: rgba(var(--accent-rgb), 0.25);
-  color: var(--nav-active-ink, var(--accent));
+  color: var(--ctl-active-ink, var(--accent));
 }
 
 .nav-icon {
@@ -487,7 +487,7 @@ body {
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--card);
-  color: var(--text-dim);
+  color: var(--ctl-ink, var(--text-dim));
   font: inherit;
   font-size: 14px;
   cursor: pointer;
@@ -503,7 +503,7 @@ body {
 .chip-active:hover {
   background: var(--accent-soft);
   border-color: rgba(var(--accent-rgb), 0.4);
-  color: var(--accent);
+  color: var(--ctl-active-ink, var(--accent));
 }
 
 .dash-grid {
