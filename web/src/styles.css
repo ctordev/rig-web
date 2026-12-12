@@ -119,8 +119,10 @@
   /* the logo badge is a mid-emerald gradient here: white lines read on it
      (the token exists so a future ink change cannot sink the logo again) */
   --logo-ink: #ffffff;
-  /* the active tab's emerald text is too light on white; deep emerald */
-  --nav-active-ink: #0c8a60;
+  /* the active tab's emerald text is too light on white; deep emerald,
+     and both tab states a step darker still for the light background */
+  --nav-active-ink: #0a6e4d;
+  --nav-ink: #3a434e;
   --accent-soft: rgba(var(--accent-rgb), 0.12);
   --accent-deep: #0c8a60;
   --green: #10b981;
@@ -275,7 +277,7 @@ body {
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-dim);
+  color: var(--nav-ink, var(--text-dim));
   font: inherit;
   font-size: 14.5px;
   font-weight: 500;
