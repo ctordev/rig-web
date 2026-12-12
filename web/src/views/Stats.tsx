@@ -107,7 +107,7 @@ interface Series {
   label: string;
   color: string;
   values: number[];
-  /** bars stack; lines overlay the same scale (e.g. savings next to costs) */
+  /** bars stack; lines overlay the same scale */
   kind?: "bar" | "line";
 }
 
@@ -702,15 +702,6 @@ export function Stats() {
                 label: "в рублях",
                 value: totals && prices ? fmtRub(costUsd(totals.fresh, totals.reused, totals.output_tokens) * prices.usd_rub) : "—",
               },
-              ...(reusedOn
-                ? [
-                    {
-                      label: "экономия на кэше",
-                      value: fmtRub(totals && prices ? totals.cache_saved_usd * prices.usd_rub : undefined),
-                      tone: "ok" as const,
-                    },
-                  ]
-                : []),
               { label: "электричество", value: fmtRub(totals?.energy_rub), tone: "warn" },
             ]}
           />
@@ -734,16 +725,6 @@ export function Stats() {
                   color: "var(--amber)",
                   values: maybeCum(buckets?.buckets.map((b) => ((b.gpu_wh + b.cpu_wh) / 1000) * (prices?.tariff_rub_kwh ?? 0)) ?? []),
                 },
-                ...(reusedOn
-                  ? [
-                      {
-                        label: "экономия на кэше ₽",
-                        color: "var(--green)",
-                        kind: "line" as const,
-                        values: maybeCum(buckets?.buckets.map((b) => b.saved_usd * (prices?.usd_rub ?? 0)) ?? []),
-                      },
-                    ]
-                  : []),
               ]}
             />
           )}
@@ -797,7 +778,6 @@ export function Stats() {
                     <th className="num" title="путь GEN: запросы без перекрыва, окно — до 1000 последних использований пути">соло</th>
                     <th className="num" title="путь слотов: суммарно по перекрывающимся потокам, окно — до 1000 последних использований пути">мульти</th>
                     <th className="num">API</th>
-                    {reusedOn && <th className="num">экономия</th>}
                     <th className="num">последний</th>
                     <th></th>
                   </tr>
@@ -844,7 +824,6 @@ export function Stats() {
                         {sp && sp.tps > 0 ? `${sp.tps.toFixed(0)} t/s` : "—"}
                       </td>
                       <td className="num">{fmtUsd(costUsd(m.fresh, m.reused, m.output))}</td>
-                      {reusedOn && <td className="num tone-ok">{prices ? fmtRub(m.saved_usd * prices.usd_rub) : "—"}</td>}
                       <td className="num mono">{fmtClock(m.last_ts)}</td>
                       <td className="num">
                         <button
