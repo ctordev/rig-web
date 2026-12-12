@@ -397,11 +397,12 @@ def _smi_path():
 
 
 # one line of --format=csv,noheader,nounits:
-#   <index>,<name>,<util %>,<mem used>,<mem total>,<temp>,<power>,<power limit>
+#   <index>,<name>,<util %>,<mem used>,<mem total>,<temp>,<power>,<power limit>,
+#   <enforced power limit>
 # csv.reader handles the only free-text field (a quoted name may contain a
-# comma).  A row is accepted only with exactly 8 columns and a wholly valid
+# comma).  A row is accepted only with exactly 9 columns and a wholly valid
 # numeric tail; a half-parsed line is a failed reading, not a card with zeros.
-_NV_COLUMNS = 8
+_NV_COLUMNS = 9
 _NV_NUMERIC = _NV_COLUMNS - 2  # numeric tail width (kept for compatibility)
 _NV_NA = {"n/a", "[n/a]", "not supported", "[not supported]",
           "unknown", "[unknown]"}
@@ -457,7 +458,12 @@ def _parse_nvidia(text: str) -> list[dict]:
                 "mem_total_mib": parsed[2],
                 "temp_c": parsed[3],
                 "power_w": parsed[4],
-                "power_limit": parsed[5],
+                # the cap in force beats the configured limit: a software
+                # power cap (and any board/driver clamp) shows up in
+                # enforced.power.limit, so the card's power bar reads
+                # against the watts the card may actually draw
+                "power_limit": (parsed[6] if parsed[6] is not None
+                                else parsed[5]),
             })
     except csv.Error:
         # a malformed CSV row must not discard cards parsed before it; the
@@ -484,7 +490,7 @@ def _query_nvidia() -> tuple[list[dict] | None, str]:
     out = run_tool(
         [path,
          "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,"
-         "temperature.gpu,power.draw,power.limit",
+         "temperature.gpu,power.draw,power.limit,enforced.power.limit",
          "--format=csv,noheader,nounits"],
         # 2 s, not more: a wedged driver must not hold the sequential
         # snapshot pipeline hostage (a healthy call takes ~25 ms)

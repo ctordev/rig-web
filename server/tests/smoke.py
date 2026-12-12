@@ -138,6 +138,23 @@ def check_state():
                 "temp_c", "power_w", "power_limit", "pcie_rx_mib_s",
                 "pcie_tx_mib_s"} <= set(g) for g in gpus),
            f"gpu0 keys={sorted(gpus[0]) if gpus else []}")
+    # a software power cap shows up in enforced.power.limit, not always in
+    # power.limit; the card's power bar must read against the cap in force
+    try:
+        sys.path.insert(0, str(SERVER_DIR))
+        from collectors import gpu as gpu_mod
+        capped = gpu_mod._parse_nvidia(
+            "0, Tesla V100, 50, 1024, 32768, 45, 66.2, 300.0, 150.0")
+        fallback = gpu_mod._parse_nvidia(
+            "0, Tesla V100, 50, 1024, 32768, 45, 66.2, 300.0, [N/A]")
+        report("gpus: enforced power limit wins over configured",
+               bool(capped) and capped[0].get("power_limit") == 150,
+               f"capped={capped}")
+        report("gpus: configured limit is the fallback when enforced N/A",
+               bool(fallback) and fallback[0].get("power_limit") == 300,
+               f"fallback={fallback}")
+    except Exception as exc:  # noqa: BLE001 - a failed check is reported
+        report("gpus: power-limit parse", False, repr(exc))
     mem = body.get("mem", {})
     report("mem.total/used/avail/swap/hugepages",
            all(k in mem for k in ("total_gib", "used_gib", "avail_gib",
