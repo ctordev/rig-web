@@ -116,6 +116,9 @@
   --accent-rgb: 16, 185, 129;
   --accent-hover: #0c8a60;
   --accent-ink: #052e20;
+  /* the logo badge is a mid-emerald gradient here: the dark button ink
+     vanishes on it, so the logo's lines invert to white */
+  --logo-ink: #ffffff;
   --accent-soft: rgba(var(--accent-rgb), 0.12);
   --accent-deep: #0c8a60;
   --green: #10b981;
@@ -229,7 +232,9 @@ body {
   display: grid;
   place-items: center;
   border-radius: 9px;
-  color: var(--accent-ink);
+  /* its own token: the light theme darkens --accent-ink for buttons but
+     the logo sits on a mid-emerald gradient and needs white lines there */
+  color: var(--logo-ink, var(--accent-ink));
   background: linear-gradient(135deg, var(--accent), var(--accent-deep));
   box-shadow: 0 3px 10px rgba(var(--accent-rgb), 0.35);
 }
