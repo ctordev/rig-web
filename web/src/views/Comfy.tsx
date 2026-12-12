@@ -267,11 +267,13 @@ export function Comfy({
       ? sel.filter((x) => x !== idx)
       : [...sel, idx].sort((a, b) => a - b);
     setSel(next);
-    if (def != null && !next.includes(def)) setDef(null);
+    // a single card is its own default (the pin's first card, cuda:0); with
+    // several selected, drop a default that is no longer among them
+    if (next.length === 1) setDef(next[0]);
+    else if (def != null && !next.includes(def)) setDef(null);
   };
 
   const applyDevices = async () => {
-    if (sel.length === 0) return;
     setBusy(true);
     setErr(null);
     try {
@@ -462,11 +464,11 @@ export function Comfy({
           </div>
           <div className="comfy-devs">
             {(st?.devices ?? []).map((d, i) => {
-              // the daemon's own device index maps through the unit's
-              // --cuda-device list to the host idx; position in the array is
-              // not the index
+              // host idx: the pin maps the daemon's own index through
+              // devices_cfg; unpinned (all-cards) the backend matched the
+              // card by name — position in the array is not the index
               const devIndex = typeof d.index === "number" ? d.index : i;
-              const phys = cfg[devIndex] ?? devIndex;
+              const phys = d.host_idx ?? cfg[devIndex] ?? devIndex;
               const live = gpus.find((g) => g.idx === phys);
               const usedGiB = live?.mem_used_mib != null
                 ? live.mem_used_mib / 1024
@@ -514,7 +516,7 @@ export function Comfy({
           className="comfy-daemon speed-card"
           badge={
             <Badge tone={devIdx != null ? "info" : "dim"}>
-              {devIdx != null ? `GPU ${devIdx}` : "карта не выбрана"}
+              {devIdx != null ? `GPU ${devIdx}` : "все карты"}
             </Badge>
           }
         >
@@ -766,9 +768,11 @@ export function Comfy({
               </button>
             </div>
             <div className="hint">
-              ComfyUI видит только отмеченные карты и раскладывает по ним части пайплайна
-              (в нодах — выбор gpu:0/gpu:1); параллельные генерации — это несколько
-              инстансов, очередь у каждой своя
+              ComfyUI видит только отмеченные карты и раскладывает по ним части
+              пайплайна (в нодах — выбор gpu:0/gpu:1); не отмечено ни одной —
+              демон работает на всех картах сразу (режим «из коробки»).
+              Параллельные генерации — это несколько инстансов, очередь у каждой
+              своя
             </div>
             <div className="comfy-gpus">
               {gpus.map((g) => (
@@ -786,7 +790,7 @@ export function Comfy({
                       : "—"}
                   </span>
                   {sel.length > 1 && (
-                    <span className="comfy-def" title="карта по умолчанию (--default-device)">
+                    <span className="comfy-def" title="карта по умолчанию (первая в пине, cuda:0)">
                       <input
                         type="radio"
                         name="comfy-default"
@@ -806,11 +810,13 @@ export function Comfy({
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={busy || sel.length === 0
-                  || (sel.join(",") === cfg.join(",") && (def ?? -1) === (st?.default_device ?? -1))}
+                disabled={busy
+                  || (sel.slice().sort((a, b) => a - b).join(",")
+                    === cfg.slice().sort((a, b) => a - b).join(",")
+                    && (def ?? -1) === (st?.default_device ?? -1))}
                 onClick={() => void applyDevices()}
               >
-                применить и перезапустить
+                {sel.length === 0 ? "все карты — применить" : "применить и перезапустить"}
               </button>
             </div>
           </div>

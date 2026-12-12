@@ -169,6 +169,74 @@ def unit_default_device() -> int | None:
     return int(m.group(1)) if m else None
 
 
+# ------------------------------------------------------------------- cards
+# nvidia-smi numbers cards in PCI order, but CUDA/torch enumerates them in its
+# own order (on a mixed V100 + RTX rig the consumer card lands last), and
+# ComfyUI's main.py rewrites CUDA_VISIBLE_DEVICES from a concrete --cuda-device
+# as bare indices in that torch order — so an index written to --cuda-device
+# does not mean the card the user picked in the UI. The unit therefore keeps
+# --cuda-device «all» (ComfyUI then leaves CUDA_VISIBLE_DEVICES alone) and
+# pins the chosen cards by UUID through that variable — unambiguous,
+# order-independent; with no pin the daemon simply runs every card, out of the
+# box. These helpers translate between the host (nvidia-smi) index space the
+# UI speaks and the pinned list the unit carries.
+
+_GPU_TTL_SEC = 30.0
+_GPU: dict = {"info": {}, "ts": 0.0}
+
+
+def _gpu_info() -> dict[int, dict]:
+    """host (nvidia-smi) index -> {"uuid", "name"}, cached briefly. Empty when
+    nvidia-smi is unavailable, which simply disables pinning."""
+    now = time.monotonic()
+    if _GPU["info"] and now - _GPU["ts"] < _GPU_TTL_SEC:
+        return _GPU["info"]
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,uuid,name", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception:  # noqa: BLE001 - a wedged driver must not raise here
+        return _GPU["info"]
+    found: dict[int, dict] = {}
+    if out.returncode == 0:
+        for line in out.stdout.splitlines():
+            parts = [p.strip() for p in line.split(",", 2)]
+            if len(parts) == 3 and parts[0].isdigit():
+                found[int(parts[0])] = {"uuid": parts[1], "name": parts[2]}
+    if found:
+        _GPU["info"] = found
+        _GPU["ts"] = now
+    return found or _GPU["info"]
+
+
+def _visible_uuids(text: str) -> list[str]:
+    m = re.search(r"^\s*Environment=CUDA_VISIBLE_DEVICES=(\S+)\s*$", text, re.M)
+    if not m:
+        return []
+    return [u.strip() for u in m.group(1).split(",") if u.strip()]
+
+
+def unit_pinned_hosts() -> tuple[list[int], int | None]:
+    """The chosen cards as host (nvidia-smi) indices in the order the daemon
+    sees them (cuda:0..n-1), plus the default card's host index. A pinned unit
+    answers from CUDA_VISIBLE_DEVICES; a legacy unit without the pin falls back
+    to reading --cuda-device as host indices (the old, order-dependent
+    behaviour) so nothing regresses before the next re-apply."""
+    try:
+        text = UNIT_PATH.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return [], None
+    uuids = _visible_uuids(text)
+    if uuids:
+        rev = {v["uuid"]: h for h, v in _gpu_info().items()}
+        hosts = [rev[u] for u in uuids if u in rev]
+        # no --default-device is written any more: ComfyUI defaults to cuda:0,
+        # i.e. the first card of the pin list
+        return hosts, (hosts[0] if hosts else None)
+    return unit_devices(), unit_default_device()
+
+
 # --------------------------------------------------------------------- http
 
 def _http(path: str, timeout: float = 3.0):
@@ -500,12 +568,24 @@ def status() -> dict:
     queue = _http("/queue") if is_active else None
     system = (stats or {}).get("system") or {}
 
+    dev_hosts, dev_default = unit_pinned_hosts()
+    # unpinned («all») daemon: its cuda:i indices follow torch's own
+    # enumeration order, so match each card to the host index by model name
+    # (the same model twice would be ambiguous — rare enough to accept). When
+    # pinned, the UI's cfg mapping is exact by construction and stays used.
+    gpu_info = _gpu_info() if not dev_hosts else {}
     devices = []
     for d in (stats or {}).get("devices") or []:
+        name = str(d.get("name") or "")
+        host_idx = None
+        if gpu_info:
+            host_idx = next((h for h, v in gpu_info.items()
+                             if v["name"] and v["name"] in name), None)
         devices.append({
-            "name": str(d.get("name") or ""),
+            "name": name,
             "type": str(d.get("type") or ""),
             "index": d.get("index"),
+            "host_idx": host_idx,
             "vram_total_gib": _gib(d.get("vram_total")),
             "vram_free_gib": _gib(d.get("vram_free")),
             "torch_total_gib": _gib(d.get("torch_vram_total")),
@@ -615,8 +695,8 @@ def status() -> dict:
         "cpu_pct": cpu_pct,
         "threads": int(_num(props.get("TasksCurrent")) or 0) or None,
         "unit_result": props.get("Result") or "",
-        "devices_cfg": unit_devices(),
-        "default_device": unit_default_device(),
+        "devices_cfg": dev_hosts,
+        "default_device": dev_default,
         "version": system.get("comfyui_version") or "",
         "python": system.get("python_version") or "",
         "torch": system.get("pytorch_version") or "",
@@ -1821,20 +1901,42 @@ def action(what: str) -> str:
 
 
 def set_devices(devices: list[int], default: int | None = None) -> None:
-    """Rewrite --cuda-device (a comma-separated list) in the unit and
-    restart it onto those cards. --default-device is written too when a
-    default among them is chosen, removed otherwise."""
-    spec = ",".join(str(int(d)) for d in devices)
+    """Pin the chosen cards (host indices) by UUID in the unit and restart.
+
+    --cuda-device stays «all» (ComfyUI's main.py rewrites CUDA_VISIBLE_DEVICES
+    from a concrete --cuda-device as bare indices in torch's own enumeration
+    order, which defeats any external pin), so the UUID pin in
+    Environment=CUDA_VISIBLE_DEVICES is the single source of truth: torch sees
+    exactly those cards as cuda:0..n-1 regardless of its enumeration order,
+    and the default is the first pinned card. An empty selection removes the
+    pin — the unit then runs every card, out of the box."""
     text = UNIT_PATH.read_text(encoding="utf-8")
-    if re.search(r"--cuda-device[ =][\d,]+", text):
-        text = re.sub(r"--cuda-device[ =][\d,]+", f"--cuda-device {spec}", text)
+    if re.search(r"--cuda-device[ =]\S+", text):
+        text = re.sub(r"--cuda-device[ =]\S+", "--cuda-device all", text)
     elif "main.py" in text:
-        text = re.sub(r"(main\.py[^\n]*)", rf"\1 --cuda-device {spec}", text, count=1)
+        text = re.sub(r"(main\.py[^\n]*)", r"\1 --cuda-device all", text, count=1)
     else:
         raise RuntimeError("unit has no main.py ExecStart to extend")
     text = re.sub(r"\s*--default-device[ =]\d+", "", text)
-    if default is not None:
-        text = re.sub(r"(main\.py[^\n]*)", rf"\1 --default-device {int(default)}", text, count=1)
+    env_re = re.compile(r"^\s*Environment=CUDA_VISIBLE_DEVICES=[^\n]*\n?", re.M)
+    if devices:
+        umap = _gpu_info()
+        missing = [int(d) for d in devices if int(d) not in umap]
+        if missing:
+            raise RuntimeError(f"нет UUID для карт {missing}; пропинговать нельзя")
+        # ComfyUI defaults to cuda:0, i.e. the first visible card, so the
+        # default is ordered first in the pin list.
+        order = ([default] + [d for d in devices if d != default]) \
+            if default is not None and default in devices else list(devices)
+        line = "Environment=CUDA_VISIBLE_DEVICES=" + \
+            ",".join(umap[int(d)]["uuid"] for d in order) + "\n"
+        if env_re.search(text):
+            text = env_re.sub(line, text, count=1)
+        else:
+            text = re.sub(r"(^ExecStart=[^\n]*\n)", rf"\1{line}",
+                          text, count=1, flags=re.M)
+    else:
+        text = env_re.sub("", text, count=1)
     # mkstemp gives an unpredictable 0600 path, so the privileged copy cannot
     # be redirected through a pre-created symlink (COMFY-5/C17).
     fd, tmp = tempfile.mkstemp(prefix="rigweb-comfyui-", suffix=".service")

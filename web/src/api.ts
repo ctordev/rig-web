@@ -964,6 +964,8 @@ export type ComfyDeviceMetric = {
   type: string;
   /** device index in the daemon's own list */
   index?: number | null;
+  /** host (nvidia-smi) index, matched by name when the daemon runs unpinned */
+  host_idx?: number | null;
   vram_total_gib: number | null;
   vram_free_gib: number | null;
   /** torch's allocation on the card (system_stats torch_vram_*) */
