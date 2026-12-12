@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { fmtNum } from "../api";
-import { useTheme } from "../theme";
+import { useTheme, getTheme } from "../theme";
 import { heatColor } from "./heat";
 import { gradAlongX, traceSmooth } from "./spline";
 
@@ -636,10 +636,14 @@ export function Chart({
           const wants = spec.fill || spec.heat || spec.colorAt;
           if (wants) {
             const plain = spec.fill && !spec.heat && !spec.colorAt;
+            // on a white card the dark theme's 22 % wash reads as a dirty
+            // olive; thin the fill in the light theme so the load colour
+            // stays a hint instead of a stain
+            const fillA = getTheme() === "light" ? 0.1 : 0.22;
             const colorAt = (i: number): string => {
-              if (spec.heat) return withAlpha(heatColor(vals[i]), 0.22);
-              if (spec.colorAt) return withAlpha(spec.colorAt(vals[i]), 0.22);
-              return withAlpha(color, 0.22);
+              if (spec.heat) return withAlpha(heatColor(vals[i]), fillA);
+              if (spec.colorAt) return withAlpha(spec.colorAt(vals[i]), fillA);
+              return withAlpha(color, fillA);
             };
             fillPath = new Path2D();
             traceSmooth(fillPath, pts);
