@@ -16,7 +16,6 @@ import {
   liveActive,
   monitorUrl,
   speedHist,
-  trailingMean,
   type MonitorLive,
   type MonitorRequest,
   type MonitorSlot,
@@ -122,20 +121,11 @@ export function Strata({
   points: StateSnapshot[];
 }) {
   // live history of rates / active slots for the chart (500 ms ticks),
-  // shared with the dashboard's copy (speedHist in api.ts). The raw series
-  // are used here: a reading the monitor did not provide is a gap, not a
-  // zero. A real measured zero (e.g. active=0) still draws a zero.
-  const hist = useMemo(() => {
-    const h = speedHist(points);
-    return {
-      ...h,
-      ans0: h.ans,
-      pre0: h.pre,
-      act0: h.act,
-      ansMean: trailingMean(h.times, h.ans, 30),
-      pcieMean: trailingMean(h.times, h.pcieTotal, 30),
-    };
-  }, [points]);
+  // shared with the dashboard's copy (speedHist in api.ts): the zero-filled
+  // series — engine state known (loaded or stopped) means nothing generates,
+  // so idle and model-load stretches read a flat zero; only an unproven
+  // engine state stays a gap.
+  const hist = useMemo(() => speedHist(points), [points]);
   // the PCIe charts exist only where a card has a throughput source (NVML
   // on NVIDIA, RSMI on AMD); elsewhere they are hidden, not drawn empty
   const pcieOk = (snapshot?.gpus ?? []).some((g) => g.pcie_counters === true);
@@ -162,17 +152,24 @@ export function Strata({
       });
     }
     const n = maxSlot + 1;
-    // null stays a gap: a slot that did not report a rate this tick (idle,
-    // absent, or a failed sensor) is not a measured zero. The chart draws
-    // the gap instead of a line dropping to the bottom.
+    // zero vs gap, same rule as the «Скорость» charts (api.ts speedHist): a
+    // verifiably UP engine that reports no slot rate this tick (idle, or a
+    // telemetry poll gone stale mid-load) is truly not generating, so the
+    // line sits at the floor through the load instead of tearing. When the
+    // engine is DOWN or its state is unproven (poll timed out, may be
+    // mid-generation) the tick is a gap — an empty stretch beats a fake zero
     const series: (number | null)[][] = Array.from({ length: n }, () => []);
     for (const p of win) {
+      const zeroFill = p.strata?.engine?.up === true;
       const bySlot = new Map<number, number>();
       (p.strata?.monitor?.work?.slots ?? []).forEach((s, idx) => {
         const k = typeof s.slot === "number" ? s.slot : idx;
         if (s.tok_s != null) bySlot.set(k, s.tok_s);
       });
-      for (let c = 0; c < n; c++) series[c].push(bySlot.get(c) ?? null);
+      for (let c = 0; c < n; c++) {
+        const v = bySlot.get(c);
+        series[c].push(v != null ? v : zeroFill ? 0 : null);
+      }
     }
     return { times, series };
   }, [points]);

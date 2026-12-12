@@ -135,13 +135,15 @@ export function trailingMean(
 
 /** Rate / active-request / PCIe history for the two «Скорость» blocks (the
  *  Strata tab and the dashboard): these were verbatim copies in both views,
- *  so every formula fix had to be made twice. Chart semantics: while the
- *  engine runs (a monitor exists) the plots zero-fill (`ans0`, `pre0`,
- *  `act0`) so a loaded-but-idle moment reads as a line at the bottom; a
- *  point WITHOUT a monitor means the engine is not running (the model is not
- *  loaded) and stays a gap — the plot is empty, because nothing measured
- *  anything. The means skip gaps (a missing reading is not zero traffic) and
- *  blank at once when the engine stops. */
+ *  so every formula fix had to be made twice. Chart semantics: a point where
+ *  the engine is verifiably UP zero-fills (`ans0`, `pre0`, `act0`) — a loaded
+ *  engine that reports no rate this tick (idle, or mid-load with a stale
+ *  telemetry poll) is genuinely generating nothing, so the line sits at the
+ *  bottom rather than tearing. A point where the engine is DOWN or its state
+ *  is unproven (the models poll timed out) stays a gap — the plot is empty,
+ *  because nothing was measured and it might have been mid-generation. The
+ *  means skip gaps (a missing reading is not zero traffic) and blank at once
+ *  when the engine stops. */
 export function speedHist(points: StateSnapshot[]) {
   const times: number[] = [];
   const ans: (number | null)[] = [];
@@ -161,10 +163,16 @@ export function speedHist(points: StateSnapshot[]) {
     ans.push(a);
     pre.push(pr);
     act.push(ac);
-    // no monitor: the engine is stopped — keep the gap (empty chart)
-    ans0.push(mon ? a ?? 0 : null);
-    pre0.push(mon ? pr ?? 0 : null);
-    act0.push(mon ? ac ?? 0 : null);
+    // the same zero-vs-gap rule as the Strata slot chart: an engine that is
+    // verifiably UP (the /v1/models poll answered) but not reporting a rate
+    // this tick is idle or mid-load — it is truly not generating, so the
+    // line sits at zero. A tick with no monitor because the engine is down
+    // or its state is unproven (the poll timed out, it may be mid-generation)
+    // stays a gap: nothing measured anything, an empty chart beats a lie
+    const up = p.strata?.engine?.up === true;
+    ans0.push(mon ? a ?? 0 : up ? 0 : null);
+    pre0.push(mon ? pr ?? 0 : up ? 0 : null);
+    act0.push(mon ? ac ?? 0 : up ? 0 : null);
     // PCIe link traffic over the GPUs the engine runs (the «Устройства
     // движка» set): a second card the model does not use carries traffic
     // that is not the model's. With no monitor the engine is not running:

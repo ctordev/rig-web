@@ -50,8 +50,8 @@ _LIVE_KEYS = (
     "prompt_total", "generated", "max_tokens", "elapsed_s", "tok_s",
     "tok_s_mean", "prefill_tok_s_mean", "reused",
 )
-_worker_lock = threading.Lock()
-_worker_started = False
+_threads_lock = threading.Lock()
+_threads_started = False
 # the hub ticks at 2 Hz: one engine poll per second is plenty
 _ENGINE_CACHE_SEC = 1.0
 # guards the engine/parallel caches; never held across network or file I/O
@@ -368,6 +368,42 @@ def _poll_engine_fresh():
     )
 
 
+def _engine_snapshot() -> dict:
+    """The engine block for the hub tick: the cache only, never inline I/O.
+
+    The poll used to run in the tick thread itself: a silent engine (model
+    load, restart, a machine paging under RAM pressure) then cost the full
+    1.0 s timeout on nearly every tick — the 2 Hz cadence dropped to ~1 Hz
+    and every chart on every tab lost points while the load ran. The poller
+    thread pays that timeout instead; the tick takes whatever the cache
+    holds, at most one poll-cycle stale (the inline poll capped it the same
+    way via _ENGINE_CACHE_SEC). Only the very first call fetches inline so
+    the first frame is not empty — a stopped engine refuses instantly."""
+    _ensure_threads()
+    with _ENGINE_LOCK:
+        data = _ENGINE_CACHE["data"]
+        if data is not None:
+            return dict(data)
+    return _poll_engine()          # cold start only
+
+
+def _engine_loop() -> None:
+    """Refresh the engine block off the hub tick, every _ENGINE_CACHE_SEC."""
+    while True:
+        t0 = time.monotonic()
+        try:
+            result = _poll_engine_fresh()
+            finished = time.monotonic()
+            with _ENGINE_LOCK:
+                # the same order rule as _poll_engine: an older response
+                # must not overwrite a newer one (a control-path fetch races)
+                if _ENGINE_CACHE["data"] is None or finished >= _ENGINE_CACHE["ts"]:
+                    _ENGINE_CACHE.update(ts=finished, data=result)
+        except Exception:
+            pass
+        time.sleep(max(0.05, _ENGINE_CACHE_SEC - (time.monotonic() - t0)))
+
+
 def _conf_for_model(model_id):
     """Config path of the running model, via the parsed starter list (read-only).
 
@@ -517,14 +553,17 @@ def _monitor_cold(cache: dict) -> bool:
 
 
 def _worker_loop():
-    """Refresh the monitor snapshot every second, off the hub thread."""
+    """Refresh the monitor snapshot every second, off the hub thread.
+
+    The engine block comes from the engine poller's cache — this loop only
+    decides whether the telemetry endpoints are worth a request this cycle."""
     while True:
         t0 = time.monotonic()
         try:
             # one fetch at a time: cold requests and the worker must not
             # overwrite each other with out-of-order responses
             with _MONITOR_FETCH_LOCK:
-                engine = _poll_engine()
+                engine = _engine_snapshot()
                 up = engine["up"]
                 data = _fetch_telemetry() if up else None
                 if data is not None:
@@ -536,12 +575,20 @@ def _worker_loop():
         time.sleep(max(0.05, _MONITOR_REFRESH_SEC - (time.monotonic() - t0)))
 
 
-def _ensure_worker():
-    global _worker_started
-    if not _worker_started:
-        with _worker_lock:
-            if not _worker_started:
-                _worker_started = True
+def _ensure_threads() -> None:
+    """Start the two engine poller threads once per process.
+
+    Separate loops, not one chained cycle: the telemetry/metrics worker can
+    spend up to 3 s in timeouts on a hung engine, and sharing its cycle
+    would freeze the engine state chip (and the /metrics `live` progress)
+    for the same duration."""
+    global _threads_started
+    if not _threads_started:
+        with _threads_lock:
+            if not _threads_started:
+                _threads_started = True
+                threading.Thread(target=_engine_loop, daemon=True,
+                                 name="rig-web-engine").start()
                 threading.Thread(target=_worker_loop, daemon=True,
                                  name="rig-web-monitor").start()
 
@@ -556,7 +603,7 @@ def _monitor_snapshot():
     paint is not empty, and that cold telemetry sample feeds the slot map just
     like the worker's samples do.
     """
-    _ensure_worker()
+    _ensure_threads()
     cache = _monitor_cache()
     if _monitor_cold(cache):
         with _MONITOR_FETCH_LOCK:
@@ -580,7 +627,10 @@ def _monitor_snapshot():
 def collect() -> dict:
     if config.FAKE:
         return _fake()
-    engine = _poll_engine()
+    # cache-only engine read: an inline /v1/models poll here stalled the
+    # whole hub whenever the engine went silent (model load) — see
+    # _engine_snapshot
+    engine = _engine_snapshot()
     monitor = None
     if engine["up"]:
         if not engine["parallel"]:

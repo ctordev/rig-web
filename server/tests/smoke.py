@@ -1245,6 +1245,47 @@ def check_stage_window():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_engine_offtick():
+    """The hub tick must never do engine I/O inline: the /v1/models poll
+    lives on its own thread. A silent engine (model load) used to cost the
+    full 1 s timeout on nearly every tick — the 2 Hz cadence halved and
+    every chart lost points while the load ran. In-process: warm both
+    caches, hang the poller, and the collect() call must still return
+    instantly from the cache."""
+    sys.path.insert(0, str(SERVER_DIR))
+    import config
+    import collectors.strata as cs
+    orig = (config.FAKE, dict(cs._ENGINE_CACHE), dict(cs._MONITOR_CACHE),
+            cs._poll_engine_fresh)
+    try:
+        config.FAKE = ""   # the fake branch answers without any cache
+        cs._poll_engine_fresh = lambda: (time.sleep(2.0), {
+            "up": False, "known": True, "reason": "timeout", "model_id": "",
+            "state": "down", "context": 0, "parallel": 0,
+            "port": config.ENGINE_PORT})[1]
+        cs._ENGINE_CACHE.update(
+            ts=time.monotonic(),
+            data=orig[1].get("data") or {
+                "up": True, "known": True, "reason": "ok", "model_id": "m",
+                "state": "loaded", "context": 8192, "parallel": 2,
+                "port": config.ENGINE_PORT})
+        # not cold (stamp set) but payload-less: the monitor read stays
+        # cache-only and None, exactly like a stale telemetry worker
+        cs._MONITOR_CACHE.update(ts=time.monotonic(), data=None, live=None)
+        t0 = time.monotonic()
+        blk = cs.collect()["strata"]
+        dt = time.monotonic() - t0
+        report("hub tick takes the engine block from the cache, no inline HTTP",
+               dt < 0.05 and isinstance(blk.get("engine"), dict),
+               f"dt={dt * 1000:.1f} ms engine={blk.get('engine')}")
+    finally:
+        config.FAKE, cs._poll_engine_fresh = orig[0], orig[3]
+        cs._ENGINE_CACHE.clear()
+        cs._ENGINE_CACHE.update(orig[1])
+        cs._MONITOR_CACHE.clear()
+        cs._MONITOR_CACHE.update(orig[2])
+
+
 def check_json_finite():
     """json.loads accepts NaN/Infinity literals, so every other check would
     pass on a body no browser can parse; scan the raw text of the endpoints
@@ -1297,6 +1338,7 @@ def main():
         check_stage_window()
         # last: it starts a second app instance of its own
         check_engine_down()
+        check_engine_offtick()
     except Exception as exc:
         report("smoke run", False, repr(exc))
     finally:

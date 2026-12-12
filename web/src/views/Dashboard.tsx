@@ -3,7 +3,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { MonitorRequest, StateSnapshot } from "../api";
-import { effRequestState, fmtNum, lastValue, liveActive, speedHist, trailingMean } from "../api";
+import { effRequestState, fmtNum, lastValue, liveActive, speedHist } from "../api";
 import { Chart, type SeriesSpec } from "../components/Chart";
 import { CpuCores } from "../components/CpuCores";
 import { heatGradient, tempColor } from "../components/heat";
@@ -328,20 +328,13 @@ export function Dashboard({
   const cpuNow = avg(latest?.cpu?.cores_pct);
 
   // rates/active/PCIe history, shared with the Strata tab's copy (speedHist
-  // in api.ts): the two used to be verbatim duplicates. Plot the raw series
-  // so a missing monitor reading is a gap, not a false zero; real measured
-  // zeros (active=0) stay zeros.
-  const strataHist = useMemo(() => {
-    const h = speedHist(points);
-    return {
-      ...h,
-      ans0: h.ans,
-      pre0: h.pre,
-      act0: h.act,
-      ansMean: trailingMean(h.times, h.ans, 30),
-      pcieMean: trailingMean(h.times, h.pcieTotal, 30),
-    };
-  }, [points]);
+  // in api.ts): the zero-filled rate series — an engine whose state is KNOWN
+  // (loaded or stopped) is verifiably not generating, so idle stretches and
+  // model loads draw a flat zero instead of tearing the chart apart; only an
+  // unproven engine state (timed out) keeps the gap. The mean follows the
+  // plotted series; PCIe stays raw (link traffic without a monitor is
+  // unknowable, not zero).
+  const strataHist = useMemo(() => speedHist(points), [points]);
   const cpuTempNow = lastValue(d.cpuTemp);
 
   // The speed tiles read the newest live frame only. Once the engine stops,
