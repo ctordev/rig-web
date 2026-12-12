@@ -289,19 +289,6 @@ export function Comfy({
     }
   };
 
-  // live history for the charts: everything from the SSE points (500 ms) —
-  // the daemon's card metrics and the run progress both ride the snapshot
-  const devHist = useMemo(() => {
-    const times: number[] = [];
-    const vram: (number | null)[] = [];
-    for (const p of points) {
-      if (!p.ts) continue;
-      times.push(p.ts);
-      const g = devIdx == null ? undefined : (p.gpus ?? []).find((x) => x.idx === devIdx);
-      vram.push(g?.mem_used_mib != null ? g.mem_used_mib / 1024 : null);
-    }
-    return { times, vram };
-  }, [points, devIdx]);
   // the cards the process actually involves: the unit's --cuda-device list,
   // or — when the unit names none («all» cards visible, the device picked in
   // the GUI) — the cards that showed any activity inside the SSE window
@@ -368,6 +355,29 @@ export function Comfy({
     return { times, series: activeIdxs.map((idx) => perIdx.get(idx)!) };
   }, [points, activeIdxs]);
   const utilSpecs = useMemo(
+    () => activeIdxs.map((idx, i) => ({
+      label: `GPU ${idx}`,
+      color: GPU_COLORS[i % GPU_COLORS.length],
+    })),
+    [activeIdxs],
+  );
+  // VRAM, one series per involved card — the same shape as utilisation
+  const vramHist = useMemo(() => {
+    if (activeIdxs.length === 0) return { times: [] as number[], series: [] as (number | null)[][] };
+    const times: number[] = [];
+    const perIdx = new Map<number, (number | null)[]>();
+    for (const idx of activeIdxs) perIdx.set(idx, []);
+    for (const p of points) {
+      if (!p.ts) continue;
+      times.push(p.ts);
+      for (const idx of activeIdxs) {
+        const g = (p.gpus ?? []).find((x) => x.idx === idx);
+        perIdx.get(idx)!.push(g?.mem_used_mib != null ? g.mem_used_mib / 1024 : null);
+      }
+    }
+    return { times, series: activeIdxs.map((idx) => perIdx.get(idx)!) };
+  }, [points, activeIdxs]);
+  const vramSpecs = useMemo(
     () => activeIdxs.map((idx, i) => ({
       label: `GPU ${idx}`,
       color: GPU_COLORS[i % GPU_COLORS.length],
@@ -660,9 +670,9 @@ export function Comfy({
             </div>
             <div className="speed-mini">
               <Chart
-                times={devHist.times}
-                values={[devHist.vram]}
-                specs={[{ label: "VRAM, ГиБ", color: C.violet, fill: FILL.violet }]}
+                times={vramHist.times}
+                values={vramHist.series}
+                specs={vramSpecs}
                 height={110}
                 fill
                 windowSec={60}
