@@ -27,6 +27,7 @@ import {
 import { Badge, Card, EmptyState } from "../components/ui";
 import { LogView } from "../components/LogView";
 import { ModelSettingsPanel } from "../components/ModelSettings";
+import { getTheme } from "../theme";
 
 interface PendingStart {
   id: string;
@@ -69,7 +70,11 @@ const SPEED_GREEN = 120;
 
 function speedColor(tps: number): string {
   const t = Math.min(1, Math.max(0, (tps - SPEED_RED) / (SPEED_GREEN - SPEED_RED)));
-  return `hsl(${Math.round(t * 120)}, 80%, 62%)`;
+  const h = Math.round(t * 120);
+  // the pill sits on var(--bg-soft): bright high-lightness hues pop on the
+  // near-black dark pill but wash out on the light theme's pale one, so the
+  // light theme trades lightness for contrast (same red->green hue family)
+  return getTheme() === "light" ? `hsl(${h}, 70%, 30%)` : `hsl(${h}, 80%, 62%)`;
 }
 
 function errText(e: unknown): string {

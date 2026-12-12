@@ -49,6 +49,10 @@
   --chart-grid: #22272c;
   --chart-axis: #7c8698;
   --chart-cursor: #39424a;
+  /* halo behind values that sit on top of a chart (the CPU temperature): a
+     dark glow keeps them legible over the dark plot, a light one over the
+     light plot — a dark glow on a white card reads as a dirty smudge */
+  --chart-val-halo: 0 0 4px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.9);
 
   /* series & chip identity colours that had no token (palette.ts points at
      these as var(--…)); the rgb triplets feed the translucent tints (badges,
@@ -145,6 +149,7 @@
   --chart-grid: #e6eaf0;
   --chart-axis: #6b7280;
   --chart-cursor: #94a3b8;
+  --chart-val-halo: 0 0 4px rgba(255, 255, 255, 0.9), 0 1px 2px rgba(255, 255, 255, 0.9);
 
   /* neutral chrome & solid status hues */
   --scrollbar-thumb: #b6bec9;
@@ -1827,7 +1832,7 @@ a.btn {
   font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  text-shadow: 0 0 4px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.9);
+  text-shadow: var(--chart-val-halo);
   pointer-events: none;
 }
 
