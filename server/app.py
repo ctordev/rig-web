@@ -650,6 +650,10 @@ class ComfyDevice(BaseModel):
     default: int | None = None
 
 
+class ComfyStagesReset(BaseModel):
+    model: str | None = None
+
+
 @app.get("/api/comfy/status")
 def api_comfy_status():
     return comfy.status()
@@ -687,6 +691,18 @@ def api_comfy_device(req: ComfyDevice):
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
     return {"ok": True, "devices": req.devices, "default": req.default}
+
+
+@app.post("/api/comfy/stages/reset")
+def api_comfy_stages_reset(req: ComfyStagesReset):
+    """Wipe the per-stage timing windows (one model, or all when omitted);
+    fresh ComfyUI runs re-measure the stages from zero."""
+    if not comfy.installed():
+        return JSONResponse({"ok": False, "error": "ComfyUI не установлен"}, status_code=404)
+    removed = comfy.reset_stage_times(req.model)
+    if removed < 0:
+        return JSONResponse({"ok": False, "error": "журнал недоступен"}, status_code=503)
+    return {"ok": True, "removed": removed}
 
 
 # ---------------------------------------------------------------- terminal

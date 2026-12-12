@@ -139,9 +139,15 @@ CREATE TABLE IF NOT EXISTS comfy_stage_times(
   total_sec  REAL NOT NULL DEFAULT 0,
   last_sec   REAL,
   first      REAL,
+  samples    TEXT,
   updated    REAL NOT NULL DEFAULT 0,
   PRIMARY KEY (model, stage)
 );
+-- the estimate the tab shows is the mean of ``samples`` (JSON: the ≤25 last
+-- durations, oldest first), NOT total_sec/runs. ``runs`` counts every run
+-- ever seen; ``total_sec`` is the window sum. Rows predating ``samples``
+-- (NULL) hold the old lifetime aggregate and seed the window from their
+-- average until fresh runs replace it (comfy._stage_base_from_rows).
 -- hour rollups: the read path (get_stats, polled constantly by the UI) sums
 -- these ~24-rows-a-day tables instead of re-scanning the raw request journal;
 -- the ingest adds only the deltas of newly inserted rows (see _record_requests)
@@ -457,6 +463,12 @@ def _connect(par_map=None) -> sqlite3.Connection:
             cols = {r[1] for r in con.execute("PRAGMA table_info(comfy_stage_times)")}
             if cols and "first" not in cols:
                 con.execute("ALTER TABLE comfy_stage_times ADD COLUMN first REAL")
+            # one-time: the stage rows also carry the rolling window of the
+            # last ≤25 durations (JSON array) the estimates average over;
+            # legacy rows without it are seeded from their stored average, so
+            # old contaminated means wash out as new runs append
+            if cols and "samples" not in cols:
+                con.execute("ALTER TABLE comfy_stage_times ADD COLUMN samples TEXT")
             # one-time: the request table's current shape — nothing ever queried
             # the plain ts index (the read path sums agg_hour, the window queries
             # walk (model, ts) or one of the partial per-path indexes), so it only
@@ -2003,23 +2015,40 @@ def reset(model: str | None = None) -> dict:
 
 
 def save_comfy_stage_times(rows: list) -> None:
-    """Upsert the cumulative per-model per-stage timings of ComfyUI runs.
+    """Upsert the per-model per-stage timing windows of ComfyUI runs.
 
-    comfy.py keeps the per-run log in memory and flushes the merged
-    aggregates here, so the estimates the ComfyUI tab quotes survive a
-    rig-web restart; an empty list is a no-op."""
+    comfy.py keeps the per-run log in memory and flushes the merged windows
+    here (``samples``: JSON of the ≤25 last durations, the rest derived from
+    them), so the estimates the ComfyUI tab quotes survive a rig-web
+    restart; an empty list is a no-op."""
     if not rows:
         return
     with _db_lock, _db() as con:
         con.executemany(
             "INSERT INTO comfy_stage_times(model, stage, runs, total_sec,"
-            " last_sec, first, updated) VALUES(?,?,?,?,?,?,?)"
+            " last_sec, first, samples, updated) VALUES(?,?,?,?,?,?,?,?)"
             " ON CONFLICT(model, stage) DO UPDATE SET runs=excluded.runs,"
             " total_sec=excluded.total_sec, last_sec=excluded.last_sec,"
-            " first=excluded.first, updated=excluded.updated",
+            " first=excluded.first, samples=excluded.samples,"
+            " updated=excluded.updated",
             [(r.get("model") or "—", r["stage"], int(r.get("runs") or 0),
               float(r.get("total_sec") or 0.0), r.get("last_sec"),
-              r.get("first"), time.time()) for r in rows])
+              r.get("first"),
+              json.dumps(r["samples"]) if r.get("samples") is not None
+              else None,
+              time.time()) for r in rows])
+
+
+def delete_comfy_stage_times(model: str | None = None) -> int:
+    """Drop the persisted stage rows — one model, or every model when None;
+    returns how many rows went. A SQLite failure raises (the caller keeps
+    its in-memory state untouched, so nothing is lost on a failed reset)."""
+    with _db_lock, _db() as con:
+        if model is None:
+            return con.execute("DELETE FROM comfy_stage_times").rowcount
+        return con.execute(
+            "DELETE FROM comfy_stage_times WHERE model=?",
+            (model,)).rowcount
 
 
 def load_comfy_stage_times() -> list:
@@ -2030,12 +2059,23 @@ def load_comfy_stage_times() -> list:
     history with a session-only base."""
     with _db_lock, _db() as con:
         rows = con.execute(
-            "SELECT model, stage, runs, total_sec, last_sec, first"
+            "SELECT model, stage, runs, total_sec, last_sec, first, samples"
             " FROM comfy_stage_times").fetchall()
-    return [{"model": r[0], "stage": r[1], "runs": int(r[2] or 0),
-             "total_sec": float(r[3] or 0.0), "last_sec": r[4],
-             "first": r[5]}
-            for r in rows]
+    out = []
+    for r in rows:
+        raw = r[6]
+        samples = None
+        if isinstance(raw, str):
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    samples = [float(x) for x in parsed]
+            except (ValueError, TypeError):
+                samples = None
+        out.append({"model": r[0], "stage": r[1], "runs": int(r[2] or 0),
+                    "total_sec": float(r[3] or 0.0), "last_sec": r[4],
+                    "first": r[5], "samples": samples})
+    return out
 
 
 def load_meta(key: str) -> str | None:

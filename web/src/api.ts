@@ -1124,6 +1124,18 @@ export function comfySetDevices(
   }, opts);
 }
 
+/** wipe the per-stage timing windows (one model, or all when omitted) */
+export function comfyResetStages(
+  model: string | null,
+  opts?: RequestOptions,
+): Promise<{ ok: boolean; removed: number }> {
+  return request<{ ok: boolean; removed: number }>("/api/comfy/stages/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model }),
+  }, opts);
+}
+
 // ---------------------------------------------------------------------------
 // /api/stats  (usage & cost journal, server/collectors/usage.py)
 // ---------------------------------------------------------------------------

@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   comfyAction,
+  comfyResetStages,
   comfySetDevices,
   errorText,
   fetchComfyStatus,
@@ -138,6 +139,9 @@ export function Comfy({
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [armedRestart, setArmedRestart] = useState(false);
+  // the stage-window reset arms on the first click and fires on the second
+  // within 5 s (the same two-press guard as the daemon restart)
+  const [armedStagesReset, setArmedStagesReset] = useState(false);
   // the daemon's card settings live in a modal (the card itself keeps the
   // live device table and the button that opens it)
   const [gpuOpen, setGpuOpen] = useState(false);
@@ -156,6 +160,9 @@ export function Comfy({
   const [def, setDef] = useState<number | null>(null);
   const inited = useRef(false);
   const armTimer = useRef(0);
+  // its own timer: arming the stage reset must not cancel the daemon
+  // restart's 5 s window (and vice versa)
+  const stageResetTimer = useRef(0);
   const gpus = latest?.gpus ?? [];
   const cfg = st?.devices_cfg ?? [];
   const devIdx = cfg[0] ?? null;
@@ -196,8 +203,13 @@ export function Comfy({
     setDef(st.default_device);
   }, [st]);
 
-  useEffect(() => () => window.clearTimeout(armTimer.current), []);
-
+  useEffect(
+    () => () => {
+      window.clearTimeout(armTimer.current);
+      window.clearTimeout(stageResetTimer.current);
+    },
+    [],
+  );
   const doAction = async (action: "start" | "stop" | "restart") => {
     setBusy(true);
     setErr(null);
@@ -221,6 +233,31 @@ export function Comfy({
     setArmedRestart(true);
     window.clearTimeout(armTimer.current);
     armTimer.current = window.setTimeout(() => setArmedRestart(false), 5000);
+  };
+
+  const doResetStages = async (model: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await comfyResetStages(model);
+      await load();
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetStagesClicked = (model: string) => {
+    if (armedStagesReset) {
+      window.clearTimeout(stageResetTimer.current);
+      setArmedStagesReset(false);
+      void doResetStages(model);
+      return;
+    }
+    setArmedStagesReset(true);
+    window.clearTimeout(stageResetTimer.current);
+    stageResetTimer.current = window.setTimeout(() => setArmedStagesReset(false), 5000);
   };
 
   const toggleGpu = (idx: number) => {
@@ -512,7 +549,19 @@ export function Comfy({
           )}
           <div className="comfy-stages">
             <div className="comfy-stages-head">
-              <span>стадии</span>
+              <span title="средние — по последним 25 замерам каждой стадии; «N×» — всего замеров">
+                стадии
+              </span>
+              {stageRows.length > 0 && focusModel && (
+                <button
+                  type="button"
+                  className={`btn btn-sm${armedStagesReset ? " btn-danger" : ""}`}
+                  title={`стереть замеры стадий «${focusModel}» — вторым нажатием`}
+                  onClick={() => resetStagesClicked(focusModel)}
+                >
+                  {armedStagesReset ? "точно? ещё раз" : "сброс"}
+                </button>
+              )}
               <button type="button" className="btn btn-sm" onClick={toggleStages}>
                 {stagesOpen ? "скрыть" : "показать"}
               </button>

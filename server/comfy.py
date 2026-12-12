@@ -1021,9 +1021,13 @@ _prompt_worker: "threading.Thread | None" = None
 # window between runs
 _LAST_MODEL: "str | None" = None
 
-# journal-backed base: the cumulative aggregates loaded at startup and
-# rewritten by flush_stages(), so the estimates survive a rig-web restart
-_STAGE_BASE: dict = {}   # (model, stage) → {"n", "total", "last", "first"}
+# journal-backed base: the per-stage sample window loaded at startup and
+# rewritten by flush_stages(), so the estimates survive a rig-web restart.
+# The average each stage quotes is a rolling window over the last
+# _STAGE_WINDOW runs, not the whole lifetime — a stale contaminated mean
+# (an early mis-timed KSampler, say) washes out as fresh runs append.
+_STAGE_WINDOW = 25
+_STAGE_BASE: dict = {}   # (model, stage) → {"n", "samples", "last", "first"}
 _STAGE_LOADED = False
 _STAGE_SAVED: list = []
 _LAST_MODEL_SAVED: "str | None" = None  # what the journal already carries
@@ -1224,23 +1228,32 @@ def _append_stage_locked(pid: str, open_: dict, end: float) -> None:
 
 
 def _merge_stages_locked(entries=None) -> list:
-    agg: dict = {k: dict(v) for k, v in _STAGE_BASE.items()}
+    """Fold the fresh log entries into the per-(model, stage) window.
+
+    ``n`` counts every run ever seen (the table's «N×»); the estimate
+    averages only the window — the last ``_STAGE_WINDOW`` durations, oldest
+    first. Full precision inside: rounding here would be fed back into
+    _STAGE_BASE on the next flush and accumulate (COMFY-2/C7)."""
+    agg: dict = {k: {"n": v["n"], "samples": list(v["samples"]),
+                     "last": v["last"], "first": v.get("first")}
+                 for k, v in _STAGE_BASE.items()}
     for e in (_STAGE_LOG if entries is None else entries):
         key = (e["model"], e["stage"])
-        a = agg.setdefault(key, {"n": 0, "total": 0.0, "last": None,
+        a = agg.setdefault(key, {"n": 0, "samples": [], "last": None,
                                  "first": None})
         a["n"] += 1
-        a["total"] += e["dur"]
+        a["samples"].append(e["dur"])
+        if len(a["samples"]) > _STAGE_WINDOW:
+            del a["samples"][:-_STAGE_WINDOW]
         a["last"] = e["dur"]
         # the moment the stage was first seen: the engine's execution order
         a["first"] = (e["start"] if a.get("first") is None
                       else min(a["first"], e["start"]))
-    # Keep full precision internally; rounding here would be fed back into
-    # _STAGE_BASE on the next flush and accumulate (COMFY-2/C7).
     return [{"model": k[0], "stage": k[1], "runs": a["n"],
-             "total_sec": a["total"],
+             "total_sec": sum(a["samples"]),
              "last_sec": a["last"],
-             "first": a.get("first")}
+             "first": a.get("first"),
+             "samples": a["samples"]}
             for k, a in sorted(agg.items())]
 
 
@@ -1312,23 +1325,44 @@ def _note_stage(ts: float | None = None) -> None:
 def stage_times() -> list:
     """Per-model per-class timing estimates for the UI, in the order the
     engine runs them (the moment each stage was first seen); rows without a
-    first-seen moment (legacy journal rows) follow, alphabetically."""
+    first-seen moment (legacy journal rows) follow, alphabetically.
+    ``avg_sec`` is the mean of the rolling window (≤ ``_STAGE_WINDOW``
+    durations), ``runs`` the total number of times the stage was measured."""
     rows = _merge_stages()
     rows.sort(key=lambda x: (x.get("first") is None,
                              x.get("first") or 0.0, x["stage"]))
-    return [{"model": r["model"], "stage": r["stage"], "runs": r["runs"],
-             "avg_sec": round(r["total_sec"] / max(1, r["runs"]), 1),
-             "last_sec": (round(r["last_sec"], 1)
-                          if r["last_sec"] is not None else None)}
-            for r in rows]
+    out = []
+    for r in rows:
+        samples = r.get("samples") or []
+        avg = (sum(samples) / len(samples)) if samples else 0.0
+        out.append({"model": r["model"], "stage": r["stage"],
+                    "runs": r["runs"], "avg_sec": round(avg, 1),
+                    "last_sec": (round(r["last_sec"], 1)
+                                 if r["last_sec"] is not None else None)})
+    return out
 
 
 def _stage_base_from_rows(rows: list) -> dict:
-    return {(r["model"], r["stage"]): {"n": r["runs"],
-                                       "total": r["total_sec"],
-                                       "last": r["last_sec"],
-                                       "first": r.get("first")}
-            for r in rows}
+    """Rebuild the in-memory window base from journal rows.
+
+    A row written before the window existed carries no per-run samples —
+    only its lifetime average. Seed its window with that single average so
+    the stage keeps a sensible number, and let fresh runs append and wash it
+    out; a row with an average of 0 keeps an empty window (nothing to show
+    until the next measurement)."""
+    out: dict = {}
+    for r in rows:
+        samples = r.get("samples")
+        if samples is None:
+            avg = (r["total_sec"] / r["runs"]) if r.get("runs") else 0.0
+            samples = [avg] if avg > 0 else []
+        out[(r["model"], r["stage"])] = {
+            "n": r.get("runs") or 0,
+            "samples": list(samples)[:_STAGE_WINDOW],
+            "last": r["last_sec"],
+            "first": r.get("first"),
+        }
+    return out
 
 
 def flush_stages() -> None:
@@ -1408,6 +1442,40 @@ def flush_stages() -> None:
                 _LAST_MODEL_SAVED = _LAST_MODEL
             except Exception:
                 pass
+
+
+def reset_stage_times(model: str | None = None) -> int:
+    """Wipe the stage measurements — one model, or every model when None:
+    the journal rows, the loaded window base and the unflushed in-memory
+    log. The next runs re-measure the stages from zero; an open interval of
+    a live run is left alone, so a stage in flight still closes into the
+    now-empty log.
+
+    A journal failure aborts before any in-memory state moves (nothing can
+    be lost); the flush lock is held so no concurrent flush can write the
+    about-to-be-wiped rows back between the delete and the memory reset.
+    Returns the number of journal rows deleted."""
+    global _STAGE_BASE, _STAGE_SAVED
+    from collectors import usage
+    with _stage_io_lock:
+        try:
+            removed = usage.delete_comfy_stage_times(model)
+        except Exception:  # noqa: BLE001 - journal down: state stays intact
+            return -1
+        with _stages_lock:
+            if model is None:
+                _STAGE_BASE = {}
+                _STAGE_LOG.clear()
+                _STAGE_SAVED = []
+            else:
+                _STAGE_BASE = {k: v for k, v in _STAGE_BASE.items()
+                               if k[0] != model}
+                rest = [e for e in _STAGE_LOG if e.get("model") != model]
+                _STAGE_LOG.clear()
+                _STAGE_LOG.extend(rest)
+                _STAGE_SAVED = [r for r in _STAGE_SAVED
+                                if r.get("model") != model]
+    return removed
 
 
 def _load_mirror_meta() -> bool:
