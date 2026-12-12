@@ -92,7 +92,7 @@ const RUN_LABEL: Record<string, string> = {
 // Unknown classes pass through as-is (a node type name reads fine).
 const STAGE_TABLE: { test: (cls: string) => boolean; label: string; hint: string }[] = [
   { test: (c) => c.includes("Loader"), label: "загрузка модели", hint: "веса модели читаются с диска в память/VRAM" },
-  { test: (c) => c === "KSampler", label: "сэмплинг", hint: "диффузия: за N шагов изображение проявляется из шума" },
+  { test: (c) => /sampler/i.test(c), label: "диффузия", hint: "диффузия: за N шагов изображение проявляется из шума" },
   { test: (c) => c === "VAEEncode", label: "VAE-энкод", hint: "изображение переводится в латент (img2img)" },
   { test: (c) => c === "VAEDecode", label: "VAE-декод", hint: "латент переводится в изображение полного разрешения" },
   { test: (c) => /^Save|^Preview/.test(c), label: "сохранение", hint: "запись изображения на диск" },
