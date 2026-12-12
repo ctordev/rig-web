@@ -19,8 +19,8 @@ const WINDOWS: { sec: number; label: string }[] = [
 const PCT_RANGE: [number, number] = [0, 100];
 
 // the util line is coloured by load (heat); the legend chip gradient is
-// derived from the same stops (heat.ts) so the two cannot drift apart
-const HEAT_GRADIENT = heatGradient();
+// derived from the same stops (heat.ts) so the two cannot drift apart. It is
+// derived at render time, not module scope, so a theme swap re-colours it.
 
 // ------------------------------------------------------------- gpu side bars
 // Memory and power as vertical bars on the card's right edge, full height:
@@ -569,7 +569,7 @@ export function Dashboard({
                       <Chart
                         times={times}
                         values={[d.gpuUtil[i] ?? []]}
-                        specs={[{ label: "загрузка, %", color: HEAT_GRADIENT, heat: true }]}
+                        specs={[{ label: "загрузка, %", color: heatGradient(), heat: true }]}
                         height={130}
                         windowSec={windowSec}
                         yRange={PCT_RANGE}

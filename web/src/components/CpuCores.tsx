@@ -10,14 +10,31 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { lastValue, type StateSnapshot } from "../api";
 import { heatColor, heatRgba } from "./heat";
+import { getTheme } from "../theme";
 import { gradAlongX, traceThrough } from "./spline";
 
-// NOTE: the grid keeps its dark cell palette in BOTH themes, like the
-// terminal. The heat ramp (heat.ts) is calibrated for dark cells — a pale
-// green load line on a light cell nearly vanishes — and Strata keeps code
-// blocks dark too, so a dark instrument panel in a light UI is the house
-// style. Do not "fix" these literals to CSS vars without a light-calibrated
-// ramp to go with them.
+// The per-core grid is an instrument panel painted on a canvas, which cannot
+// use CSS var(); it carries its own cell palette per theme. The heat ramp in
+// heat.ts is theme-aware too, so a light cell gets a deep load line and the
+// two never clash. The grid redraws at 10 Hz, so a theme swap repaints it
+// live without subscribing to the theme store here.
+const CELL_DARK = {
+  bg: "#0d131f",
+  idle: "#1f2735",
+  label: "#98a2b3",
+  halo: "rgba(0, 0, 0, 0.85)",
+  hover: "#3d4d6b",
+};
+const CELL_LIGHT = {
+  bg: "#eef1f4",
+  idle: "#d3dae3",
+  label: "#5b6472",
+  halo: "rgba(255, 255, 255, 0.85)",
+  hover: "#94a3b8",
+};
+function cellPalette() {
+  return getTheme() === "light" ? CELL_LIGHT : CELL_DARK;
+}
 
 const WINDOW_SEC = 10;      // history depth of one cell
 // extra history kept LEFT of the window: the slice boundary steps with each
@@ -166,6 +183,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     ctx.clearRect(0, 0, width, canvasH);
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
     ctx.textBaseline = "alphabetic";
+    const pal = cellPalette();
 
     const gw = cellW - 2 * PAD;              // history strip width
     // the strip sits below the label row with a gap, so a 100 % line never
@@ -187,17 +205,17 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
       // out at a glance.
       // The hover highlight is painted by the overlay canvas (drawHover)
       cellPath(ctx, cx + 0.5, cy + 0.5, cellW - 1, CELL_H - 1);
-      ctx.fillStyle = "#0d131f";
+      ctx.fillStyle = pal.bg;
       ctx.fill();
       const avg2s = avgTail(arr, 4);
-      ctx.strokeStyle = avg2s !== null ? heatColor(avg2s) : "#1f2735";
+      ctx.strokeStyle = avg2s !== null ? heatColor(avg2s) : pal.idle;
       ctx.lineWidth = 1;
       ctx.stroke();
-      // core index (top-left), current value (top-right); dark shadow keeps
+      // core index (top-left), current value (top-right); the shadow keeps
       // the glyphs readable over the coloured load line
-      ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+      ctx.shadowColor = pal.halo;
       ctx.shadowBlur = 3;
-      ctx.fillStyle = "#98a2b3";
+      ctx.fillStyle = pal.label;
       ctx.textAlign = "left";
       ctx.fillText(String(i), cx + PAD + 1, cy + PAD + 9);
       if (lastV !== null) {
@@ -318,7 +336,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     cellPath(ctx, cx + 0.5, cy + 0.5, cellW - 1, CELL_H - 1);
     // the grid already painted the thin border: a thicker stroke in the load
     // colour (grey when the core has no history yet) reads as "this one"
-    ctx.strokeStyle = avg2s !== null ? heatColor(avg2s) : "#3d4d6b";
+    ctx.strokeStyle = avg2s !== null ? heatColor(avg2s) : cellPalette().hover;
     ctx.lineWidth = 1.6;
     ctx.stroke();
   };
