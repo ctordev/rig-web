@@ -115,10 +115,12 @@
   --accent: #10b981;
   --accent-rgb: 16, 185, 129;
   --accent-hover: #0c8a60;
-  --accent-ink: #052e20;
-  /* the logo badge is a mid-emerald gradient here: the dark button ink
-     vanishes on it, so the logo's lines invert to white */
+  --accent-ink: #ffffff;
+  /* the logo badge is a mid-emerald gradient here: white lines read on it
+     (the token exists so a future ink change cannot sink the logo again) */
   --logo-ink: #ffffff;
+  /* the active tab's emerald text is too light on white; deep emerald */
+  --nav-active-ink: #0c8a60;
   --accent-soft: rgba(var(--accent-rgb), 0.12);
   --accent-deep: #0c8a60;
   --green: #10b981;
@@ -292,7 +294,7 @@ body {
 .nav-item-active:hover {
   background: var(--accent-soft);
   border-color: rgba(var(--accent-rgb), 0.25);
-  color: var(--accent);
+  color: var(--nav-active-ink, var(--accent));
 }
 
 .nav-icon {
