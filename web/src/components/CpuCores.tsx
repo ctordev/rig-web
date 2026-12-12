@@ -26,8 +26,8 @@ const CELL_DARK = {
   hover: "#3d4d6b",
 };
 const CELL_LIGHT = {
-  bg: "#eef1f4",
-  idle: "#d3dae3",
+  bg: "#f7f9fb",
+  idle: "#d8e0e8",
   label: "#5b6472",
   halo: "rgba(255, 255, 255, 0.85)",
   hover: "#94a3b8",
@@ -184,6 +184,9 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
     ctx.textBaseline = "alphabetic";
     const pal = cellPalette();
+    // on a white cell the dark theme's 22 % heat wash reads as a dirty
+    // olive; thin it in the light theme so the load colour stays a hint
+    const fillA = getTheme() === "light" ? 0.1 : 0.22;
 
     const gw = cellW - 2 * PAD;              // history strip width
     // the strip sits below the label row with a gap, so a 100 % line never
@@ -286,7 +289,7 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
           fillPath.lineTo(seg.pts[seg.pts.length - 1][0], bottom);
           fillPath.lineTo(seg.pts[0][0], bottom);
           fillPath.closePath();
-          ctx.fillStyle = gradAlongX(ctx, seg.pts, (i) => heatRgba(seg.vals[i], 0.22));
+          ctx.fillStyle = gradAlongX(ctx, seg.pts, (i) => heatRgba(seg.vals[i], fillA));
           ctx.fill(fillPath);
         }
         // clip() leaves the rect subpath in the current path — without a
