@@ -399,9 +399,13 @@ dir=$1
 tmp=$(mktemp -d)
 trap "rm -rf \"$tmp\"" EXIT
 cd "$dir"
+# the mirror is isolated too: on the rig the live ComfyUI writes
+# /tmp/rigweb-comfy-progress.json, and a running generation would fold a
+# real running state into the smoke fake and break its idle checks
 env -u SMOKE_PORT -u RIG_WEB_SMOKE_PORT \
   RIG_WEB_FAKE=1 RIG_WEB_DATA_DIR="$tmp" \
   RIG_WEB_STRATA_DIR=/nonexistent-rig-web-deploy-smoke \
+  RIGWEB_COMFY_PROGRESS="$tmp/comfy-progress.json" \
   "$dir/.venv/bin/python" "$dir/server/tests/smoke.py"
 ' "$RIG_DIR"
 }

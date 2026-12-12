@@ -163,6 +163,7 @@ LOG=$CHECK_DATA/server.log
 # перестала бы быть герметичной. RIG_WEB_BUILD=check проверяет K6 identity.
 RIG_WEB_FAKE=1 RIG_WEB_HOST=127.0.0.1 RIG_WEB_PORT=$PORT \
 RIG_WEB_DATA_DIR=$CHECK_DATA RIG_WEB_STRATA_DIR=/nonexistent-rig-web-check \
+RIGWEB_COMFY_PROGRESS=$CHECK_DATA/comfy-progress.json \
 RIG_WEB_BUILD=check \
   "$PY" server/app.py > "$LOG" 2>&1 &
 BPID=$!
@@ -342,6 +343,7 @@ if [ -f server/tests/smoke.py ]; then
   SMOKE_RAN=1
   mkdir -p "$CHECK_DATA/smoke-data"
   if RIG_WEB_DATA_DIR=$CHECK_DATA/smoke-data SMOKE_PORT=$SMOKE_PORT \
+      RIGWEB_COMFY_PROGRESS=$CHECK_DATA/smoke-progress.json \
       "$PY" server/tests/smoke.py; then
     ok "server smoke"
   else
