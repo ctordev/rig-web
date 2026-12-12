@@ -90,6 +90,10 @@ export interface ChartProps {
    *  territory, so the active-requests chart pins the bottom at exactly 0
    *  while the top keeps auto-ranging */
   yMinFixed?: number | null;
+  /** hard-pin the axis top at this value regardless of the data or the
+   *  auto-range padding: the RAM chart caps the axis at the system's total
+   *  memory, so the fill heights always read against the whole machine */
+  yMaxFixed?: number | null;
   /** fixed right-axis range */
   y2Range?: [number, number] | null;
   /** format legend values (default: fmtNum) */
@@ -202,6 +206,7 @@ export function Chart({
   yMaxAtLeast = null,
   yLowerAt = null,
   yMinFixed = null,
+  yMaxFixed = null,
   y2Range = null,
   fmt,
   legend: showLegend = true,
@@ -238,7 +243,7 @@ export function Chart({
   const specsRef = useRef(specs);
   specsRef.current = specs;
 
-  const yKey = yRange ? yRange.join(":") : `cap:${yMaxAtLeast ?? ""}|${yLowerAt ?? ""}|${yMinFixed ?? ""}`;
+  const yKey = yRange ? yRange.join(":") : `cap:${yMaxAtLeast ?? ""}|${yLowerAt ?? ""}|${yMinFixed ?? ""}|${yMaxFixed ?? ""}`;
   const y2Key = y2Range ? y2Range.join(":") : "";
   const hasY2 = specs.some((s) => s.scale === "y2");
   // structural fingerprint of the series list: identity of a rebuild.
@@ -321,6 +326,18 @@ export function Chart({
             return [yMinFixed, yMinFixed + 1];
           const m = initMax as number;
           return [yMinFixed, m + (m - yMinFixed) * 0.1];
+        },
+      };
+    else if (yMaxFixed != null)
+      // hard top: the axis never climbs past this value (the RAM chart caps
+      // it at the system's total memory, so the fills read against the whole
+      // machine); the bottom keeps auto-ranging with the usual ~10 % padding.
+      // Clamped and idempotent, like the clamps below.
+      scales.y = {
+        range: (_self: uPlot, initMin: number | null, initMax: number | null) => {
+          const lo = Number.isFinite(initMin as number) ? (initMin as number) : 0;
+          const hi = Number.isFinite(initMax as number) ? (initMax as number) : lo;
+          return [lo - Math.max(hi - lo, 1) * 0.1, yMaxFixed];
         },
       };
     else if (yMaxAtLeast != null || yLowerAt != null)
