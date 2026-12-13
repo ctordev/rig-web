@@ -331,10 +331,13 @@ drop-in. Первоисточник правды — `server/config.py`; те ж
 `RIG_WEB_VPN_CONF_DIR`). Бэкенд гоняет команды локально под `sudo -n`
 (сервис rig-web работает от того же пользователя).
 
-- статус: `GET /api/vpn/status` — `wg show <iface> json` (кэш 4 с): `up`,
-  возраст самого свежего handshake пира, rx/tx МиБ, endpoint пира;
+- статус: `GET /api/vpn/status` — `wg show <iface>` (обычный текст: у этого
+  wg-tools нет аргумента `json`; кэш 15 с, чтобы sudo-вызовы не спамили
+  журнал sudo): `up`, возраст самого свежего handshake пира, rx/tx МиБ,
+  endpoint пира;
 - переключение: `POST /api/vpn/action {"up": true|false}` —
-  `sudo -n wg-quick up|down <iface>`; один клик по ползунку;
+  `sudo -n wg-quick up|down <iface>`; идемпотентно (up поверх поднятого —
+  успех); один клик по ползунку;
 - цвета ползунка: зелёный — поднят и handshake свежий (< 180 с); янтарный —
   поднят, но свежего handshake нет; тусклый — опущен; красный — ошибка
   команды (текст в тултипе). Нет конфига — ползунка нет.

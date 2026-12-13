@@ -1422,6 +1422,38 @@ class SameOriginWrites:
 
 app = SecurityHeaders(SameOriginWrites(LocalNetOnly(app, _allowed_nets())))
 
+# uvicorn's default logging config plus one filter (poll_filter.PollFilter):
+# the dashboard polls a few status endpoints every few seconds per open tab,
+# and each hit would otherwise journal itself (access line + rsyslog mirror).
+# Poll access lines are dropped; their errors and everything else stay.
+_LOG_CONFIG = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "default": {"()": "uvicorn.logging.DefaultFormatter",
+                    "fmt": "%(levelprefix)s %(message)s",
+                    "use_colors": None},
+        "access": {"()": "uvicorn.logging.AccessFormatter",
+                   "fmt": ('%(levelprefix)s %(client_addr)s - '
+                           '"%(request_line)s" %(status_code)s')},
+    },
+    "handlers": {
+        "default": {"formatter": "default",
+                    "class": "logging.StreamHandler",
+                    "stream": "ext://sys.stderr"},
+        "access": {"formatter": "access",
+                   "class": "logging.StreamHandler",
+                   "stream": "ext://sys.stderr"},
+    },
+    "filters": {"polls": {"()": "poll_filter.PollFilter"}},
+    "loggers": {
+        "uvicorn": {"handlers": ["default"], "level": "INFO"},
+        "uvicorn.error": {"level": "INFO"},
+        "uvicorn.access": {"handlers": ["access"], "level": "INFO",
+                           "propagate": False, "filters": ["polls"]},
+    },
+}
+
 
 if __name__ == "__main__":
     import uvicorn
@@ -1429,4 +1461,5 @@ if __name__ == "__main__":
     # timeout_graceful_shutdown: open SSE streams never finish on their own —
     # without this a SIGTERM'd instance lingers forever holding a stale hub
     uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="info",
-                timeout_graceful_shutdown=3, proxy_headers=False)
+                timeout_graceful_shutdown=3, proxy_headers=False,
+                log_config=_LOG_CONFIG)
