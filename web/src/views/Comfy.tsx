@@ -653,9 +653,10 @@ export function Comfy({
           </div>
           <div className={`speed-mini-grid${pcieHist.ok ? "" : " speed-mini-grid-3"}`}>
             {/* per-card legends list only «GPU N», so each plot gets a
-                one-line caption above it naming the metric. fill stretches
-                the plots into whatever free height the stretched card leaves
-                (like the Strata tab) */}
+                one-line caption above it naming the metric; the PCIe
+                caption also says the line is the sum over the cards.
+                fill stretches the plots into whatever free height the
+                stretched card leaves (like the Strata tab) */}
             <div className="speed-mini">
               <div className="mini-cap">загрузка, %</div>
               <Chart
@@ -699,6 +700,7 @@ export function Comfy({
             </div>
             {pcieHist.ok && (
               <div className="speed-mini">
+                <div className="mini-cap">pcie io, МиБ/с · сумма карт</div>
                 <Chart
                   times={pcieHist.times}
                   values={[pcieHist.vals]}
