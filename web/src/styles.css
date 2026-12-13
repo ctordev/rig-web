@@ -506,6 +506,13 @@ body {
   color: var(--ctl-active-ink, var(--accent));
 }
 
+/* VPN configured and up, but the handshake is stale: up, not carrying */
+.chip-stale,
+.chip-stale:hover {
+  color: var(--warn-solid);
+  border-color: rgba(var(--amber-rgb), 0.45);
+}
+
 .dash-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

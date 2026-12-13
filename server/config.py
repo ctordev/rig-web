@@ -195,6 +195,15 @@ for _price_name, _price_raw in (("RIG_WEB_USD_RUB", USD_RUB),
 STOP_SCRIPT = os.environ.get("RIG_WEB_STOP_SCRIPT", "rig-stop.sh")
 STARTER_GLOB = os.environ.get("RIG_WEB_STARTER_GLOB", "run-*.sh")
 
+# -- VPN button --------------------------------------------------------------------
+
+# WireGuard interface and config dir for the dashboard button (server/vpn.py):
+# the button only appears where the wg-quick config exists, so a rig without
+# WireGuard shows no control. Names are neutral defaults on purpose; the
+# personal setup stays in the environment, not in the repo.
+VPN_IFACE = os.environ.get("RIG_WEB_VPN_IFACE", "wg0")
+VPN_CONF_DIR = os.environ.get("RIG_WEB_VPN_CONF_DIR", "/etc/wireguard")
+
 # -- power tab ----------------------------------------------------------------------
 
 # "1" keeps the reboot/shutdown actions enabled; "0" disables them. Validated

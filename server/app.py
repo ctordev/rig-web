@@ -37,6 +37,7 @@ import engine_stream
 import starter_args
 import strata as models_ctl
 import term
+import vpn
 from collectors import usage
 from events import _finite, hub, history_points
 
@@ -703,6 +704,28 @@ def api_comfy_stages_reset(req: ComfyStagesReset):
     if removed < 0:
         return JSONResponse({"ok": False, "error": "журнал недоступен"}, status_code=503)
     return {"ok": True, "removed": removed}
+
+
+# ----------------------------------------------------------------------- VPN
+@app.get("/api/vpn/status")
+def api_vpn_status():
+    """WireGuard channel state; cached server-side, polled by the dashboard.
+    `configured` gates the button: a rig without a wg-quick config shows none."""
+    return vpn.status()
+
+
+class VpnAction(BaseModel):
+    up: bool
+
+
+@app.post("/api/vpn/action")
+def api_vpn_action(req: VpnAction):
+    """wg-quick up/down on the rig's interface; refuses where the interface
+    is not configured (the button does not exist there either)."""
+    try:
+        return {"ok": True, "status": vpn.set_up(req.up)}
+    except Exception as exc:  # noqa: BLE001 - wg-quick/sudo failure: say why
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
 
 # ---------------------------------------------------------------- terminal

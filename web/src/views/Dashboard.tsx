@@ -1,9 +1,9 @@
 // Dashboard: live system metrics — CPU, per-GPU, RAM, disk (+ top processes),
 // network. uPlot charts over a rolling window fed by the SSE snapshot stream.
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { MonitorRequest, StateSnapshot } from "../api";
-import { effRequestState, fmtNum, lastValue, liveActive, speedHist } from "../api";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { MonitorRequest, StateSnapshot, VpnStatus } from "../api";
+import { effRequestState, errorText, fetchVpnStatus, fmtNum, lastValue, liveActive, speedHist, usePoll, vpnAction } from "../api";
 import { Chart, type SeriesSpec } from "../components/Chart";
 import { CpuCores } from "../components/CpuCores";
 import { heatGradient, tempColor } from "../components/heat";
@@ -196,6 +196,57 @@ export function Dashboard({
   latest: StateSnapshot | null;
 }) {
   const [windowSec, setWindowSec] = useState(60); // default window: 1 min
+
+  // WireGuard: polled on its own (the SSE snapshot does not carry it), every
+  // 5 s — the channel changes on a human timescale and `wg show` costs a sudo
+  // spawn on the rig. The button exists only where a config does.
+  const [vpn, setVpn] = useState<VpnStatus | null>(null);
+  const [vpnErr, setVpnErr] = useState<string | null>(null);
+  const [vpnBusy, setVpnBusy] = useState(false);
+  const [armedVpn, setArmedVpn] = useState(false);
+  const vpnArmTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(vpnArmTimer.current), []);
+  usePoll((signal) => {
+    fetchVpnStatus({ signal })
+      .then(setVpn)
+      .catch(() => setVpn(null));
+  }, 5000);
+  const vpnFresh = vpn?.handshake_age_s != null && vpn.handshake_age_s < 180;
+  const vpnLabel = !vpn
+    ? "VPN"
+    : !vpn.up
+      ? "VPN · выкл"
+      : vpnFresh ? "VPN · вкл" : "VPN · handshake истёк";
+  const vpnTitle = vpn == null
+    ? ""
+    : [
+        `интерфейс ${vpn.iface}`,
+        vpn.up
+          ? `поднят: rx ${fmtNum(vpn.rx_mib, 1)} / tx ${fmtNum(vpn.tx_mib, 1)} МиБ`
+          : "опущен",
+        vpn.handshake_age_s != null
+          ? `handshake ${Math.round(vpn.handshake_age_s)} с назад`
+          : "handshake: нет",
+        vpn.endpoint ? `peer ${vpn.endpoint}` : null,
+        "два клика — включить/выключить (wg-quick)",
+      ].filter(Boolean).join(" · ");
+  const vpnToggle = () => {
+    if (!armedVpn) {
+      setArmedVpn(true);
+      window.clearTimeout(vpnArmTimer.current);
+      vpnArmTimer.current = window.setTimeout(() => setArmedVpn(false), 5000);
+      return;
+    }
+    window.clearTimeout(vpnArmTimer.current);
+    setArmedVpn(false);
+    const up = !(vpn?.up ?? false);
+    setVpnBusy(true);
+    setVpnErr(null);
+    vpnAction(up)
+      .then((r) => setVpn(r.status))
+      .catch((e) => setVpnErr(errorText(e)))
+      .finally(() => setVpnBusy(false));
+  };
   const win = useMemo(() => windowed(points, windowSec), [points, windowSec]);
   const times = useMemo(() => win.map((p) => p.ts), [win]);
 
@@ -404,6 +455,7 @@ export function Dashboard({
 
   return (
     <div className="dash">
+      {vpnErr && <div className="alert alert-err">{vpnErr}</div>}
       <div className="dash-toolbar">
         <span className="dash-toolbar-label">окно</span>
         {WINDOWS.map((w) => (
@@ -416,6 +468,18 @@ export function Dashboard({
             {w.label}
           </button>
         ))}
+        {vpn?.configured && (
+          <button
+            type="button"
+            className={`chip${vpn.up && vpnFresh ? " chip-active"
+              : vpn.up ? " chip-stale" : ""}`}
+            disabled={vpnBusy}
+            title={vpnTitle}
+            onClick={vpnToggle}
+          >
+            {vpnBusy ? "VPN …" : armedVpn ? "точно? ещё раз" : vpnLabel}
+          </button>
+        )}
       </div>
 
       <div className="dash-grid">

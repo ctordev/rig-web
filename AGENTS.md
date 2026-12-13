@@ -40,3 +40,12 @@ Source lives here; the rig only receives deploys.
   `RIG_WEB_DATA_DIR` на свободном порту (как в smoke).
 - После деплоя на проде — только безопасные GET/SSE и проверки на отдельном
   инстансе.
+
+## VPN (WireGuard)
+
+Кнопка VPN на дашборде управляет WireGuard рига (`wg-quick`, интерфейс из
+`RIG_WEB_VPN_IFACE`, по умолчанию `wg0`): показывается только там, где есть
+`/etc/wireguard/<iface>.conf`. Статус и переключение: `server/vpn.py`,
+`/api/vpn/status`, `/api/vpn/action`; установка на новый риг — в
+`deploy/README.md` («Заметка агентам»). VPN не переключать без явной просьбы
+пользователя: `wg-quick down` роняет маршруты туннеля.

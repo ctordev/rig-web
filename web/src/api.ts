@@ -1134,6 +1134,34 @@ export function comfySetDevices(
   }, opts);
 }
 
+// --------------------------------------------------------------- VPN (WireGuard)
+
+export type VpnStatus = {
+  /** a wg-quick config exists for the interface: the button's precondition */
+  configured: boolean;
+  iface: string;
+  up: boolean;
+  /** seconds since the freshest peer handshake; null = never or down */
+  handshake_age_s: number | null;
+  rx_mib: number | null;
+  tx_mib: number | null;
+  endpoint: string | null;
+};
+
+/** WireGuard channel state; the backend caches it a few seconds */
+export function fetchVpnStatus(opts?: RequestOptions): Promise<VpnStatus> {
+  return request<VpnStatus>("/api/vpn/status", {}, opts);
+}
+
+/** wg-quick up/down on the rig; two-click armed in the UI */
+export function vpnAction(up: boolean): Promise<{ ok: boolean; status: VpnStatus }> {
+  return request<{ ok: boolean; status: VpnStatus }>("/api/vpn/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ up }),
+  });
+}
+
 /** wipe the per-stage timing windows (one model, or all when omitted) */
 export function comfyResetStages(
   model: string | null,

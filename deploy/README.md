@@ -316,7 +316,38 @@ drop-in. Первоисточник правды — `server/config.py`; те ж
 | `RIG_WEB_TARIFF_RUB_KWH` | (пусто) | дефолтный тариф, руб/кВт·ч; пусто — дефолт `collectors/usage.py` |
 | `RIG_WEB_STOP_SCRIPT` | `rig-stop.sh` | скрипт остановки (имя в `RIG_WEB_STRATA_DIR` или абсолютный путь) |
 | `RIG_WEB_STARTER_GLOB` | `run-*.sh` | глоб стартеров в каталоге Strata |
+| `RIG_WEB_VPN_IFACE` | `wg0` | интерфейс WireGuard для кнопки VPN на дашборде |
+| `RIG_WEB_VPN_CONF_DIR` | `/etc/wireguard` | каталог wg-quick-конфигов; кнопка видна только там, где есть `<iface>.conf` |
 | `RIG_WEB_POWER_ENABLED` | `1` | вкладка «Питание»: `1` — разрешена, `0` — запрещена |
 | `RIG_WEB_POWER_REBOOT_CMD` | (пусто) | команда перезагрузки; пусто — `sudo -n /sbin/reboot` |
 | `RIG_WEB_POWER_SHUTDOWN_CMD` | (пусто) | команда выключения; пусто — `sudo -n /sbin/shutdown -h now` |
 | `RIG_WEB_PROC_FILTER` | `strata,engine` | фильтры имён процессов для коллектора дискового ввода-вывода (через запятую) |
+
+## Кнопка VPN (WireGuard) на дашборде
+
+В тулбаре дашборда кнопка VPN появляется **только там, где есть wg-quick
+конфиг**: `/etc/wireguard/<iface>.conf` (iface — `RIG_WEB_VPN_IFACE`, по
+умолчанию `wg0`; каталог — `RIG_WEB_VPN_CONF_DIR`). Бэкенд гоняет команды
+локально под `sudo -n` (сервис rig-web работает от того же пользователя).
+
+- статус: `GET /api/vpn/status` — `wg show <iface> json` (кэш 4 с): `up`,
+  возраст самого свежего handshake пира, rx/tx МиБ, endpoint пира;
+- переключение: `POST /api/vpn/action {"up": true|false}` —
+  `sudo -n wg-quick up|down <iface>`; в UI два клика («точно? ещё раз»),
+  как у «перезапустить»;
+- состояния кнопки: «VPN · вкл» — интерфейс поднят и handshake свежий
+  (< 180 с); «VPN · handshake истёк» — поднят, но свежего handshake нет;
+  «VPN · выкл» — сконфигурирован, но опущен; нет конфига — кнопки нет.
+
+### Заметка агентам: как завести VPN на новом риге
+
+1. Поставить `wireguard-tools` (бинари `wg` и `wg-quick`).
+2. Создать `/etc/wireguard/wg0.conf` обычным способом wg-quick (ключ,
+   peer, endpoint). Кнопка конфиг не создаёт — только поднимает/роняет.
+3. Проверить, что `sudo -n wg show wg0` и `sudo -n wg-quick up wg0`
+   проходят без пароля (иначе кнопка будет отдавать 502 с текстом sudo).
+4. Больше ничего не нужно: кнопка появится при следующем опросе статуса
+   (дашборд опрашивает его каждые 5 с).
+
+VPN не переключать без явной просьбы пользователя: `wg-quick down` роняет
+маршруты туннеля и может оборвать соединения других сервисов рига.
