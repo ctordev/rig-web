@@ -11,6 +11,7 @@ import {
   type StateSnapshot,
 } from "./api";
 import { toggleTheme, useTheme } from "./theme";
+import { VpnToggle } from "./components/VpnToggle";
 import { Dashboard } from "./views/Dashboard";
 import { Models } from "./views/Models";
 import { Strata } from "./views/Strata";
@@ -303,6 +304,7 @@ export default function App() {
               новая версия · обновить
             </button>
           )}
+          <VpnToggle />
           <button
             type="button"
             className="btn btn-sm theme-toggle"
