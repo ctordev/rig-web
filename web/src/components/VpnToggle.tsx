@@ -40,28 +40,27 @@ export function VpnToggle() {
     err ?? "клик — включить/выключить (wg-quick)",
   ].filter(Boolean).join(" · ");
 
+  const toggle = (up: boolean) => {
+    setBusy(true);
+    setErr(null);
+    vpnAction(up)
+      .then((r) => setVpn(r.status))
+      .catch((e) => setErr(errorText(e)))
+      .finally(() => setBusy(false));
+  };
+
   return (
-    <button
-      type="button"
-      className="vpn-switch"
-      data-state={state}
-      disabled={busy}
-      title={title}
-      aria-label="VPN (WireGuard)"
-      aria-pressed={vpn.up}
-      onClick={() => {
-        setBusy(true);
-        setErr(null);
-        vpnAction(!vpn.up)
-          .then((r) => setVpn(r.status))
-          .catch((e) => setErr(errorText(e)))
-          .finally(() => setBusy(false));
-      }}
-    >
-      <span className="vpn-switch-track" aria-hidden="true">
-        <span className="vpn-switch-knob" />
+    <label className="switch" data-state={state} title={title}>
+      <input
+        type="checkbox"
+        checked={vpn.up}
+        disabled={busy}
+        onChange={(e) => toggle(e.target.checked)}
+      />
+      <span className="switch-track">
+        <span className="switch-knob" />
       </span>
       VPN
-    </button>
+    </label>
   );
 }

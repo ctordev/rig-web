@@ -506,63 +506,18 @@ body {
   color: var(--ctl-active-ink, var(--accent));
 }
 
-/* VPN slider in the topbar (next to the theme switch): track + sliding knob.
-   off — dim track; on — accent; stale — amber (up but not carrying); err —
-   red with the reason in the tooltip */
-.vpn-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 6px;
-  border: none;
-  background: transparent;
-  color: var(--ctl-ink, var(--text-dim));
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-  flex: none;
-}
-
-.vpn-switch:disabled {
-  opacity: 0.55;
-  cursor: wait;
-}
-
-.vpn-switch-track {
-  position: relative;
-  width: 30px;
-  height: 16px;
-  border-radius: 999px;
-  background: var(--track-bg);
-  transition: background 0.15s;
-  flex: none;
-}
-
-.vpn-switch-knob {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--card);
-  transition: left 0.15s;
-}
-
-.vpn-switch[data-state="on"] .vpn-switch-track {
-  background: var(--accent);
-}
-
-.vpn-switch[data-state="on"] .vpn-switch-knob,
-.vpn-switch[data-state="stale"] .vpn-switch-knob {
-  left: 16px;
-}
-
-.vpn-switch[data-state="stale"] .vpn-switch-track {
+/* VPN switch state colours on top of the shared .switch look: amber when up
+   without a fresh handshake («поднят, но не несёт»), red when the last
+   toggle failed — the reused switch in the stats tab keeps its own look */
+.switch[data-state="stale"] input:checked + .switch-track {
   background: var(--warn-solid);
 }
 
-.vpn-switch[data-state="err"] .vpn-switch-track {
+.switch[data-state="stale"] input:checked + .switch-track .switch-knob {
+  background: #fff;
+}
+
+.switch[data-state="err"] .switch-track {
   background: var(--danger-solid);
 }
 
