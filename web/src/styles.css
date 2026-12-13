@@ -2006,6 +2006,17 @@ a.btn {
   min-width: 0;
 }
 
+/* caption for mini charts whose legend only lists per-card labels («GPU 1»,
+   «GPU 2»): the metric itself needs a title above the plot */
+.mini-cap {
+  font-size: 12px;
+  color: var(--text-faint);
+  margin: 0 0 2px 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .chart-fill {
   display: flex;
   flex-direction: column;

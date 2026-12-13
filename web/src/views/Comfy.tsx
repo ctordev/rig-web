@@ -652,11 +652,12 @@ export function Comfy({
             )}
           </div>
           <div className={`speed-mini-grid${pcieHist.ok ? "" : " speed-mini-grid-3"}`}>
-            {/* no titles above the charts: the legends carry the same text
-                («загрузка, %», «VRAM, ГиБ», «GPU N … °C») — a title would
-                only duplicate it. fill stretches the plots into whatever
-                free height the stretched card leaves (like the Strata tab) */}
+            {/* per-card legends list only «GPU N», so each plot gets a
+                one-line caption above it naming the metric. fill stretches
+                the plots into whatever free height the stretched card leaves
+                (like the Strata tab) */}
             <div className="speed-mini">
+              <div className="mini-cap">загрузка, %</div>
               <Chart
                 times={utilHist.times}
                 values={utilHist.series}
@@ -669,6 +670,7 @@ export function Comfy({
               />
             </div>
             <div className="speed-mini">
+              <div className="mini-cap">VRAM, ГиБ</div>
               <Chart
                 times={vramHist.times}
                 values={vramHist.series}
@@ -681,6 +683,7 @@ export function Comfy({
               />
             </div>
             <div className="speed-mini">
+              <div className="mini-cap">температура, °C</div>
               <Chart
                 times={tempHist.times}
                 values={tempHist.series}
