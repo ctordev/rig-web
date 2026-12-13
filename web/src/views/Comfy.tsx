@@ -23,6 +23,7 @@ import {
   pcieSum,
   storageGet,
   storageSet,
+  trailingMean,
   usePoll,
   type ComfyRun,
   type ComfyStageTime,
@@ -407,6 +408,12 @@ export function Comfy({
     }
     return { ok: true, times, vals };
   }, [points, activeIdxs, gpus]);
+  // the 30 s trailing mean of the sum line — the Strata tab's PCIe chart
+  // carries the same second series («среднее, МиБ/с»)
+  const pcieMean = useMemo(
+    () => trailingMean(pcieHist.times, pcieHist.vals, 30),
+    [pcieHist],
+  );
   // the progress bar follows the SSE snapshot; the 2 s status poll's copy is
   // only a fallback for the moment before the first frame arrives
   const prog = latest?.comfy?.progress ?? st?.progress ?? null;
@@ -653,8 +660,8 @@ export function Comfy({
           </div>
           <div className={`speed-mini-grid${pcieHist.ok ? "" : " speed-mini-grid-3"}`}>
             {/* per-card legends list only «GPU N», so each plot gets a
-                one-line caption above it naming the metric; the PCIe
-                caption also says the line is the sum over the cards.
+                one-line caption above it naming the metric; the PCIe plot
+                carries a trailing-mean second series, like the Strata tab.
                 fill stretches the plots into whatever free height the
                 stretched card leaves (like the Strata tab) */}
             <div className="speed-mini">
@@ -700,11 +707,14 @@ export function Comfy({
             </div>
             {pcieHist.ok && (
               <div className="speed-mini">
-                <div className="mini-cap">pcie io, МиБ/с · сумма карт</div>
+                <div className="mini-cap">обмен шины PCIe</div>
                 <Chart
                   times={pcieHist.times}
-                  values={[pcieHist.vals]}
-                  specs={[{ label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan }]}
+                  values={[pcieHist.vals, pcieMean]}
+                  specs={[
+                    { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
+                    { label: "среднее, МиБ/с", color: C.amber },
+                  ]}
                   height={110}
                   fill
                   windowSec={60}
