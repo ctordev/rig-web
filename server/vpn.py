@@ -28,8 +28,20 @@ def _conf_path() -> str:
 
 
 def configured() -> bool:
-    """A wg-quick config for the interface exists: the button's precondition."""
-    return os.path.isfile(_conf_path())
+    """A wg-quick config for the interface exists: the button's precondition.
+
+    /etc/wireguard is commonly root-only (700), where the backend user
+    cannot stat inside at all — a plain isfile would then hide the button
+    on a perfectly configured rig, so fall back to asking root."""
+    path = _conf_path()
+    if os.path.isfile(path):
+        return True
+    try:
+        r = subprocess.run(["sudo", "-n", "test", "-f", path],
+                           capture_output=True, timeout=5)
+    except Exception:  # noqa: BLE001 - no sudo: no button, not an error
+        return False
+    return r.returncode == 0
 
 
 def _show() -> dict | None:
