@@ -295,6 +295,18 @@ export function Dashboard({
   // drawing empty charts
   const pcieOk = gpus.some((g) => g.pcie_counters === true);
 
+  // token trio for the speed-card hint: the prompt total and the prompt-cache
+  // hold; cache is summed only when every slot reports it (same rule as the
+  // Strata tab — a partial sum must not read as the whole)
+  const tokSlots = latest?.strata?.monitor?.work?.slots ?? [];
+  const tokHeld = tokSlots
+    .map((c) => c.held_tokens)
+    .filter((v): v is number => v != null);
+  const tokCache = tokSlots.length > 0 && tokHeld.length === tokSlots.length
+    ? tokHeld.reduce((s, v) => s + v, 0)
+    : null;
+  const tokTotals = latest?.strata?.monitor?.totals ?? {};
+
   // «Процессы» block: the backend publishes the CPU and memory top lists
   // (union, ~80 rows); filtering and sorting happen here, seven rows shown
   const procs = latest?.procs?.top ?? [];
@@ -494,16 +506,27 @@ export function Dashboard({
             </div>
             {/* the live values live in the chart legends now (every chip of
                 the block carries them); this row keeps the one number no
-                chart draws — next to the lamps, so the card loses a line */}
-            <div
-              className="stat-total"
+                chart draws — as a lamp chip of its own, amber like the
+                «output всего» words in the token hint below */}
+            <span
+              className="state-chip total-out"
               title="output tokens с загрузки движка (серверный счётчик)"
             >
-              <div className="stat-label">output всего</div>
-              <div className="stat-value">
-                {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)}
-              </div>
-            </div>
+              <i />
+              {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)}
+            </span>
+          </div>
+          {/* token trio: the caption of the number above and the two
+              counters no chart draws; metric words in amber (theme-aware) */}
+          <div
+            className="hint tok-hints"
+            title="output — токены генерации с загрузки движка (число справа от лампочек); input — prompt-токены; cache — prompt-токены, удержанные слотами между запросами"
+          >
+            <span className="tok">output всего</span>{" "}
+            {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)} ·{" "}
+            <span className="tok">input</span>{" "}
+            {fmtCount(tokTotals.prompt_tokens ?? null)} ·{" "}
+            <span className="tok">cache</span> {fmtCount(tokCache)}
           </div>
           {/* The CPU card anchors the row height. The speed block no longer
               anchors it back: its charts are fill-mode with a low shrink

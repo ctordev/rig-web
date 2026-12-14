@@ -2797,16 +2797,28 @@ a.btn {
   min-width: 0;
 }
 
-.chips-row .stat-total {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
+/* the total wears its own lamp: an amber dot with a soft glow ties the chip
+   to the amber «output всего» words in the token hint below; tabular digits
+   keep the width from jumping as the counter grows */
+.chips-row .state-chip.total-out {
   margin-left: auto;
-  white-space: nowrap;
+  color: var(--text);
+  border-color: rgba(var(--amber-rgb), 0.45);
+  background: rgba(var(--amber-rgb), 0.1);
+  font-variant-numeric: tabular-nums;
 }
 
-.chips-row .stat-total .stat-label {
-  margin-bottom: 0;
+.chips-row .state-chip.total-out i {
+  background: var(--amber);
+  opacity: 1;
+  box-shadow: 0 0 6px 1px rgba(var(--amber-rgb), 0.55);
+}
+
+/* metric words of the token hint: amber — the theme carries its own amber
+   for the light theme, so the highlight reads there too */
+.hint .tok {
+  color: var(--amber);
+  font-weight: 600;
 }
 
 .state-chip {
