@@ -488,41 +488,28 @@ export function Dashboard({
             <Badge tone={speedBadge.tone}>{speedBadge.text}</Badge>
           }
         >
-          <div className="chips-row">
-            <div className="task-chips">
-              <span className={`state-chip idle${dashIdle ? " on" : ""}`}><i />Idle</span>
-              <span className={`state-chip queued${dashQueued > 0 ? " on" : ""}`}>
-                <i />Queued{dashQueued > 0 ? ` ×${dashQueued}` : ""}
-              </span>
-              <span className={`state-chip reading${dashReading > 0 ? " on" : ""}`}>
-                <i />Reading{dashReading > 1 ? ` ×${dashReading}` : ""}
-              </span>
-              <span className={`state-chip thinking${dashThinkingShown ? " on" : ""}`}>
-                <i />Thinking
-              </span>
-              <span className={`state-chip generating${dashGenerating > 0 ? " on" : ""}`}>
-                <i />Generating{dashGenerating > 1 ? ` ×${dashGenerating}` : ""}
-              </span>
-              <span className={`state-chip error${dashErr > 0 ? " on" : ""}`}><i />Error</span>
-            </div>
-            {/* the live values live in the chart legends now (every chip of
-                the block carries them); this row keeps the one number no
-                chart draws — as a lamp chip of its own, amber like the
-                «output всего» words in the token hint below */}
-            <span
-              className="state-chip total-out"
-              title="output tokens с загрузки движка (серверный счётчик)"
-            >
-              <i />
-              {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)}
+          <div className="task-chips">
+            <span className={`state-chip idle${dashIdle ? " on" : ""}`}><i />Idle</span>
+            <span className={`state-chip queued${dashQueued > 0 ? " on" : ""}`}>
+              <i />Queued{dashQueued > 0 ? ` ×${dashQueued}` : ""}
             </span>
+            <span className={`state-chip reading${dashReading > 0 ? " on" : ""}`}>
+              <i />Reading{dashReading > 1 ? ` ×${dashReading}` : ""}
+            </span>
+            <span className={`state-chip thinking${dashThinkingShown ? " on" : ""}`}>
+              <i />Thinking
+            </span>
+            <span className={`state-chip generating${dashGenerating > 0 ? " on" : ""}`}>
+              <i />Generating{dashGenerating > 1 ? ` ×${dashGenerating}` : ""}
+            </span>
+            <span className={`state-chip error${dashErr > 0 ? " on" : ""}`}><i />Error</span>
           </div>
           {/* the engine IO ledger: every counter the monitor reports —
-              output total (the chip above), input, cache hold, request
-              count; metric words in amber (theme-aware) */}
+              output total, input, cache hold, request count; the whole
+              line in amber (theme-aware) */}
           <div
             className="hint tok-hints"
-            title="output — токены генерации с загрузки движка (число справа от лампочек); input — prompt-токены; cache — prompt-токены, удержанные слотами между запросами; запросов — запросов принято с загрузки"
+            title="output — токены генерации с загрузки движка; input — prompt-токены; cache — prompt-токены, удержанные слотами между запросами; запросов — запросов принято с загрузки"
           >
             <span className="tok">output всего</span>{" "}
             {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)} ·{" "}

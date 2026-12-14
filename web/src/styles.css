@@ -2799,44 +2799,14 @@ a.btn {
   margin-bottom: 10px;
 }
 
-/* the lamps row and the «output всего» number share one line (lamps left,
-   number right): the card loses a row of vertical space. The number sits
-   at the far end, baseline-aligned with the chips; on narrow screens it
-   wraps under them instead of squeezing the chips */
-.chips-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 16px;
-  flex-wrap: wrap;
-  margin-bottom: 10px;
-}
-
-.chips-row .task-chips {
-  margin-bottom: 0;
-  flex: 1 1 320px;
-  min-width: 0;
-}
-
-/* the total wears its own lamp: an amber dot with a soft glow ties the chip
-   to the amber «output всего» words in the token hint below; tabular digits
-   keep the width from jumping as the counter grows */
-.chips-row .state-chip.total-out {
-  margin-left: auto;
-  color: var(--text);
-  border-color: rgba(var(--amber-rgb), 0.45);
-  background: rgba(var(--amber-rgb), 0.1);
-  font-variant-numeric: tabular-nums;
-}
-
-.chips-row .state-chip.total-out i {
-  background: var(--amber);
-  opacity: 1;
-  box-shadow: 0 0 6px 1px rgba(var(--amber-rgb), 0.55);
-}
-
 /* metric words of the token hint: amber — the theme carries its own amber
-   for the light theme, so the highlight reads there too */
+   for the light theme, so the highlight reads there too. The whole ledger
+   line is amber (words bold, numbers regular): a token counter the eye
+   has to hunt for in faint grey reads as «no numbers here» */
+.hint.tok-hints {
+  color: var(--amber);
+}
+
 .hint .tok {
   color: var(--amber);
   font-weight: 600;
