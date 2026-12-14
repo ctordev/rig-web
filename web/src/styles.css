@@ -2812,12 +2812,6 @@ a.btn {
   font-weight: 600;
 }
 
-/* one ledger entry per line: a short column reads cleaner than one long
-   smeared line, and a label can never drift away from its number */
-.hint.tok-hints .io-row {
-  display: block;
-}
-
 .state-chip {
   display: inline-flex;
   align-items: center;

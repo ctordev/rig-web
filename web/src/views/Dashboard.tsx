@@ -505,28 +505,31 @@ export function Dashboard({
             <span className={`state-chip error${dashErr > 0 ? " on" : ""}`}><i />Error</span>
           </div>
           {/* the engine IO ledger: every counter the monitor reports —
-              output total, input, cache hold, request count — one entry
-              per line; two-tone (words amber, numbers --text) */}
+              output total, input, cache hold, request count — on one
+              two-tone line; the same numbers repeat in the hover
+              tooltip, one per line */}
           <div
             className="hint tok-hints"
-            title="output — токены генерации с загрузки движка; input — prompt-токены; cache — prompt-токены, удержанные слотами между запросами; запросов — запросов принято с загрузки"
+            title={[
+              `output всего: ${fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)}`,
+              `input: ${fmtCount(tokTotals.prompt_tokens ?? null)}`,
+              `cache: ${fmtCount(tokCache)}`,
+              `запросов: ${fmtCount(tokTotals.requests ?? null)}`,
+              "",
+              "output — токены генерации с загрузки движка",
+              "input — prompt-токены",
+              "cache — prompt-токены, удержанные слотами между запросами",
+              "запросов — запросов принято с загрузки",
+            ].join("\n")}
           >
-            <span className="io-row">
-              <span className="tok">output всего</span>{" "}
-              {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)}
-            </span>
-            <span className="io-row">
-              <span className="tok">input</span>{" "}
-              {fmtCount(tokTotals.prompt_tokens ?? null)}
-            </span>
-            <span className="io-row">
-              <span className="tok">cache</span>{" "}
-              {fmtCount(tokCache)}
-            </span>
-            <span className="io-row">
-              <span className="tok">запросов</span>{" "}
-              {fmtCount(tokTotals.requests ?? null)}
-            </span>
+            <span className="tok">output всего</span>{" "}
+            {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)} ·{" "}
+            <span className="tok">input</span>{" "}
+            {fmtCount(tokTotals.prompt_tokens ?? null)} ·{" "}
+            <span className="tok">cache</span>{" "}
+            {fmtCount(tokCache)} ·{" "}
+            <span className="tok">запросов</span>{" "}
+            {fmtCount(tokTotals.requests ?? null)}
           </div>
           {/* The CPU card anchors the row height. The speed block no longer
               anchors it back: its charts are fill-mode with a low shrink
