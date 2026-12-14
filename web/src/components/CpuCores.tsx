@@ -346,6 +346,9 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
 
   // draw on data / size changes…
   useEffect(() => {
+    // спрятанная вкладка — не рисуем (см. Chart.tsx): следующие точки
+    // дорисуют сетку, когда вкладка вернётся
+    if (document.hidden) return;
     try {
       draw();
     } catch (e) {
@@ -370,6 +373,8 @@ export function CpuCores({ points }: { points: StateSnapshot[] }) {
     let lastStep = 0;
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
+      // спрятанная вкладка — не перерисовывать (см. Chart.tsx)
+      if (document.hidden) return;
       if (now - lastStep < STEP_MS) return;
       lastStep = now;
       const h = histRef.current;

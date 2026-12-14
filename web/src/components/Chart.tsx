@@ -814,6 +814,12 @@ export function Chart({
 
   // push new data on every tick
   useEffect(() => {
+    // Спрятанная вкладка браузера: canvas никто не видит, rAF-тикер браузер
+    // и так поставил на паузу — не тратим кадры на setData и перекраску
+    // overlay. Вкладка вернулась — ближайший снапшот (≤TICK_SEC) дорисует
+    // актуальное окно, а SNAP_AHEAD ниже щёлкнет к фронту данных вместо
+    // прокрутки пропущенного интервала.
+    if (document.hidden) return;
     const chart = chartRef.current;
     if (!chart) return;
     // new buffers: the overlay layer cache must rebuild (paths, gradients)
@@ -865,6 +871,14 @@ export function Chart({
     // redraws land in one frame; a random offset spreads them across the step
     let nextFire = -1;
     return subscribeTick((now) => {
+      // спрятанная вкладка: окно не двигать и overlay не перекрашивать.
+      // Браузер обычно сам ставит rAF на паузу — это страховка для сред,
+      // где он этого не делает; nextFire сбрасывается, чтобы при возврате
+      // график не догонял пропущенное серией срабатываний.
+      if (document.hidden) {
+        nextFire = -1;
+        return;
+      }
       if (nextFire < 0) nextFire = now + Math.random() * STEP_MS;
       if (now < nextFire) return;
       nextFire += STEP_MS;
