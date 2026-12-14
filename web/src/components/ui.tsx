@@ -85,33 +85,68 @@ export function EmptyState({ icon, title, hint }: { icon?: ReactNode; title: str
   );
 }
 
-/* Global hover-hint layer: the native title bubble's behaviour — the
-   bubble sits next to the cursor — with the app's own skin. CSS ::after
-   cannot read the cursor position, so one fixed bubble follows the mouse
-   over any [data-tip] element: shown on enter, follows while inside,
-   hidden on leave, on scroll and on window blur. It flips to the other
-   side of the cursor near the viewport edges and never takes the pointer */
+/* Global hover-hint layer: the native title bubble's behaviour — a delay
+   while the cursor rests over the element, then the bubble next to the
+   cursor — with the app's own skin. CSS ::after cannot read the cursor
+   position or delay, so one fixed bubble follows the mouse over any
+   [data-tip] element: shown after TIP_DELAY ms of stillness (any move
+   restarts the clock), follows while inside, hidden on leave, on scroll
+   and on window blur. It flips past the cursor near the viewport edges
+   and never takes the pointer */
+const TIP_DELAY = 600;
+
 export function TipLayer() {
   const [tip, setTip] = useState<{ text: string; x: number; y: number } | null>(null);
   const curRef = useRef<Element | null>(null);
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const posRef = useRef({ x: 0, y: 0 });
 
   useEffect(() => {
+    const clearTimer = () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+    const arm = (el: Element) => {
+      clearTimer();
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setTip({
+          text: el.getAttribute("data-tip") ?? "",
+          x: posRef.current.x,
+          y: posRef.current.y,
+        });
+      }, TIP_DELAY);
+    };
     const onOver = (e: MouseEvent) => {
       const t = e.target instanceof Element ? e.target.closest("[data-tip]") : null;
       if (t === curRef.current) return;
       curRef.current = t;
-      setTip(t ? { text: t.getAttribute("data-tip") ?? "", x: e.clientX, y: e.clientY } : null);
+      posRef.current = { x: e.clientX, y: e.clientY };
+      setTip(null);
+      if (t) arm(t);
+      else clearTimer();
     };
     const onMove = (e: MouseEvent) => {
       if (!curRef.current) return;
-      setTip((p) => (p ? { ...p, x: e.clientX, y: e.clientY } : p));
+      posRef.current = { x: e.clientX, y: e.clientY };
+      // a moving cursor must not raise the bubble: the stillness clock
+      // restarts while the hint is pending, and once shown the bubble
+      // simply keeps following the cursor
+      if (timerRef.current !== null) arm(curRef.current);
+      else setTip((p) => (p ? { ...p, x: e.clientX, y: e.clientY } : p));
     };
     const hide = () => {
       curRef.current = null;
+      clearTimer();
       setTip(null);
     };
-    const onScroll = () => hide();
+    const onScroll = () => {
+      clearTimer();
+      setTip(null);
+    };
     const onLeave = (e: MouseEvent) => {
       if (!e.relatedTarget) hide();
     };
@@ -121,6 +156,7 @@ export function TipLayer() {
     document.addEventListener("scroll", onScroll, true);
     window.addEventListener("blur", hide);
     return () => {
+      clearTimer();
       document.removeEventListener("mouseover", onOver);
       document.removeEventListener("mousemove", onMove);
       document.removeEventListener("mouseleave", onLeave);
