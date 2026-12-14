@@ -295,9 +295,10 @@ export function Dashboard({
   // drawing empty charts
   const pcieOk = gpus.some((g) => g.pcie_counters === true);
 
-  // token trio for the speed-card hint: the prompt total and the prompt-cache
-  // hold; cache is summed only when every slot reports it (same rule as the
-  // Strata tab — a partial sum must not read as the whole)
+  // engine IO ledger for the speed-card hint: the request count, the prompt
+  // total and the prompt-cache hold; cache is summed only when every slot
+  // reports it (same rule as the Strata tab — a partial sum must not read
+  // as the whole)
   const tokSlots = latest?.strata?.monitor?.work?.slots ?? [];
   const tokHeld = tokSlots
     .map((c) => c.held_tokens)
@@ -516,17 +517,21 @@ export function Dashboard({
               {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)}
             </span>
           </div>
-          {/* token trio: the caption of the number above and the two
-              counters no chart draws; metric words in amber (theme-aware) */}
+          {/* the engine IO ledger: every counter the monitor reports —
+              output total (the chip above), input, cache hold, request
+              count; metric words in amber (theme-aware) */}
           <div
             className="hint tok-hints"
-            title="output — токены генерации с загрузки движка (число справа от лампочек); input — prompt-токены; cache — prompt-токены, удержанные слотами между запросами"
+            title="output — токены генерации с загрузки движка (число справа от лампочек); input — prompt-токены; cache — prompt-токены, удержанные слотами между запросами; запросов — запросов принято с загрузки"
           >
             <span className="tok">output всего</span>{" "}
             {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)} ·{" "}
             <span className="tok">input</span>{" "}
             {fmtCount(tokTotals.prompt_tokens ?? null)} ·{" "}
-            <span className="tok">cache</span> {fmtCount(tokCache)}
+            <span className="tok">cache</span>{" "}
+            {fmtCount(tokCache)} ·{" "}
+            <span className="tok">запросов</span>{" "}
+            {fmtCount(tokTotals.requests ?? null)}
           </div>
           {/* The CPU card anchors the row height. The speed block no longer
               anchors it back: its charts are fill-mode with a low shrink
