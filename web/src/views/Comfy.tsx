@@ -148,9 +148,10 @@ export function Comfy({
   // live device table and the button that opens it)
   const [gpuOpen, setGpuOpen] = useState(false);
   // the stage window: a small panel under the progress bar, hidden by its
-  // button; the choice persists across reloads
+  // button; the choice persists across reloads. Hidden by default — stage
+  // timings are reference data, the live view is the progress bar above.
   const [stagesOpen, setStagesOpen] = useState(
-    () => storageGet("comfy-stages-open") !== "0",
+    () => storageGet("comfy-stages-open") === "1",
   );
   const toggleStages = () =>
     setStagesOpen((v) => {
@@ -385,6 +386,19 @@ export function Comfy({
     })),
     [activeIdxs],
   );
+  // Ось VRAM — с фиксированным максимумом: объём памяти карты, а не авто-
+  // диапазон по данным (как на RAM-графике дашборда): высота заливки всегда
+  // читается как доля памяти всей карты. Если у задействованных карт разные
+  // объёмы, ось одна на все, поэтому берём наибольший.
+  const vramMaxGiB = useMemo(() => {
+    let max: number | null = null;
+    for (const idx of activeIdxs) {
+      const g = gpus.find((x) => x.idx === idx);
+      const cap = g?.mem_total_mib != null ? g.mem_total_mib / 1024 : null;
+      if (cap != null && (max == null || cap > max)) max = cap;
+    }
+    return max;
+  }, [gpus, activeIdxs]);
   // PCIe throughput of the cards the process involves, summed the way the
   // Strata tab sums its engine devices. If any of them has no throughput
   // source (AMD without RSMI counters), the whole chart is hidden — a
@@ -688,6 +702,7 @@ export function Comfy({
                 windowSec={60}
                 fmt={(v) => fmtNum(v, 1)}
                 yMinFixed={0}
+                yMaxFixed={vramMaxGiB}
               />
             </div>
             <div className="speed-mini">

@@ -316,12 +316,16 @@ export function Chart({
       // would NaN every position and kill the axis, so both fall back to a
       // 1-unit top (uPlot's own default maps an all-zero counter to
       // [0, 100]; 1 unit keeps the tick labels sane).
+      // With yMaxFixed too, the scale is fully fixed: bottom and top both
+      // pinned, the fill height reads against the pinned top (VRAM chart:
+      // max = the card's memory).
       scales.y = {
         range: (
           _self: uPlot,
           _initMin: number | null,
           initMax: number | null,
         ) => {
+          if (yMaxFixed != null) return [yMinFixed, yMaxFixed];
           if (!Number.isFinite(initMax as number) || (initMax as number) <= yMinFixed)
             return [yMinFixed, yMinFixed + 1];
           const m = initMax as number;
