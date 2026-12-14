@@ -2812,6 +2812,13 @@ a.btn {
   font-weight: 600;
 }
 
+/* light theme: the numbers go near-black (--text), the words stay amber —
+   amber digits on a white card wash out, and the two-tone ledger reads
+   sharper; the dark theme keeps the whole line amber */
+[data-theme="light"] .hint.tok-hints {
+  color: var(--text);
+}
+
 .state-chip {
   display: inline-flex;
   align-items: center;
