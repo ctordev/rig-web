@@ -11,6 +11,7 @@ import {
   type StateSnapshot,
 } from "./api";
 import { toggleTheme, useTheme } from "./theme";
+import { TipLayer } from "./components/ui";
 import { VpnToggle } from "./components/VpnToggle";
 import { Dashboard } from "./views/Dashboard";
 import { Models } from "./views/Models";
@@ -356,6 +357,7 @@ export default function App() {
           </ChunkErrorBoundary>
         </div>
       </main>
+      <TipLayer />
     </div>
   );
 }

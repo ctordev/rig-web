@@ -2812,71 +2812,15 @@ a.btn {
   font-weight: 600;
 }
 
-/* the IO ledger's hover tooltip: a themed note of its own — the OS-drawn
-   title bubble has no style to speak of and ignores the theme. CSS-only:
-   the wrapper takes tabIndex so keyboard focus opens it as well; the
-   tooltip never takes the pointer (pointer-events: none) */
-.io-wrap {
-  position: relative;
-}
-
-.io-tip {
-  display: none;
-  position: absolute;
-  z-index: 40;
-  top: calc(100% + 6px);
-  left: 0;
-  max-width: min(460px, 90vw);
-  padding: 8px 12px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: var(--shadow);
-  font-size: 12px;
-  line-height: 1.65;
-  color: var(--text);
-  pointer-events: none;
-}
-
-.io-wrap:hover .io-tip,
-.io-wrap:focus-within .io-tip {
-  display: block;
-}
-
-/* number rows stay on one line each; the gloss wraps at max-width */
-.io-tip-row {
-  display: block;
-  white-space: nowrap;
-}
-
-.io-tip-gap {
-  display: block;
-  height: 6px;
-}
-
-.io-tip-gloss {
-  display: block;
-  color: var(--text-faint);
-}
-
 /* ------------------------------------------------------- hover hints -- */
-/* the styled replacement for the OS title bubble: the native tooltip
-   ignores the theme and cannot be styled, so hint text lives in data-tip
-   (the title attribute is gone — only one bubble can ever show). CSS-only:
-   hover opens it and the bubble never takes the pointer; inside the
-   scrollable tables it can be cut by the scroller's edge, the price of
-   not showing an OS-drawn popup there */
-[data-tip] {
-  position: relative;
-}
-
-[data-tip]::after {
-  content: attr(data-tip);
-  display: none;
-  position: absolute;
-  z-index: 60;
-  left: 0;
-  top: calc(100% + 6px);
+/* the hover-hint bubble (TipLayer in ui.tsx): the native title bubble's
+   behaviour — it sits next to the cursor — with the app's own skin. The
+   text lives in data-tip (the title attribute is gone, so only one bubble
+   can ever show). Fixed positioning: no scroll container clips it, unlike
+   a bubble anchored to the element. The bubble never takes the pointer */
+.tip-float {
+  position: fixed;
+  z-index: 80;
   width: max-content;
   max-width: min(460px, 90vw);
   padding: 6px 10px;
@@ -2893,10 +2837,6 @@ a.btn {
   text-transform: none;
   letter-spacing: normal;
   pointer-events: none;
-}
-
-[data-tip]:hover::after {
-  display: block;
 }
 
 .state-chip {

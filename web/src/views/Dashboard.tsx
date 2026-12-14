@@ -506,10 +506,22 @@ export function Dashboard({
           </div>
           {/* the engine IO ledger: every counter the monitor reports —
               output total, input, cache hold, request count — on one
-              two-tone line; hovering lifts a styled tooltip (the OS title
-              bubble is ugly and unthemeable) with the same numbers one
-              per line plus the plain-language gloss */}
-          <div className="hint tok-hints io-wrap" tabIndex={0}>
+              two-tone line; the same numbers, one per line plus the
+              plain-language gloss, ride in the hover bubble (data-tip) */}
+          <div
+            className="hint tok-hints"
+            data-tip={[
+              `output всего: ${fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)}`,
+              `input: ${fmtCount(tokTotals.prompt_tokens ?? null)}`,
+              `cache: ${fmtCount(tokCache)}`,
+              `запросов: ${fmtCount(tokTotals.requests ?? null)}`,
+              "",
+              "output — токены генерации с загрузки движка",
+              "input — prompt-токены",
+              "cache — prompt-токены, удержанные слотами между запросами",
+              "запросов — запросов принято с загрузки",
+            ].join("\n")}
+          >
             <span className="tok">output всего</span>{" "}
             {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)} ·{" "}
             <span className="tok">input</span>{" "}
@@ -518,29 +530,6 @@ export function Dashboard({
             {fmtCount(tokCache)} ·{" "}
             <span className="tok">запросов</span>{" "}
             {fmtCount(tokTotals.requests ?? null)}
-            <span className="io-tip" role="tooltip">
-              <span className="io-tip-row">
-                <span className="tok">output всего</span>{" "}
-                {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)}
-              </span>
-              <span className="io-tip-row">
-                <span className="tok">input</span>{" "}
-                {fmtCount(tokTotals.prompt_tokens ?? null)}
-              </span>
-              <span className="io-tip-row">
-                <span className="tok">cache</span>{" "}
-                {fmtCount(tokCache)}
-              </span>
-              <span className="io-tip-row">
-                <span className="tok">запросов</span>{" "}
-                {fmtCount(tokTotals.requests ?? null)}
-              </span>
-              <span className="io-tip-gap" />
-              <span className="io-tip-gloss">output — токены генерации с загрузки движка</span>
-              <span className="io-tip-gloss">input — prompt-токены</span>
-              <span className="io-tip-gloss">cache — prompt-токены, удержанные слотами между запросами</span>
-              <span className="io-tip-gloss">запросов — запросов принято с загрузки</span>
-            </span>
           </div>
           {/* The CPU card anchors the row height. The speed block no longer
               anchors it back: its charts are fill-mode with a low shrink

@@ -1,6 +1,6 @@
 // Small shared presentational components: cards, stats, badges.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 export function Card({
   title,
@@ -81,6 +81,77 @@ export function EmptyState({ icon, title, hint }: { icon?: ReactNode; title: str
       {icon && <div className="empty-icon">{icon}</div>}
       <div className="empty-title">{title}</div>
       {hint && <div className="empty-hint">{hint}</div>}
+    </div>
+  );
+}
+
+/* Global hover-hint layer: the native title bubble's behaviour — the
+   bubble sits next to the cursor — with the app's own skin. CSS ::after
+   cannot read the cursor position, so one fixed bubble follows the mouse
+   over any [data-tip] element: shown on enter, follows while inside,
+   hidden on leave, on scroll and on window blur. It flips to the other
+   side of the cursor near the viewport edges and never takes the pointer */
+export function TipLayer() {
+  const [tip, setTip] = useState<{ text: string; x: number; y: number } | null>(null);
+  const curRef = useRef<Element | null>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onOver = (e: MouseEvent) => {
+      const t = e.target instanceof Element ? e.target.closest("[data-tip]") : null;
+      if (t === curRef.current) return;
+      curRef.current = t;
+      setTip(t ? { text: t.getAttribute("data-tip") ?? "", x: e.clientX, y: e.clientY } : null);
+    };
+    const onMove = (e: MouseEvent) => {
+      if (!curRef.current) return;
+      setTip((p) => (p ? { ...p, x: e.clientX, y: e.clientY } : p));
+    };
+    const hide = () => {
+      curRef.current = null;
+      setTip(null);
+    };
+    const onScroll = () => hide();
+    const onLeave = (e: MouseEvent) => {
+      if (!e.relatedTarget) hide();
+    };
+    document.addEventListener("mouseover", onOver);
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseleave", onLeave);
+    document.addEventListener("scroll", onScroll, true);
+    window.addEventListener("blur", hide);
+    return () => {
+      document.removeEventListener("mouseover", onOver);
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseleave", onLeave);
+      document.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("blur", hide);
+    };
+  }, []);
+
+  // keep the bubble on screen: flip past the cursor when the right or
+  // bottom edge is in the way
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el || !tip) return;
+    const r = el.getBoundingClientRect();
+    let left = tip.x + 14;
+    let top = tip.y + 18;
+    if (left + r.width > window.innerWidth - 8) left = tip.x - r.width - 12;
+    if (top + r.height > window.innerHeight - 8) top = tip.y - r.height - 12;
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }, [tip]);
+
+  if (!tip) return null;
+  return (
+    <div
+      ref={boxRef}
+      className="tip-float"
+      style={{ left: tip.x + 14, top: tip.y + 18 }}
+      role="tooltip"
+    >
+      {tip.text}
     </div>
   );
 }
