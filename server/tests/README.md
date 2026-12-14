@@ -45,6 +45,9 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=server:server/tests \
   power/config/editable/systemctl.
 - `test_qa5_progress_node.py` — импорт узла с fake `PromptServer`,
   прозрачный `send_sync`, диск, ring, writer, фильтр payload, mode 0600.
+- `test_qa6_resume.py` — журнал последней модели (lastmodel) и автозапуск при
+  старте демона: adopt чужой модели с порта, запуск запомненной, отказ
+  остановленной, fake-режим без потока.
 
 ## Ожидаемые падения
 

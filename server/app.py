@@ -67,6 +67,9 @@ async def lifespan(app: FastAPI):
     usage.start_worker()   # request journal + energy integration
     _gpus()                # the settings form's GPU list, fixed at daemon start
     comfy_progress = comfy.start_progress()   # the ComfyUI run-progress reader
+    # Автозапуск последней запущенной модели: журнал last_model.json +
+    # состояние движка решают, запускать ли стартер (см. strata.resume_once).
+    models_ctl.start_resume_thread()
     try:
         yield
     finally:
