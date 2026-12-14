@@ -2812,6 +2812,53 @@ a.btn {
   font-weight: 600;
 }
 
+/* the IO ledger's hover tooltip: a themed note of its own — the OS-drawn
+   title bubble has no style to speak of and ignores the theme. CSS-only:
+   the wrapper takes tabIndex so keyboard focus opens it as well; the
+   tooltip never takes the pointer (pointer-events: none) */
+.io-wrap {
+  position: relative;
+}
+
+.io-tip {
+  display: none;
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 6px);
+  left: 0;
+  max-width: min(460px, 90vw);
+  padding: 8px 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text);
+  pointer-events: none;
+}
+
+.io-wrap:hover .io-tip,
+.io-wrap:focus-within .io-tip {
+  display: block;
+}
+
+/* number rows stay on one line each; the gloss wraps at max-width */
+.io-tip-row {
+  display: block;
+  white-space: nowrap;
+}
+
+.io-tip-gap {
+  display: block;
+  height: 6px;
+}
+
+.io-tip-gloss {
+  display: block;
+  color: var(--text-faint);
+}
+
 .state-chip {
   display: inline-flex;
   align-items: center;
