@@ -2799,24 +2799,17 @@ a.btn {
   margin-bottom: 10px;
 }
 
-/* metric words of the token hint: amber — the theme carries its own amber
-   for the light theme, so the highlight reads there too. The whole ledger
-   line is amber (words bold, numbers regular): a token counter the eye
-   has to hunt for in faint grey reads as «no numbers here» */
+/* the ledger is two-tone in both themes: metric words in amber (the theme
+   carries its own amber), numbers in --text (near-white on dark, near-black
+   on light) — digits in the same amber as the words merge into one smear,
+   and faint grey digits read as «no numbers here» */
 .hint.tok-hints {
-  color: var(--amber);
+  color: var(--text);
 }
 
 .hint .tok {
   color: var(--amber);
   font-weight: 600;
-}
-
-/* light theme: the numbers go near-black (--text), the words stay amber —
-   amber digits on a white card wash out, and the two-tone ledger reads
-   sharper; the dark theme keeps the whole line amber */
-[data-theme="light"] .hint.tok-hints {
-  color: var(--text);
 }
 
 .state-chip {
