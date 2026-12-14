@@ -635,7 +635,7 @@ export function Stats() {
           type="button"
           className={`chip${cum ? " chip-active" : ""}`}
           onClick={() => setCum((c) => !c)}
-          title="Каждый столбец — сумма с начала периода по этот час/день включительно, а не значение за сам интервал: сколько накопилось к этому моменту"
+          data-tip="Каждый столбец — сумма с начала периода по этот час/день включительно, а не значение за сам интервал: сколько накопилось к этому моменту"
         >
           Накопительно
         </button>
@@ -775,8 +775,8 @@ export function Stats() {
                     {reusedOn && <th className="num">prompt reused</th>}
                     <th className="num">вывод</th>
                     <th className="num">генерация</th>
-                    <th className="num" title="путь GEN: запросы без перекрыва, окно — до 1000 последних использований пути">соло</th>
-                    <th className="num" title="путь слотов: суммарно по перекрывающимся потокам, окно — до 1000 последних использований пути">мульти</th>
+                    <th className="num" data-tip="путь GEN: запросы без перекрыва, окно — до 1000 последних использований пути">соло</th>
+                    <th className="num" data-tip="путь слотов: суммарно по перекрывающимся потокам, окно — до 1000 последних использований пути">мульти</th>
                     <th className="num">API</th>
                     <th className="num">последний</th>
                     <th></th>
@@ -797,7 +797,7 @@ export function Stats() {
                       <td className={inactive ? "cmd cmd-cell" : "cmd"}>
                         {inactive ? (
                           <>
-                            <span className="cmd-name" title={m.model}>{m.model}</span>
+                            <span className="cmd-name" data-tip={m.model}>{m.model}</span>
                             <Badge tone="warn" title="стартер удалён с рига — конфигурация неактивна; строка живёт только в журнале">
                               неактивна
                             </Badge>
@@ -813,13 +813,13 @@ export function Stats() {
                       <td className="num">{fmtHours(m.decode_ms)}</td>
                       <td
                         className="num"
-                        title={sp && sp.tps_stream > 0 ? `путь GEN: один поток · окно — последние ${sp.solo_requests} использований` : undefined}
+                        data-tip={sp && sp.tps_stream > 0 ? `путь GEN: один поток · окно — последние ${sp.solo_requests} использований` : undefined}
                       >
                         {sp && sp.tps_stream > 0 ? `${sp.tps_stream.toFixed(0)} t/s` : "—"}
                       </td>
                       <td
                         className="num"
-                        title={sp && sp.tps > 0 ? `путь слотов: суммарно · окно — последние ${sp.multi_requests} использований` : undefined}
+                        data-tip={sp && sp.tps > 0 ? `путь слотов: суммарно · окно — последние ${sp.multi_requests} использований` : undefined}
                       >
                         {sp && sp.tps > 0 ? `${sp.tps.toFixed(0)} t/s` : "—"}
                       </td>
@@ -830,7 +830,7 @@ export function Stats() {
                           type="button"
                           className={`btn btn-sm${raw !== null && confirmRow === raw ? " btn-danger" : ""}`}
                           disabled={raw === null}
-                          title={raw === null
+                          data-tip={raw === null
                             ? "сервер не отдал ключ модели — обновите страницу"
                             : undefined}
                           onClick={() => {

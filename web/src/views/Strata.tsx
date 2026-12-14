@@ -736,7 +736,7 @@ export function Strata({
                       {c.request_id && (
                         <div className="slot-line">
                           <span className="slot-k">req</span>
-                          <span className="slot-v mono slot-req" title={c.request_id}>{c.request_id}</span>
+                          <span className="slot-v mono slot-req" data-tip={c.request_id}>{c.request_id}</span>
                         </div>
                       )}
                     </div>
@@ -829,7 +829,7 @@ export function Strata({
                         {r.group != null ? ` · G${r.group}` : ""}
                       </td>
                       <td className="num">{promptLabel}</td>
-                      <td className="num" title={lv && opActive ? "счётчик из /metrics live (у соло-пути своих полей в телеметрии нет)" : undefined}>
+                      <td className="num" data-tip={lv && opActive ? "счётчик из /metrics live (у соло-пути своих полей в телеметрии нет)" : undefined}>
                         {fmtTok(out)}
                       </td>
                       <td className="num">{rate != null ? num(rate, 1) : "—"}</td>
@@ -904,10 +904,10 @@ export function Strata({
                         <td className="num">{fmtTok(r.prompt_tokens)}</td>
                         <td className="num">{reuse != null ? `${num(reuse, 0)} %` : "—"}</td>
                         <td className="num">{fmtTok(r.output_tokens)}</td>
-                        <td className="num" title={r.prompt_ms != null ? `${num(r.prompt_ms, 0)} мс` : undefined}>
+                        <td className="num" data-tip={r.prompt_ms != null ? `${num(r.prompt_ms, 0)} мс` : undefined}>
                           {prefillRate != null ? num(prefillRate, 0) : "—"}
                         </td>
-                        <td className="num" title={r.decode_ms != null ? `${num(r.decode_ms, 0)} мс` : undefined}>
+                        <td className="num" data-tip={r.decode_ms != null ? `${num(r.decode_ms, 0)} мс` : undefined}>
                           {decodeRate != null ? num(decodeRate, 1) : "—"}
                         </td>
                         <td className="num">{num(r.first_engine_token_s, 2)} с</td>

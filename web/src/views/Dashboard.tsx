@@ -56,7 +56,7 @@ function GpuBar({
   value?: string | null;
 }) {
   return (
-    <div className="gpu-bar" title={title}>
+    <div className="gpu-bar" data-tip={title}>
       <span className="gpu-bar-icon" style={{ color }}>{icon}</span>
       {value != null && <span className="gpu-bar-val">{value}</span>}
       <span className="gpu-bar-track">
@@ -452,7 +452,7 @@ export function Dashboard({
                 {/* temperature: no caption text (the label is a tooltip), the
                     value sits on the graph, the graph is squeezed into a small
                     frame; same y-bounds as the GPU temperature charts */}
-                <div className="cpu-temp" title="температура процессора (пакет)">
+                <div className="cpu-temp" data-tip="температура процессора (пакет)">
                   <div className="cpu-temp-frame">
                     <span
                       className="cpu-temp-val"
@@ -713,7 +713,7 @@ export function Dashboard({
                         key={c.key}
                         className={`procs-sort${c.num ? " num" : ""}`}
                         onClick={() => toggleProcSort(c.key)}
-                        title="сортировать"
+                        data-tip="сортировать"
                       >
                         {c.label}
                         {procSort === c.key ? (procDesc ? " ↓" : " ↑") : ""}
@@ -725,7 +725,7 @@ export function Dashboard({
                   {procsShown.map((p) => (
                     <tr key={p.pid} className={isHotProc(p) ? "hot" : ""}>
                       <td className="mono">{p.pid}</td>
-                      <td className="mono cmd" title={p.cmd}>{p.name}</td>
+                      <td className="mono cmd" data-tip={p.cmd}>{p.name}</td>
                       <td className="num">{fmtNum(p.cpu_pct, 1)}</td>
                       <td className="num">{fmtNum(p.mem_pct, 1)}</td>
                       <td className="num">{fmtNum(p.rss_mib, 1)}</td>
@@ -753,13 +753,13 @@ export function Dashboard({
                   <div
                     key={f.mount}
                     className={`fs-row${f.pct >= 90 ? " crit" : f.pct >= 75 ? " warn" : ""}`}
-                    title={`${f.device} · ${f.fstype}`}
+                    data-tip={`${f.device} · ${f.fstype}`}
                   >
-                    <span className="fs-mount mono" title={f.mount}>{f.mount}</span>
+                    <span className="fs-mount mono" data-tip={f.mount}>{f.mount}</span>
                     <span className="fs-bar">
                       <i style={{ width: `${Math.min(100, f.pct)}%` }} />
                     </span>
-                    <span className="fs-space mono" title="свободно / всего">
+                    <span className="fs-space mono" data-tip="свободно / всего">
                       {fmtNum(f.free_gib, 1)} / {fmtNum(f.total_gib, 1)} ГиБ
                     </span>
                     <span className="fs-pct mono">{f.pct} %</span>
@@ -788,7 +788,7 @@ export function Dashboard({
                     {topProcs.map((p) => (
                       <tr key={p.pid} className={isHotProc(p) ? "hot" : ""}>
                         <td className="mono">{p.pid}</td>
-                        <td className="mono cmd" title={p.cmd}>{p.cmd}</td>
+                        <td className="mono cmd" data-tip={p.cmd}>{p.cmd}</td>
                         <td className="num">{fmtNum(p.read_mib_s, 1)}</td>
                         <td className="num">{fmtNum(p.write_mib_s, 1)}</td>
                       </tr>

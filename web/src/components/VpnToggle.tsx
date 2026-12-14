@@ -50,7 +50,7 @@ export function VpnToggle() {
   };
 
   return (
-    <label className="switch" data-state={state} title={title}>
+    <label className="switch" data-state={state} data-tip={title}>
       <input
         type="checkbox"
         checked={vpn.up}

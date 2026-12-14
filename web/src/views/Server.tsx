@@ -492,7 +492,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
                   <button
                     type="button"
                     className="term-tab-btn"
-                    title="новый shell на месте этого"
+                    data-tip="новый shell на месте этого"
                     onClick={(e) => {
                       e.stopPropagation();
                       void restartDeadTab(id);
@@ -503,7 +503,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
                   <button
                     type="button"
                     className="term-tab-btn"
-                    title="закрыть вкладку"
+                    data-tip="закрыть вкладку"
                     onClick={(e) => {
                       e.stopPropagation();
                       dismissDeadTab(id);
@@ -517,7 +517,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
                   <button
                     type="button"
                     className={`term-tab-btn${armedRestart ? " term-tab-armed" : ""}`}
-                    title="перезапуск: убить shell и его процессы, начать новый (два клика)"
+                    data-tip="перезапуск: убить shell и его процессы, начать новый (два клика)"
                     onClick={(e) => {
                       e.stopPropagation();
                       arm(id, "restart");
@@ -528,7 +528,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
                   <button
                     type="button"
                     className={`term-tab-btn${armedKill ? " term-tab-armed" : ""}`}
-                    title="закрыть сессию: убить shell и его процессы (два клика)"
+                    data-tip="закрыть сессию: убить shell и его процессы (два клика)"
                     onClick={(e) => {
                       e.stopPropagation();
                       arm(id, "kill");
@@ -544,7 +544,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
         <button
           type="button"
           className="term-tab term-tab-add"
-          title="новый терминал"
+          data-tip="новый терминал"
           disabled={disabled || !loaded || creating}
           onClick={() => void createNew()}
         >

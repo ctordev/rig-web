@@ -261,10 +261,10 @@ export default function App() {
               type="button"
               className={`nav-item${tab === t.id ? " nav-item-active" : ""}`}
               onClick={() => setTab(t.id)}
-              title={t.label}
+              data-tip={t.label}
             >
               <span className="nav-icon">{t.icon}</span>
-              {/* phones drop the label (icons only, ≤480 px); the title
+              {/* phones drop the label (icons only, ≤480 px); the tip
                   above keeps the name available either way */}
               <span className="nav-label">{t.label}</span>
             </button>
@@ -276,7 +276,7 @@ export default function App() {
               on trouble and in the tooltip */}
           <span
             className={`conn${sse.connected ? " conn-on" : " conn-off"}`}
-            title={sse.connected ? "поток данных" : sse.lastError ?? "подключение…"}
+            data-tip={sse.connected ? "поток данных" : sse.lastError ?? "подключение…"}
           >
             <span className="dot" />
             {!sse.connected && (
@@ -289,7 +289,7 @@ export default function App() {
               the red "stopped" state on every load */}
           <span
             className={`engine-pill${latest == null ? "" : engineUp ? " engine-on" : " engine-off"}`}
-            title={enginePillText}
+            data-tip={enginePillText}
           >
             <span className="dot" />
             {enginePillText}
@@ -298,7 +298,7 @@ export default function App() {
             <button
               type="button"
               className="btn btn-sm ver-chip"
-              title="на сервере сборка новее, страница показывает старую"
+              data-tip="на сервере сборка новее, страница показывает старую"
               onClick={() => window.location.reload()}
             >
               новая версия · обновить
@@ -309,7 +309,7 @@ export default function App() {
             type="button"
             className="btn btn-sm theme-toggle"
             onClick={toggleTheme}
-            title={theme === "dark" ? "включить светлую тему" : "включить тёмную тему"}
+            data-tip={theme === "dark" ? "включить светлую тему" : "включить тёмную тему"}
             aria-label="Переключить светлую и тёмную тему"
           >
             {theme === "dark" ? (

@@ -369,7 +369,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                       <div
                         key={m.id}
                         className="model-row"
-                        title={`${m.starter} · ${m.config}`}
+                        data-tip={`${m.starter} · ${m.config}`}
                       >
                         <span className={`model-dot${isPending ? " warn" : isCurrent || m.running ? " ok" : ""}`} />
                         <div className="model-main">
@@ -390,7 +390,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {u.tps_stream > 0 && (
                                   <span
                                     className="model-usage mono"
-                                    title={multiStream
+                                    data-tip={multiStream
                                       ? `путь GEN: один поток · окно — последние ${u.solo} использований`
                                       : `окно — последние ${u.solo} использований модели`}
                                     style={{ color: speedColor(u.tps_stream), borderColor: speedColor(u.tps_stream) }}
@@ -401,7 +401,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {u.tps > 0 && (
                                   <span
                                     className="model-usage mono"
-                                    title={`MT · путь слотов: много потоков, суммарная скорость · окно — последние ${u.multi} использований`}
+                                    data-tip={`MT · путь слотов: много потоков, суммарная скорость · окно — последние ${u.multi} использований`}
                                     style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
                                   >
                                     {u.tps.toFixed(0)} t/s
@@ -414,7 +414,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                         <button
                           type="button"
                           className="btn btn-sm btn-icon"
-                          title="настройки модели: GPU и роли, контекст, слоты, prefill, VRAM reserve"
+                          data-tip="настройки модели: GPU и роли, контекст, слоты, prefill, VRAM reserve"
                           onClick={() => setSettingsId(m.id)}
                         >
                           {GEAR_ICON}
@@ -434,7 +434,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                           <button
                             type="button"
                             className="btn btn-sm"
-                            title="снять ожидание: загрузка на риге продолжается, кнопка лишь перестаёт ждать готовности"
+                            data-tip="снять ожидание: загрузка на риге продолжается, кнопка лишь перестаёт ждать готовности"
                             onClick={cancelPending}
                           >
                             отменить

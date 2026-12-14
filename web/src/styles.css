@@ -2859,6 +2859,46 @@ a.btn {
   color: var(--text-faint);
 }
 
+/* ------------------------------------------------------- hover hints -- */
+/* the styled replacement for the OS title bubble: the native tooltip
+   ignores the theme and cannot be styled, so hint text lives in data-tip
+   (the title attribute is gone — only one bubble can ever show). CSS-only:
+   hover opens it and the bubble never takes the pointer; inside the
+   scrollable tables it can be cut by the scroller's edge, the price of
+   not showing an OS-drawn popup there */
+[data-tip] {
+  position: relative;
+}
+
+[data-tip]::after {
+  content: attr(data-tip);
+  display: none;
+  position: absolute;
+  z-index: 60;
+  left: 0;
+  top: calc(100% + 6px);
+  width: max-content;
+  max-width: min(460px, 90vw);
+  padding: 6px 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: pre-line;
+  text-align: left;
+  text-transform: none;
+  letter-spacing: normal;
+  pointer-events: none;
+}
+
+[data-tip]:hover::after {
+  display: block;
+}
+
 .state-chip {
   display: inline-flex;
   align-items: center;

@@ -248,11 +248,11 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
       <div className="log-head">
         <span
           className={`log-live${running ? " on" : ""}`}
-          title={running ? "процесс движка работает" : "процесс остановлен"}
+          data-tip={running ? "процесс движка работает" : "процесс остановлен"}
         />
         <span
           className="log-path mono"
-          title={streamError ?? path ?? undefined}
+          data-tip={streamError ?? path ?? undefined}
           style={streamError ? { color: "var(--red)" } : undefined}
         >
           {streamError
@@ -268,7 +268,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
         {path && !isUiLogPath(path) && (
           <span
             className="log-mode-hint muted"
-            title="модель запущена вне web UI — её вывод пишет в свой файл терминала"
+            data-tip="модель запущена вне web UI — её вывод пишет в свой файл терминала"
           >
             запущена вне UI
           </span>
@@ -278,7 +278,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
             ↓ вниз
           </button>
         )}
-        <button type="button" className="btn btn-sm" onClick={() => termRef.current?.reset()} title="очистить экран">
+        <button type="button" className="btn btn-sm" onClick={() => termRef.current?.reset()} data-tip="очистить экран">
           Очистить
         </button>
       </div>

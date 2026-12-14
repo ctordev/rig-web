@@ -561,13 +561,13 @@ export function Comfy({
               return (
                 <div className="comfy-dev" key={`${d.index ?? i}-${phys}`}>
                   <span className="comfy-dev-idx mono">GPU {phys}</span>
-                  <span className="comfy-dev-name" title={d.name}>{d.name}</span>
+                  <span className="comfy-dev-name" data-tip={d.name}>{d.name}</span>
                   <span className="comfy-dev-mem mono">
                     {usedGiB != null && totalGiB != null
                       ? `${fmtNum(usedGiB, 1)} / ${fmtNum(totalGiB, 1)} ГиБ`
                       : "—"}
                   </span>
-                  <span className="comfy-dev-bar" title="VRAM">
+                  <span className="comfy-dev-bar" data-tip="VRAM">
                     {pct != null && <i style={{ width: `${pct}%` }} />}
                   </span>
                   <span className="comfy-dev-num mono">
@@ -628,14 +628,14 @@ export function Comfy({
           )}
           <div className="comfy-stages">
             <div className="comfy-stages-head">
-              <span title="средние — по последним 25 замерам каждой стадии; «N×» — всего замеров">
+              <span data-tip="средние — по последним 25 замерам каждой стадии; «N×» — всего замеров">
                 стадии
               </span>
               {stageRows.length > 0 && focusModel && (
                 <button
                   type="button"
                   className={`btn btn-sm${armedStagesReset ? " btn-danger" : ""}`}
-                  title={`стереть замеры стадий «${focusModel}» — вторым нажатием`}
+                  data-tip={`стереть замеры стадий «${focusModel}» — вторым нажатием`}
                   onClick={() => resetStagesClicked(focusModel)}
                 >
                   {armedStagesReset ? "точно? ещё раз" : "сброс"}
@@ -656,7 +656,7 @@ export function Comfy({
                   <div
                     className="comfy-stage-row"
                     key={t.stage}
-                    title={stageHint(t.stage) ?? undefined}
+                    data-tip={stageHint(t.stage) ?? undefined}
                   >
                     <span className="comfy-stage-label">{stageLabel(t.stage)}</span>
                     <span className="comfy-stage-cls mono">{t.stage}</span>
@@ -822,7 +822,7 @@ export function Comfy({
                   {runs.map((run) => (
                     <tr key={run.id}>
                       <td className="mono">{run.at ? fmtClock(run.at) : "—"}</td>
-                      <td className="cmd" title={`${run.model || run.id} · ${run.id}`}>
+                      <td className="cmd" data-tip={`${run.model || run.id} · ${run.id}`}>
                         {run.model || "—"}
                         {run.loras && run.loras.length > 1 ? ` +${run.loras.length - 1}` : ""}
                       </td>
@@ -890,7 +890,7 @@ export function Comfy({
                       : "—"}
                   </span>
                   {sel.length > 1 && (
-                    <span className="comfy-def" title="карта по умолчанию (первая в пине, cuda:0)">
+                    <span className="comfy-def" data-tip="карта по умолчанию (первая в пине, cuda:0)">
                       <input
                         type="radio"
                         name="comfy-default"

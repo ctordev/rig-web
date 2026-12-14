@@ -48,7 +48,7 @@ export function Badge({ tone = "dim", children, title }: { tone?: BadgeTone; chi
   // so a long model id cannot push the card head wider, and text-overflow
   // ellipsis only works on the block that actually holds the text
   return (
-    <span className={`badge badge-${tone}`} title={title}>
+    <span className={`badge badge-${tone}`} data-tip={title}>
       <span className="badge-text">{children}</span>
     </span>
   );
