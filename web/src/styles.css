@@ -2778,6 +2778,37 @@ a.btn {
   margin-bottom: 10px;
 }
 
+/* the lamps row and the «output всего» number share one line (lamps left,
+   number right): the card loses a row of vertical space. The number sits
+   at the far end, baseline-aligned with the chips; on narrow screens it
+   wraps under them instead of squeezing the chips */
+.chips-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.chips-row .task-chips {
+  margin-bottom: 0;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.chips-row .stat-total {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.chips-row .stat-total .stat-label {
+  margin-bottom: 0;
+}
+
 .state-chip {
   display: inline-flex;
   align-items: center;

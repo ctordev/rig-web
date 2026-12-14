@@ -296,7 +296,7 @@ export function Dashboard({
   const pcieOk = gpus.some((g) => g.pcie_counters === true);
 
   // «Процессы» block: the backend publishes the CPU and memory top lists
-  // (union, ~80 rows); filtering and sorting happen here, ten rows shown
+  // (union, ~80 rows); filtering and sorting happen here, seven rows shown
   const procs = latest?.procs?.top ?? [];
   const procsTotal = latest?.procs?.total ?? 0;
   const [procFilter, setProcFilter] = useState("");
@@ -315,7 +315,7 @@ export function Dashboard({
       return dir * ((a[procSort] as number) - (b[procSort] as number));
     });
   }, [procs, procFilter, procSort, procDesc]);
-  const procsShown = procsFiltered.slice(0, 10);
+  const procsShown = procsFiltered.slice(0, 7);
   const toggleProcSort = (k: ProcSortKey) => {
     if (k === procSort) {
       setProcDesc((v) => !v);
@@ -475,30 +475,36 @@ export function Dashboard({
             <Badge tone={speedBadge.tone}>{speedBadge.text}</Badge>
           }
         >
-          <div className="task-chips">
-            <span className={`state-chip idle${dashIdle ? " on" : ""}`}><i />Idle</span>
-            <span className={`state-chip queued${dashQueued > 0 ? " on" : ""}`}>
-              <i />Queued{dashQueued > 0 ? ` ×${dashQueued}` : ""}
-            </span>
-            <span className={`state-chip reading${dashReading > 0 ? " on" : ""}`}>
-              <i />Reading{dashReading > 1 ? ` ×${dashReading}` : ""}
-            </span>
-            <span className={`state-chip thinking${dashThinkingShown ? " on" : ""}`}>
-              <i />Thinking
-            </span>
-            <span className={`state-chip generating${dashGenerating > 0 ? " on" : ""}`}>
-              <i />Generating{dashGenerating > 1 ? ` ×${dashGenerating}` : ""}
-            </span>
-            <span className={`state-chip error${dashErr > 0 ? " on" : ""}`}><i />Error</span>
+          <div className="chips-row">
+            <div className="task-chips">
+              <span className={`state-chip idle${dashIdle ? " on" : ""}`}><i />Idle</span>
+              <span className={`state-chip queued${dashQueued > 0 ? " on" : ""}`}>
+                <i />Queued{dashQueued > 0 ? ` ×${dashQueued}` : ""}
+              </span>
+              <span className={`state-chip reading${dashReading > 0 ? " on" : ""}`}>
+                <i />Reading{dashReading > 1 ? ` ×${dashReading}` : ""}
+              </span>
+              <span className={`state-chip thinking${dashThinkingShown ? " on" : ""}`}>
+                <i />Thinking
+              </span>
+              <span className={`state-chip generating${dashGenerating > 0 ? " on" : ""}`}>
+                <i />Generating{dashGenerating > 1 ? ` ×${dashGenerating}` : ""}
+              </span>
+              <span className={`state-chip error${dashErr > 0 ? " on" : ""}`}><i />Error</span>
+            </div>
+            {/* the live values live in the chart legends now (every chip of
+                the block carries them); this row keeps the one number no
+                chart draws — next to the lamps, so the card loses a line */}
+            <div
+              className="stat-total"
+              title="output tokens с загрузки движка (серверный счётчик)"
+            >
+              <div className="stat-label">output всего</div>
+              <div className="stat-value">
+                {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)}
+              </div>
+            </div>
           </div>
-          {/* the live values live in the chart legends now (every chip of
-              the block carries them); the row keeps the one number no
-              chart draws */}
-          <Stats
-            items={[
-              { label: "output всего", value: fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter) },
-            ]}
-          />
           {/* The CPU card anchors the row height. The speed block no longer
               anchors it back: its charts are fill-mode with a low shrink
               floor in the two-column row (.dash-speed), so the row stays at
@@ -754,7 +760,9 @@ export function Dashboard({
                 </table>
               </div>
             </Disclosure>
-            <div className="hint">топ процессов по чтению/записи, без отбора по имени (строки strata и comfyui подсвечены)</div>
+            {/* the hint about read/write ordering and the highlighted rows
+                was removed: the table header and the row colours already
+                say it, and the line only cost height */}
           </Card>
         </div>
 
