@@ -430,51 +430,27 @@ export function Chart({
       // nearest samples on both sides survive as anchors. Crucially the
       // scan keeps NULL SLOTS: compacting them away would join the finite
       // samples on either side into a line through a real outage.
+      // lowerBound is trusted as-is: xs is time-ordered by contract (the
+      // buffer merges the server history by ts, the live stream only
+      // appends), and for any start it returns the invariant
+      // xs[start - 1] < xMin - m holds — the old «timestamps jumped
+      // backwards» fallback for an unsorted buffer was unreachable.
       let start = lowerBound(xs, xMin - m);
-      const ordered = !(start > 0 && start < xs.length && xs[start - 1] >= xMin - m);
       const indices: number[] = [];
-      if (!ordered) {
-        // timestamp jumped back after an engine restart: binary search is
-        // meaningless. Keep the extended window plus one finite anchor on
-        // each side, and every slot between them (nulls included).
-        let anchorL = -1;
-        let anchorR = -1;
-        let first = -1;
-        let last = -1;
-        for (let i = 0; i < xs.length; i++) {
-          const v = ys[i];
-          const finite = v != null && Number.isFinite(v);
-          if (xs[i] < xMin - m) {
-            if (finite) anchorL = i;
-          } else if (xs[i] > xMax + m) {
-            if (finite && anchorR < 0) anchorR = i;
-          } else {
-            if (first < 0) first = i;
-            last = i;
-          }
+      let anchorL = -1;
+      for (let i = start - 1; i >= 0; i--) {
+        const v = ys[i];
+        if (v != null && Number.isFinite(v)) {
+          anchorL = i;
+          break;
         }
-        const edges = [first, last, anchorL, anchorR].filter((i) => i >= 0);
-        if (edges.length > 0) {
-          const from = Math.min(...edges);
-          const to = Math.max(...edges);
-          for (let i = from; i <= to; i++) indices.push(i);
-        }
-      } else {
-        let anchorL = -1;
-        for (let i = start - 1; i >= 0; i--) {
-          const v = ys[i];
-          if (v != null && Number.isFinite(v)) {
-            anchorL = i;
-            break;
-          }
-        }
-        const from = anchorL >= 0 ? anchorL : start;
-        for (let i = from; i < xs.length; i++) {
-          indices.push(i);
-          // first sample past the right margin is the anchor (or, when it is
-          // a null, proof that the line must stop here)
-          if (xs[i] > xMax + m) break;
-        }
+      }
+      const from = anchorL >= 0 ? anchorL : start;
+      for (let i = from; i < xs.length; i++) {
+        indices.push(i);
+        // first sample past the right margin is the anchor (or, when it is
+        // a null, proof that the line must stop here)
+        if (xs[i] > xMax + m) break;
       }
 
       // Keep one entry per source position, including nulls, then split into
@@ -915,7 +891,7 @@ export function Chart({
           // the previous finite sample as if it were current
           const v = lastShownValue(values[i]);
           return (
-            <span className="legend-chip" key={s.label}>
+            <span className="legend-chip" key={i}>
               <i style={{ background: s.colorAt && v != null ? s.colorAt(v) : s.color }} />
               {s.label}
               <b>{fmt ? fmt(v) : fmtNum(v, 1)}</b>

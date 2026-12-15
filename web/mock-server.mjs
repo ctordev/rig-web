@@ -9,7 +9,8 @@
 // HTTP endpoints: /api/state, /api/history, /api/models, /api/models/{id}/log,
 //   /api/models/{id}/settings, /api/models/{id}/start|stop, /api/events (SSE),
 //   /api/stats, /api/stats/prices, /api/stats/reset, /api/power,
-//   /api/comfy/status|action|device, /api/term/sessions[...].
+//   /api/comfy/status|action|device|stages/reset, /api/vpn/status,
+//   /api/term/sessions[...].
 // WebSockets: /ws/log and /ws/term are emulated with small RFC 6455 stubs
 //   (meta/log tail and an echo shell), so the terminal views work without the
 //   real rig. They are deliberately not production transports.
@@ -1451,6 +1452,26 @@ async function handleRequest(req, res) {
     comfy.since = Date.now() / 1000;
     comfy.restarts++;
     return sendJson(res, 200, { ok: true, devices, default: def });
+  }
+  // stage-window reset stub: enough for the visual check not to 404 (the
+  // mock keeps its demo stage_times either way)
+  if (p === "/api/comfy/stages/reset" && method === "POST") {
+    await readJsonBody(req);
+    return sendJson(res, 200, { ok: true, removed: 0 });
+  }
+
+  // VPN stub: no wg-quick config in a mock environment — the toggle stays
+  // hidden (configured=false), as on a rig without WireGuard
+  if (p === "/api/vpn/status" && method === "GET") {
+    return sendJson(res, 200, {
+      configured: false,
+      iface: "wg0",
+      up: false,
+      handshake_age_s: null,
+      rx_mib: null,
+      tx_mib: null,
+      endpoint: null,
+    });
   }
 
   if (p === "/api/term/sessions" && method === "GET") {

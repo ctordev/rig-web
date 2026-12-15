@@ -14,6 +14,7 @@ import { fetchModelLog } from "../api";
 import "@xterm/xterm/css/xterm.css"; // styles are small; the JS stays lazy
 
 const RECONNECT_MS = 2000;
+const MAX_RECONNECT_MS = 10_000; // backoff cap, like the SSE channel
 const RETRY_NOFILE_MS = 3000; // output file missing: poke again soon
 const META_WAIT_MS = 5000;    // connected but silent: treat the socket as stuck
 const FAILURES_BEFORE_ERROR = 3; // consecutive WS failures = persistent outage
@@ -83,10 +84,20 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     const queueReconnect = () => {
       if (disposed) return;
       if (reconnect !== null) window.clearTimeout(reconnect);
+      // exponential backoff like the SSE channel (sse.ts): a socket that
+      // keeps dying (a backend restart, a dead rig) must not be retried
+      // every 2 s forever. The jitter keeps every open tab from reconnecting
+      // in the same millisecond; the banner below still appears after
+      // FAILURES_BEFORE_ERROR, exactly as before
+      const attempts = Math.max(0, failures - 1);
+      const delay = Math.min(
+        RECONNECT_MS * 2 ** attempts * (1 + Math.random() * 0.2),
+        MAX_RECONNECT_MS,
+      );
       reconnect = window.setTimeout(() => {
         reconnect = null;
         connect();
-      }, RECONNECT_MS);
+      }, delay);
     };
 
     const noteFailure = () => {

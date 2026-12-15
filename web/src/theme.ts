@@ -8,6 +8,7 @@
 // it in sync for toggles done at runtime.
 
 import { useSyncExternalStore } from "react";
+import { storageGet, storageSet } from "./api";
 
 export type Theme = "dark" | "light";
 
@@ -15,13 +16,10 @@ const KEY = "rig-web.theme";
 const DEFAULT: Theme = "dark";
 
 function readStored(): Theme {
-  try {
-    const v = window.localStorage.getItem(KEY);
-    if (v === "light" || v === "dark") return v;
-  } catch {
-    /* storage blocked (private window) — fall through to the default */
-  }
-  return DEFAULT;
+  // the guarded storage helpers (api.ts): a blocked getter throws, and an
+  // unguarded throw at module evaluation unmounts the whole tree
+  const v = storageGet(KEY);
+  return v === "light" || v === "dark" ? v : DEFAULT;
 }
 
 let current: Theme = typeof window === "undefined" ? DEFAULT : readStored();
@@ -42,11 +40,7 @@ export function getTheme(): Theme {
 export function setTheme(t: Theme) {
   if (t === current) return;
   current = t;
-  try {
-    window.localStorage.setItem(KEY, t);
-  } catch {
-    /* storage full or read-only — the choice just does not persist */
-  }
+  storageSet(KEY, t);
   apply(t);
   for (const l of listeners) l();
 }

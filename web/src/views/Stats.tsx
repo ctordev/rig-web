@@ -23,6 +23,7 @@ import {
   type StatsWindow,
 } from "../api";
 import { Badge, Card, Stats as StatRow } from "../components/ui";
+import { useGuardedFetch } from "../components/useGuardedFetch";
 import { C } from "../palette";
 
 // phone breakpoint for the bar labels; a change listener (not a matchMedia
@@ -389,31 +390,29 @@ export function Stats() {
 
   // a fast period switch can resolve an older fetch last: only the newest
   // request may touch the state, or a stale answer overwrites the fresh
-  // one for up to the whole poll interval
-  const loadSeq = useRef(0);
-
-  const load = useCallback((signal?: AbortSignal, isCurrent?: () => boolean) => {
+  // one for up to the whole poll interval (the shared guard: sequence +
+  // unmount; the task checks isCurrent before setState, as before)
+  const { load } = useGuardedFetch((signal, isCurrent) => {
     const r = win === "custom" ? range : null;
     if (win === "custom" && !r) return;
-    const seq = ++loadSeq.current;
     return fetchStats(win, r, { signal })
       .then((d) => {
-        if (signal?.aborted || (isCurrent && !isCurrent()) || seq !== loadSeq.current) return;
+        if (!isCurrent()) return;
         setData(d);
         setError(null);
         if (!dirty.current) setForm(toForm(d.prices));
       })
       .catch((e) => {
-        if (signal?.aborted || (isCurrent && !isCurrent()) || seq !== loadSeq.current) return;
+        if (!isCurrent()) return;
         setError(errorText(e));
       });
-  }, [win, range]);
+  });
 
   // period changes reload immediately; the interval uses the latest closure
-  // through usePoll's ref
+  // through usePoll's ref (and through the hook's taskRef)
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, win, range]);
   usePoll((signal, isCurrent) => load(signal, isCurrent), 10_000, { immediate: false });
 
   // ---------------------------------------------------------------- period
@@ -482,7 +481,17 @@ export function Stats() {
     const p = PRESETS.find((x) => x.label === label);
     if (!p) return;
     dirty.current = true;
-    setForm(toForm({ ...p, usd_rub: Number(form?.usd_rub ?? p.usd_rub), tariff_rub_kwh: Number(form?.tariff_rub_kwh ?? p.tariff_rub_kwh) }));
+    const next = toForm(p);
+    // usd_rub/tariff are the rig's own rates, not the preset's: whatever the
+    // form holds carries over verbatim — an emptied field stays emptied. The
+    // old Number(form?.x ?? p.x) turned an emptied field into 0, and that
+    // zero passed onSave's empty-string filter, silently repricing the whole
+    // history at 0 ₽/$
+    if (form) {
+      next.usd_rub = form.usd_rub;
+      next.tariff_rub_kwh = form.tariff_rub_kwh;
+    }
+    setForm(next);
   };
 
   const onSave = async () => {

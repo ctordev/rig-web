@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { lastValue, type StateSnapshot } from "../api";
+import { lastValue, type HistoryPoint } from "../api";
 import { heatColor, heatRgba } from "./heat";
 import { getTheme } from "../theme";
 import { gradAlongX, traceThrough } from "./spline";
@@ -91,7 +91,7 @@ interface Hist {
   nCores: number;
 }
 
-export function CpuCores({ points }: { points: StateSnapshot[] }) {
+export function CpuCores({ points }: { points: HistoryPoint[] }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);

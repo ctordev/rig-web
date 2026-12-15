@@ -12,6 +12,8 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { Badge, Card } from "../components/ui";
+import { useArmConfirm } from "../components/useArmConfirm";
+import { useGuardedFetch } from "../components/useGuardedFetch";
 import {
   ApiError,
   createTermSession,
@@ -56,10 +58,6 @@ function pluralSessions(n: number): string {
   if (m10 === 1 && m100 !== 11) return "сессия";
   if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return "сессии";
   return "сессий";
-}
-
-function errText(e: unknown): string {
-  return errorText(e);
 }
 
 // ---------------------------------------------------------------------------
@@ -253,17 +251,13 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
   const [dead, setDead] = useState<number[]>([]);
   const [conns, setConns] = useState<Record<number, ConnState>>({});
   // second-click confirmation for the destructive strip buttons, like power
-  const [armed, setArmed] = useState<{ id: number; act: "kill" | "restart" } | null>(null);
+  const tabArm = useArmConfirm<string>();
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
-  const armTimer = useRef(0);
   const deadRef = useRef(dead);
   deadRef.current = dead;
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
-  const refreshBusy = useRef(false);
-
-  useEffect(() => () => window.clearTimeout(armTimer.current), []);
 
   // drop connection-state entries together with their tabs: the record must
   // not grow forever as sessions come and go
@@ -282,13 +276,13 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
     });
   }, []);
 
-  const refresh = useCallback(async (signal?: AbortSignal, isCurrent?: () => boolean) => {
-    // in-flight guard: direct refreshes (after an action) must not overlap
-    if (refreshBusy.current) return;
-    refreshBusy.current = true;
+  // the poll and the post-action refresh merge the same tab list, so a
+  // refresh overlapping an in-flight one is dropped (the shared guard's
+  // skipIfBusy), and a stale answer never lands after a supersede/unmount
+  const { load: refresh } = useGuardedFetch(async (signal, isCurrent) => {
     try {
       const d = await fetchTermSessions({ signal });
-      if (signal?.aborted || (isCurrent && !isCurrent())) return;
+      if (!isCurrent()) return;
       setDisabled(false);
       setErr(null);
       const reg = d.sessions.map((s) => s.id);
@@ -301,13 +295,11 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
       setTabs(next);
       dropConns(prev.filter((id) => !next.includes(id)));
     } catch (e) {
-      if (signal?.aborted || (isCurrent && !isCurrent())) return;
+      if (!isCurrent()) return;
       if (e instanceof ApiError && e.status === 403) setDisabled(true);
-      else setErr(errText(e));
-    } finally {
-      refreshBusy.current = false;
+      else setErr(errorText(e));
     }
-  }, [dropConns]);
+  }, { skipIfBusy: true });
 
   // first load: attach to whatever the rig already has, or start one
   useEffect(() => {
@@ -330,7 +322,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
       } catch (e) {
         if (disposed) return;
         if (e instanceof ApiError && e.status === 403) setDisabled(true);
-        else setErr(errText(e));
+        else setErr(errorText(e));
         setLoaded(true);
       }
     })();
@@ -378,7 +370,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
       setTabs((prev) => (prev.includes(r.id) ? prev : [...prev, r.id]));
       setActiveId(r.id);
     } catch (e) {
-      setErr(errText(e));
+      setErr(errorText(e));
     } finally {
       creatingRef.current = false;
       setCreating(false);
@@ -391,7 +383,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
       setErr(null);
       removeTab(id);
     } catch (e) {
-      setErr(errText(e));
+      setErr(errorText(e));
       // 404 means the session is already gone, so the tab can go too. A
       // network error (status 0) says nothing about the session: keep it.
       if (e instanceof ApiError && e.status === 404) removeTab(id);
@@ -406,7 +398,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
       dropConns([id]);
       setActiveId(r.id);
     } catch (e) {
-      setErr(errText(e));
+      setErr(errorText(e));
       // only a confirmed-dead session removes the tab; a network failure
       // leaves both the session and its tab in place
       if (e instanceof ApiError && e.status === 404) {
@@ -432,7 +424,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
       dropConns([id]);
       setActiveId(r.id);
     } catch (e) {
-      setErr(errText(e));
+      setErr(errorText(e));
     } finally {
       creatingRef.current = false;
       setCreating(false);
@@ -444,17 +436,12 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
   };
 
   const arm = (id: number, act: "kill" | "restart") => {
-    if (armed && armed.id === id && armed.act === act) {
-      // second click within 5 s: fire
-      window.clearTimeout(armTimer.current);
-      setArmed(null);
+    // a second click on the SAME button within 5 s fires; clicking another
+    // button re-arms without firing the first (the hook's key semantics)
+    if (tabArm.press(`${id}:${act}`)) {
       if (act === "kill") void killTab(id);
       else void restartTab(id);
-      return;
     }
-    setArmed({ id, act });
-    window.clearTimeout(armTimer.current);
-    armTimer.current = window.setTimeout(() => setArmed(null), 5000);
   };
 
   const badge = disabled ? (
@@ -477,8 +464,8 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
             : c === "connecting" ? "wait"
             : c === "closed" ? "closed"
             : "wait";
-          const armedKill = armed?.id === id && armed.act === "kill";
-          const armedRestart = armed?.id === id && armed.act === "restart";
+          const armedKill = tabArm.armed === `${id}:kill`;
+          const armedRestart = tabArm.armed === `${id}:restart`;
           return (
             <div
               key={id}
@@ -566,22 +553,12 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
 }
 
 export default function Server() {
-  const [armed, setArmed] = useState<"" | "reboot" | "shutdown">("");
+  const powerArm = useArmConfirm<"reboot" | "shutdown">();
   const [msg, setMsg] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
-  const armTimer = useRef(0);
-
-  useEffect(() => () => window.clearTimeout(armTimer.current), []);
 
   const onPower = async (action: "reboot" | "shutdown") => {
-    if (armed !== action) {
-      // first click only arms; a second click within 5 s fires the command
-      setArmed(action);
-      window.clearTimeout(armTimer.current);
-      armTimer.current = window.setTimeout(() => setArmed(""), 5000);
-      return;
-    }
-    window.clearTimeout(armTimer.current);
-    setArmed("");
+    // first click only arms; a second click within 5 s fires the command
+    if (!powerArm.press(action)) return;
     setMsg({ tone: "ok", text: "отправляю команду…" });
     try {
       const d = await powerAction(action);
@@ -597,7 +574,15 @@ export default function Server() {
         setMsg({ tone: "err", text: `ошибка: ${d.error ?? "неизвестная ошибка"}` });
       }
     } catch (e) {
-      setMsg({ tone: "err", text: `сервер не ответил: ${errText(e)}` });
+      // an ApiError WITH a status means the server answered and explained
+      // (403 — power disabled, 502 — no passwordless sudo); status 0 is the
+      // request never reaching it (network/timeout), and only then the
+      // «сервер не ответил» wording fits
+      const answered = e instanceof ApiError && e.status !== 0;
+      setMsg({
+        tone: "err",
+        text: answered ? `ошибка: ${errorText(e)}` : `сервер не ответил: ${errorText(e)}`,
+      });
     }
   };
 
@@ -606,17 +591,17 @@ export default function Server() {
       <div className="power-bar">
         <button
           type="button"
-          className={`btn${armed === "reboot" ? " btn-danger" : ""}`}
+          className={`btn${powerArm.armed === "reboot" ? " btn-danger" : ""}`}
           onClick={() => onPower("reboot")}
         >
-          {armed === "reboot" ? "точно? ещё раз" : "перезагрузить"}
+          {powerArm.armed === "reboot" ? "точно? ещё раз" : "перезагрузить"}
         </button>
         <button
           type="button"
-          className={`btn${armed === "shutdown" ? " btn-danger" : ""}`}
+          className={`btn${powerArm.armed === "shutdown" ? " btn-danger" : ""}`}
           onClick={() => onPower("shutdown")}
         >
-          {armed === "shutdown" ? "точно? ещё раз" : "выключить"}
+          {powerArm.armed === "shutdown" ? "точно? ещё раз" : "выключить"}
         </button>
         {msg && <span className={`power-msg power-${msg.tone}`}>{msg.text}</span>}
         <span className="power-hint">

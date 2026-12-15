@@ -27,6 +27,7 @@ import {
 import { Badge, Card, EmptyState } from "../components/ui";
 import { LogView } from "../components/LogView";
 import { ModelSettingsPanel } from "../components/ModelSettings";
+import { useGuardedFetch } from "../components/useGuardedFetch";
 import { getTheme } from "../theme";
 
 interface PendingStart {
@@ -79,7 +80,16 @@ function speedColor(tps: number): string {
 
 function errText(e: unknown): string {
   if (e instanceof ApiError) {
-    if (e.status === 409) return "конфликт: модель уже запущена или не запущена";
+    if (e.status === 409) {
+      // the backend names the real conflict (which model is loading, whose
+      // stop is in flight, «already running»); the generic line only stands
+      // in when the body carried no detail (errorText then falls back to
+      // «HTTP 409»)
+      const detail = errorText(e);
+      return detail && detail !== `HTTP ${e.status}`
+        ? `конфликт: ${detail}`
+        : "конфликт: модель уже запущена или не запущена";
+    }
     if (e.status === 404) return "модель не найдена на риге";
   }
   return errorText(e);
@@ -112,29 +122,21 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   useEffect(() => () => window.clearTimeout(reloadDelay.current), []);
 
   // fetchModels with abort + sequence: a slow older answer must not replace
-  // a newer list (and must not touch state after unmount)
-  const reloadSeq = useRef(0);
-  const reloadCtl = useRef<AbortController | null>(null);
-  const reload = useCallback(() => {
-    const seq = ++reloadSeq.current;
-    reloadCtl.current?.abort();
-    const ctl = new AbortController();
-    reloadCtl.current = ctl;
-    fetchModels({ signal: ctl.signal })
+  // a newer list (and must not touch state after unmount) — the shared guard
+  // in abortPrevious mode: a reload after an action supersedes the one in
+  // flight and cancels it
+  const { load: reload } = useGuardedFetch((signal, isCurrent) => {
+    return fetchModels({ signal })
       .then((m) => {
-        if (seq !== reloadSeq.current || ctl.signal.aborted) return;
+        if (!isCurrent()) return;
         setModels(m);
         setListError(null);
       })
       .catch((e) => {
-        if (seq !== reloadSeq.current || ctl.signal.aborted) return;
+        if (!isCurrent()) return;
         setListError(errText(e));
       });
-  }, []);
-  useEffect(() => () => {
-    reloadCtl.current?.abort();
-    reloadSeq.current++;
-  }, []);
+  }, { abortPrevious: true });
 
   // rough journal-derived figures per model: the rolling speed window (last
   // 1000 uses) with its size; the cost lives in the Stats tab

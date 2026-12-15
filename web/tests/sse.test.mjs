@@ -1,5 +1,6 @@
 // FE-5: SseChannel transport tests in node:test. The module under test is
-// bundled with the esbuild that already ships with Vite (no new deps).
+// bundled with esbuild — a declared devDependency at the exact version Vite
+// already installs (it was an undeclared transitive dep before).
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";

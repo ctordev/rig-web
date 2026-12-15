@@ -676,13 +676,6 @@ span.hint {
   width: 92px;
 }
 
-@media (max-width: 880px) {
-  .dash-row3 {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-}
-
 /* GPU cards own a full-width row: up to three sit side by side (a rig with
    three cards reads them all at once); beyond three the view's inline
    repeat() wraps them two per row, and the stylesheet default below is that
@@ -1655,12 +1648,6 @@ a.btn {
 }
 
 /* ----------------------------------------------------------- responsive -- */
-
-@media (max-width: 1150px) {
-  .dash-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 
 /* the ComfyUI tab keeps its first row side by side (merged card | charts)
    where the shared dash-grid already stacks: at ~1000 px the two columns

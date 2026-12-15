@@ -8,7 +8,7 @@ import {
   storageSet,
   usePoll,
   useSSE,
-  type StateSnapshot,
+  withTimeout,
 } from "./api";
 import { toggleTheme, useTheme } from "./theme";
 import { TipLayer } from "./components/ui";
@@ -192,11 +192,20 @@ export default function App() {
   usePoll(async (signal, isCurrent) => {
     if (!LOADED_BUNDLE) return;
     try {
-      const res = await fetch(`/index.html?cb=${Date.now()}`, { cache: "no-store", signal });
-      const html = await res.text();
-      if (!isCurrent()) return;
-      const m = html.match(/index-([A-Za-z0-9_-]+)\.js/);
-      if (m && m[1] !== LOADED_BUNDLE) setNewVer(true);
+      // the same deadline every REST call gets: a server that accepted the
+      // connection and then hung would park this task forever (usePoll's
+      // in-flight guard never releases) and the «новая версия» chip would
+      // silently die with it
+      const guard = withTimeout(signal);
+      try {
+        const res = await fetch(`/index.html?cb=${Date.now()}`, { cache: "no-store", signal: guard.signal });
+        const html = await res.text();
+        if (!isCurrent()) return;
+        const m = html.match(/index-([A-Za-z0-9_-]+)\.js/);
+        if (m && m[1] !== LOADED_BUNDLE) setNewVer(true);
+      } finally {
+        guard.cancel();
+      }
     } catch {
       // the rig is unreachable: nothing to report, the next tick retries
     }
@@ -222,7 +231,10 @@ export default function App() {
     if (tab === "comfy" && comfyOn === false) setTab("dashboard");
   }, [tab, comfyOn]);
 
-  const sse = useSSE<StateSnapshot>("/api/events", { event: "snapshot", bufferSize: 2400, historyUrl: "/api/history" });
+  // no explicit type arguments: the snapshot overload types the ring buffer
+  // as HistoryPoint[] (it mixes the compact /api/history projection with the
+  // live frames) and `latest` as the full StateSnapshot
+  const sse = useSSE("/api/events", { event: "snapshot", bufferSize: 2400, historyUrl: "/api/history" });
   const latest = sse.latest;
   const engine = latest?.strata?.engine;
   const engineUp = engine?.up ?? false;

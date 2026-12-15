@@ -13,6 +13,7 @@ import {
   type ModelGpu,
   type ModelGpuRole,
   type ModelSettings,
+  type ModelSettingsPatch,
 } from "../api";
 
 const ROLES: ModelGpuRole[] = ["main", "helper", "off"];
@@ -64,6 +65,11 @@ export function ModelSettingsPanel({
   // shift the whole engine onto itself (it is first in the visibility list).
   const isLing = (data?.family ?? "") === "ling";
   const rolesLocked = isLing && gpus.filter((g) => g.role !== "off").length > 1;
+  // the server accepts prefill ≤ context (when context > 0): the spinner's
+  // bound follows the context field; an emptied/zero context leaves no bound
+  // but the server's 4 Mi one
+  const ctxNum = Number(context);
+  const prefillMax = Number.isFinite(ctxNum) && ctxNum > 0 ? ctxNum : undefined;
 
   // one Main, by construction: giving the role to a card turns the previous
   // Main into a helper (the server still refuses two Mains — belt and braces)
@@ -78,18 +84,34 @@ export function ModelSettingsPanel({
     setSaved(false);
   };
 
+  // Only filled-in, valid numbers go into the patch: Number("") is 0, and 0
+  // is a legal value with another meaning («умолчание движка» — the flag is
+  // dropped from the config), so an emptied field must not stand in for it.
+  // An emptied field is left out of the body and the server keeps the knob
+  // as it is. No client-side validation messages (a deliberate deferral):
+  // the server's own 400/422 detail is the error UI.
+  const numField = (raw: string): number | undefined => {
+    const v = Number(raw);
+    return raw.trim() !== "" && Number.isFinite(v) ? v : undefined;
+  };
+
   const save = async () => {
     if (data == null) return;
     setBusy(true);
     setErr(null);
     try {
-      await saveModelSettings(modelId, {
-        context: Number(context),
-        parallel: Number(parallel),
-        prefill: Number(prefill),
-        vram_reserve_mib: Number(vram),
+      const patch: ModelSettingsPatch = {
         gpus: gpus.map((g) => ({ index: g.index, role: g.role })),
-      });
+      };
+      const ctx = numField(context);
+      const par = numField(parallel);
+      const pre = numField(prefill);
+      const vramMib = numField(vram);
+      if (ctx !== undefined) patch.context = ctx;
+      if (par !== undefined) patch.parallel = par;
+      if (pre !== undefined) patch.prefill = pre;
+      if (vramMib !== undefined) patch.vram_reserve_mib = vramMib;
+      await saveModelSettings(modelId, patch);
       setSaved(true);
       onSaved(modelId);
     } catch (e) {
@@ -156,7 +178,7 @@ export function ModelSettingsPanel({
                 <span>контекст, токенов</span>
                 <input
                   type="number"
-                  min={1}
+                  min={0}
                   value={context}
                   onChange={(e) => {
                     setContext(e.target.value);
@@ -168,7 +190,9 @@ export function ModelSettingsPanel({
                 <span>слотов (parallel)</span>
                 <input
                   type="number"
-                  min={1}
+                  /* 0 is legal: «умолчание движка» (the hint below says so,
+                     and the server validates 0…256) */
+                  min={0}
                   max={256}
                   disabled={isLing}
                   value={parallel}
@@ -182,7 +206,9 @@ export function ModelSettingsPanel({
                 <span>prefill, токенов</span>
                 <input
                   type="number"
-                  min={1}
+                  /* 0 is legal too (the server allows prefill ≤ context) */
+                  min={0}
+                  max={prefillMax}
                   disabled={isLing}
                   value={prefill}
                   onChange={(e) => {

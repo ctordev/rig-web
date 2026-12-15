@@ -144,7 +144,7 @@ export function trailingMean(
  *  because nothing was measured and it might have been mid-generation. The
  *  means skip gaps (a missing reading is not zero traffic) and blank at once
  *  when the engine stops. */
-export function speedHist(points: StateSnapshot[]) {
+export function speedHist(points: HistoryPoint[]) {
   const times: number[] = [];
   const ans: (number | null)[] = [];
   const pre: (number | null)[] = [];
@@ -247,7 +247,7 @@ export interface EngineState {
   up: boolean;
   /** false when a timeout/bad response makes up/down unknowable (K1) */
   known?: boolean;
-  /** "ok" | "down" | "timeout" | "bad_response" | "error" (K1) */
+  /** "ok" | "down" | "timeout" | "bad_response" | "stale" | "error" (K1) */
   reason?: string;
   /** model id currently served by the engine, "" when nothing is loaded */
   model_id: string;
@@ -552,6 +552,50 @@ export interface StateSnapshot {
   comfy: { progress?: ComfyProgress };
 }
 
+/** The monitor as the compact server history carries it (events.py
+ *  _compact): the chart fields only — the two rates, the active count and
+ *  slot rows reduced to slot/state/tok_s, plus the engine-device set the
+ *  pcie series needs to keep its meaning across the history/live boundary.
+ *  No instance/model/requests/recent/totals/devices/topology/live: those
+ *  read from `latest` (a full StateSnapshot), never from a history point.
+ *  Structurally assignable to MonitorSnapshot, so the shared readers
+ *  (engineDeviceIndices) accept both shapes. */
+export interface HistoryMonitor {
+  sampled_at?: number | null;
+  engine_devs?: number[] | null;
+  rates?: Pick<MonitorRates, "answer_tok_s" | "prefill_tok_s"> | null;
+  work?: {
+    active?: number | null;
+    slots?: Pick<MonitorSlot, "slot" | "state" | "tok_s">[];
+  } | null;
+}
+
+/** One point of the server-side chart history (`GET /api/history`): the
+ *  compact projection _compact() makes of a snapshot. The useSSE ring
+ *  buffer mixes these with the full live frames, so it is typed by this
+ *  narrower shape — reading a field the projection does not carry (disk
+ *  top procs, monitor tables, engine port) through it is a type error
+ *  instead of a silent undefined at runtime. `latest` stays a full
+ *  StateSnapshot: history records never become the live readout. */
+export interface HistoryPoint {
+  /** epoch seconds */
+  ts: number;
+  cpu: CpuState;
+  gpus: GpuState[];
+  mem: MemState;
+  /** the projection always carries an empty `top` list; the rates and the
+   *  filesystem table ride as in a full snapshot */
+  disk: DiskState;
+  net: NetState;
+  procs: { top: ProcInfo[]; total: number };
+  strata: {
+    /** the projection carries no engine port */
+    engine: Omit<EngineState, "port">;
+    monitor: HistoryMonitor | null;
+  };
+  comfy: { progress?: ComfyProgress };
+}
+
 // ---------------------------------------------------------------------------
 // /api/models
 // ---------------------------------------------------------------------------
@@ -850,18 +894,56 @@ async function request<T>(url: string, init: RequestInit = {}, opts: RequestOpti
  * One in-flight request per key: a second click on Start/Stop joins the first
  * promise instead of racing it (the loser would get 409 even though the action
  * succeeded). The key includes the method and the body where it matters.
+ *
+ * The shared promise carries NO caller signal: the first caller unmounting or
+ * aborting must not reject it for the joiners waiting on the same promise —
+ * the server-side action runs to completion regardless, and aborting only
+ * stops this one client from waiting. Every caller applies its own
+ * signal/deadline on top (withCallerDeadline), so cancelling one consumer
+ * leaves the others alone.
  */
 const inflightMutations = new Map<string, Promise<unknown>>();
 
-function dedupe<T>(key: string, run: () => Promise<T>): Promise<T> {
-  const running = inflightMutations.get(key);
-  if (running) return running as Promise<T>;
-  let tracked: Promise<T>;
-  tracked = run().finally(() => {
-    if (inflightMutations.get(key) === tracked) inflightMutations.delete(key);
+function dedupe<T>(key: string, url: string, init: RequestInit, opts?: RequestOptions): Promise<T> {
+  let shared = inflightMutations.get(key) as Promise<T> | undefined;
+  if (!shared) {
+    // the shared request keeps request()'s own default deadline; it is
+    // caller-independent on purpose (see above)
+    shared = request<T>(url, init);
+    const tracked = shared;
+    inflightMutations.set(key, tracked);
+    // the cleanup copy must swallow the rejection itself: joiners get the
+    // error from `tracked`, this chain only drops the map entry
+    void tracked
+      .finally(() => {
+        if (inflightMutations.get(key) === tracked) inflightMutations.delete(key);
+      })
+      .catch(() => undefined);
+  }
+  return withCallerDeadline(shared, opts);
+}
+
+/** The caller's own cancellation/deadline on top of a shared promise: an
+ *  abort rejects THIS caller's wait (with the same messages request() would
+ *  produce) and never touches the shared request the joiners wait on. */
+function withCallerDeadline<T>(p: Promise<T>, opts?: RequestOptions): Promise<T> {
+  const { signal = null, timeoutMs = 8000 } = opts ?? {};
+  const guard = withTimeout(signal, timeoutMs);
+  if (guard.signal.aborted) {
+    guard.cancel();
+    return Promise.reject(new ApiError(0, "запрос отменён"));
+  }
+  const stopped = new Promise<never>((_, reject) => {
+    guard.signal.addEventListener("abort", () => {
+      reject(new ApiError(
+        0,
+        signal?.aborted ? "запрос отменён" : `нет ответа за ${Math.round(timeoutMs / 1000)} с`,
+      ));
+    }, { once: true });
   });
-  inflightMutations.set(key, tracked);
-  return tracked;
+  // race() attaches handlers to both inputs, so a `stopped` rejection that
+  // loses the race stays handled
+  return Promise.race([p, stopped]).finally(() => guard.cancel());
 }
 
 export function fetchState(opts?: RequestOptions): Promise<StateSnapshot> {
@@ -874,12 +956,12 @@ export function fetchModels(opts?: RequestOptions): Promise<ModelsResponse> {
 
 export function startModel(id: string, opts?: RequestOptions): Promise<StartStopResponse> {
   const url = `/api/models/${encodeURIComponent(id)}/start`;
-  return dedupe(`POST ${url}`, () => request<StartStopResponse>(url, { method: "POST" }, opts));
+  return dedupe<StartStopResponse>(`POST ${url}`, url, { method: "POST" }, opts);
 }
 
 export function stopModel(id: string, opts?: RequestOptions): Promise<StartStopResponse> {
   const url = `/api/models/${encodeURIComponent(id)}/stop`;
-  return dedupe(`POST ${url}`, () => request<StartStopResponse>(url, { method: "POST" }, opts));
+  return dedupe<StartStopResponse>(`POST ${url}`, url, { method: "POST" }, opts);
 }
 
 export type PowerAction = "reboot" | "shutdown";
@@ -887,6 +969,9 @@ export type PowerAction = "reboot" | "shutdown";
 export interface PowerResponse {
   ok: boolean;
   action?: string;
+  /** seconds until the command fires (TASK.md contract): the answer leaves
+   *  before the network goes down, so the client can say «через ~N с» */
+  delay_s?: number;
   error?: string;
 }
 
@@ -924,8 +1009,12 @@ export function fetchTermSessions(opts?: RequestOptions): Promise<{ sessions: Te
 
 /** a new session on the rig; the UI attaches to it over /ws/term?sid=<id> */
 export function createTermSession(opts?: RequestOptions): Promise<{ ok: boolean; id: number }> {
-  return dedupe("POST /api/term/sessions", () =>
-    request<{ ok: boolean; id: number }>("/api/term/sessions", { method: "POST" }, opts));
+  return dedupe<{ ok: boolean; id: number }>(
+    "POST /api/term/sessions",
+    "/api/term/sessions",
+    { method: "POST" },
+    opts,
+  );
 }
 
 /** end a session: its shell and job tree die, attached windows detach */
@@ -971,10 +1060,13 @@ export function fetchModelSettings(id: string, opts?: RequestOptions): Promise<M
 }
 
 export type ModelSettingsPatch = {
-  context: number;
-  parallel: number;
-  prefill: number;
-  vram_reserve_mib: number;
+  /** an emptied form field is left out of the patch (the server keeps the
+   *  knob it has): Number("") is 0, and 0 is a legal value with another
+   *  meaning («умолчание движка»), so it must never stand in for «пусто» */
+  context?: number;
+  parallel?: number;
+  prefill?: number;
+  vram_reserve_mib?: number;
   gpus: { index: number; role: ModelGpuRole }[];
 };
 
@@ -1024,7 +1116,11 @@ export type ComfyPromptSummary = {
   elapsed_sec?: number | null;
 };
 
-export type ComfyRunStatus = "success" | "error" | "interrupted" | "running" | "pending" | string;
+/** The run's status word as ComfyUI's history reports it: the known ones are
+ *  success / error / interrupted / running / pending, but the daemon may grow
+ *  new ones — a union closed with `string` collapses to `string` anyway, and
+ *  the UI prints an unknown word as-is (RUN_LABEL falls through to it) */
+export type ComfyRunStatus = string;
 
 /** one run from /history (or the queue) for the tab's table */
 export type ComfyRun = {
@@ -1344,9 +1440,11 @@ export function fetchStats(
 export function savePrices(patch: Partial<Prices>, opts?: RequestOptions): Promise<Prices> {
   const body = JSON.stringify(patch);
   const url = "/api/stats/prices";
-  return dedupe(`PUT ${url} ${body}`, () =>
-    request<Prices>(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body }, opts),
-  );
+  return dedupe<Prices>(`PUT ${url} ${body}`, url, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body,
+  }, opts);
 }
 
 export function resetStats(
@@ -1368,16 +1466,15 @@ export function resetStats(
       new ApiError(0, "сервер не отдал ключ модели; обновите страницу"));
   }
   const body = JSON.stringify(modelRaw === undefined ? {} : { model: modelRaw });
-  return dedupe(`POST ${url} ${modelRaw === undefined ? "<all>" : modelRaw}`, () =>
-    request<{ ok: boolean; model: string | null; deleted: { requests: number; energy_rows: number } }>(
-      url,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body,
-      },
-      opts,
-    ),
+  return dedupe<{ ok: boolean; model: string | null; deleted: { requests: number; energy_rows: number } }>(
+    `POST ${url} ${modelRaw === undefined ? "<all>" : modelRaw}`,
+    url,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    },
+    opts,
   );
 }
 
@@ -1399,11 +1496,14 @@ export interface UseSSEOptions {
   historyUrl?: string;
 }
 
-export interface UseSSEResult<T> {
-  /** recent points, oldest first */
+export interface UseSSEResult<T, L = T> {
+  /** recent points, oldest first. The ring buffer mixes the compact
+   *  server-history points with the full live frames, so it is typed by the
+   *  narrower `T` (HistoryPoint on the snapshot stream) */
   points: T[];
-  /** most recent point, null before the first one arrives */
-  latest: T | null;
+  /** most recent point, null before the first one arrives. Live frames
+   *  only: `L` (StateSnapshot on the snapshot stream) stays the full shape */
+  latest: L | null;
   connected: boolean;
   lastError: string | null;
 }
@@ -1420,13 +1520,15 @@ function pointTs(point: unknown): number {
  * the most recent parsed points. The socket is shared: all hooks pointed at the
  * same URL subscribe to a single connection and filter by event name.
  */
-export function useSSE<T extends { ts: number }>(url: string, options?: UseSSEOptions): UseSSEResult<T>;
+/** snapshot stream: `points` carry the compact history shape, `latest` the
+ *  full StateSnapshot (live frames only) */
+export function useSSE(url: string, options?: UseSSEOptions): UseSSEResult<HistoryPoint, StateSnapshot>;
 /** non-snapshot payloads (e.g. the `models` event) carry no `ts` */
 export function useSSE<T>(url: string, options?: UseSSEOptions): UseSSEResult<T>;
-export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResult<T> {
+export function useSSE<T, L = T>(url: string, options: UseSSEOptions = {}): UseSSEResult<T, L> {
   const { event, bufferSize = 1800, reconnectMs = 1000, historyUrl } = options;
   const [points, setPoints] = useState<T[]>([]);
-  const [live, setLive] = useState<T | null>(null);
+  const [live, setLive] = useState<L | null>(null);
   const [connected, setConnected] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
   const bufRef = useRef<T[]>([]);
@@ -1458,7 +1560,9 @@ export function useSSE<T>(url: string, options: UseSSEOptions = {}): UseSSEResul
       const buf = trim(bufRef.current.concat([data]));
       bufRef.current = buf;
       setPoints(buf);
-      setLive(data);
+      // a live frame is the full snapshot, `L` on the snapshot stream; the
+      // buffer only ever promises the narrower `T`, hence the cast
+      setLive(data as unknown as L);
     };
 
     // seed the buffer from the server-side history; merged by ts so points
@@ -1563,8 +1667,11 @@ export function fmtNum(v: number | null | undefined, digits = 1): string {
 
 export function fmtContext(ctx: number | null | undefined): string {
   if (!ctx) return "—";
-  if (ctx >= 1_000_000) return `${(ctx / 1_000_000).toFixed(ctx % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (ctx >= 1000) return `${Math.round(ctx / 1000)}K`;
+  // binary units: a «256k» model means 256×1024 tokens, so the divisor is
+  // 1024 — the decimal one printed 262144 as «262K» and contradicted the
+  // model's own name
+  if (ctx >= 1_048_576) return `${(ctx / 1_048_576).toFixed(ctx % 1_048_576 === 0 ? 0 : 1)}M`;
+  if (ctx >= 1024) return `${Math.round(ctx / 1024)}K`;
   return String(ctx);
 }
 
@@ -1584,36 +1691,6 @@ export function fmtDuration(sec: number | null | undefined): string {
 export function fmtUptime(bootTime: number | null | undefined, nowSec: number): string {
   if (!bootTime || !Number.isFinite(nowSec)) return "—";
   return fmtDuration(nowSec - bootTime);
-}
-
-/** token counters: 999, 1.5K, 12K, 3.4M, 2G (non-finite = no data) */
-export function fmtTokens(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  const sign = v < 0 ? "-" : "";
-  const n = Math.abs(v);
-  const compact = (div: number, suffix: string): string => {
-    const scaled = n / div;
-    const digits = scaled >= 100 || Number.isInteger(scaled) ? 0 : 1;
-    return `${sign}${scaled.toFixed(digits)}${suffix}`;
-  };
-  if (n >= 1_000_000_000) return compact(1_000_000_000, "G");
-  if (n >= 1_000_000) return compact(1_000_000, "M");
-  if (n >= 1000) return compact(1000, "K");
-  return `${Math.round(v)}`;
-}
-
-/** Last finite value in a series (scanning backwards), or null when there is
- *  none. For a CURRENT-value readout, check the last slot directly instead:
- *  a trailing null means "no data now", not "show an older sample". */
-export function lastFinite(
-  values: ArrayLike<number | null | undefined> | null | undefined,
-): number | null {
-  if (!values) return null;
-  for (let i = values.length - 1; i >= 0; i--) {
-    const v = values[i];
-    if (typeof v === "number" && Number.isFinite(v)) return v;
-  }
-  return null;
 }
 
 /** The newest sample only, and only when it is a real number: a trailing

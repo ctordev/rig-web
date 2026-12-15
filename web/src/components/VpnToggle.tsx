@@ -21,7 +21,12 @@ export function VpnToggle() {
         setVpn(s);
         setErr(null);
       })
-      .catch(() => setVpn(null));
+      .catch(() => {
+        // a transient poll failure keeps the last known state: dropping it
+        // would hide the toggle from the header for the outage and pop it
+        // back afterwards. Only an explicit configured=false (or a status
+        // that never arrived) hides the control
+      });
   }, 5000);
 
   if (!vpn?.configured) return null;

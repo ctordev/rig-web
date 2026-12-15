@@ -1,12 +1,13 @@
 // Dashboard: live system metrics — CPU, per-GPU, RAM, disk (+ top processes),
 // network. uPlot charts over a rolling window fed by the SSE snapshot stream.
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { MonitorRequest, StateSnapshot } from "../api";
+import { useMemo, useState, type ReactNode } from "react";
+import type { HistoryPoint, MonitorRequest, StateSnapshot } from "../api";
 import { effRequestState, fmtNum, lastValue, liveActive, speedHist } from "../api";
 import { Chart, type SeriesSpec } from "../components/Chart";
 import { CtxBar } from "../components/CtxBar";
 import { CpuCores } from "../components/CpuCores";
+import { TaskChips, useThinkHold } from "../components/TaskChips";
 import { heatGradient, tempColor } from "../components/heat";
 import { Badge, Card, Disclosure, Stats } from "../components/ui";
 import { C, FILL } from "../palette";
@@ -176,7 +177,7 @@ function avg(arr: readonly (number | null | undefined)[] | undefined): number | 
 // looked torn off on the left
 const LEAD_SEC = 6;
 
-function windowed(points: StateSnapshot[], windowSec: number): StateSnapshot[] {
+function windowed(points: HistoryPoint[], windowSec: number): HistoryPoint[] {
   if (points.length === 0) return points;
   const t0 = points[points.length - 1].ts - windowSec - LEAD_SEC;
   let i = points.length - 1;
@@ -188,7 +189,7 @@ export function Dashboard({
   points,
   latest,
 }: {
-  points: StateSnapshot[];
+  points: HistoryPoint[];
   /** newest LIVE SSE frame (the useSSE hook keeps it separate from the
    *  history-seeded buffer): TASK.md requires `latest` to be formed from
    *  live frames only — the /api/history projection is compact (no
@@ -361,8 +362,9 @@ export function Dashboard({
   const liveRates = engineUp ? (latest?.strata?.monitor?.rates ?? null) : null;
   const strataAns = liveRates?.answer_tok_s ?? null;
 
-  // engine state chips, duplicated from the Strata tab's progress card; a
-  // slot-less (parallel=0) model names its phase in the /metrics `live` block
+  // engine state chips: the shared TaskChips row (the Strata tab's progress
+  // card renders the same component); a slot-less (parallel=0) model names
+  // its phase in the /metrics `live` block
   const mon = latest?.strata?.monitor ?? null;
   const dashLive = mon?.work?.requests ?? [];
   const dashLiveOp = mon?.live ?? null;
@@ -377,15 +379,12 @@ export function Dashboard({
       : null;
   const dashTrackedId = dashNewest?.id ?? null;
   const dashEff = (r: MonitorRequest): string => effRequestState(r, dashTrackedId, dashLiveOp);
-  /* the thinking phase can be shorter than the 1 Hz monitor: the chip holds
-     the state for two seconds after the last thinking sample, as on the
-     Strata tab */
+  /* the thinking phase can be shorter than the 1 Hz monitor: the shared hold
+     hook keeps the chip lit for two seconds after the last thinking sample,
+     as on the Strata tab */
   const dashPhaseThinking = (dashLiveOp?.phase ?? "") === "thinking";
-  const [dashThinkSeenAt, setDashThinkSeenAt] = useState(0);
-  useEffect(() => {
-    if (dashPhaseThinking) setDashThinkSeenAt(Date.now());
-  }, [dashPhaseThinking]);
-  const dashThinkingShown = dashPhaseThinking || Date.now() - dashThinkSeenAt < 2000;
+  const dashThinkHold = useThinkHold(dashPhaseThinking);
+  const dashThinkingShown = dashThinkHold.shown;
   const dashReading = dashLive.filter((r) => dashEff(r) === "reading").length;
   const dashGenerating = dashLive.filter((r) => {
     const s = dashEff(r);
@@ -417,25 +416,26 @@ export function Dashboard({
   // alone, so a pure prefill — reading, no tokens answered yet — showed
   // «движок простаивает» under lit Reading/Generating chips. latest===null
   // (the first ~500 ms after page open, before the first live frame) reads
-  // neutral — a fresh page must not flash "stopped" while connecting
-  // English, like the state lamps it summarises, and the tone follows the
-  // state: grey at rest, cyan while reading (the prefill chart's colour),
-  // green while answering, red when the engine is down, amber when the
-  // monitor cannot say
+  // neutral — a fresh page must not flash «движок остановлен» while
+  // connecting. The tone follows the state: grey at rest, cyan while
+  // reading (the prefill chart's colour), green while answering, red when
+  // the engine is down, amber when the monitor cannot say. The wording is
+  // Russian like the rest of the UI; the technical terms (tok/s, Prefill)
+  // stay the engine's own, as on the Strata tab
   const speedBadge: { tone: "ok" | "warn" | "err" | "info" | "dim"; text: string } =
     latest == null
-      ? { tone: "dim", text: "Connecting…" }
+      ? { tone: "dim", text: "подключение…" }
       : !engineUp
-        ? { tone: "err", text: "Engine stopped" }
+        ? { tone: "err", text: "движок остановлен" }
         : mon == null
-          ? { tone: "warn", text: "Monitor unavailable" }
+          ? { tone: "warn", text: "монитор недоступен" }
           : dashIdle
-            ? { tone: "dim", text: "Engine idle" }
+            ? { tone: "dim", text: "движок простаивает" }
             : strataAns != null
-              ? { tone: "ok", text: `Answer: ${fmtNum(strataAns, 1)} tok/s` }
+              ? { tone: "ok", text: `ответ: ${fmtNum(strataAns, 1)} tok/s` }
               : prefillRate != null
                 ? { tone: "info", text: `Prefill: ${fmtNum(prefillRate, 0)} tok/s` }
-                : { tone: "ok", text: `${dashInflight} in flight` };
+                : { tone: "ok", text: `${dashInflight} в работе` };
 
   return (
     <div className="dash">
@@ -510,34 +510,17 @@ export function Dashboard({
           }
         >
           <CtxBar snapshot={latest} />
-          <div className="task-chips">
-            <span className={`state-chip idle${dashIdle ? " on" : ""}`}><i />Idle</span>
-            <span className={`state-chip queued${dashQueued > 0 ? " on" : ""}`}>
-              <i />Queued{dashQueued > 0 ? ` ×${dashQueued}` : ""}
-            </span>
-            <span className={`state-chip reading${dashReading > 0 ? " on" : ""}`}>
-              <i />Reading{dashReading > 1 ? ` ×${dashReading}` : ""}
-            </span>
-            <span className={`state-chip thinking${dashThinkingShown ? " on" : ""}`}>
-              <i />Thinking
-            </span>
-            <span className={`state-chip generating${dashGenerating > 0 ? " on" : ""}`}>
-              <i />Generating{dashGenerating > 1 ? ` ×${dashGenerating}` : ""}
-            </span>
-            <span className={`state-chip error${dashErr > 0 ? " on" : ""}`}><i />Error</span>
-            {/* the in-flight count, apart from the state lamps: a count, not a
-                state, so it keeps the pill but a gap before it; amber while
-                something runs, grey at rest. Hidden on a one-slot engine,
-                where nothing can run in parallel */}
-            {!dashSolo && (
-              <span
-                className={`state-chip live${dashInflight > 0 ? " on" : ""}`}
-                data-tip="запросов в работе движком: слоты плюс solo-путь"
-              >
-                <i />Live: {dashInflight}
-              </span>
-            )}
-          </div>
+          {/* the in-flight lamp hides on a one-slot engine, where nothing can
+              run in parallel (the same rule as the Strata tab's slots grid) */}
+          <TaskChips
+            idle={dashIdle}
+            queued={dashQueued}
+            reading={dashReading}
+            generating={dashGenerating}
+            thinking={dashThinkingShown}
+            error={dashErr}
+            live={dashSolo ? undefined : dashInflight}
+          />
           {/* the engine IO ledger: every counter the monitor reports —
               output total, input, cache hold, request count — on one
               two-tone line; the same numbers, one per line plus the

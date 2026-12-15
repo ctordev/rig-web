@@ -11,7 +11,7 @@
 // reach the browser: the backend reduces every prompt to model files, sampler
 // knobs and sizes.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   comfyAction,
   comfyResetStages,
@@ -29,10 +29,13 @@ import {
   type ComfyStageTime,
   type ComfyStatus,
   type GpuState,
+  type HistoryPoint,
   type StateSnapshot,
 } from "../api";
 import { Badge, Card, Stats } from "../components/ui";
 import { Chart } from "../components/Chart";
+import { useArmConfirm } from "../components/useArmConfirm";
+import { useGuardedFetch } from "../components/useGuardedFetch";
 import { tempColor } from "../components/heat";
 import { C, FILL } from "../palette";
 
@@ -135,15 +138,16 @@ export function Comfy({
 }: {
   latest: StateSnapshot | null;
   /** the SSE history, for the live charts of the daemon's card */
-  points: StateSnapshot[];
+  points: HistoryPoint[];
 }) {
   const [st, setSt] = useState<ComfyStatus | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [armedRestart, setArmedRestart] = useState(false);
-  // the stage-window reset arms on the first click and fires on the second
-  // within 5 s (the same two-press guard as the daemon restart)
-  const [armedStagesReset, setArmedStagesReset] = useState(false);
+  // the daemon restart and the stage-window reset each arm on the first
+  // click and fire on the second within 5 s; the hook keeps one timer per
+  // action, so arming one never cancels the other's window
+  const restartArm = useArmConfirm<string>();
+  const stagesArm = useArmConfirm<string>();
   // the daemon's card settings live in a modal (the card itself keeps the
   // live device table and the button that opens it)
   const [gpuOpen, setGpuOpen] = useState(false);
@@ -162,38 +166,28 @@ export function Comfy({
   const [sel, setSel] = useState<number[]>([]);
   const [def, setDef] = useState<number | null>(null);
   const inited = useRef(false);
-  const armTimer = useRef(0);
-  // its own timer: arming the stage reset must not cancel the daemon
-  // restart's 5 s window (and vice versa)
-  const stageResetTimer = useRef(0);
   const gpus = latest?.gpus ?? [];
   const cfg = st?.devices_cfg ?? [];
   const devIdx = cfg[0] ?? null;
+  // the armed flags the buttons render (the hook keeps one timer per action,
+  // so arming one never cancels the other's window)
+  const armedRestart = restartArm.armed === "restart";
+  const armedStagesReset = stagesArm.armed === "stages";
 
-  // latest answer wins; usePoll adds the in-flight guard, abort and sequence
-  // for the interval, while `load()` is also called by the action buttons
-  const loadSeq = useRef(0);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      loadSeq.current++;
-    };
-  }, []);
-
-  const load = useCallback(async (signal?: AbortSignal, isCurrent?: () => boolean) => {
-    const seq = ++loadSeq.current;
+  // latest answer wins; the shared guard adds the in-flight guard, the
+  // unmount abort and the sequence for the interval, while `load()` is also
+  // called by the action buttons
+  const { load } = useGuardedFetch(async (signal, isCurrent) => {
     try {
       const s = await fetchComfyStatus({ signal });
-      if (!alive.current || signal?.aborted || (isCurrent && !isCurrent()) || seq !== loadSeq.current) return;
+      if (!isCurrent()) return;
       setSt(s);
       setErr(null);
     } catch (e) {
-      if (!alive.current || signal?.aborted || (isCurrent && !isCurrent()) || seq !== loadSeq.current) return;
+      if (!isCurrent()) return;
       setErr(errText(e));
     }
-  }, []);
+  });
 
   usePoll((signal, isCurrent) => load(signal, isCurrent), 2000);
 
@@ -206,13 +200,6 @@ export function Comfy({
     setDef(st.default_device);
   }, [st]);
 
-  useEffect(
-    () => () => {
-      window.clearTimeout(armTimer.current);
-      window.clearTimeout(stageResetTimer.current);
-    },
-    [],
-  );
   const doAction = async (action: "start" | "stop" | "restart") => {
     setBusy(true);
     setErr(null);
@@ -227,15 +214,8 @@ export function Comfy({
   };
 
   const restartClicked = () => {
-    if (armedRestart) {
-      window.clearTimeout(armTimer.current);
-      setArmedRestart(false);
-      void doAction("restart");
-      return;
-    }
-    setArmedRestart(true);
-    window.clearTimeout(armTimer.current);
-    armTimer.current = window.setTimeout(() => setArmedRestart(false), 5000);
+    // second press within 5 s fires the restart
+    if (restartArm.press("restart")) void doAction("restart");
   };
 
   const doResetStages = async (model: string) => {
@@ -252,15 +232,9 @@ export function Comfy({
   };
 
   const resetStagesClicked = (model: string) => {
-    if (armedStagesReset) {
-      window.clearTimeout(stageResetTimer.current);
-      setArmedStagesReset(false);
-      void doResetStages(model);
-      return;
-    }
-    setArmedStagesReset(true);
-    window.clearTimeout(stageResetTimer.current);
-    stageResetTimer.current = window.setTimeout(() => setArmedStagesReset(false), 5000);
+    // one fixed key: any second press while armed fires, exactly like the
+    // old boolean arming (the model argument is read at fire time)
+    if (stagesArm.press("stages")) void doResetStages(model);
   };
 
   const toggleGpu = (idx: number) => {

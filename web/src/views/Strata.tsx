@@ -6,7 +6,7 @@
 // used to render here and was removed: a table of seq/outcome rows told the
 // operator nothing the progress card does not, and it ate a full-width card.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   fmtClock,
   fmtContext,
@@ -16,6 +16,7 @@ import {
   liveActive,
   monitorUrl,
   speedHist,
+  type HistoryPoint,
   type MonitorLive,
   type MonitorRequest,
   type MonitorSlot,
@@ -24,6 +25,7 @@ import {
 } from "../api";
 import { Chart, Sparkline, type SeriesSpec } from "../components/Chart";
 import { CtxBar } from "../components/CtxBar";
+import { TaskChips, useThinkHold } from "../components/TaskChips";
 import { Badge, Card, Disclosure, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { C, FILL } from "../palette";
 
@@ -119,7 +121,7 @@ export function Strata({
   points,
 }: {
   snapshot: StateSnapshot | null;
-  points: StateSnapshot[];
+  points: HistoryPoint[];
 }) {
   // live history of rates / active slots for the chart (500 ms ticks),
   // shared with the dashboard's copy (speedHist in api.ts): the zero-filled
@@ -202,8 +204,8 @@ export function Strata({
      sampling (measured on the rig: thinking lasted ~1.1 s between reading and
      answering), so a sample that does catch it renders a flash no human sees.
      The Thinking chip holds the state for two seconds after the last thinking
-     sample — the hook sits here, above the early returns, reading the raw
-     snapshot so the hook order never changes. */
+     sample — the shared hold hook sits here, above the early returns, reading
+     the raw snapshot so the hook order never changes. */
   const phaseThinking = (snapshot?.strata?.monitor?.live?.phase ?? "") === "thinking";
   /* the /metrics `live` block carries the phase of the newest admitted request
      only — the engine merges live_reqs[-1] into it (server.py metrics()), and
@@ -219,14 +221,7 @@ export function Strata({
       : null;
   const trackedSlot = newestReq?.slot ?? null;
   const trackedId = newestReq?.id ?? null;
-  const [thinkSeenAt, setThinkSeenAt] = useState(0);
-  const [thinkSlot, setThinkSlot] = useState<number | null>(null);
-  useEffect(() => {
-    if (phaseThinking) {
-      setThinkSeenAt(Date.now());
-      setThinkSlot(trackedSlot);
-    }
-  }, [phaseThinking, trackedSlot]);
+  const thinkHold = useThinkHold(phaseThinking, trackedSlot);
 
   if (!snapshot) {
     return (
@@ -356,7 +351,9 @@ export function Strata({
   const thinkingNow = thinkingReqs.length > 0 || (liveOp?.phase ?? "") === "thinking";
   // the 2 s hold from the hook above: without it a ~1 s phase caught by one
   // 1 Hz sample lights the chip for a single render no human can see
-  const thinkingShown = thinkingNow || Date.now() - thinkSeenAt < 2000;
+  // (thinkingNow already contains the raw phase, so the hold's own
+  // phase-OR is a subset — the disjunction stays identical to the old one)
+  const thinkingShown = thinkingNow || thinkHold.shown;
   const decodingReqs = liveReqs.filter((r) => {
     const s = effState(r);
     return s === "decoding" || s === "generating";
@@ -558,22 +555,15 @@ export function Strata({
           title="Прогресс текущей задачи"
           badge={<Badge tone={liveReqs.length > 0 ? "ok" : "dim"}>{liveReqs.length > 0 ? `${liveReqs.length} в работе` : "простой"}</Badge>}
         >
-          <div className="task-chips">
-            <span className={`state-chip idle${idleNow ? " on" : ""}`}><i />Idle</span>
-            <span className={`state-chip queued${(work.queued ?? 0) > 0 ? " on" : ""}`}>
-              <i />Queued{(work.queued ?? 0) > 0 ? ` ×${work.queued}` : ""}
-            </span>
-            <span className={`state-chip reading${readingReqs.length > 0 ? " on" : ""}`}>
-              <i />Reading{readingReqs.length > 1 ? ` ×${readingReqs.length}` : ""}
-            </span>
-            <span className={`state-chip thinking${thinkingShown ? " on" : ""}`}>
-              <i />Thinking{thinkingShown && thinkSlot != null ? ` · S${thinkSlot}` : ""}
-            </span>
-            <span className={`state-chip generating${decodingReqs.length > 0 ? " on" : ""}`}>
-              <i />Generating{decodingReqs.length > 1 ? ` ×${decodingReqs.length}` : ""}
-            </span>
-            <span className={`state-chip error${errRecent > 0 ? " on" : ""}`}><i />Error</span>
-          </div>
+          <TaskChips
+            idle={idleNow}
+            queued={work.queued ?? 0}
+            reading={readingReqs.length}
+            generating={decodingReqs.length}
+            thinking={thinkingShown}
+            thinkSlot={thinkHold.slot}
+            error={errRecent}
+          />
           {/* live requests wrap into lines of at most four; a trailing partial
               line keeps its natural column width instead of stretching across
               the card (flex-grow: 0 from the tailFrom computation above) */}
