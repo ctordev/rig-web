@@ -61,6 +61,7 @@ class _ComfyMirrorCase(unittest.TestCase):
         self.usage_cm = usage_sandbox()
         self.usage, self.root = self.usage_cm.__enter__()
         import comfy
+        import comfy_http
         self.comfy = comfy
         self.path = self.root / "comfy-progress.json"
         self.saved = {
@@ -80,7 +81,9 @@ class _ComfyMirrorCase(unittest.TestCase):
         self.prompt_seen = set(comfy._PROMPT_SEEN)
         self.stage_log = list(comfy._STAGE_LOG)
         self.stage_open = dict(comfy._STAGE_OPEN)
-        self.ensure_patch = mock.patch.object(comfy, "_ensure_prompt",
+        # the prompt resolver lives in comfy_http after the split; _note_stage
+        # (comfy_stages) resolves _ensure_prompt there
+        self.ensure_patch = mock.patch.object(comfy_http, "_ensure_prompt",
                                               lambda _pid: None)
         self.ensure_patch.start()
         self._reset_reader()

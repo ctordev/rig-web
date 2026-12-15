@@ -82,6 +82,7 @@ Description=ComfyUI daemon
 
     def setUp(self):
         import comfy
+        import comfy_unit
         self.comfy = comfy
         self.tmp = tempfile.TemporaryDirectory(prefix="rig-web-qa7-unit-")
         self.addCleanup(self.tmp.cleanup)
@@ -126,11 +127,16 @@ Description=ComfyUI daemon
                 return subprocess.CompletedProcess(cmd, 0, "", "")
             raise AssertionError(f"unexpected subprocess command: {cmd}")
 
+        # comfy_unit owns the unit logic after the split: _systemctl/action/
+        # _gpu_info are resolved in comfy_unit's namespace (set_devices and
+        # _rollback_unit call them there). UNIT_PATH and subprocess.run keep
+        # their targets: the facade owns UNIT_PATH, and comfy.subprocess is
+        # the subprocess module itself (the patch is global to it).
         for patch in (
             mock.patch.object(comfy, "UNIT_PATH", self.unit),
-            mock.patch.object(comfy, "_systemctl", fake_systemctl),
-            mock.patch.object(comfy, "action", fake_action),
-            mock.patch.object(comfy, "_gpu_info", lambda: dict(self.GPU_MAP)),
+            mock.patch.object(comfy_unit, "_systemctl", fake_systemctl),
+            mock.patch.object(comfy_unit, "action", fake_action),
+            mock.patch.object(comfy_unit, "_gpu_info", lambda: dict(self.GPU_MAP)),
             mock.patch.object(comfy.subprocess, "run", fake_run),
         ):
             patch.start()
@@ -257,6 +263,7 @@ class _ComfySandboxCase(unittest.TestCase):
         self.usage_cm = usage_sandbox()
         self.usage, self.root = self.usage_cm.__enter__()
         import comfy
+        import comfy_http
         self.comfy = comfy
         self.path = self.root / "comfy-progress.json"
         self._stamp = time.time_ns()
@@ -274,7 +281,9 @@ class _ComfySandboxCase(unittest.TestCase):
         self.saved_nodes = dict(comfy._NODE_CLASSES)
         self.saved_models = dict(comfy._RUN_MODELS)
         self.saved_seen = set(comfy._PROMPT_SEEN)
-        self.ensure_patch = mock.patch.object(comfy, "_ensure_prompt",
+        # the prompt resolver lives in comfy_http after the split; _note_stage
+        # (comfy_stages) resolves _ensure_prompt there
+        self.ensure_patch = mock.patch.object(comfy_http, "_ensure_prompt",
                                               lambda _pid: None)
         self.ensure_patch.start()
         self._reset_reader()
