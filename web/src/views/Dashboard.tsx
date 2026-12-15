@@ -133,7 +133,7 @@ const STRATA_ANSWER_SPEC: SeriesSpec[] = [
   { label: "среднее, tok/s", color: C.amber },
 ];
 const STRATA_PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
-const STRATA_ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
+
 // PCIe link traffic as a single aggregate line: the rx+tx sum — the load
 // of the link, the way %io on the disk card is the load of the disk. The
 // separate rx/tx numbers are deliberately not shown; a card without NVML
@@ -392,6 +392,16 @@ export function Dashboard({
     return s === "decoding" || s === "generating";
   }).length;
   const dashQueued = mon?.work?.queued ?? 0;
+  /* requests in flight: the count the old «активных запросов» chart drew as a
+     line, now a lamp beside the state chips */
+  const dashInflight = mon?.work?.active ?? dashLive.length;
+  const prefillRate = liveRates?.prefill_tok_s ?? null;
+  /* a one-slot engine cannot parallelise: the Live lamp would sit at 0/1
+     forever, so it is hidden there (same rule as the Strata tab hiding its
+     slots grid and the active-request chart) */
+  const dashSlotCount =
+    mon?.work?.slots_effective ?? latest?.strata?.engine?.parallel ?? (mon?.work?.slots?.length ?? 0);
+  const dashSolo = dashSlotCount <= 1;
   const dashErr = (mon?.recent ?? []).filter(
     (r) => r.finish === "error" && (latest?.ts ?? 0) - (r.time ?? 0) < 120,
   ).length;
@@ -402,20 +412,30 @@ export function Dashboard({
   const dashIdle =
     engineUp && mon != null && !dashOp && dashLive.length === 0 && dashQueued === 0;
 
-  // speed-card badge, three states: engine down (warn), up and producing
-  // (ok), up and idle (dim). latest===null (the first ~500 ms after page
-  // open, before the first live frame) reads neutral — a fresh page must
-  // not flash "stopped" while connecting
-  const speedBadge: { tone: "ok" | "warn" | "dim"; text: string } =
+  // speed-card badge: engine down (warn), idle (dim), otherwise ok with the
+  // rate the engine reports right now. The old form read the answer rate
+  // alone, so a pure prefill — reading, no tokens answered yet — showed
+  // «движок простаивает» under lit Reading/Generating chips. latest===null
+  // (the first ~500 ms after page open, before the first live frame) reads
+  // neutral — a fresh page must not flash "stopped" while connecting
+  // English, like the state lamps it summarises, and the tone follows the
+  // state: grey at rest, cyan while reading (the prefill chart's colour),
+  // green while answering, red when the engine is down, amber when the
+  // monitor cannot say
+  const speedBadge: { tone: "ok" | "warn" | "err" | "info" | "dim"; text: string } =
     latest == null
-      ? { tone: "dim", text: "подключение…" }
+      ? { tone: "dim", text: "Connecting…" }
       : !engineUp
-        ? { tone: "warn", text: "движок остановлен" }
+        ? { tone: "err", text: "Engine stopped" }
         : mon == null
-          ? { tone: "warn", text: "монитор недоступен" }
-          : strataAns != null
-            ? { tone: "ok", text: `ответ: ${fmtNum(strataAns, 1)} tok/s` }
-            : { tone: "dim", text: "движок простаивает" };
+          ? { tone: "warn", text: "Monitor unavailable" }
+          : dashIdle
+            ? { tone: "dim", text: "Engine idle" }
+            : strataAns != null
+              ? { tone: "ok", text: `Answer: ${fmtNum(strataAns, 1)} tok/s` }
+              : prefillRate != null
+                ? { tone: "info", text: `Prefill: ${fmtNum(prefillRate, 0)} tok/s` }
+                : { tone: "ok", text: `${dashInflight} in flight` };
 
   return (
     <div className="dash">
@@ -505,6 +525,18 @@ export function Dashboard({
               <i />Generating{dashGenerating > 1 ? ` ×${dashGenerating}` : ""}
             </span>
             <span className={`state-chip error${dashErr > 0 ? " on" : ""}`}><i />Error</span>
+            {/* the in-flight count, apart from the state lamps: a count, not a
+                state, so it keeps the pill but a gap before it; amber while
+                something runs, grey at rest. Hidden on a one-slot engine,
+                where nothing can run in parallel */}
+            {!dashSolo && (
+              <span
+                className={`state-chip live${dashInflight > 0 ? " on" : ""}`}
+                data-tip="запросов в работе движком: слоты плюс solo-путь"
+              >
+                <i />Live: {dashInflight}
+              </span>
+            )}
           </div>
           {/* the engine IO ledger: every counter the monitor reports —
               output total, input, cache hold, request count — on one
@@ -538,10 +570,11 @@ export function Dashboard({
               floor in the two-column row (.dash-speed), so the row stays at
               the CPU's natural height and the charts stretch into it instead
               of stretching the CPU */}
-          <div className={`speed-mini-grid${pcieOk ? "" : " speed-mini-grid-3"}`}>
+          {/* the active-request line is gone: its count lives in the Workers
+              lamp beside the state chips now, so three charts fill the row */}
+          <div className={`speed-mini-grid${pcieOk ? " speed-mini-grid-3" : " speed-mini-grid-2"}`}>
             <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
             <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
-            <Chart times={strataHist.times} values={[strataHist.act0]} specs={STRATA_ACTIVE_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             {pcieOk && (
               <Chart times={strataHist.times} values={[strataHist.pcieTotal, strataHist.pcieMean]} specs={PCIE_AVG_SPECS} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             )}

@@ -748,7 +748,7 @@ span.hint {
      below the pill's centre, visible as a lopsided badge) and padding shifted
      down, which lifts the ink back to the middle */
   line-height: 1;
-  padding: 4px 10px 6px;
+  padding: 4px 12px 6px;
   border-radius: 999px;
   font-size: 12.5px;
   font-weight: 600;
@@ -761,6 +761,10 @@ span.hint {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* the pill's own line box is tight (line-height: 1), so the descenders of
+     g/y/p fell outside it and overflow: hidden cut them at the bottom; the
+     span carries its own room and stays centred in the pill */
+  line-height: 1.35;
 }
 
 .badge-ok {
@@ -2590,6 +2594,11 @@ a.btn {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+/* the dashboard's speed row without a PCIe chart: two charts, two columns */
+.speed-mini-grid.speed-mini-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 /* ---- models table: family group rows ---- */.group-title {
   font-weight: 600;
   font-size: 14px;
@@ -2928,6 +2937,22 @@ a.btn {
   background: rgba(var(--red-rgb), 0.08);
 }
 .state-chip.error.on i { background: var(--red); }
+
+/* the in-flight count: a count, not a state — the pill keeps its shape but
+   sits a gap away from the state lamps; amber while something runs, the
+   base grey of an unlit lamp at rest */
+.state-chip.live {
+  margin-left: 14px;
+}
+.state-chip.live.on {
+  color: var(--amber);
+  border-color: rgba(var(--amber-rgb), 0.5);
+  background: rgba(var(--amber-rgb), 0.08);
+}
+.state-chip.live.on i {
+  background: var(--amber);
+  opacity: 1;
+}
 
 .task-row {
   display: flex;

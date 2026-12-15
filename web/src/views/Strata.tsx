@@ -311,6 +311,10 @@ export function Strata({
   // parallel in /v1/models, and the config fallback can miss a starter form it
   // does not parse — telemetry names the slots it actually runs.
   const soloEngine = slotCount <= 1;
+  // columns of the speed card's mini grid: answer + prefill always, the
+  // active-request line only when the engine can parallelise, PCIe when the
+  // cards report throughput
+  const speedCols = 2 + (soloEngine ? 0 : 1) + (pcieOk ? 1 : 0);
   const byIndex = new Map<number, MonitorSlot>();
   slots.forEach((s, i) => {
     const key = typeof s.slot === "number" ? s.slot : i;
@@ -523,17 +527,23 @@ export function Strata({
               slot (a solo request or a slot-less model) */}
           <CtxBar snapshot={snapshot} />
           {/* no titles above the charts: the legends carry the same text
-              plus the live value, a title would only repeat it */}
-          <div className={`speed-mini-grid${pcieOk ? "" : " speed-mini-grid-3"}`}>
+              plus the live value, a title would only repeat it. A one-slot
+              engine cannot parallelise, so its active-request line would
+              sit at 0/1 forever — the chart is hidden there */}
+          <div
+            className={`speed-mini-grid${speedCols === 4 ? "" : speedCols === 3 ? " speed-mini-grid-3" : " speed-mini-grid-2"}`}
+          >
             <div className="speed-mini">
               <Chart times={hist.times} values={[hist.ans0, hist.ansMean]} specs={ANSWER_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 1)} yMinFixed={0} />
             </div>
             <div className="speed-mini">
               <Chart times={hist.times} values={[hist.pre0]} specs={PREFILL_LIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
             </div>
-            <div className="speed-mini">
-              <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
-            </div>
+            {!soloEngine && (
+              <div className="speed-mini">
+                <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
+              </div>
+            )}
             {pcieOk && (
               <div className="speed-mini">
                 <Chart times={hist.times} values={[hist.pcieTotal, hist.pcieMean]} specs={PCIE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
