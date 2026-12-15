@@ -433,14 +433,29 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                             Стоп
                           </button>
                         ) : isPending ? (
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            data-tip="снять ожидание: загрузка на риге продолжается, кнопка лишь перестаёт ждать готовности"
-                            onClick={cancelPending}
-                          >
-                            отменить
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              data-tip="снять ожидание: загрузка на риге продолжается, кнопка лишь перестаёт ждать готовности"
+                              onClick={cancelPending}
+                            >
+                              отменить
+                            </button>
+                            {/* the backend allows stop while loading and runs
+                                rig-stop.sh — the only way to interrupt a stuck
+                                load (TASK.md). Without this button the UI had
+                                no way out until the 5-min timeout, after which
+                                «Пуск» only got a 409 «already loading». */}
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              data-tip="прервать загрузку на риге — rig-stop.sh остановит то, что сейчас отвечает на порту движка"
+                              onClick={() => void onStop(m)}
+                            >
+                              Стоп
+                            </button>
+                          </>
                         ) : (
                           <button
                             type="button"
