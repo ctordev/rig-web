@@ -45,8 +45,9 @@ done
 # machine-specific overrides, not in git (cp deploy.conf.example deploy.conf);
 # sourced with set -a so plain KEY=value lines land in the environment.
 # RIG_DEPLOY_CONF=/dev/null (или пустая строка) отключает файл. В --check
-# экспортированные переменные восстанавливаются после конфига: локальный
-# машинный файл не должен подменять входы guard-тестов.
+# после конфига восстанавливается ПОЛНОЕ исходное состояние guard-переменных:
+# значения, которых в окружении не было, снимаются (unset), иначе локальный
+# машинный файл подменял бы входы guard-тестов.
 _ENV_NAMES=(RIG_HOST RIG_USER RIG_DIR RIG_HOME RIG_GROUP RIG_WEB_PORT RIG_PYTHON SSH_OPTS COMFY_DIR RIG_CHECK_LOCAL)
 declare -A _ENV_SNAPSHOT=()
 if [ "$MODE" = check ]; then
@@ -67,6 +68,10 @@ if [ "$MODE" = check ]; then
   for _name in "${_ENV_NAMES[@]}"; do
     if [ -n "${_ENV_SNAPSHOT[$_name]+set}" ]; then
       printf -v "$_name" '%s' "${_ENV_SNAPSHOT[$_name]}"
+    elif declare -p "$_name" &>/dev/null; then
+      # пришло из deploy.conf, в окружении не было — снимаем, чтобы
+      # guard-тесты --check не наследовали машинные значения.
+      unset "$_name"
     fi
   done
 fi
@@ -106,6 +111,15 @@ except ValueError as exc:
 fi
 if [ -n "$_ssh_opts_parsed" ]; then
   mapfile -t SSH_ARGV <<< "$_ssh_opts_parsed"
+fi
+
+# rsync -e получает ОДНУ строку (не массив), поэтому те же слова SSH_ARGV
+# экранируются %q: quoted ProxyCommand с пробелами в rsync-ветке иначе
+# разобрался бы не как в ssh-ветке. Дефолтные опции спецсимволов не содержат,
+# их поведение не меняется.
+_rsync_ssh_cmd=ssh
+if [ "${#SSH_ARGV[@]}" -gt 0 ]; then
+  _rsync_ssh_cmd+=" $(printf '%q ' "${SSH_ARGV[@]}")"
 fi
 
 _sh_quote() { printf '%q' "$1"; }
@@ -350,7 +364,7 @@ _install_comfy_node() {
   if ! _ssh_bash 'mkdir -p "$1/custom_nodes/rigweb_progress"' "$COMFY_DIR"; then
     return 1
   fi
-  if ! rsync -a -e "ssh $SSH_OPTS" "$HERE/deploy/comfyui-progress-node/" \
+  if ! rsync -a -e "$_rsync_ssh_cmd" "$HERE/deploy/comfyui-progress-node/" \
       "$RIG_HOST:$COMFY_DIR/custom_nodes/rigweb_progress/"; then
     return 1
   fi
@@ -429,7 +443,19 @@ sudo -n systemctl enable rig-web.service
 _failed_line=
 _rsync_started=0
 _deploy_complete=0
+# B13: старый процесс на риге намеренно снят (systemctl stop / pkill)? До этого
+# момента trap'у ЗАПРЕЩЕНО делать restart: он убил бы РАБОЧИЙ старый инстанс и
+# поднял новый код со СТАРЫМ venv (упав _sync_venv/юнит/rig-smoke) — при
+# изменившихся зависимостях это crash-loop вместо сохранённой старой версии.
+_killed_old=0
 _UNIT_TMP=
+# Текущий шаг деплоя: trap печатает его в FAIL-сообщении — по одному номеру
+# строки (_failed_line) непонятно, где именно прервалось.
+_deploy_step=подготовка
+_step() {
+  _deploy_step=$1
+  echo "== $1"
+}
 
 _cleanup() {
   if [ -n "${_UNIT_TMP:-}" ]; then
@@ -441,10 +467,19 @@ _on_exit() {
   local rc=$?
   trap - EXIT ERR
   if [ "$MODE" = deploy ] && [ "$_rsync_started" = 1 ] && [ "$_deploy_complete" != 1 ] && [ "$rc" -ne 0 ]; then
-    echo "FAIL: деплой прерван после начала rsync (код $rc${_failed_line:+, строка $_failed_line})" >&2
-    echo "FAIL: попытка вернуть сервис в согласованное состояние (restart)" >&2
-    if ! _restart_service; then
-      echo "FAIL: автовосстановление не удалось — проверь systemctl status rig-web и /tmp/rig-web.log" >&2
+    if [ "$_killed_old" = 1 ]; then
+      # Старый процесс уже снят — откатываться некуда, единственный путь
+      # вперёд: попытка restart (штатное поведение).
+      echo "FAIL: деплой прерван на шаге «$_deploy_step» (код $rc${_failed_line:+, строка $_failed_line})" >&2
+      echo "FAIL: попытка вернуть сервис в согласованное состояние (restart)" >&2
+      if ! _restart_service; then
+        echo "FAIL: автовосстановление не удалось — проверь systemctl status rig-web и /tmp/rig-web.log" >&2
+      fi
+    else
+      # B13: сбой ДО снятия старого процесса — не трогаем работающий инстанс.
+      echo "FAIL: деплой прерван на шаге «$_deploy_step» (код $rc${_failed_line:+, строка $_failed_line})" >&2
+      echo "FAIL: старый инстанс продолжает работать (старый код в памяти, новые файлы на диске)" >&2
+      echo "FAIL: откат: deploy/README.md, раздел «Откат»" >&2
     fi
   fi
   _cleanup
@@ -575,14 +610,25 @@ echo "   каталог: $RIG_DIR, порт health-check: $RIG_WEB_PORT, python:
 # Сборка безусловна на каждом деплое: существующий web/dist может быть устаревшим
 # (его увезли бы на риг как есть), а npm run build (tsc -b) — обязательный гейт
 # перед любым деплоем (AGENTS.md).
-echo "== frontend: npm ci && npm run build"
+_step "frontend: npm ci && npm run build"
 (cd "$HERE/web" && npm ci && npm run build)
 
-echo "== backend: smoke (fake-режим, временные каталоги)"
-# гейтом деплоя был только tsc: регрессия бэкенда уезжала на риг, где
-# единственная проверка — 200 на /api/state. smoke быстрый и живёт на своём
-# venv репозитория.
+# Бэкенд-гейты живут на своём venv репозитория и герметичны (fake-режим,
+# временные каталоги); провал любого из них отменяет деплой до rsync.
 [ -x "$HERE/server/.venv/bin/python" ] || _fail "нет server/.venv — выполни make venv (или make deploy)"
+
+_step "backend: QA-набор (server/tests/run_qa.py)"
+# B14: QA-набор (middleware, websockets, деградация, progress node, resume,
+# stats-регрессии) раньше не был в гейтах вообще — регрессия уезжала на прод.
+# run_qa.py сам изолирует каждый файл в отдельном процессе.
+"$HERE/server/.venv/bin/python" "$HERE/server/tests/run_qa.py" || {
+  echo "FAIL: QA-проверки не прошли — деплой отменён" >&2
+  exit 1
+}
+
+_step "backend: smoke (fake-режим, временные каталоги)"
+# гейтом деплоя был только tsc: регрессия бэкенда уезжала на риг, где
+# единственная проверка — 200 на /api/state. smoke быстрый.
 "$HERE/server/.venv/bin/python" "$HERE/server/tests/smoke.py" || {
   echo "FAIL: smoke-проверки не прошли — деплой отменён" >&2
   exit 1
@@ -591,7 +637,7 @@ echo "== backend: smoke (fake-режим, временные каталоги)"
 trap '_failed_line=$LINENO' ERR
 trap _on_exit EXIT
 
-echo "== бэкап прежней версии на риге -> $RIG_DIR.prev"
+_step "бэкап прежней версии на риге -> $RIG_DIR.prev"
 # rsync, а не cp -a: копия .venv рига (сотни мегабайт) в бэкапе не нужна,
 # её всё равно пересоздаёт/доливает шаг зависимостей ниже. data/ тоже нет:
 # бэкап снимается до остановки юнита, и rsync живой SQLite в WAL-режиме утащил
@@ -603,42 +649,42 @@ dir=$1
 if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
   rm -rf -- "$dir.prev"
   mkdir -p -- "$dir.prev"
-  rsync -a --exclude "/.venv/" --exclude "/data/" --exclude "/data-fake/" --exclude "/.dev-data/" "$dir/" "$dir.prev/"
+  rsync -a --exclude "/.venv/" --exclude "/data/" --exclude "/data-fake/" \
+    --exclude "/.dev-data/" --exclude "/.dev-data2/" "$dir/" "$dir.prev/"
 fi
 ' "$RIG_DIR"
 
-echo "== rsync -> $RIG_HOST:$RIG_DIR"
+_step "rsync -> $RIG_HOST:$RIG_DIR"
 _ssh_bash 'mkdir -p "$1"' "$RIG_DIR"
 _rsync_started=1
 # Ведущий / в exclude якорит шаблон в корне выгрузки: верхнеуровневые data/,
-# data-fake/ и .dev-data/ остаются на риге, а одноимённые каталоги глубже
-# (например server/data) по-прежнему синхронизируются.
-rsync -a --delete -e "ssh $SSH_OPTS" \
+# data-fake/, .dev-data/ и .dev-data2/ остаются на риге, а одноимённые
+# каталоги глубже (например server/data) по-прежнему синхронизируются.
+rsync -a --delete -e "$_rsync_ssh_cmd" \
   --exclude .git --exclude node_modules --exclude .venv --exclude __pycache__ --exclude '*.log' \
-  --exclude /data/ --exclude /data-fake/ --exclude /.dev-data/ \
+  --exclude /data/ --exclude /data-fake/ --exclude /.dev-data/ --exclude /.dev-data2/ \
   --exclude .env --exclude deploy/deploy.conf \
   "$HERE/" "$RIG_HOST:$RIG_DIR/"
 
-echo "== ComfyUI: узел зеркалирования прогресса"
+_step "ComfyUI: узел зеркалирования прогресса"
 # ComfyUI адресует события выполнения только клиенту, поставившему задачу в
 # очередь, — пошаговый прогресс rig-web читает из файла-зеркала, который
 # пишет custom node deploy/comfyui-progress-node. Копируем его в custom_nodes
 # ComfyUI; демон подхватывает узел только после рестарта, и деплой его НЕ
 # делает (мог бы прервать генерацию) — если узел менялся, рестартаните вручную:
 #   sudo systemctl restart comfyui
-# Шаг опциональный: его сбой не должен оставлять новый код на диске без
-# попытки перезапустить сервис (это делает trap).
+# Шаг опциональный: его сбой не обрывает деплой — узел просто не установлен.
 if ! _install_comfy_node; then
   echo "WARN: не удалось установить узел ComfyUI — продолжаю деплой" >&2
 fi
 
-echo "== venv и зависимости на риге"
+_step "venv и зависимости на риге"
 _sync_venv
 
-echo "== smoke на риге (.venv, временный RIG_WEB_DATA_DIR)"
+_step "smoke на риге (.venv, временный RIG_WEB_DATA_DIR)"
 _rig_smoke
 
-echo "== systemd unit: автозапуск при загрузке"
+_step "systemd unit: автозапуск при загрузке"
 # deploy/rig-web.service is a TEMPLATE: render it locally with escaped sed
 # replacements, then install on the rig. Шаг НЕОБЯЗАТЕЛЬНЫЙ: если sudo -n
 # отвалился, предупреждаем и продолжаем к рестарту — иначе новый код на диске
@@ -648,13 +694,16 @@ if ! _install_unit; then
   echo "WARN: продолжаю деплой; автозапуск при загрузке НЕ включён, рестарт идёт ниже" >&2
 fi
 
-echo "== остановка юнита (если стоит)"
+_step "остановка юнита (если стоит)"
 # Штатное завершение через systemd ДО pkill; шаг необязательный (юнита может не
 # быть, sudo -n может не работать) — тогда процесс снимет pkill ниже. Окно
 # недоступности не растягиваем: stop -> pkill -> restart идут подряд.
+# B13: с этого момента старый процесс намеренно снимается — trap'у разрешено
+# пытаться restart, если деплой упадёт дальше (см. _killed_old выше).
+_killed_old=1
 _ssh_bash 'sudo -n systemctl stop rig-web.service' >/dev/null 2>&1 || true
 
-echo "== чистка вне-systemd инстансов"
+_step "чистка вне-systemd инстансов"
 # pkill after stop is the insurance against a "ghost" instance of THIS deploy
 # outside systemd (left by a previous deploy's nohup fallback): it would make
 # `systemctl restart` succeed — the job forks, the new instance dies on
@@ -674,13 +723,13 @@ pkill -9 -f "$pattern" 2>/dev/null || true
 sleep 1
 ' "$_pkill_pattern"
 
-echo "== рестарт через systemd"
+_step "рестарт через systemd"
 if ! _restart_service; then
   echo "FAIL: не удалось запустить rig-web ни через systemd, ни через nohup" >&2
   exit 1
 fi
 
-echo "== health-check /api/state (до 60 с)"
+_step "health-check /api/state (до 60 с)"
 # Build-проверка: старый процесс мог пережить rsync. Принимаем только
 # совпадение build; ответ без build — это старый процесс, а не успех.
 LOCAL_PY=$HERE/server/.venv/bin/python

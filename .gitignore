@@ -8,4 +8,6 @@ dist/
 data/
 data-fake/
 deploy/deploy.conf
-.dev-data/
+# Обобщено намеренно: рядом с .dev-data/ живёт .dev-data2/ (второй изолированный
+# dev-каталог), оба — мусор разработки, не должен портить deploy-identity.
+.dev-data*/

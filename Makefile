@@ -82,9 +82,13 @@ dev: $(VENV_STAMP)
 build:
 	cd web && npm ci && npm run build
 
+# B14: QA-набор был вне гейтов — прогоняем его здесь вместе со smoke.
+# run_qa.py сам изолирует файлы и поднимает окружение; порядок: сначала
+# быстрый smoke, затем QA.
 test: $(VENV_STAMP)
 	@if [ -f server/tests/smoke.py ]; then $(PY) server/tests/smoke.py; \
 	else echo "server/tests/smoke.py ещё нет — пропускаю"; fi
+	@$(PY) server/tests/run_qa.py
 
 check: $(VENV_STAMP)
 	bash scripts/check.sh
@@ -94,9 +98,9 @@ deploy: $(VENV_STAMP)
 
 clean:
 	@if [ "$(FORCE)" = "1" ]; then \
-		rm -rf server/.venv web/node_modules web/dist .dev-data; echo cleaned; \
+		rm -rf server/.venv web/node_modules web/dist .dev-data .dev-data2; echo cleaned; \
 	else \
-		read -r -p "Удалить server/.venv, web/node_modules, web/dist, .dev-data? [y/N] " ans; \
-		if [ "$$ans" = y ]; then rm -rf server/.venv web/node_modules web/dist .dev-data; echo cleaned; \
+		read -r -p "Удалить server/.venv, web/node_modules, web/dist, .dev-data, .dev-data2? [y/N] " ans; \
+		if [ "$$ans" = y ]; then rm -rf server/.venv web/node_modules web/dist .dev-data .dev-data2; echo cleaned; \
 		else echo "оставлено"; fi; \
 	fi

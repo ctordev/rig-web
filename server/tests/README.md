@@ -6,6 +6,9 @@
 
 ## Запуск
 
+Набор теперь в гейтах: `make test`, `make check` (scripts/check.sh) и локальный
+гейт деплоя (deploy.sh, перед smoke) зовут `run_qa.py` на `server/.venv`.
+
 ```bash
 # из корня репозитория; каждый файл изолируется в отдельном процессе
 python server/tests/run_qa.py

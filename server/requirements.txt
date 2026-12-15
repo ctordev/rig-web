@@ -1,7 +1,7 @@
 # Pinned to the validated combination (local venv: Python 3.11; the rig runs
-# 3.14 and installs the same pins). deploy.sh upgrades against these exact
-# versions, so a future major release cannot break the rig on its own; update
-# deliberately, locally, and redeploy.
+# 3.14 and installs the same pins). The pins are exact (==) and deploy.sh
+# installs them as-is (pip install -r, no --upgrade), so a future major release
+# cannot break the rig on its own; update deliberately, locally, and redeploy.
 fastapi==0.165.2
 uvicorn==0.55.0
 psutil==7.2.2

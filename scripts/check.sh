@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # check.sh — интеграционная проверка на рабочей станции:
-# backend в fake-режиме + все эндпоинты + SSE + сборка фронтенда.
-# Плюс guard-тесты deploy.sh, dry-run rsync excludes, bash -n/shellcheck.
+# QA-набор (run_qa.py) + backend в fake-режиме + все эндпоинты + SSE +
+# сборка фронтенда. Плюс guard-тесты deploy.sh, dry-run rsync excludes,
+# bash -n/shellcheck.
 # SC2317: cleanup вызывается через trap, shellcheck его не видит.
 # shellcheck disable=SC2317
 set -euo pipefail
@@ -102,26 +103,32 @@ if ! command -v rsync >/dev/null 2>&1; then
 else
   _rs=$CHECK_DATA/rsync-src
   _rd=$CHECK_DATA/rsync-dst
-  mkdir -p "$_rs/data" "$_rs/data-fake" "$_rs/.dev-data" \
-    "$_rs/server/data" "$_rs/sub/.dev-data" "$_rs/nested/data-fake" \
+  mkdir -p "$_rs/data" "$_rs/data-fake" "$_rs/.dev-data" "$_rs/.dev-data2" \
+    "$_rs/server/data" "$_rs/sub/.dev-data" "$_rs/sub/.dev-data2" \
+    "$_rs/nested/data-fake" \
     "$_rs/keep" "$_rd"
   printf x > "$_rs/data/top.txt"
   printf x > "$_rs/data-fake/top.txt"
   printf x > "$_rs/.dev-data/top.txt"
+  printf x > "$_rs/.dev-data2/top.txt"
   printf x > "$_rs/server/data/keep.txt"
   printf x > "$_rs/sub/.dev-data/keep.txt"
+  printf x > "$_rs/sub/.dev-data2/keep.txt"
   printf x > "$_rs/nested/data-fake/keep.txt"
   printf x > "$_rs/keep/root.txt"
-  _rs_excludes=(--exclude /data/ --exclude /data-fake/ --exclude /.dev-data/)
+  # Синхронно с rsync-excludes deploy.sh: править ОБА места вместе, иначе
+  # тест соврёт (здесь дубль шаблонов, а не вызов deploy.sh).
+  _rs_excludes=(--exclude /data/ --exclude /data-fake/ --exclude /.dev-data/ --exclude /.dev-data2/)
 
   if _plan=$(rsync -ain --delete "${_rs_excludes[@]}" "$_rs/" "$_rd/" 2>&1); then
-    if printf '%s\n' "$_plan" | grep -Eq '(^| )(data|data-fake|\.dev-data)/'; then
+    if printf '%s\n' "$_plan" | grep -Eq '(^| )(data|data-fake|\.dev-data|\.dev-data2)/'; then
       bad "rsync dry-run: верхнеуровневый data-каталог попал в план"
     else
-      ok "rsync dry-run: /data/, /data-fake/, /.dev-data/ исключены"
+      ok "rsync dry-run: /data/, /data-fake/, /.dev-data/, /.dev-data2/ исключены"
     fi
     if printf '%s\n' "$_plan" | grep -Fq 'server/data/keep.txt' \
        && printf '%s\n' "$_plan" | grep -Fq 'sub/.dev-data/keep.txt' \
+       && printf '%s\n' "$_plan" | grep -Fq 'sub/.dev-data2/keep.txt' \
        && printf '%s\n' "$_plan" | grep -Fq 'nested/data-fake/keep.txt'; then
       ok "rsync dry-run: вложенные одноимённые каталоги не исключены"
     else
@@ -133,13 +140,27 @@ else
 
   if rsync -a --delete "${_rs_excludes[@]}" "$_rs/" "$_rd/" \
      && [ ! -e "$_rd/data" ] && [ ! -e "$_rd/data-fake" ] && [ ! -e "$_rd/.dev-data" ] \
+     && [ ! -e "$_rd/.dev-data2" ] \
      && [ -f "$_rd/server/data/keep.txt" ] \
      && [ -f "$_rd/sub/.dev-data/keep.txt" ] \
+     && [ -f "$_rd/sub/.dev-data2/keep.txt" ] \
      && [ -f "$_rd/nested/data-fake/keep.txt" ]; then
     ok "rsync: фактическая копия соответствует anchored excludes"
   else
     bad "rsync: фактическая копия нарушила excludes"
   fi
+fi
+
+# ------------------------------------------------------------- QA-набор
+# B14: раньше ни один гейт не звал run_qa.py — регрессии middleware/websocket/
+# деградации/resume/stats не ловились до прода. Провал обязан дать bad +
+# FAIL=1, а не мгновенный выход: set -e не срабатывает внутри условия if.
+# Внешняя env-обвязка не нужна: run_qa.py сам изолирует каждый файл в
+# отдельном процессе и поднимает окружение через _bootstrap.
+if "$PY" server/tests/run_qa.py; then
+  ok "server QA (run_qa.py)"
+else
+  bad "server QA (run_qa.py)"
 fi
 
 # ------------------------------------------------------------- fake backend
@@ -320,10 +341,10 @@ if [ -d web ]; then
     bad "web build"
   fi
   if [ -f web/dist/index.html ]; then
-  ok "dist/index.html"
-else
-  bad "dist/index.html нет"
-fi
+    ok "dist/index.html"
+  else
+    bad "dist/index.html нет"
+  fi
   if [ -f web/tests/sse.test.mjs ]; then
     if (cd web && node --test tests/sse.test.mjs) > "$CHECK_DATA/sse-test.log" 2>&1; then
       ok "SSE channel tests"
@@ -364,7 +385,7 @@ if [ $FAIL -ne 0 ]; then
   tail -n 40 "$LOG" 2>/dev/null || true
   echo "CHECK FAIL — есть провалы (см. выше)"
 elif [ "$SMOKE_RAN" = 1 ]; then
-  echo "CHECK OK — backend, frontend, smoke, deploy guards и rsync excludes"
+  echo "CHECK OK — backend, frontend, QA-набор, smoke, deploy guards и rsync excludes"
 else
   echo "CHECK OK (базовое покрытие) — smoke отсутствует, полное покрытие не подтверждено"
 fi
