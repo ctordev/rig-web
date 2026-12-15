@@ -63,13 +63,13 @@ def _ring_cap() -> int:
 
 # the events a run's progress is made of; everything else (binary previews,
 # status frames, …) is left alone — rig-web gets `status` from the /ws
-# broadcast already. Synced with server/comfy.py (_RUN_EVENTS): rig-web folds
+# broadcast already. Synced with server/comfy_progress.py (_RUN_EVENTS): rig-web folds
 # exactly the types mirrored here — change the two together.
 _TYPES = frozenset({
     "execution_start", "executing", "progress", "progress_state", "executed",
     "execution_success", "execution_error", "execution_interrupted",
 })
-# Synced with server/comfy.py (_TERMINAL).
+# Synced with server/comfy_progress.py (_TERMINAL).
 _TERMINAL = frozenset({
     "execution_success", "execution_error", "execution_interrupted",
 })
