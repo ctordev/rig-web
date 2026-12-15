@@ -2948,8 +2948,12 @@ a.btn {
    and «Strata · скорость» on the dashboard — one label, the numbers and a
    track. Red above FULL (90 %): a context that close leaves no room for the
    next turn */
+/* the block sits flush under what precedes it (the stats row in the Strata
+   tab, the card head on the dashboard) and keeps a breath before the chips
+   or charts below: 10 px above read as a hole, 2 px below glued the bar to
+   the state chips */
 .ctx-fill {
-  margin: 10px 0 2px;
+  margin: 0 0 8px;
 }
 
 .ctx-fill-head {
