@@ -11,6 +11,7 @@ engine does not answer -> engine.up=false, monitor=null, no exception escapes.
 """
 import errno
 import json
+import logging
 import math
 import socket
 import threading
@@ -21,6 +22,8 @@ from pathlib import Path
 
 import config
 import fakes
+
+_log = logging.getLogger("rig-web.collectors.strata")
 
 _MONITOR_REFRESH_SEC = 1.0   # background refresh period
 # Worst-case serial poll time is models (1.0) + telemetry (1.5) + metrics
@@ -54,6 +57,20 @@ _threads_lock = threading.Lock()
 _threads_started = False
 # the hub ticks at 2 Hz: one engine poll per second is plenty
 _ENGINE_CACHE_SEC = 1.0
+# The engine cache used to have no age check of its own: the poller thread
+# refreshed it every second, and a poller that died (or a machine-wide stall)
+# froze the engine block in the UI forever — a stale «up» kept feeding
+# start/stop decisions with an answer that stopped being real. The monitor
+# cache has the same protection (_MONITOR_STALE_SEC); the engine gets one
+# too: past this age the tick reports the state as unknown (known=False)
+# instead of the frozen answer. Generous on purpose — a healthy poller
+# refreshes at least every _ENGINE_CACHE_SEC + one 1 s poll timeout.
+_ENGINE_STALE_SEC = 5.0
+# a failing poller must leave a trace but not flood the log (the usage.py
+# throttle): one traceback per _ENGINE_LOG_SEC
+_ENGINE_LOG_SEC = 30.0
+_last_engine_err_log = 0.0
+_last_engine_stale_log = 0.0
 # guards the engine/parallel caches; never held across network or file I/O
 _ENGINE_LOCK = threading.Lock()
 _ENGINE_CACHE = {"ts": 0.0, "data": None}
@@ -311,13 +328,18 @@ def _poll_engine():
 
 
 def _poll_engine_fresh():
-    """Uncached /v1/models poll implementing the K1 known/reason contract."""
+    """Uncached /v1/models poll implementing the K1 known/reason contract.
+
+    The cache's age check lives in the cache readers (_engine_snapshot /
+    _poll_engine): this path never serves cached data, so it cannot go stale
+    — every failure mode below already answers known=False (or a proven
+    ECONNREFUSED down), the same shape a stale cache degrades to."""
     try:
         req = urllib.request.Request(config.STRATA_API, method="GET")
         with urllib.request.urlopen(req, timeout=1.0) as resp:
-            status = getattr(resp, "status", 200)
-            if isinstance(status, int) and status >= 400:
-                return _engine_failure("bad_response")
+            # no status >= 400 check here: urlopen raises HTTPError for every
+            # 4xx/5xx before returning (handled below), so a response object
+            # only ever carries a 2xx/3xx status
             raw = resp.read()
     except urllib.error.HTTPError:
         # the port answered, but not with a usable model listing (5xx, or an
@@ -378,17 +400,41 @@ def _engine_snapshot() -> dict:
     thread pays that timeout instead; the tick takes whatever the cache
     holds, at most one poll-cycle stale (the inline poll capped it the same
     way via _ENGINE_CACHE_SEC). Only the very first call fetches inline so
-    the first frame is not empty — a stopped engine refuses instantly."""
+    the first frame is not empty — a stopped engine refuses instantly.
+
+    The cache is age-checked (_ENGINE_STALE_SEC): a poller that stopped
+    answering must not leave the UI showing a frozen engine state forever —
+    past the age the block reports the state as unknown (known=False), the
+    same degradation the fresh poll path makes for a timeout/garbled answer.
+    """
     _ensure_threads()
+    global _last_engine_stale_log
     with _ENGINE_LOCK:
         data = _ENGINE_CACHE["data"]
         if data is not None:
-            return dict(data)
+            age = time.monotonic() - _ENGINE_CACHE["ts"]
+            if age <= _ENGINE_STALE_SEC:
+                return dict(data)
+            # the poller has been silent too long: the cached answer is no
+            # longer evidence of anything. Report unknown rather than a
+            # confident down — only a live ECONNREFUSED proves the engine is
+            # stopped (TASK.md, K1) — and rather than the frozen state. No
+            # inline poll here: that is exactly what _engine_snapshot must
+            # never do (see above); the poller's recovery refreshes the
+            # cache and the block goes known again on its own.
+            now = time.monotonic()
+            if now - _last_engine_stale_log > _ENGINE_LOG_SEC:
+                _last_engine_stale_log = now
+                _log.warning(
+                    "engine cache is %.0f s old (poller silent?): reporting "
+                    "the engine state as unknown", age)
+            return _engine_failure("stale")
     return _poll_engine()          # cold start only
 
 
 def _engine_loop() -> None:
     """Refresh the engine block off the hub tick, every _ENGINE_CACHE_SEC."""
+    global _last_engine_err_log
     while True:
         t0 = time.monotonic()
         try:
@@ -400,7 +446,14 @@ def _engine_loop() -> None:
                 if _ENGINE_CACHE["data"] is None or finished >= _ENGINE_CACHE["ts"]:
                     _ENGINE_CACHE.update(ts=finished, data=result)
         except Exception:
-            pass
+            # never swallow a poller failure silently: a dead thread used to
+            # freeze the engine block with no trace at all (the age check in
+            # _engine_snapshot is the second line of defence). One traceback
+            # per _ENGINE_LOG_SEC, the usual throttle.
+            now = time.monotonic()
+            if now - _last_engine_err_log > _ENGINE_LOG_SEC:
+                _last_engine_err_log = now
+                _log.exception("engine poller failed")
         time.sleep(max(0.05, _ENGINE_CACHE_SEC - (time.monotonic() - t0)))
 
 
@@ -512,7 +565,16 @@ def _note_slots(data):
         if not fresh:
             return
         with _SLOT_MAP_LOCK:
-            _SLOT_MAP.update(fresh)
+            # pop+reinsert, not a plain update: dict.update keeps the key at
+            # its FIRST-seen position, so a request in flight for a long time
+            # (re-sampled every second) sat at the head of the map and was
+            # truncated first — the slot evidence of exactly the long requests
+            # it matters for was dropped while fresh ids survived. Reinserting
+            # makes the map least-recently-seen ordered, which is what the
+            # truncation below assumes.
+            for rid, sl in fresh.items():
+                _SLOT_MAP.pop(rid, None)
+                _SLOT_MAP[rid] = sl
             if len(_SLOT_MAP) > _SLOT_MAP_CAP:   # drop the oldest entries
                 for k in list(_SLOT_MAP)[: _SLOT_MAP_CAP // 4]:
                     del _SLOT_MAP[k]

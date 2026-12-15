@@ -321,7 +321,6 @@ class TermSession:
         self._writer_done = threading.Event()
         self._overflow = False
         self._notified = False
-        self._last_out = time.monotonic()
         # stdin byte accounting (queue itself is bounded by chunks)
         self._wq_bytes = 0
         self._wq_bytes_lock = threading.Lock()
@@ -482,7 +481,6 @@ class TermSession:
         """
         if self.closed:
             return
-        self._last_out = time.monotonic()
         if len(data) >= _OUT_MAX_BYTES:
             # one read can never be this big today; keep the fresh tail anyway
             data = data[-_OUT_MAX_BYTES:]
@@ -918,6 +916,38 @@ class TermSession:
         self._notified = True
         self.close(json.dumps({"type": "exit"}))
 
+    def _on_event_loop(self) -> bool:
+        """Текущий поток — тот, что исполняет event loop этой сессии?"""
+        try:
+            return asyncio.get_running_loop() is self.loop
+        except RuntimeError:
+            return False
+
+    def _signal_shell_offloop(self) -> None:
+        """SIGCONT+SIGHUP shell-сессии, по возможности не на event loop.
+
+        Путь «shell завершился сам» приходит в close() из _shell_gone на
+        loop, а каждый _signal делает проход по /proc (_session_pids): на
+        loop это задерживает всех клиентов сразу (SSE/WS/терминалы).
+        Поэтому сигналы уходят в поток, а на loop остаётся только
+        _close_clients.  Если поток не завёлся — сигналим синхронно:
+        блокировка лучше пропущенного сигнала."""
+        # SIGCONT first: a SIGTSTP-stopped shell (Ctrl-Z) keeps even a
+        # fatal SIGHUP pending until it resumes — without the resume a
+        # hung session survived close() and the reaper waited forever
+        def _send() -> None:
+            self._signal(signal.SIGCONT)
+            self._signal(signal.SIGHUP)
+
+        if not self._on_event_loop():
+            _send()
+            return
+        try:
+            threading.Thread(target=_send, daemon=True,
+                             name=f"rig-web-term-hup-{self.sid}").start()
+        except RuntimeError:
+            _send()
+
     def close(self, exit_text: str | None = None) -> None:
         """End this session: signal the shell, detach clients, forget it.
 
@@ -932,11 +962,7 @@ class TermSession:
             if self.closed:
                 return
             self.closed = True
-        # SIGCONT first: a SIGTSTP-stopped shell (Ctrl-Z) keeps even a
-        # fatal SIGHUP pending until it resumes — without the resume a
-        # hung session survived close() and the reaper waited forever
-        self._signal(signal.SIGCONT)
-        self._signal(signal.SIGHUP)
+        self._signal_shell_offloop()
         self._wake_writer()  # wake the writer if it waits on the queue
         with self._clients_lock:
             clients = list(self._clients)
@@ -956,13 +982,6 @@ class TermSession:
 
 
 # --------------------------------------------------------------- registry
-def _next_sid() -> int:
-    global _session_seq
-    with _session_lock:
-        _session_seq += 1
-        return _session_seq
-
-
 def _reserve_session_locked() -> int:
     """Занять слот и id под новую сессию; вызывается с _session_lock."""
     global _session_seq, _session_starting
@@ -1061,6 +1080,33 @@ def restart_session(sid: int, loop) -> int:
     _log.info("term: session %s restarted as %s (pid %s)",
               sid, new_sid, getattr(session, "pid", "?"))
     return new_sid
+
+
+def close_all() -> None:
+    """Закрыть все сессии реестра — teardown при остановке сервера.
+
+    Инцидент: rig-web.service имеет KillMode=process — systemd при
+    `systemctl restart` не трогает cgroup, а закрытие pty-master шлёт
+    SIGHUP только foreground-группе.  Фоновые job'ы shell-сессии (`cmd &`)
+    переживали рестарт rig-web, а reaper/sweep работают лишь пока сервер
+    жив.  TASK.md обещает, что сессия умирает вместе с процессом сервера,
+    — close_all() делает это обещание правдивым: для каждой сессии
+    реестра — сигналы close() плюс немедленный SIGKILL-sweep её job'ов
+    (рейперу с его грейс-периодом при остановке уже не дождаться).
+
+    Идемпотентна (повторный вызов видит пустой/закрытый реестр; close()
+    сам снимает сессию с учёта) и не падает на ошибке отдельной сессии.
+    Проходы по /proc блокирующие: вызывающий (lifespan teardown) должен
+    делать это из threadpool, а не на event loop."""
+    with _session_lock:
+        sessions = list(_SESSIONS.values())
+    for session in sessions:
+        try:
+            session.close(json.dumps({"type": "exit"}))
+            session._sweep_session_jobs()
+        except Exception:
+            _log.exception("term: close_all: session %s failed",
+                           getattr(session, "sid", "?"))
 
 
 # ------------------------------------------------------------------ bridge

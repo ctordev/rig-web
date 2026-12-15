@@ -53,6 +53,11 @@ _SMI: dict = {"path": None, "checked": float("-inf")}
 # NVML_PCIE_UTIL_TX_BYTES = 0, NVML_PCIE_UTIL_RX_BYTES = 1; the answer is
 # KB/s. Consumer cards may not support the counters: that reads as a null
 # field, not as zero (the same rule as a missing temperature sensor).
+# Verified against the NVML docs (nvmlDeviceGetPcieThroughput): the unit is
+# KB per second, so the /1024.0 below yields MiB/s — matching the rest of
+# the card's MiB fields. Had the unit been 1000-byte KB, the values would
+# be off by ≤2.4%, not by 1024×; the rig's busy-decode numbers (rx≈210 MiB/s)
+# line up with the docs, so the divisor stays.
 _NVML_LOCK = threading.Lock()
 _NVML: dict = {"lib": None, "tried": False, "fail_at": 0.0}
 # a failed nvmlInit is not necessarily permanent (driver reload, module
@@ -281,7 +286,8 @@ def _pcie_counters(lib, cards: list[dict]) -> None:
         vendor_idx = g.get("vendor_idx")
         if lib is not None and vendor_idx is not None:
             try:
-                _configure_nvml_api(lib)
+                # the ctypes signatures are configured once, when the library
+                # is loaded (_nvml) — not per card, every tick
                 handle = ctypes.c_void_p()
                 get_handle = lib.nvmlDeviceGetHandleByIndex_v2
                 if get_handle(int(vendor_idx), ctypes.byref(handle)) == 0:
@@ -326,11 +332,6 @@ _NV: dict = {"good": [], "good_ts": 0.0, "fail_ts": 0.0,
              "logged": float("-inf")}
 
 _AMD_VENDOR = "0x1002"
-
-
-def _read_int(path) -> int | None:
-    """Read a sysfs integer file; None when absent or unreadable."""
-    return read_int(path)
 
 
 def _lspci_path() -> str | None:
@@ -400,10 +401,12 @@ def _smi_path():
 #   <index>,<name>,<util %>,<mem used>,<mem total>,<temp>,<power>,<power limit>,
 #   <enforced power limit>
 # csv.reader handles the only free-text field (a quoted name may contain a
-# comma).  A row is accepted only with exactly 9 columns and a wholly valid
-# numeric tail; a half-parsed line is a failed reading, not a card with zeros.
+# comma).  A row is accepted only with exactly the queried number of columns
+# and a wholly valid numeric tail; a half-parsed line is a failed reading,
+# not a card with zeros. The 8-column variant (no enforced.power.limit) keeps
+# the same strictness — see _query_nvidia's fallback.
 _NV_COLUMNS = 9
-_NV_NUMERIC = _NV_COLUMNS - 2  # numeric tail width (kept for compatibility)
+_NV_COLUMNS_NO_ENFORCED = 8
 _NV_NA = {"n/a", "[n/a]", "not supported", "[not supported]",
           "unknown", "[unknown]"}
 
@@ -423,7 +426,7 @@ def _nv_number(token: str, *, integer: bool = False,
     return True, int(value) if integer else value
 
 
-def _parse_nvidia(text: str) -> list[dict]:
+def _parse_nvidia(text: str, columns: int = _NV_COLUMNS) -> list[dict]:
     gpus = []
     if not isinstance(text, str):
         return gpus
@@ -432,7 +435,7 @@ def _parse_nvidia(text: str) -> list[dict]:
         for fields in rows:
             if not fields or all(not f.strip() for f in fields):
                 continue
-            if len(fields) != _NV_COLUMNS:
+            if len(fields) != columns:
                 continue  # not a card row (or an unquoted comma in the name)
             fields = [f.strip() for f in fields]
             ok_idx, vendor_idx = _nv_number(fields[0], integer=True,
@@ -441,7 +444,7 @@ def _parse_nvidia(text: str) -> list[dict]:
                 continue
             parsed = []
             valid = True
-            for pos in range(2, _NV_COLUMNS):
+            for pos in range(2, columns):
                 ok, value = _nv_number(fields[pos], integer=pos in (3, 4, 5))
                 if not ok:
                     valid = False
@@ -449,6 +452,17 @@ def _parse_nvidia(text: str) -> list[dict]:
                 parsed.append(value)
             if not valid:
                 continue
+            if columns >= _NV_COLUMNS:
+                # the cap in force beats the configured limit: a software
+                # power cap (and any board/driver clamp) shows up in
+                # enforced.power.limit, so the card's power bar reads
+                # against the watts the card may actually draw
+                power_limit = (parsed[6] if parsed[6] is not None
+                               else parsed[5])
+            else:
+                # 8-column fallback: no enforced.power.limit field on this
+                # driver, the configured limit is all there is
+                power_limit = parsed[5]
             gpus.append({
                 "idx": 0,  # renumbered across vendors by _detect
                 "vendor_idx": vendor_idx,
@@ -458,12 +472,7 @@ def _parse_nvidia(text: str) -> list[dict]:
                 "mem_total_mib": parsed[2],
                 "temp_c": parsed[3],
                 "power_w": parsed[4],
-                # the cap in force beats the configured limit: a software
-                # power cap (and any board/driver clamp) shows up in
-                # enforced.power.limit, so the card's power bar reads
-                # against the watts the card may actually draw
-                "power_limit": (parsed[6] if parsed[6] is not None
-                                else parsed[5]),
+                "power_limit": power_limit,
             })
     except csv.Error:
         # a malformed CSV row must not discard cards parsed before it; the
@@ -472,8 +481,18 @@ def _parse_nvidia(text: str) -> list[dict]:
     return gpus
 
 
+# the two --query-gpu field lists: the full 9-field query, and the 8-field
+# fallback for a driver that does not know enforced.power.limit
+_NV_QUERY_FIELDS = (
+    "index,name,utilization.gpu,memory.used,memory.total,"
+    "temperature.gpu,power.draw,power.limit,enforced.power.limit")
+_NV_QUERY_FIELDS_NO_ENFORCED = (
+    "index,name,utilization.gpu,memory.used,memory.total,"
+    "temperature.gpu,power.draw,power.limit")
+
+
 def _query_nvidia() -> tuple[list[dict] | None, str]:
-    """One nvidia-smi call.
+    """One nvidia-smi call, with one 8-field retry on a failed 9-field query.
 
     Returns (cards, "") on success (an empty list means "no NVIDIA card"),
     (None, reason) when the call itself failed — non-zero exit, timeout, a
@@ -487,15 +506,16 @@ def _query_nvidia() -> tuple[list[dict] | None, str]:
         path = None
     if path is None:
         return None, "missing"
-    out = run_tool(
-        [path,
-         "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,"
-         "temperature.gpu,power.draw,power.limit,enforced.power.limit",
-         "--format=csv,noheader,nounits"],
-        # 2 s, not more: a wedged driver must not hold the sequential
-        # snapshot pipeline hostage (a healthy call takes ~25 ms)
-        timeout=2,
-    )
+
+    def _run(fields: str):
+        return run_tool(
+            [path, f"--query-gpu={fields}", "--format=csv,noheader,nounits"],
+            # 2 s, not more: a wedged driver must not hold the sequential
+            # snapshot pipeline hostage (a healthy call takes ~25 ms)
+            timeout=2,
+        )
+
+    out = _run(_NV_QUERY_FIELDS)
     if out is None:
         # the binary may have vanished or become unrunnable: drop both cache
         # layers so the next attempt really re-probes PATH instead of
@@ -504,13 +524,29 @@ def _query_nvidia() -> tuple[list[dict] | None, str]:
         _SMI["checked"] = float("-inf")
         which_forget("nvidia-smi")
         return None, "timeout/spawn"
+    columns = _NV_COLUMNS
+    # A driver without enforced.power.limit rejects the whole 9-field query
+    # (non-zero exit, or an empty answer): every card would then fall to
+    # null topology after the grace window and stay there. Retry ONCE without
+    # the ninth field — same timeout, same parsing strictness; the configured
+    # power limit is the cap when there is no enforced field to prefer.
+    if out.returncode != 0 or not (isinstance(out.stdout, str)
+                                   and out.stdout.strip()):
+        out2 = _run(_NV_QUERY_FIELDS_NO_ENFORCED)
+        if out2 is None:
+            _SMI["path"] = None
+            _SMI["checked"] = float("-inf")
+            which_forget("nvidia-smi")
+            return None, "timeout/spawn"
+        if out2.returncode != 0:
+            return None, f"exit {out2.returncode}"
+        out = out2
+        columns = _NV_COLUMNS_NO_ENFORCED
     try:
-        if out.returncode != 0:
-            return None, f"exit {out.returncode}"
         stdout = out.stdout
         if not isinstance(stdout, str):
             return None, "parse: non-text output"
-        cards = _parse_nvidia(stdout)
+        cards = _parse_nvidia(stdout, columns)
     except Exception as exc:  # a parser bug is a failed reading, not a crash
         return None, f"parse: {exc}"
     if not cards and stdout.strip():
@@ -635,9 +671,9 @@ def _collect_amd() -> list[dict]:
         if vendor != _AMD_VENDOR:
             continue  # only AMD; NVIDIA comes from nvidia-smi
 
-        util = _read_int(dev / "gpu_busy_percent")
-        used = _read_int(dev / "mem_info_vram_used")
-        total = _read_int(dev / "mem_info_vram_total")
+        util = read_int(dev / "gpu_busy_percent")
+        used = read_int(dev / "mem_info_vram_used")
+        total = read_int(dev / "mem_info_vram_total")
 
         temp = power = cap = None
         # a card whose hwmon dir cannot be scanned (permissions, an exotic
@@ -649,17 +685,17 @@ def _collect_amd() -> list[dict]:
             hwmons = []
         for hwmon in hwmons:
             if temp is None:
-                t = _read_int(hwmon / "temp1_input")
+                t = read_int(hwmon / "temp1_input")
                 if t is not None:
                     temp = round(t / 1000.0)
             if power is None:
                 for f in ("power1_average", "power1_input"):
-                    p = _read_int(hwmon / f)
+                    p = read_int(hwmon / f)
                     if p is not None:
                         power = round(p / 1_000_000.0, 1)
                         break
             if cap is None:
-                c = _read_int(hwmon / "power1_cap")
+                c = read_int(hwmon / "power1_cap")
                 if c is not None and 0 < c < 1_000_000_000:
                     cap = round(c / 1_000_000.0)
 
@@ -686,22 +722,15 @@ def _collect_amd() -> list[dict]:
             except OSError:
                 return None
 
-        def _int(path) -> int | None:
-            v = _read(path)
-            try:
-                return int(v) if v is not None else None
-            except ValueError:
-                return None
-
         gpus.append({
             "idx": 0,  # renumbered by the caller across vendors
             "name": _amd_model_name(slot),
             # the link state amdgpu does expose (sysfs), whatever the
             # throughput answer is
             "pcie_gen": _gen(_read(dev / "current_link_speed")),
-            "pcie_width": _int(dev / "current_link_width"),
+            "pcie_width": read_int(dev / "current_link_width"),
             "pcie_gen_max": _gen(_read(dev / "max_link_speed")),
-            "pcie_width_max": _int(dev / "max_link_width"),
+            "pcie_width_max": read_int(dev / "max_link_width"),
             "_slot": slot,  # the RSMI match key; stripped before the return
             # amdgpu sysfs has no PCIe link counters: null (no reading), not
             # a missing field — the live card and its history projection must
@@ -775,7 +804,6 @@ def _detect(now: float) -> dict:
 
 
 def _fake():
-    import math
     t = time.time()
     gpus = []
     for i in range(2):

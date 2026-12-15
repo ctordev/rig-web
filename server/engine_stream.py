@@ -15,6 +15,13 @@ from pathlib import Path
 
 BACKLOG_BYTES = 400_000  # tail sent to a fresh subscriber so the screen fills up
 POLL_SEC = 0.25          # file growth poll
+# Потолок выгребания за один тик (4 МиБ при 0.25 с = 16 МиБ/с).  Раньше
+# pump делал один read на 400 КиБ за тик — предел 1.6 МиБ/с: при более
+# быстром росте лога подписчики отстали всё сильнее, и задержка росла
+# неограниченно (данные не терялись, но догоняли бесконечно долго).
+# Потолок нужен, чтобы вечный писатель не голодил остальных подписчиков и
+# другие tailer'ы: pump держит общий _lock на всё чтение.
+TICK_MAX_BYTES = 4 * 1024 * 1024
 
 
 class _Tailer:
@@ -88,15 +95,33 @@ class _Tailer:
     def _pump(self, stop: threading.Event) -> None:
         while not stop.is_set():
             with self._lock:
-                data = self._read_new_locked()
+                data = self._drain_new_locked()
                 subs = list(self._subs.values())
-            if data:  # _read_new_locked yields None while the file is idle
+            if data:  # _drain_new_locked yields None while the file is idle
                 for cb in subs:
                     try:
                         cb(data)
                     except Exception:
                         pass
             stop.wait(POLL_SEC)
+
+    def _drain_new_locked(self) -> bytes | None:
+        """Выгрести всё, что файл прирос за тик, с потолком на тик.
+
+        Цикл читает порциями BACKLOG_BYTES, пока есть данные или пока не
+        выбран TICK_MAX_BYTES: остаток придёт на следующем тике, поэтому
+        задержка подписчиков ограничена, а чужие tailer'ы и отправители не
+        голодают.  Семантика offset/limit-сессий (RIG_WEB_MAX_LOG_SESSIONS)
+        не меняется — это внутренний путь WS-хвоста."""
+        out = bytearray()
+        while len(out) < TICK_MAX_BYTES:
+            chunk = self._read_new_locked()
+            if not chunk:
+                break
+            out += chunk
+            if len(chunk) < BACKLOG_BYTES:
+                break  # прочитано меньше запроса: файл здесь кончился
+        return bytes(out) or None
 
     def _read_new_locked(self) -> bytes | None:
         try:

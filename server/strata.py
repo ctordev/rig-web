@@ -66,6 +66,13 @@ _stopping: dict[str, float] = {}
 # killed mid-stop), it is not a timer.
 _STOP_TIMEOUT_SEC = config.STOP_TIMEOUT_SEC
 _STOPPING_TTL_SEC = _STOP_TIMEOUT_SEC + 30.0
+# model_id -> Popen запущенного стартера.  Объект держим, чтобы
+# наблюдатель (_watch_start) пожинать его poll'ом (WNOHANG) по ходу
+# наблюдения за загрузкой.  Выброшенный без wait Popen висел зомби до
+# переиспользования: в CPython 3.11 Popen.__del__ поллит лишь один раз при
+# уничтожении объекта — а стартер в тот момент ещё жив (запущен секунду
+# назад), и после этого его никто не пожинать.
+_start_procs: dict[str, subprocess.Popen] = {}
 
 # The fake-mode fixtures (_FAKE_MODELS, _FAKE_CURRENT) live in fakes.py —
 # the single source shared with collectors/strata.py::_fake and the smoke
@@ -231,46 +238,64 @@ def _unknown_engine() -> dict:
     return {"ok": False, "code": 503, "error": "состояние движка неизвестно"}
 
 
+def _expire_guarded(reg: dict[str, float], ttl: float) -> None:
+    """Убрать из словаря guard'ов записи старше ttl.  Вызывается с _ctl_lock.
+
+    _expire_stopping и _expire_starting были почти дословным copy-paste и
+    отличались только словарём и TTL — одна параметризованная реализация;
+    семантика (TTL, локи, вызывающая сторона) не менялась."""
+    if not reg:
+        return
+    now = time.monotonic()
+    for mid, ts in list(reg.items()):
+        if now - ts > ttl:
+            reg.pop(mid, None)
+
+
 def _expire_stopping() -> None:
     """Drop stop entries whose run died without its finally (the service was
     killed mid-stop). Called with _ctl_lock held."""
-    if not _stopping:
-        return
-    now = time.monotonic()
-    for mid, ts in list(_stopping.items()):
-        if now - ts > _STOPPING_TTL_SEC:
-            _stopping.pop(mid, None)
+    _expire_guarded(_stopping, _STOPPING_TTL_SEC)
 
 
 def _expire_starting() -> None:
     """Drop load guards whose watcher/starter died; call with _ctl_lock held."""
-    if not _starting:
-        return
-    now = time.monotonic()
-    for mid, ts in list(_starting.items()):
-        if now - ts > _STARTING_TTL_SEC:
-            _starting.pop(mid, None)
-
-
-def _clear_starting(model_id: str | None = None) -> None:
-    """Drop one load guard (or all of them); takes the lock itself."""
-    with _ctl_lock:
-        if model_id is None:
-            _starting.clear()
-        else:
-            _starting.pop(model_id, None)
+    _expire_guarded(_starting, _STARTING_TTL_SEC)
 
 
 def _clear_starting_locked(model_id: str | None = None) -> None:
-    """То же, но вызывается с уже удержанным _ctl_lock."""
+    """Drop one load guard (or all); call with _ctl_lock held."""
     if model_id is None:
         _starting.clear()
     else:
         _starting.pop(model_id, None)
 
 
+def _clear_starting(model_id: str | None = None) -> None:
+    """Drop one load guard (or all of them); takes the lock itself."""
+    with _ctl_lock:
+        _clear_starting_locked(model_id)
+
+
+def _reap_start_proc(proc: subprocess.Popen | None) -> None:
+    """Пожать завершившийся стартер, не блокируя поток.
+
+    proc.poll() — это waitpid(WNOHANG): мёртвый ребёнок пожинается сразу,
+    живой не задерживает наблюдателя.  Без poll'а зомби висел бы до
+    конца жизни демона: CPython 3.11 в Popen.__del__ поллит лишь один раз
+    при уничтожении объекта, а start_model выбрасывал Popen сразу после
+    запуска — когда стартер ещё жив, и больше его никто не пожинать."""
+    if proc is None:
+        return
+    try:
+        proc.poll()
+    except Exception:  # noqa: BLE001 - пожинание не должно ронять наблюдателя
+        pass
+
+
 def _watch_start(model_id: str, preexisting: str = "",
-                 guard_ts: float | None = None) -> None:
+                 guard_ts: float | None = None,
+                 proc: subprocess.Popen | None = None) -> None:
     """Drop the _starting entry once THIS load's outcome is visible on the port.
 
     `preexisting` is the model the engine served when the start was accepted.
@@ -282,7 +307,11 @@ def _watch_start(model_id: str, preexisting: str = "",
     seen DOWN and then came up with exactly this id (a `preexisting` equal to
     this id needs no down — it already served before the start). Everything
     else — up with another id, or with no id yet while the engine boots — is
-    ambiguous and keeps waiting; stop_model and the TTL stay the escapes."""
+    ambiguous and keeps waiting; stop_model and the TTL stay the escapes.
+
+    `proc` — Popen запущенного стартера: наблюдение попутно пожинать его
+    poll'ом (WNOHANG) по ходу тиков, чтобы мёртвый стартер не висел зомби
+    (см. _start_procs)."""
     def _guard_alive_locked() -> bool:
         if guard_ts is None:
             return model_id in _starting
@@ -292,37 +321,44 @@ def _watch_start(model_id: str, preexisting: str = "",
         if _guard_alive_locked():
             _starting.pop(model_id, None)
 
-    deadline = time.monotonic() + _STARTING_TTL_SEC
-    seen_down = False
-    while time.monotonic() < deadline:
-        time.sleep(2.0)
-        # uncached: the 1 s engine cache may still hold the pre-start answer
-        eng = _engine_state_fresh()
+    try:
+        deadline = time.monotonic() + _STARTING_TTL_SEC
+        seen_down = False
+        while time.monotonic() < deadline:
+            time.sleep(2.0)
+            _reap_start_proc(proc)  # не блокирует: waitpid WNOHANG
+            # uncached: the 1 s engine cache may still hold the pre-start answer
+            eng = _engine_state_fresh()
+            with _ctl_lock:
+                if not _guard_alive_locked():
+                    return  # stop_model or the TTL already resolved it
+                if not eng.get("known"):
+                    # Таймаут/мусорный ответ ничего не говорит о загрузке: это
+                    # не down.  Ждём дальше, не меняя seen_down.
+                    continue
+                if not eng.get("up"):
+                    # Достоверный ECONNREFUSED: a load looks exactly like "down";
+                    # remembering it is what makes a later "up" provably the
+                    # model that came up now.
+                    if eng.get("reason") == "down":
+                        seen_down = True
+                    continue
+                current = eng.get("model_id") or ""
+                if current == model_id and (seen_down or preexisting == model_id):
+                    _drop_guard_locked()
+                    return
+                # up with a foreign id (the previous model still serving) or with
+                # an empty one (engine booted, no model registered yet): neither
+                # tells us how THIS load ended — keep the guard
+        # the load never showed up on the port (starter died?): let start/stop
+        # act on the engine again instead of a stale 409
         with _ctl_lock:
-            if not _guard_alive_locked():
-                return  # stop_model or the TTL already resolved it
-            if not eng.get("known"):
-                # Таймаут/мусорный ответ ничего не говорит о загрузке: это
-                # не down.  Ждём дальше, не меняя seen_down.
-                continue
-            if not eng.get("up"):
-                # Достоверный ECONNREFUSED: a load looks exactly like "down";
-                # remembering it is what makes a later "up" provably the
-                # model that came up now.
-                if eng.get("reason") == "down":
-                    seen_down = True
-                continue
-            current = eng.get("model_id") or ""
-            if current == model_id and (seen_down or preexisting == model_id):
-                _drop_guard_locked()
-                return
-            # up with a foreign id (the previous model still serving) or with
-            # an empty one (engine booted, no model registered yet): neither
-            # tells us how THIS load ended — keep the guard
-    # the load never showed up on the port (starter died?): let start/stop
-    # act on the engine again instead of a stale 409
-    with _ctl_lock:
-        _drop_guard_locked()
+            _drop_guard_locked()
+    finally:
+        with _ctl_lock:
+            if _start_procs.get(model_id) is proc:
+                del _start_procs[model_id]
+        _reap_start_proc(proc)
 
 
 def _public_list(result: dict) -> dict:
@@ -434,7 +470,7 @@ def start_model(model_id: str) -> dict:
             return {"ok": False, "code": 500, "error": f"cannot open log: {exc}"}
         env = dict(os.environ, FORCE_COLOR="1", COLORTERM="truecolor")
         try:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 ["setsid", "nohup", "bash", str(starter)],
                 stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 start_new_session=True, cwd=str(starter.parent), env=env,
@@ -460,6 +496,12 @@ def start_model(model_id: str) -> dict:
         # registered only after a successful launch
         guard_ts = time.monotonic()
         _starting[model_id] = guard_ts
+        # держим Popen, чтобы наблюдатель пожинать его poll'ом (см.
+        # _start_procs); запись — под уже удерживаемым _ctl_lock
+        stale = _start_procs.get(model_id)
+        _start_procs[model_id] = proc
+        if stale is not None and stale is not proc:
+            _reap_start_proc(stale)
         # журнал последней модели: если сервер выключится, пока модель
         # грузится или уже работает, при следующем старте демона запустим
         # именно её (даже если загрузка не закончилась — повтор это не мешает)
@@ -468,7 +510,8 @@ def start_model(model_id: str) -> dict:
     # registry under the lock
     try:
         threading.Thread(target=_watch_start,
-                         args=(model_id, preexisting, guard_ts), daemon=True,
+                         args=(model_id, preexisting, guard_ts, proc),
+                         daemon=True,
                          name=f"rig-web-start-{model_id[:24]}").start()
     except Exception as exc:
         # Popen уже произошёл, но вечный _starting без наблюдателя дал бы
@@ -476,6 +519,9 @@ def start_model(model_id: str) -> dict:
         with _ctl_lock:
             if _starting.get(model_id) == guard_ts:
                 _starting.pop(model_id, None)
+            if _start_procs.get(model_id) is proc:
+                del _start_procs[model_id]
+        _reap_start_proc(proc)  # best effort: живого стартера не пожинать
         return {"ok": False, "code": 500,
                 "error": f"starter launched but watcher failed: {exc}"}
     if publish_error is not None:

@@ -790,9 +790,13 @@ def check_comfy():
     report("POST /api/comfy/device bad index -> 400",
            status == 400 and isinstance(body, dict) and body.get("ok") is False,
            f"status={status} body={body}")
+    # an empty list is a valid request now («снять пин — юнит работает на
+    # всех картах», докстринг comfy.set_devices; кнопка «все карты — применить»
+    # в UI шлёт именно []): it must pass validation and reach the installed
+    # check — on a host without the unit that is 404, never a 400.
     status, body = http("POST", "/api/comfy/device", {"devices": []})
-    report("POST /api/comfy/device empty list -> 400",
-           status == 400 and isinstance(body, dict) and body.get("ok") is False,
+    report("POST /api/comfy/device empty list -> passes validation (404 without the unit)",
+           status == 404 and isinstance(body, dict) and body.get("ok") is False,
            f"status={status} body={body}")
     status, body = http("POST", "/api/comfy/device", {"devices": [0, 1], "default": 2})
     report("POST /api/comfy/device default outside the list -> 400",

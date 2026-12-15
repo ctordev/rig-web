@@ -31,6 +31,11 @@ to a JSON file, which ``poll_progress_file()`` folds into the state below on
 every collector tick. The /ws reader stays for the link state and the
 broadcast status frames only. The elapsed time of a running prompt is tracked
 locally as well — the moment its id first shows up in ``queue_running``.
+
+Lock order (K4): ``_progress_lock`` -> ``_stages_lock``, never the reverse —
+``_expire_progress()`` closes the open stage intervals while holding the
+progress lock. The journal io lock (``_stage_io_lock``) is taken before
+``_stages_lock`` inside ``flush_stages()`` and never the other way round.
 """
 import asyncio
 import collections
@@ -84,7 +89,6 @@ _lock = threading.Lock()
 # deliberately absent: elapsed time starts when the run starts, not when it
 # was queued behind another prompt.
 _seen: dict[str, float] = {}
-_meta: dict[str, dict] = {}        # prompt_id -> summary parsed from /queue
 _history: dict = {"ts": 0.0, "items": [], "total": 0, "ok": 0, "err": 0,
                   "avg_ms": None, "sec_per_step": None, "last_ms": None,
                   "last_at": None, "cached_avg": None}
@@ -229,6 +233,11 @@ def unit_pinned_hosts() -> tuple[list[int], int | None]:
         return [], None
     uuids = _visible_uuids(text)
     if uuids:
+        # A live pin whose UUIDs cannot be mapped (nvidia-smi down and the
+        # cache empty) reports as "no cards chosen": devices_cfg is a
+        # list[int] the UI matches against host GPU indices, so returning the
+        # UUID strings would break the API contract — showing the pin
+        # honestly needs a new API field (deferred as a feature).
         rev = {v["uuid"]: h for h, v in _gpu_info().items()}
         hosts = [rev[u] for u in uuids if u in rev]
         # no --default-device is written any more: ComfyUI defaults to cuda:0,
@@ -324,22 +333,18 @@ def _queue_items(queue: dict | None) -> tuple[list[dict], list[dict]]:
     return running, pending
 
 
-def _remember(running: list[dict], pending: list[dict]) -> None:
-    """Keep queue summaries (a finished run's history entry names the same
-    files) and stamp the running transition.
+def _remember(running: list[dict]) -> None:
+    """Stamp the running transition (the elapsed-time anchor).
 
-    ``_seen`` is the elapsed-time anchor, so it is filled only from
-    ``queue_running``. A pending job must not start its clock while it waits
-    behind another prompt (COMFY-5).
+    ``_seen`` is filled only from ``queue_running``. A pending job must not
+    start its clock while it waits behind another prompt (COMFY-5). The queue
+    summaries themselves are consumed by the same status() call that parses
+    them — the old ``_meta`` cache was never read back (dead code).
     """
     now = time.time()
     with _lock:
-        for it in running + pending:
-            _meta[it["id"]] = it
         for it in running:
             _seen.setdefault(it["id"], now)
-        while len(_meta) > _KEPT:
-            _meta.pop(next(iter(_meta)), None)
         while len(_seen) > _KEPT:
             _seen.pop(next(iter(_seen)), None)
 
@@ -593,13 +598,17 @@ def status() -> dict:
         })
 
     running, pending = _queue_items(queue)
-    _remember(running, pending)
-    # the queue just drained: a run finished, so make the history refresh
-    # immediate instead of waiting out the interval
-    if _last_running and not running:
-        with _lock:
+    _remember(running)
+    # The queue just drained: a run finished, so make the history refresh
+    # immediate instead of waiting out the interval. The read-modify-write of
+    # _last_running goes under _lock: two concurrent status polls could
+    # interleave and miss the drain edge, leaving the history stale a whole
+    # refresh interval after the run ended.
+    with _lock:
+        was_running = _last_running
+        _last_running = len(running)
+        if was_running and not running:
             _history["ts"] = 0.0
-    _last_running = len(running)
     _maybe_history(now)
     _maybe_inventory(now)
 
@@ -753,6 +762,8 @@ _progress_task: "asyncio.Task | None" = None
 # the interval of the run they belong to
 _LAST_PROMPT: str | None = None
 
+# Synced with deploy/comfyui-progress-node/__init__.py (_TYPES): the node
+# mirrors exactly these event types — change the two together.
 _RUN_EVENTS = frozenset({
     "execution_start", "executing", "progress", "progress_state",
     "executed", "execution_success", "execution_error",
@@ -761,11 +772,6 @@ _RUN_EVENTS = frozenset({
 
 
 _log = logging.getLogger("rig-web.comfy")
-
-
-def _progress_snapshot() -> dict:
-    with _progress_lock:
-        return dict(_PROGRESS)
 
 
 _ACTIVE_NODE_STATES = frozenset({"running", "executing", "processing", "active"})
@@ -976,6 +982,10 @@ def _apply_event(msg: dict) -> None:
             _PROGRESS.update(state="idle", prompt_id=None, node=None, value=0,
                              max=0, pct=None, updated=now)
     elif typ == "execution_error":
+        # NOTE: unlike "running", the "error" state does not stale-expire —
+        # it lives until the next run event. That is kept deliberately: the
+        # tab should keep showing the failure instead of silently going back
+        # to idle. Whether to clear it on a schedule is a separate decision.
         with _progress_lock:
             if pid:
                 _LAST_PROMPT = pid
@@ -1022,6 +1032,12 @@ _mirror_saved: tuple[str | None, int] | None = None
 _mirror_saved_path: str | None = None
 _mirror_persisted: tuple[str | None, int] | None = None
 
+# A seq jump between polls means the ring evicted events before rig-web read
+# them; warn, but throttled — a stuck mirror would otherwise warn on every
+# 2 Hz tick.
+_GAP_LOG_SEC = 60.0
+_gap_log_at = 0.0
+
 # prompt id → {node id: class_type}, refreshed by status() and the background
 # prompt resolver: the progress stage resolves through it. Both maps are
 # capped FIFO; status() additionally prunes ids that left the queue.
@@ -1029,43 +1045,46 @@ _NODE_CLASSES: dict = {}
 _nodes_lock = threading.Lock()
 
 
-def _prune_node_classes_locked(keep=()) -> None:
+def _evict_fifo_locked(store: dict, cap: int, keep=()) -> None:
+    """Trim ``store`` to ``cap`` entries, oldest first.
+
+    ``keep`` names ids that should survive eviction when possible; the cap
+    itself is hard — ``keep`` can exceed it (a huge queue), so the fallback
+    is plain FIFO. The caller holds ``_nodes_lock``.
+    """
     protected = set(keep)
-    while len(_NODE_CLASSES) > _NODE_CLASSES_MAX:
-        for old in list(_NODE_CLASSES):
+    while len(store) > cap:
+        for old in list(store):
             if old not in protected:
-                del _NODE_CLASSES[old]
+                del store[old]
                 break
         else:
-            # `keep` can itself exceed the cap (a huge queue): the cap is
-            # still hard, so fall back to plain FIFO.
-            _NODE_CLASSES.pop(next(iter(_NODE_CLASSES)), None)
+            store.pop(next(iter(store)), None)
+
+
+def _put_fifo_locked(store: dict, pid: str, value, cap: int, keep=()) -> None:
+    """Insert/refresh one prompt's entry and enforce the FIFO cap.
+
+    ``keep`` names ids that should survive eviction when possible (the
+    active prompts); the entry just refreshed always does. The caller holds
+    ``_nodes_lock``.
+    """
+    if pid in store:
+        del store[pid]
+    store[pid] = value
+    _evict_fifo_locked(store, cap, set(keep) | {pid})
+
+
+def _prune_node_classes_locked(keep=()) -> None:
+    _evict_fifo_locked(_NODE_CLASSES, _NODE_CLASSES_MAX, keep)
 
 
 def _put_node_classes_locked(pid: str, classes: dict, keep=()) -> None:
-    """Insert/refresh one prompt's class map and enforce the FIFO cap.
-
-    ``keep`` names ids that should survive eviction when possible (the active
-    prompt); the caller holds ``_nodes_lock``.
-    """
-    if pid in _NODE_CLASSES:
-        del _NODE_CLASSES[pid]
-    _NODE_CLASSES[pid] = classes
-    _prune_node_classes_locked(set(keep) | {pid})
+    _put_fifo_locked(_NODE_CLASSES, pid, classes, _NODE_CLASSES_MAX, keep)
 
 
 def _put_run_model_locked(pid: str, model: str, keep=()) -> None:
-    if pid in _RUN_MODELS:
-        del _RUN_MODELS[pid]
-    _RUN_MODELS[pid] = model
-    protected = set(keep) | {pid}
-    while len(_RUN_MODELS) > 32:
-        for old in list(_RUN_MODELS):
-            if old not in protected:
-                del _RUN_MODELS[old]
-                break
-        else:
-            _RUN_MODELS.pop(next(iter(_RUN_MODELS)), None)
+    _put_fifo_locked(_RUN_MODELS, pid, model, _RUN_MODELS_MAX, keep)
 
 # ---- stage timings ------------------------------------------------------------
 # In-memory log of how long each operation of a run lasted. A stage is the
@@ -1081,6 +1100,8 @@ def _put_run_model_locked(pid: str, model: str, keep=()) -> None:
 # drop the oldest records on restore).
 _STAGE_LOG: "collections.deque" = collections.deque()
 _STAGE_OPEN: dict = {}  # prompt id → {"stage": str, "model": str, "start": float}
+# Synced with deploy/comfyui-progress-node/__init__.py (_TERMINAL): the
+# terminal event types that close a run's last stage interval.
 _TERMINAL = frozenset({"execution_success", "execution_error",
                        "execution_interrupted"})
 
@@ -1088,7 +1109,10 @@ _TERMINAL = frozenset({"execution_success", "execution_error",
 # queue; _ensure_prompt() fetches it straight from the queue when the events
 # name a prompt the status poll has not caught up with yet (the poll lags
 # the run by up to two seconds and stops while the tab is not open — without
-# the fetch the first stages of a run would go unlabelled)
+# the fetch the first stages of a run would go unlabelled). A plain FIFO of
+# the most recent prompts: a long queue must not grow the maps without bound
+# (the class map keeps the same shape).
+_RUN_MODELS_MAX = 32
 _RUN_MODELS: dict = {}
 
 # Background prompt resolver. The collector and the asyncio WS reader only
@@ -1121,6 +1145,15 @@ _STAGE_SAVED: list = []
 _LAST_MODEL_SAVED: "str | None" = None  # what the journal already carries
 _stages_lock = threading.RLock()
 _stage_io_lock = threading.Lock()  # serializes load/save without blocking folds
+
+# The stage log is flushed on its own schedule from the mirror poll, not only
+# from status(): the ComfyUI tab stops polling status() when it is closed,
+# while the runs on the rig go on — without the schedule a rig-web restart
+# dropped every unflushed estimate (COMFY-6). The timer starts at import, not
+# at 0: a fresh process spends its first seconds on the lazy journal load and
+# the tab's status() flush covers the opening window anyway.
+_STAGE_FLUSH_SEC = 30.0
+_last_stage_flush = time.time()
 
 
 def _update_open_model(pid: str, model: str) -> None:
@@ -1439,10 +1472,18 @@ def _note_stage(ts: float | None = None) -> None:
             return
         if open_:
             _append_stage_locked(pid, open_, now)
+            # drop the replaced interval right away: it is already in the log,
+            # and the eviction loop below must not see it again
+            _STAGE_OPEN.pop(pid, None)
         # a killed run never sends a terminal event: its open interval would
-        # leak, so only the few most recent prompts stay open
+        # leak, so only the few most recent prompts stay open. An evicted
+        # interval is closed at the eviction moment and logged exactly like
+        # the stale-timeout path (_close_all_stages): a bare pop used to
+        # swallow a measured stage without a trace.
         while len(_STAGE_OPEN) > 8:
-            _STAGE_OPEN.pop(next(iter(_STAGE_OPEN)))
+            old_pid, old = next(iter(_STAGE_OPEN.items()))
+            _append_stage_locked(old_pid, old, now)
+            _STAGE_OPEN.pop(old_pid)
         _STAGE_OPEN[pid] = {"node": node, "stage": cls, "model": model,
                             "start": now}
 
@@ -1488,6 +1529,30 @@ def _stage_base_from_rows(rows: list) -> dict:
             "first": r.get("first"),
         }
     return out
+
+
+def _maybe_flush_stages(now: float | None = None) -> None:
+    """Flush the stage log on the mirror-poll schedule (COMFY-6).
+
+    Called from ``poll_progress_file()`` — the collector's 2 Hz tick runs for
+    the whole app lifetime, unlike ``status()`` which only runs while the
+    ComfyUI tab polls it. Without this schedule, unflushed stage estimates of
+    runs that finished with the tab closed died with a rig-web restart. The
+    merge with the journal base is idempotent, so a flush with nothing new is
+    a cheap no-op; the timer only moves when there is something to flush.
+    """
+    global _last_stage_flush
+    now = time.time() if now is None else now
+    with _stages_lock:
+        if not _STAGE_LOG:
+            return
+        if now - _last_stage_flush < _STAGE_FLUSH_SEC:
+            return
+        _last_stage_flush = now
+    try:
+        flush_stages()
+    except Exception:  # noqa: BLE001 - the 2 Hz tick must not die on a flush
+        _log.exception("comfy: scheduled stage flush failed")
 
 
 def flush_stages() -> None:
@@ -1753,8 +1818,14 @@ def poll_progress_file() -> None:
     folds and the high-water only advances past events that were processed.
     """
     global _mirror_mtime_ns, _mirror_seq, _mirror_writer, _mirror_present
+    global _gap_log_at
     now = time.time()
     _expire_progress(now)
+    # The stage log has its own flush schedule here: the tab's status() poll
+    # stops when the ComfyUI tab is closed, and the estimates of runs that
+    # finished in the meantime must not die with a rig-web restart
+    # (COMFY-6).
+    _maybe_flush_stages(now)
     if not _load_mirror_meta():
         # The durable high-water is unknown (SQLite busy/unavailable). Folding
         # now would start from seq 0 and replay the whole ring into the stage
@@ -1796,6 +1867,9 @@ def poll_progress_file() -> None:
     raw_writer = msg.get("writer")
     writer = raw_writer if isinstance(raw_writer, str) and raw_writer else None
     writer_changed = False
+    # The high-water this poll starts from: a seq jump is only a loss for the
+    # same writer (a writer change resets seq by design, not by loss).
+    prev_seq = _mirror_seq
     if writer is not None:
         if _mirror_writer is not None and writer != _mirror_writer:
             # A new ComfyUI process: its seq starts from zero and the old
@@ -1844,6 +1918,20 @@ def poll_progress_file() -> None:
         seen_seq.add(ev_seq)
         fresh.append(ev)
     fresh.sort(key=lambda ev: ev["seq"])
+    # A seq jump with the same writer means the ring evicted events before
+    # the poll read them (a burst longer than the ring, or the node stalled
+    # past a tick): those events are gone for good, so say so. Throttled — a
+    # stuck mirror would otherwise warn on every 2 Hz tick. A writer change
+    # resets seq by design (the old process's high-water belongs to it), so
+    # it is not a loss and must not warn.
+    if (fresh and not writer_changed
+            and fresh[0]["seq"] > prev_seq + 1
+            and now - _gap_log_at >= _GAP_LOG_SEC):
+        _gap_log_at = now
+        _log.warning(
+            "comfy: mirror seq gap: events %d..%d evicted from the ring "
+            "before the poll read them (next seen: seq=%d)",
+            prev_seq + 1, fresh[0]["seq"] - 1, fresh[0]["seq"])
 
     applied = False
     batch_ok = not malformed
@@ -1962,6 +2050,54 @@ def action(what: str) -> str:
     return "active" if active() else "inactive"
 
 
+def _backup_unit(bak: Path) -> bool:
+    """Copy the unit to its ``.rigweb-bak`` backup before set_devices rewrites
+    it (B3).
+
+    The rewrite goes through a privileged cp; without the previous text saved
+    next to the file, a failed daemon-reload/restart would leave the daemon
+    running a configuration nobody can restore by hand. Best effort: a failed
+    backup only costs the rollback, never the change itself.
+    """
+    try:
+        r = subprocess.run(["sudo", "-n", "cp", "--", str(UNIT_PATH), str(bak)],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        _log.warning("comfy: unit backup failed: cannot run sudo cp")
+        return False
+    if r.returncode != 0:
+        _log.warning("comfy: unit backup failed: %s",
+                     (r.stderr or r.stdout or "cp failed").strip()[:200])
+        return False
+    return True
+
+
+def _rollback_unit(bak: Path, backed_up: bool) -> str:
+    """Restore the unit from the backup and reload systemd (B3).
+
+    Returns a human-readable status for the caller's error message: the
+    operator must be able to tell a restored unit from a half-written one.
+    The daemon-reload after the restore is best effort — the file restore
+    itself already happened, and a failing systemd here must not mask the
+    original failure.
+    """
+    if not backed_up or not bak.is_file():
+        return "бэкапа юнита нет, откат невозможен"
+    try:
+        r = subprocess.run(["sudo", "-n", "cp", "--", str(bak), str(UNIT_PATH)],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode != 0:
+            return ("откат не удался: "
+                    + (r.stderr or r.stdout or "cp failed").strip()[:200])
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"откат не удался: {exc}"
+    try:
+        _systemctl("daemon-reload")
+    except Exception:  # noqa: BLE001 - the restore itself already happened
+        pass
+    return "юнит восстановлен из бэкапа, ComfyUI работает на старой конфигурации карт"
+
+
 def set_devices(devices: list[int], default: int | None = None) -> None:
     """Pin the chosen cards (host indices) by UUID in the unit and restart.
 
@@ -1971,12 +2107,19 @@ def set_devices(devices: list[int], default: int | None = None) -> None:
     Environment=CUDA_VISIBLE_DEVICES is the single source of truth: torch sees
     exactly those cards as cuda:0..n-1 regardless of its enumeration order,
     and the default is the first pinned card. An empty selection removes the
-    pin — the unit then runs every card, out of the box."""
+    pin — the unit then runs every card, out of the box. Removing a pin that
+    was never set is a no-op on the file: the regex simply matches nothing and
+    the unit still converges to «all cards» (the restart happens either way,
+    so the change stays idempotent)."""
     text = UNIT_PATH.read_text(encoding="utf-8")
+    # B3: the --cuda-device addition must land on the ExecStart line that
+    # runs main.py only: a bare "main.py" search also matches a comment above
+    # it and would corrupt the unit. No such line — nothing to extend, say so.
+    exec_re = re.compile(r"^\s*ExecStart=.*main\.py.*$", re.M)
     if re.search(r"--cuda-device[ =]\S+", text):
         text = re.sub(r"--cuda-device[ =]\S+", "--cuda-device all", text)
-    elif "main.py" in text:
-        text = re.sub(r"(main\.py[^\n]*)", r"\1 --cuda-device all", text, count=1)
+    elif exec_re.search(text):
+        text = exec_re.sub(r"\g<0> --cuda-device all", text, count=1)
     else:
         raise RuntimeError("unit has no main.py ExecStart to extend")
     text = re.sub(r"\s*--default-device[ =]\d+", "", text)
@@ -1999,6 +2142,11 @@ def set_devices(devices: list[int], default: int | None = None) -> None:
                           text, count=1, flags=re.M)
     else:
         text = env_re.sub("", text, count=1)
+    # B3: keep the previous unit text next to the file before overwriting it,
+    # so a failed daemon-reload/restart below can roll back instead of leaving
+    # the daemon on a configuration nobody can restore by hand.
+    bak = UNIT_PATH.parent / (UNIT_PATH.name + ".rigweb-bak")
+    backed_up = _backup_unit(bak)
     # mkstemp gives an unpredictable 0600 path, so the privileged copy cannot
     # be redirected through a pre-created symlink (COMFY-5/C17).
     fd, tmp = tempfile.mkstemp(prefix="rigweb-comfyui-", suffix=".service")
@@ -2014,5 +2162,21 @@ def set_devices(devices: list[int], default: int | None = None) -> None:
             pass
     if r.returncode != 0:
         raise RuntimeError((r.stderr or "cannot write the unit").strip()[:300])
-    _systemctl("daemon-reload")
-    action("restart")
+    # B3: daemon-reload used to be fire-and-forget; a failed one would restart
+    # the daemon on a half-loaded configuration with the old unit text already
+    # gone. Check it and roll the file back when it fails.
+    try:
+        r = _systemctl("daemon-reload")
+        detail = "" if r.returncode == 0 else \
+            (r.stderr or r.stdout or "daemon-reload failed").strip()[:300]
+    except Exception as exc:  # noqa: BLE001 - a sudo/systemd error is a reload failure
+        detail = f"daemon-reload failed: {exc}"
+    if detail:
+        raise RuntimeError(
+            f"comfyui: {detail}; {_rollback_unit(bak, backed_up)}")
+    try:
+        action("restart")
+    except Exception as exc:  # noqa: BLE001 - any restart failure rolls back
+        raise RuntimeError(
+            f"comfyui: restart failed ({exc}); "
+            f"{_rollback_unit(bak, backed_up)}") from exc

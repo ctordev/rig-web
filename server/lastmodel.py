@@ -52,7 +52,13 @@ def _write(model_id, running):
             target = path()
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_suffix(".tmp")
-            tmp.write_text(payload)
+            # flush+fsync до replace: без него os.replace публикует файл,
+            # данные которого могут остаться только в кэше ядра — после
+            # перезагрузки журнал перечитывается пустым или оборванным
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
             os.replace(tmp, target)
         except OSError:
             # Журнал вспомогательный: полный диск или чужой каталог не должны

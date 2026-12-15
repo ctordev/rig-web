@@ -18,9 +18,6 @@ from ._util import RateTracker, TTLCache
 
 _SYSFS_NET = "/sys/class/net"
 
-# `_PREV` is shared state: two collectors never run concurrently, because
-# collectors.collect_snapshot() holds one lock around the whole tick.
-_PREV = {"ts": 0.0, "rx": 0, "tx": 0}
 # Shortest interval two samples may be divided by: two calls a few
 # microseconds apart turn a small counter delta into a huge rate, and a zero dt
 # divides by zero. Below the floor the rate stays 0 and the baseline is kept,
@@ -87,6 +84,13 @@ def _selected_ifaces(rows: list[tuple[str, int, int]], path: str) -> list[str]:
                 if _is_physical(iface) and not _SKIP.match(iface)]
     # no device link at all (container, unmounted sysfs): fall back to the
     # name filter, which is then the only signal left
+    #
+    # Portability note (known, left as is): a VLAN sub-interface (eth0.100)
+    # ALSO carries a device link to the parent NIC and matches no _SKIP
+    # prefix, so on a VLAN-tagged host the parent and its VLANs are counted
+    # together and the link traffic is double-counted. The rig has no VLANs;
+    # filtering "<iface>.<vlan-id>" by name would risk dropping legitimate
+    # interface names, so the trade stays here until a real host needs it.
     kept = physical or [iface for iface, _, _ in rows if not _SKIP.match(iface)]
     _IFACE_CACHE.set(key, kept)
     return list(kept)
@@ -138,7 +142,4 @@ def collect() -> dict:
             "rx_mib_s": round(sum(max(0.0, v[0]) for v in rates.values()) / 1048576.0, 2),
             "tx_mib_s": round(sum(max(0.0, v[1]) for v in rates.values()) / 1048576.0, 2),
         }
-    _PREV.update(ts=now,
-                 rx=sum(rx for rx, _ in counters.values()),
-                 tx=sum(tx for _, tx in counters.values()))
     return result

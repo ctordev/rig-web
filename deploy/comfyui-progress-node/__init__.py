@@ -22,15 +22,23 @@ File location: the RIGWEB_COMFY_PROGRESS environment variable, default
 /tmp/rigweb-comfy-progress.json — both sides must agree (rig-web reads the
 same variable). Ring size: RIGWEB_COMFY_PROGRESS_RING (default 500).
 
+One writer per mirror file: two ComfyUI instances sharing the same
+RIGWEB_COMFY_PROGRESS path would overwrite each other's snapshots, and
+rig-web resets its reader state on every writer change — the two instances
+would keep killing each other's progress and stage tracking. Run one daemon
+per mirror path, or give each daemon its own path.
+
 Installed by deploy/deploy.sh into <ComfyUI>/custom_nodes/rigweb_progress/.
 Restart comfyui.service after (re)installing.
 """
 import json
 import math
 import os
+import sys
 import tempfile
 import threading
 import time
+import uuid
 from collections import deque
 
 from server import PromptServer
@@ -55,11 +63,13 @@ def _ring_cap() -> int:
 
 # the events a run's progress is made of; everything else (binary previews,
 # status frames, …) is left alone — rig-web gets `status` from the /ws
-# broadcast already
+# broadcast already. Synced with server/comfy.py (_RUN_EVENTS): rig-web folds
+# exactly the types mirrored here — change the two together.
 _TYPES = frozenset({
     "execution_start", "executing", "progress", "progress_state", "executed",
     "execution_success", "execution_error", "execution_interrupted",
 })
+# Synced with server/comfy.py (_TERMINAL).
 _TERMINAL = frozenset({
     "execution_success", "execution_error", "execution_interrupted",
 })
@@ -73,9 +83,13 @@ _IMPORTANT = _TERMINAL | frozenset({
 _RING = deque()
 _RING_CAP = _ring_cap()
 
-# writer = "<pid>-<start_epoch>": one value for this ComfyUI process lifetime.
+# writer = "<pid>-<start_epoch>-<token>": one value for this ComfyUI process
+# lifetime. The random token is what makes the id unique: pids are reused, and
+# a restart within the same second would otherwise produce the very same
+# writer — rig-web would read the new process's seq against the old process's
+# high-water and silence every fresh event (progress and stages would die).
 _STARTED_AT = int(time.time())
-_WRITER = f"{os.getpid()}-{_STARTED_AT}"
+_WRITER = f"{os.getpid()}-{_STARTED_AT}-{uuid.uuid4().hex[:8]}"
 WRITER = _WRITER  # public alias for diagnostics
 
 _seq = 0
@@ -85,6 +99,11 @@ _WRITE_LOCK = threading.RLock()
 _WAKE = threading.Condition(_STATE_LOCK)
 _dirty = False
 _writer_thread = None
+
+# Mirror-write failures: counted and logged throttled (see _note_write_error).
+_write_errors = 0
+_last_error_log = 0.0
+_ERROR_LOG_SEC = 60.0
 
 # Re-importing the module (tests, a reload) must not chain wrappers: the new
 # module becomes the only mirror, and the original ComfyUI method is still
@@ -167,6 +186,29 @@ def _snapshot_locked() -> dict:
     return {"writer": _WRITER, "seq": _seq, "events": list(_RING)}
 
 
+def _note_write_error() -> None:
+    """Count a mirror-write failure; log it at most every _ERROR_LOG_SEC.
+
+    A silently dead mirror (unwritable /tmp, full disk) would freeze the
+    progress tab forever, so the failure must reach the ComfyUI log — but
+    this runs inside _write_snapshot's isolation, whose whole point is that
+    no failure escapes into ComfyUI, so the diagnostics must not raise
+    either.
+    """
+    global _write_errors, _last_error_log
+    try:
+        _write_errors += 1
+        now = time.time()
+        if now - _last_error_log >= _ERROR_LOG_SEC:
+            _last_error_log = now
+            sys.stderr.write(
+                f"rigweb_progress: mirror write failed "
+                f"({_write_errors} so far): {MIRROR}\n")
+            sys.stderr.flush()
+    except Exception:  # noqa: BLE001 - diagnostics must never raise
+        pass
+
+
 def _write_snapshot(snapshot: dict) -> None:
     """Atomic, 0600 mirror write. The caller serializes with _WRITE_LOCK."""
     tmp = None
@@ -184,7 +226,9 @@ def _write_snapshot(snapshot: dict) -> None:
             os.replace(tmp, MIRROR)
             tmp = None
         except Exception:
-            pass  # the mirror must never break the daemon
+            # the mirror must never break the daemon — but a dead mirror
+            # must not be silent either: count it and log throttled.
+            _note_write_error()
         finally:
             if fd is not None:
                 try:

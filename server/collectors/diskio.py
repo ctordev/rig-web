@@ -20,8 +20,10 @@ from ._util import RateTracker, TTLCache
 # Shared state; collectors.collect_snapshot() holds one lock around the whole
 # tick, so the hub thread and the /api/state fallback never interleave here
 # (a double sample would divide one interval by the other's timestamp).
-_PREV = {"ts": 0.0, "r": 0, "w": 0, "io": {},
-         "proc_ts": 0.0, "proc_ready": False, "proc": {}, "top": []}
+# Only the per-process table state lives here: the disk rates are keyed per
+# device in _DISK_RATE (a vanished disk must not subtract from a sum), and
+# the aggregate ts/r/w/io keys this dict used to carry were never read.
+_PREV = {"proc_ts": 0.0, "proc_ready": False, "proc": {}, "top": []}
 _MIB = 2048.0  # 512-byte sectors per MiB (diskstats fields 5/9 are sectors)
 _TOP_N = 5
 # Per-key baselines: a hotplugged disk/interface (or a process that just
@@ -173,24 +175,6 @@ def _diskio_totals():
     return r, w, data
 
 
-def _io_pct(io: dict, prev_io: dict, dt: float) -> float:
-    """Busiest single device, 0..100 %.
-
-    Per-device share, not the sum: io_ticks are wall-clock milliseconds per
-    device, so summing four of them hit the 100 % clamp at a quarter load each
-    and the chart saturating told nothing about which disk was busy.
-    """
-    pcts = []
-    for dev, (_, _, ms) in io.items():
-        old = prev_io.get(dev)
-        if old is None:
-            continue
-        pcts.append((ms - old[2]) / (dt * 1000.0) * 100.0)
-    if not pcts:
-        return 0.0
-    return min(100.0, max(0.0, max(pcts)))
-
-
 def _fake():
     t = time.time()
     read = 20.0 + 180.0 * max(0.0, math.sin(t / 19.0)) ** 2
@@ -312,7 +296,9 @@ def collect() -> dict:
     total_rate = 0.0
     disk_ok = False
     try:
-        r, w, io = _diskio_totals()
+        # r/w (aggregate sectors) are not kept: the per-device rates live in
+        # _DISK_RATE, and the sum of them is what result carries
+        _r, _w, io = _diskio_totals()
         rates = _DISK_RATE.update(io, now=now)
         if rates:
             dr = sum(max(0.0, v[0]) for v in rates.values()) / _MIB
@@ -324,7 +310,6 @@ def collect() -> dict:
             result["io_pct"] = round(
                 min(100.0, max(0.0, max(v[2] for v in rates.values()) / 10.0)), 1)
             total_rate = dr + dw
-        _PREV.update(ts=now, r=r, w=w, io=io)
         disk_ok = True
     except Exception:  # noqa: BLE001 - no reading: a zeroed rate tick
         pass

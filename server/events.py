@@ -17,6 +17,7 @@ import strata as models_ctl
 _log = logging.getLogger("rig-web.hub")
 _last_err_log = 0.0
 _last_models_err_log = 0.0
+_last_hist_err_log = 0.0
 
 # Subscriber queue depth. 30 slots at 2 Hz was a ~15 s backlog for a slow
 # client, i.e. a client that never reached the live edge again; snapshots
@@ -37,6 +38,18 @@ _HISTORY: collections.deque = collections.deque(maxlen=_HISTORY_MAX)
 # every frame starts with its event name; the backpressure code tells a
 # coalescable snapshot from a must-deliver edge event by this prefix
 _SNAPSHOT_PREFIX = "event: snapshot\n"
+
+
+def _safe_int(value):
+    """int() that skips junk instead of raising: the monitor topology reaches
+    us from the engine, and a string/None among the device indices used to
+    raise ValueError/TypeError inside _compact — which took the history point
+    AND the live SSE frame down with it (REST kept serving fresh data while
+    the channel went dark)."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _compact(snap: dict) -> dict:
@@ -139,16 +152,19 @@ def _compact(snap: dict) -> dict:
         topo = mon.get("topology") or {}
         sel = topo.get("selected_devices") or []
         if sel:
-            engine_devs = [int(d) for d in sel]
+            engine_devs = [i for i in (_safe_int(d) for d in sel)
+                           if i is not None]
         else:
             engine_devs = [
-                int(s["device_index"])
-                for s in (topo.get("stages") or [])
-                if s.get("device_index") is not None
+                i for i in (_safe_int(s.get("device_index"))
+                            for s in (topo.get("stages") or [])
+                            if isinstance(s, dict))
+                if i is not None
             ] or [
-                int(d["index"])
-                for d in (mon.get("devices") or [])
-                if d.get("index") is not None
+                i for i in (_safe_int(d.get("index"))
+                            for d in (mon.get("devices") or [])
+                            if isinstance(d, dict))
+                if i is not None
             ]
         record["strata"]["monitor"] = {
             "sampled_at": mon.get("sampled_at"),
@@ -177,16 +193,16 @@ def history_points() -> list:
     return list(_HISTORY)
 
 
-def _finite(obj):
+def finite_json(obj):
     """NaN/Inf must not reach the wire as JSON literals: a browser's
     JSON.parse rejects them and the SSE channel dies silently. A collector
     bug that produces one gets nulled and logged, not broadcast."""
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
     if isinstance(obj, dict):
-        return {k: _finite(v) for k, v in obj.items()}
+        return {k: finite_json(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
-        return [_finite(v) for v in obj]
+        return [finite_json(v) for v in obj]
     return obj
 
 
@@ -195,7 +211,7 @@ def _sse_frame(event: str, data) -> str:
         payload = json.dumps(data, ensure_ascii=False, allow_nan=False)
     except ValueError:
         _log.warning("sse %s frame contained non-finite numbers, nulled", event)
-        payload = json.dumps(_finite(data), ensure_ascii=False)
+        payload = json.dumps(finite_json(data), ensure_ascii=False)
     return f"event: {event}\ndata: {payload}\n\n"
 
 
@@ -330,7 +346,7 @@ class Hub:
                 t.join(2.0)
 
     def _run(self, stop: threading.Event) -> None:
-        global _last_err_log
+        global _last_err_log, _last_hist_err_log
         tick = config.TICK_SEC  # seconds between snapshots (default 2 Hz)
         while not stop.is_set():
             t0 = time.monotonic()
@@ -340,7 +356,17 @@ class Hub:
                 if stop.is_set():
                     break
                 self._last_snap = snap
-                _HISTORY.append(_compact(snap))
+                # the history point is chart-only dressing: a projection that
+                # fails (a junk monitor topology used to) must cost the point,
+                # not the frame — inside the outer try it also swallowed the
+                # live SSE broadcast while REST kept serving fresh data
+                try:
+                    _HISTORY.append(_compact(snap))
+                except Exception:
+                    now = time.monotonic()
+                    if now - _last_hist_err_log > 10.0:
+                        _last_hist_err_log = now
+                        _log.exception("history projection failed")
                 self._broadcast("snapshot", snap)
             except Exception:
                 # never kill the hub because of a bad collector, but never

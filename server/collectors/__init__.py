@@ -117,10 +117,13 @@ _BLOCKS = {
         },
         "monitor": None,
     },
+    # the fallback must carry every key comfy.progress_snapshot() emits —
+    # `status_updated` (the last /ws status frame) was missing here, so a
+    # degraded snapshot differed in shape from a live one
     "comfy": {"progress": {
         "state": "idle", "prompt_id": None, "node": None, "value": 0,
-        "max": 0, "pct": None, "updated": 0.0, "link": "down",
-        "node_class": None,
+        "max": 0, "pct": None, "updated": 0.0, "status_updated": 0.0,
+        "link": "down", "node_class": None,
     }},
 }
 

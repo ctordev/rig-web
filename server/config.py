@@ -1,10 +1,16 @@
 """Configuration from environment variables (see TASK.md, "Переменные окружения")."""
+import logging
 import math
 import os
 import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# The rig-web namespace: app.py attaches the console handler to it at import,
+# but config runs first — warnings logged here reach stderr through logging's
+# last-resort handler and land in the journal either way.
+_price_log = logging.getLogger("rig-web.config")
 
 
 def _env_int(name: str, default: int) -> int:
@@ -168,25 +174,36 @@ CPU_POWER_CMD = os.environ.get("RIG_WEB_CPU_POWER_CMD", "")
 
 # -- usage ledger pricing --------------------------------------------------------
 
-# Default price inputs. Empty = the defaults in collectors/usage.py; prices
-# edited in the UI (usage.db) still win over both.
-USD_RUB = os.environ.get("RIG_WEB_USD_RUB", "")
-TARIFF_RUB_KWH = os.environ.get("RIG_WEB_TARIFF_RUB_KWH", "")
-# validated here, at import, and not in usage._default_prices: that runs per
-# request, and SystemExit is not an Exception — except Exception in the
-# handler would not catch it, so the service would start "healthy" and every
-# stats poll would die in its thread
-for _price_name, _price_raw in (("RIG_WEB_USD_RUB", USD_RUB),
-                                ("RIG_WEB_TARIFF_RUB_KWH", TARIFF_RUB_KWH)):
-    if _price_raw:
-        try:
-            _price_value = float(_price_raw)
-        except ValueError:
-            raise SystemExit(
-                f"{_price_name}: expected a number, got {_price_raw!r}") from None
-        if not math.isfinite(_price_value):
-            raise SystemExit(
-                f"{_price_name}: expected a finite number, got {_price_raw!r}")
+# Default price inputs. None = the defaults in collectors/usage.py; prices
+# edited in the UI (usage.db) still win over both. usage._default_prices
+# reads both through `if config.X:` + _as_finite_float, so None falls through
+# to the default without touching usage.py.
+def _env_positive_price(name: str) -> float | None:
+    """Positive finite float from an env var, None when unset or invalid.
+
+    The old contract failed the whole import on a malformed value (a
+    SystemExit over one bad env var took the service down) and let negative
+    numbers through — a negative USD_RUB flowed into the price database and
+    made every cost negative. A price seed is not worth dying for: warn with
+    the variable and the value named, keep the default."""
+    raw = os.environ.get(name, "")
+    if not raw.strip():
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        _price_log.warning("%s: expected a number, got %r — using the default",
+                           name, raw)
+        return None
+    if not math.isfinite(value) or value <= 0:
+        _price_log.warning("%s: expected a positive finite number, got %r"
+                           " — using the default", name, raw)
+        return None
+    return value
+
+
+USD_RUB = _env_positive_price("RIG_WEB_USD_RUB")
+TARIFF_RUB_KWH = _env_positive_price("RIG_WEB_TARIFF_RUB_KWH")
 
 # -- start/stop helpers -----------------------------------------------------------
 
@@ -226,18 +243,6 @@ if TERM_ENABLED not in ("1", "0"):
 # (sudo -n /sbin/reboot and sudo -n /sbin/shutdown -h now).
 POWER_REBOOT_CMD = os.environ.get("RIG_WEB_POWER_REBOOT_CMD", "")
 POWER_SHUTDOWN_CMD = os.environ.get("RIG_WEB_POWER_SHUTDOWN_CMD", "")
-
-# -- process filters ------------------------------------------------------------------
-
-# Comma-separated process-name filters for the disk-I/O collector (which
-# processes' /proc/<pid>/io are sampled); split by proc_filters() below.
-PROC_FILTER = os.environ.get("RIG_WEB_PROC_FILTER", "strata,engine")
-
-
-def proc_filters() -> tuple[str, ...]:
-    """PROC_FILTER split into trimmed, non-empty tokens."""
-    return tuple(tok.strip() for tok in PROC_FILTER.split(",") if tok.strip())
-
 
 # Where the built frontend lives (served statically if present).
 WEB_DIST = REPO_ROOT / "web" / "dist"
