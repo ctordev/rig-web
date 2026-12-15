@@ -303,6 +303,13 @@ def check_starter_parser():
         report("config parse: --max-context (the GGUF spelling) still works",
                got["context"] == 327680 and got["parallel"] == 16,
                f"got={got}")
+        cfg.write_text(json.dumps({"model_name": "ling-3.2-air-sq-96",
+                                   "args": ["--model", "/m/Ling-3.2-Air-SQ-96.strata",
+                                            "--ctx", "131072"]}))
+        got = ctl._parse_config(cfg)
+        report("config parse: --ctx (the Ling-3.2-Air spelling)",
+               got["context"] == 131072,
+               f"got={got}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

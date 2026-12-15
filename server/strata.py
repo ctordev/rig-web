@@ -86,9 +86,10 @@ def _family_of(model_id: str) -> str:
 def _parse_config(path: Path) -> dict:
     """Extract model_name, parallel and the context flag from a strata config JSON.
 
-    The context flag is spelled --max-context on the GGUF builds (qwen4exp)
-    and --max-ctx on the .strata builds (strata-q4-lite: Compact/Balanced/
-    Ultra), so both spellings are accepted."""
+    The context flag is spelled --max-context on the GGUF builds (qwen4exp),
+    --max-ctx on the .strata builds (strata-q4-lite: Compact/Balanced/
+    Ultra) and --ctx on the Ling-3.2-Air builds (strata-ling32), so all
+    three spellings are accepted."""
     out = {"model_name": "", "parallel": 0, "context": 0}
     try:
         data = json.loads(path.read_text())
@@ -111,7 +112,7 @@ def _parse_config(path: Path) -> dict:
         # an exception in _scan_starters emptied /api/models and turned every
         # start/stop into a 500
         out["parallel"] = _to_int(par)
-        ctx_arg = starter_args.arg_get(args, ("--max-context", "--max-ctx"))
+        ctx_arg = starter_args.arg_get(args, ("--max-context", "--max-ctx", "--ctx"))
         ctx = ctx_arg if ctx_arg is not None else 0
         if not ctx:
             ctx = _to_int(data.get("max_context_length") or data.get("context_length") or 0)
