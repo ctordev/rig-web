@@ -778,14 +778,14 @@ export function Chart({
       const w = wrapRef.current?.clientWidth ?? 0;
       // only a threshold crossing re-renders; React bails on the same value
       setNarrowAxis(w > 0 && w < 260);
-      // height cap: a chart is never taller than 3/4 of its width — narrow
-      // cards get short charts instead of tall thin columns. The cap pins
-      // both flex bounds: max-height stops the stretch into leftover row
+      // height cap: a chart is never taller than 9/16 of its width (16:9) —
+      // narrow cards get short charts instead of tall thin columns. The cap
+      // pins both flex bounds: max-height stops the stretch into leftover row
       // space (a wrapped legend's extra line would grow the wrap past it),
       // and min-height only when the cap bites — otherwise the stylesheet's
       // floor (var(--fill-min), or the low 120 px one in the dashboard's
       // two-column row) keeps its say and wide screens stay as designed
-      const cap = Math.round(w * 0.75);
+      const cap = Math.round(w * (9 / 16));
       const wrap = wrapRef.current;
       if (wrap && fill) {
         wrap.style.maxHeight = `${cap}px`;
