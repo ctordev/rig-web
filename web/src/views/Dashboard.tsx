@@ -416,26 +416,25 @@ export function Dashboard({
   // alone, so a pure prefill — reading, no tokens answered yet — showed
   // «движок простаивает» under lit Reading/Generating chips. latest===null
   // (the first ~500 ms after page open, before the first live frame) reads
-  // neutral — a fresh page must not flash «движок остановлен» while
-  // connecting. The tone follows the state: grey at rest, cyan while
-  // reading (the prefill chart's colour), green while answering, red when
-  // the engine is down, amber when the monitor cannot say. The wording is
-  // Russian like the rest of the UI; the technical terms (tok/s, Prefill)
-  // stay the engine's own, as on the Strata tab
+  // neutral — a fresh page must not flash "stopped" while connecting
+  // English, like the state lamps it summarises, and the tone follows the
+  // state: grey at rest, cyan while reading (the prefill chart's colour),
+  // green while answering, red when the engine is down, amber when the
+  // monitor cannot say
   const speedBadge: { tone: "ok" | "warn" | "err" | "info" | "dim"; text: string } =
     latest == null
-      ? { tone: "dim", text: "подключение…" }
+      ? { tone: "dim", text: "Connecting…" }
       : !engineUp
-        ? { tone: "err", text: "движок остановлен" }
+        ? { tone: "err", text: "Engine stopped" }
         : mon == null
-          ? { tone: "warn", text: "монитор недоступен" }
+          ? { tone: "warn", text: "Monitor unavailable" }
           : dashIdle
-            ? { tone: "dim", text: "движок простаивает" }
+            ? { tone: "dim", text: "Engine idle" }
             : strataAns != null
-              ? { tone: "ok", text: `ответ: ${fmtNum(strataAns, 1)} tok/s` }
+              ? { tone: "ok", text: `Answer: ${fmtNum(strataAns, 1)} tok/s` }
               : prefillRate != null
                 ? { tone: "info", text: `Prefill: ${fmtNum(prefillRate, 0)} tok/s` }
-                : { tone: "ok", text: `${dashInflight} в работе` };
+                : { tone: "ok", text: `${dashInflight} in flight` };
 
   return (
     <div className="dash">
