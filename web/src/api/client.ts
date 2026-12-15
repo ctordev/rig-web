@@ -1,0 +1,459 @@
+// Typed REST client: withTimeout/ApiError/errorText, the request/dedupe
+// machinery and every fetch*/action helper. Types come from ./types;
+// no React here (the hooks live in ./hooks).
+
+import type {
+  ComfyStatus,
+  ModelLogChunk,
+  ModelSettings,
+  ModelSettingsPatch,
+  ModelsResponse,
+  PowerAction,
+  PowerResponse,
+  Prices,
+  StartStopResponse,
+  StateSnapshot,
+  StatsRange,
+  StatsResponse,
+  StatsWindow,
+  TermSessionInfo,
+  VpnStatus,
+} from "./types";
+
+// ---------------------------------------------------------------------------
+// REST calls
+// ---------------------------------------------------------------------------
+
+export interface RequestOptions {
+  /** caller-owned cancellation (unmount, a superseded poll); combined with the deadline */
+  signal?: AbortSignal | null;
+  /** hard deadline in ms, counted up to the end of the body read (default 8000) */
+  timeoutMs?: number;
+}
+
+export interface TimeoutSignal {
+  signal: AbortSignal;
+  /** drop the timer and the parent listener; call once the response is parsed */
+  cancel: () => void;
+}
+
+/**
+ * `AbortController` + `setTimeout` instead of `AbortSignal.timeout` (not in
+ * every browser we target), merged with an optional caller signal.
+ *
+ * A polling view can keep its own controller and pass `signal` to any of the
+ * `fetch*` helpers below: cancelling it aborts the request, the deadline still
+ * bounds it either way. Every REST call in this module is wrapped this way, so
+ * a hung backend cannot accumulate requests forever.
+ */
+export function withTimeout(signal?: AbortSignal | null, timeoutMs = 8000): TimeoutSignal {
+  const ctl = new AbortController();
+  let timer: number | undefined;
+  const onParentAbort = () => ctl.abort();
+  const cancel = () => {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+    signal?.removeEventListener("abort", onParentAbort);
+  };
+  if (signal) {
+    if (signal.aborted) ctl.abort();
+    else signal.addEventListener("abort", onParentAbort, { once: true });
+  }
+  if (timeoutMs > 0 && Number.isFinite(timeoutMs) && !ctl.signal.aborted) {
+    timer = window.setTimeout(() => ctl.abort(), timeoutMs);
+  }
+  return { signal: ctl.signal, cancel };
+}
+
+export class ApiError extends Error {
+  /** HTTP status, 0 when the request never produced a response (network/timeout/abort) */
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/** FastAPI `detail` is a string, an array of validation items (422) or an object. */
+function detailText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value)) {
+    return value
+      .map(itemText)
+      .filter((s) => s.length > 0)
+      .join("; ");
+  }
+  if (value !== null && typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    for (const key of ["detail", "msg", "message", "error"]) {
+      const text = detailText(rec[key]);
+      if (text) return text;
+    }
+  }
+  return "";
+}
+
+/** one entry of a FastAPI 422 `detail` array: `{loc: [...], msg: "..."}` */
+function itemText(item: unknown): string {
+  if (typeof item === "string") return item;
+  if (item !== null && typeof item === "object") {
+    const rec = item as Record<string, unknown>;
+    const msg = detailText(rec.msg ?? rec.message ?? rec.error);
+    if (!msg) return "";
+    const loc = Array.isArray(rec.loc)
+      ? rec.loc.filter((part) => typeof part === "string" || typeof part === "number").join(".")
+      : "";
+    return loc ? `${loc}: ${msg}` : msg;
+  }
+  return "";
+}
+
+/** Human-readable message for any thrown value: ApiError, Error, a raw
+ *  FastAPI `{detail: ...}` body, a string, or a validation-item array. */
+export function errorText(e: unknown): string {
+  if (e instanceof ApiError) {
+    return e.message.trim() || `HTTP ${e.status}`;
+  }
+  if (e instanceof Error) {
+    return e.message.trim() || e.name;
+  }
+  if (typeof e === "string") {
+    return e.trim() || "неизвестная ошибка";
+  }
+  const detail = detailText(e);
+  if (detail) return detail;
+  if (e !== null && e !== undefined) {
+    try {
+      const json = JSON.stringify(e);
+      if (json && json !== "{}") return json;
+    } catch {
+      /* circular / non-serialisable — fall through */
+    }
+  }
+  return "неизвестная ошибка";
+}
+
+async function errorDetail(res: Response): Promise<string> {
+  const fallback = `HTTP ${res.status}`;
+  let text: string;
+  try {
+    text = await res.text();
+  } catch {
+    return fallback;
+  }
+  const body = text.trim();
+  if (body === "") return fallback;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    const detail = detailText(parsed);
+    if (detail) return detail;
+  } catch {
+    /* plain-text error body — show it as is */
+  }
+  return body.length > 500 ? `${body.slice(0, 500)}…` : body;
+}
+
+async function jsonOrThrow<T>(res: Response): Promise<T> {
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
+  const text = await res.text();
+  const body = text.trim();
+  if (res.status === 204 || body === "") {
+    // every endpoint of this API answers with a body; a silent empty one is
+    // a proxy or gateway failure, and handing `null` to a caller typed as T
+    // turns it into a TypeError far from the cause
+    throw new ApiError(res.status, `пустой ответ сервера (${res.status})`);
+  }
+  try {
+    return JSON.parse(body) as T;
+  } catch {
+    throw new ApiError(res.status, `некорректный JSON в ответе (${res.status})`);
+  }
+}
+
+async function request<T>(url: string, init: RequestInit = {}, opts: RequestOptions = {}): Promise<T> {
+  const { signal = null, timeoutMs = 8000 } = opts;
+  const guard = withTimeout(signal, timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: guard.signal });
+    return await jsonOrThrow<T>(res);
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (signal?.aborted) throw new ApiError(0, "запрос отменён");
+    if (guard.signal.aborted) throw new ApiError(0, `нет ответа за ${Math.round(timeoutMs / 1000)} с`);
+    throw new ApiError(0, err instanceof Error ? err.message : "сетевая ошибка");
+  } finally {
+    guard.cancel();
+  }
+}
+
+/**
+ * One in-flight request per key: a second click on Start/Stop joins the first
+ * promise instead of racing it (the loser would get 409 even though the action
+ * succeeded). The key includes the method and the body where it matters.
+ *
+ * The shared promise carries NO caller signal: the first caller unmounting or
+ * aborting must not reject it for the joiners waiting on the same promise —
+ * the server-side action runs to completion regardless, and aborting only
+ * stops this one client from waiting. Every caller applies its own
+ * signal/deadline on top (withCallerDeadline), so cancelling one consumer
+ * leaves the others alone.
+ */
+const inflightMutations = new Map<string, Promise<unknown>>();
+
+function dedupe<T>(key: string, url: string, init: RequestInit, opts?: RequestOptions): Promise<T> {
+  let shared = inflightMutations.get(key) as Promise<T> | undefined;
+  if (!shared) {
+    // the shared request keeps request()'s own default deadline; it is
+    // caller-independent on purpose (see above)
+    shared = request<T>(url, init);
+    const tracked = shared;
+    inflightMutations.set(key, tracked);
+    // the cleanup copy must swallow the rejection itself: joiners get the
+    // error from `tracked`, this chain only drops the map entry
+    void tracked
+      .finally(() => {
+        if (inflightMutations.get(key) === tracked) inflightMutations.delete(key);
+      })
+      .catch(() => undefined);
+  }
+  return withCallerDeadline(shared, opts);
+}
+
+/** The caller's own cancellation/deadline on top of a shared promise: an
+ *  abort rejects THIS caller's wait (with the same messages request() would
+ *  produce) and never touches the shared request the joiners wait on. */
+function withCallerDeadline<T>(p: Promise<T>, opts?: RequestOptions): Promise<T> {
+  const { signal = null, timeoutMs = 8000 } = opts ?? {};
+  const guard = withTimeout(signal, timeoutMs);
+  if (guard.signal.aborted) {
+    guard.cancel();
+    return Promise.reject(new ApiError(0, "запрос отменён"));
+  }
+  const stopped = new Promise<never>((_, reject) => {
+    guard.signal.addEventListener("abort", () => {
+      reject(new ApiError(
+        0,
+        signal?.aborted ? "запрос отменён" : `нет ответа за ${Math.round(timeoutMs / 1000)} с`,
+      ));
+    }, { once: true });
+  });
+  // race() attaches handlers to both inputs, so a `stopped` rejection that
+  // loses the race stays handled
+  return Promise.race([p, stopped]).finally(() => guard.cancel());
+}
+
+export function fetchState(opts?: RequestOptions): Promise<StateSnapshot> {
+  return request<StateSnapshot>("/api/state", {}, opts);
+}
+
+export function fetchModels(opts?: RequestOptions): Promise<ModelsResponse> {
+  return request<ModelsResponse>("/api/models", {}, opts);
+}
+
+/** URL of the engine's built-in web app with the Monitor tab open: the
+ *  engine serves its chat+monitor app on its own HTTP port (per starter),
+ *  and the #monitor hash opens the standard Monitor tab directly. The app
+ *  lives on the same host as rig-web (the rig), so the browser's own
+ *  hostname is the host. */
+export function monitorUrl(port: number | null | undefined): string {
+  const p = port && port > 0 ? port : 8080;
+  // same scheme as the page itself: an https-served rig-web must not send the
+  // browser to a plain-http engine (mixed content is blocked)
+  return `${window.location.protocol}//${window.location.hostname}:${p}/#monitor`;
+}
+
+export function startModel(id: string, opts?: RequestOptions): Promise<StartStopResponse> {
+  const url = `/api/models/${encodeURIComponent(id)}/start`;
+  return dedupe<StartStopResponse>(`POST ${url}`, url, { method: "POST" }, opts);
+}
+
+export function stopModel(id: string, opts?: RequestOptions): Promise<StartStopResponse> {
+  const url = `/api/models/${encodeURIComponent(id)}/stop`;
+  return dedupe<StartStopResponse>(`POST ${url}`, url, { method: "POST" }, opts);
+}
+
+/** POST /api/power — the caller owns the two-click confirmation. */
+export function powerAction(
+  action: PowerAction,
+  opts?: RequestOptions,
+): Promise<PowerResponse> {
+  return request<PowerResponse>(
+    "/api/power",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    },
+    opts,
+  );
+}
+
+/** offset=-1 asks for the last chunk; afterwards pass the previous `offset`. */
+export function fetchModelLog(id: string, offset: number, opts?: RequestOptions): Promise<ModelLogChunk> {
+  return request<ModelLogChunk>(`/api/models/${encodeURIComponent(id)}/log?offset=${offset}`, {}, opts);
+}
+
+export function fetchTermSessions(opts?: RequestOptions): Promise<{ sessions: TermSessionInfo[] }> {
+  return request<{ sessions: TermSessionInfo[] }>("/api/term/sessions", {}, opts);
+}
+
+/** a new session on the rig; the UI attaches to it over /ws/term?sid=<id> */
+export function createTermSession(opts?: RequestOptions): Promise<{ ok: boolean; id: number }> {
+  return dedupe<{ ok: boolean; id: number }>(
+    "POST /api/term/sessions",
+    "/api/term/sessions",
+    { method: "POST" },
+    opts,
+  );
+}
+
+/** end a session: its shell and job tree die, attached windows detach */
+export function killTermSession(id: number, opts?: RequestOptions): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/term/sessions/${id}/kill`, { method: "POST" }, opts);
+}
+
+/** kill a session (a hung process) and start a replacement; answers the new id */
+export function restartTermSession(
+  id: number,
+  opts?: RequestOptions,
+): Promise<{ ok: boolean; killed: number; id: number }> {
+  return request<{ ok: boolean; killed: number; id: number }>(
+    `/api/term/sessions/${id}/restart`,
+    { method: "POST" },
+    opts,
+  );
+}
+
+export function fetchModelSettings(id: string, opts?: RequestOptions): Promise<ModelSettings> {
+  return request<ModelSettings>(`/api/models/${encodeURIComponent(id)}/settings`, {}, opts);
+}
+
+/** the server rewrites only these knobs of the run config and keeps a .bak */
+export function saveModelSettings(id: string, patch: ModelSettingsPatch, opts?: RequestOptions): Promise<{ ok: boolean; id: string }> {
+  return request<{ ok: boolean; id: string }>(`/api/models/${encodeURIComponent(id)}/settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  }, opts);
+}
+
+export function fetchComfyStatus(opts?: RequestOptions): Promise<ComfyStatus> {
+  return request<ComfyStatus>("/api/comfy/status", {}, opts);
+}
+
+export function comfyAction(
+  action: "start" | "stop" | "restart",
+  opts?: RequestOptions,
+): Promise<{ ok: boolean; state: string }> {
+  return request<{ ok: boolean; state: string }>("/api/comfy/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action }),
+  }, opts);
+}
+
+/** rewrite the unit's --cuda-device list (and the default card) and restart */
+export function comfySetDevices(
+  devices: number[],
+  def: number | null,
+  opts?: RequestOptions,
+): Promise<{ ok: boolean; devices: number[]; default: number | null }> {
+  return request<{ ok: boolean; devices: number[]; default: number | null }>("/api/comfy/device", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ devices, default: def }),
+  }, opts);
+}
+
+/** WireGuard channel state; the backend caches it a few seconds */
+export function fetchVpnStatus(opts?: RequestOptions): Promise<VpnStatus> {
+  return request<VpnStatus>("/api/vpn/status", {}, opts);
+}
+
+/** wg-quick up/down on the rig; two-click armed in the UI */
+export function vpnAction(up: boolean): Promise<{ ok: boolean; status: VpnStatus }> {
+  return request<{ ok: boolean; status: VpnStatus }>("/api/vpn/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ up }),
+  });
+}
+
+/** wipe the per-stage timing windows (one model, or all when omitted) */
+export function comfyResetStages(
+  model: string | null,
+  opts?: RequestOptions,
+): Promise<{ ok: boolean; removed: number }> {
+  return request<{ ok: boolean; removed: number }>("/api/comfy/stages/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model }),
+  }, opts);
+}
+
+export function fetchStats(
+  window: StatsWindow,
+  range?: StatsRange | null,
+  opts?: RequestOptions,
+): Promise<StatsResponse> {
+  const params = new URLSearchParams();
+  const custom =
+    window === "custom" &&
+    !!range &&
+    Number.isFinite(range.from) &&
+    Number.isFinite(range.to) &&
+    range.to > range.from;
+  // the backend silently falls back to `week` for custom without from/to,
+  // while the UI would keep showing «custom» over week data — ask for `week`
+  // explicitly instead
+  params.set("window", custom ? "custom" : window === "custom" ? "week" : window);
+  if (custom && range) {
+    params.set("from", String(Math.round(range.from)));
+    params.set("to", String(Math.round(range.to)));
+  }
+  return request<StatsResponse>(`/api/stats?${params.toString()}`, {}, opts);
+}
+
+export function savePrices(patch: Partial<Prices>, opts?: RequestOptions): Promise<Prices> {
+  const body = JSON.stringify(patch);
+  const url = "/api/stats/prices";
+  return dedupe<Prices>(`PUT ${url} ${body}`, url, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body,
+  }, opts);
+}
+
+export function resetStats(
+  modelRaw?: string,
+  opts?: RequestOptions,
+): Promise<{
+  ok: boolean;
+  model: string | null;
+  deleted: { requests: number; energy_rows: number };
+}> {
+  const url = "/api/stats/reset";
+  // K3: undefined = full reset; "" = reset only the unnamed model. Passing
+  // StatsModel.model_raw preserves that distinction (the display name is
+  // "—" for the same row and must not be used as the key). A non-string
+  // (an old backend without model_raw) must never fall through to the
+  // full-reset body: refuse it here.
+  if (modelRaw !== undefined && typeof modelRaw !== "string") {
+    return Promise.reject(
+      new ApiError(0, "сервер не отдал ключ модели; обновите страницу"));
+  }
+  const body = JSON.stringify(modelRaw === undefined ? {} : { model: modelRaw });
+  return dedupe<{ ok: boolean; model: string | null; deleted: { requests: number; energy_rows: number } }>(
+    `POST ${url} ${modelRaw === undefined ? "<all>" : modelRaw}`,
+    url,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    },
+    opts,
+  );
+}
