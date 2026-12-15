@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { MonitorRequest, StateSnapshot } from "../api";
 import { effRequestState, fmtNum, lastValue, liveActive, speedHist } from "../api";
 import { Chart, type SeriesSpec } from "../components/Chart";
+import { CtxBar } from "../components/CtxBar";
 import { CpuCores } from "../components/CpuCores";
 import { heatGradient, tempColor } from "../components/heat";
 import { Badge, Card, Disclosure, Stats } from "../components/ui";
@@ -488,6 +489,7 @@ export function Dashboard({
             <Badge tone={speedBadge.tone}>{speedBadge.text}</Badge>
           }
         >
+          <CtxBar snapshot={latest} />
           <div className="task-chips">
             <span className={`state-chip idle${dashIdle ? " on" : ""}`}><i />Idle</span>
             <span className={`state-chip queued${dashQueued > 0 ? " on" : ""}`}>

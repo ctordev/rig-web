@@ -23,6 +23,7 @@ import {
   type StateSnapshot,
 } from "../api";
 import { Chart, Sparkline, type SeriesSpec } from "../components/Chart";
+import { CtxBar } from "../components/CtxBar";
 import { Badge, Card, Disclosure, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { C, FILL } from "../palette";
 
@@ -517,6 +518,10 @@ export function Strata({
               { label: "окно замера", value: rates.answer_window_s != null ? `${num(rates.answer_window_s, 1)} с` : "—" },
             ]}
           />
+          {/* how full the model's context window is: the busiest slot in
+              multi mode, the engine's live operation when nothing sits in a
+              slot (a solo request or a slot-less model) */}
+          <CtxBar snapshot={snapshot} />
           {/* no titles above the charts: the legends carry the same text
               plus the live value, a title would only repeat it */}
           <div className={`speed-mini-grid${pcieOk ? "" : " speed-mini-grid-3"}`}>

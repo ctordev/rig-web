@@ -487,6 +487,37 @@ export function effRequestState(
   return r.state ?? "";
 }
 
+/** The context fill of the engine: how full its context window is, for the
+ *  context bar. Multi mode has no single answer: every live request sits in
+ *  its own slot and holds its own conversation, while Strata's own gauge
+ *  (/metrics `live`) tracks the newest admitted request only — so the bar
+ *  reads the slots and takes the fullest request's tokens (`prompt_tokens`
+ *  plus what it has generated; while a slot is reading, `prompt_tokens` is
+ *  the whole prompt, the same number Strata's Monitor shows). Nothing in a
+ *  slot — a lone request on the solo path (telemetry keeps it at
+ *  `outside_slots`) or a slot-less model — falls back to `live`. The
+ *  denominator is the engine's `max_context`, which Strata divides by too. */
+export function ctxFill(snapshot: StateSnapshot | null | undefined): { used: number | null; max: number | null } {
+  const strata = snapshot?.strata;
+  const mon = strata?.monitor ?? null;
+  const max = mon?.model?.context ?? strata?.engine?.context ?? null;
+  let used: number | null = null;
+  for (const s of mon?.work?.slots ?? []) {
+    const st = s.state;
+    if (st == null || st === "idle" || st === "unloaded") continue;
+    const p = s.prompt_tokens ?? s.prompt_read ?? null;
+    if (p == null) continue;
+    const v = p + (s.generated ?? 0);
+    used = used == null ? v : Math.max(used, v);
+  }
+  if (used == null && liveActive(mon?.live)) {
+    const live = mon?.live;
+    const p = live?.prompt_tokens ?? live?.prompt_read ?? null;
+    if (p != null) used = p + (live?.generated ?? 0);
+  }
+  return { used, max };
+}
+
 export interface StrataState {
   engine: EngineState;
   monitor: MonitorSnapshot | null;
