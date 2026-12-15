@@ -2803,8 +2803,25 @@ a.btn {
    carries its own amber), numbers in --text (near-white on dark, near-black
    on light) — digits in the same amber as the words merge into one smear,
    and faint grey digits read as «no numbers here» */
+/* the engine's IO line sits between the state chips and the rate charts:
+   it keeps the raised surface but trims its own margins, and the dashboard
+   card trims the chips' and the charts' margins beside it, so the three
+   blocks read as one stack instead of three floating rows */
 .hint.tok-hints {
   color: var(--text);
+  margin: 2px 0;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+/* a breath above the IO line (the chips' own margin plus the line's 2 px):
+   the stack stays tight, but the line does not touch the chips */
+.dash-speed .task-chips {
+  margin-bottom: 6px;
+}
+
+.dash-speed .speed-mini-grid {
+  margin-top: 2px;
 }
 
 .hint .tok {
