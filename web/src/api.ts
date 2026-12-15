@@ -927,6 +927,7 @@ export type ModelSettings = {
   id: string;
   starter: string;
   config: string;
+  family: string;
   context: number;
   parallel: number;
   prefill: number;

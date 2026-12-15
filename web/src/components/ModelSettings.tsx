@@ -58,6 +58,12 @@ export function ModelSettingsPanel({
   }, [modelId]);
 
   const mains = gpus.filter((g) => g.role === "main").length;
+  // The ling32 engine is single-device and plans its expert pool itself:
+  // it knows --ctx but none of the qwen4 knob flags (a written --parallel
+  // makes it refuse to start), and a helper card beside the Main would only
+  // shift the whole engine onto itself (it is first in the visibility list).
+  const isLing = (data?.family ?? "") === "ling";
+  const rolesLocked = isLing && gpus.filter((g) => g.role !== "off").length > 1;
 
   // one Main, by construction: giving the role to a card turns the previous
   // Main into a helper (the server still refuses two Mains — belt and braces)
@@ -138,6 +144,11 @@ export function ModelSettingsPanel({
               {mains !== 1 && (
                 <div className="settings-warn">ровно одна карта должна быть main</div>
               )}
+              {rolesLocked && (
+                <div className="settings-warn">
+                  ling32 однодевайсный: включите одну карту, остальные off
+                </div>
+              )}
             </div>
 
             <div className="settings-grid">
@@ -159,6 +170,7 @@ export function ModelSettingsPanel({
                   type="number"
                   min={1}
                   max={256}
+                  disabled={isLing}
                   value={parallel}
                   onChange={(e) => {
                     setParallel(e.target.value);
@@ -171,6 +183,7 @@ export function ModelSettingsPanel({
                 <input
                   type="number"
                   min={1}
+                  disabled={isLing}
                   value={prefill}
                   onChange={(e) => {
                     setPrefill(e.target.value);
@@ -183,6 +196,7 @@ export function ModelSettingsPanel({
                 <input
                   type="number"
                   min={0}
+                  disabled={isLing}
                   value={vram}
                   onChange={(e) => {
                     setVram(e.target.value);
@@ -191,6 +205,12 @@ export function ModelSettingsPanel({
                 />
               </label>
             </div>
+            {isLing && (
+              <div className="hint">
+                ling32 — однодевайсный движок: пул экспертов и слоты он планирует
+                сам (parallel / prefill / VRAM reserve недоступны)
+              </div>
+            )}
 
             <div className="modal-actions">
               <button type="button" className="btn" onClick={onClose}>
@@ -199,7 +219,7 @@ export function ModelSettingsPanel({
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={busy || mains !== 1}
+                disabled={busy || mains !== 1 || rolesLocked}
                 onClick={() => void save()}
               >
                 {busy ? "сохраняю…" : "сохранить"}

@@ -542,6 +542,28 @@ def check_model_settings():
         "args": ["--max-context", "1000", "--parallel", "2",
                  "--prefill", "100", "--kv", "int8"],
     }, indent=2) + "\n")
+    # the ling32 family: the context flag is --ctx, the slot count lives
+    # nowhere (the engine plans it) and a qwen4 knob flag would make it
+    # refuse to start; the qwen4 family with a top-level "parallel" (the
+    # setup wrote it there, not as an --parallel flag)
+    ling_script = Path(strata_dir) / "run-ling.sh"
+    ling_config = Path(strata_dir) / "strata-ling.json"
+    ling_script.write_text("#!/bin/sh\nexec serve/server.py --config strata-ling.json\n")
+    ling_config.write_text(json.dumps({
+        "model_name": "ling-smoke",
+        "gpu": [1],
+        "port": 8080,
+        "args": ["--model", "/m/ling.strata", "--ctx", "262144", "--graph"],
+    }, indent=2) + "\n")
+    q4_script = Path(strata_dir) / "run-q4.sh"
+    q4_config = Path(strata_dir) / "strata-q4.json"
+    q4_script.write_text("#!/bin/sh\nexec serve/server.py --config strata-q4.json\n")
+    q4_config.write_text(json.dumps({
+        "model_name": "q4-smoke",
+        "gpu": [1, 0],
+        "parallel": 16,
+        "args": ["--max-context", "344064"],
+    }, indent=2) + "\n")
     env = dict(os.environ)
     env.update({
         "RIG_WEB_FAKE": "1",
@@ -635,6 +657,69 @@ def check_model_settings():
         report("settings: the reassigned card reads back",
                roles2.get(7) == "main" and roles2.get(0) in (None, "off"),
                f"roles={roles2}")
+
+        # --- the ling32 family: --ctx reads back, the knob writes are
+        # refused, the save keeps the family's own flag spelling ---
+        status, body = http("GET", "/api/models/ling-smoke/settings", base=base)
+        report("settings: ling reads the --ctx context and its family",
+               status == 200 and isinstance(body, dict)
+               and body.get("context") == 262144 and body.get("parallel") == 0
+               and body.get("family") == "ling",
+               f"status={status} body={body}")
+        status, _ = http("PUT", "/api/models/ling-smoke/settings", {
+            "context": 131072, "parallel": 0, "prefill": 0, "vram_reserve_mib": 0,
+            "gpus": [{"index": 0, "role": "main"}, {"index": 1, "role": "off"}],
+        }, base=base)
+        disk = json.loads(ling_config.read_text())
+        args = disk.get("args") or []
+        report("settings: a ling save edits --ctx in place, no qwen4 flags",
+               status == 200 and "--ctx" in args
+               and args[args.index("--ctx") + 1] == "131072"
+               and "--max-context" not in args and "--graph" in args
+               and disk.get("gpu") == [0],
+               f"status={status} args={args}")
+        status, _ = http("PUT", "/api/models/ling-smoke/settings", {
+            "context": 131072, "parallel": 4, "prefill": 0, "vram_reserve_mib": 0,
+            "gpus": [{"index": 0, "role": "main"}],
+        }, base=base)
+        report("settings: a qwen4 knob flag on ling -> 400 (the engine "
+               "refuses unknown options)",
+               status == 400, f"status={status}")
+        status, _ = http("PUT", "/api/models/ling-smoke/settings", {
+            "context": 131072, "parallel": 0, "prefill": 0, "vram_reserve_mib": 0,
+            "gpus": [{"index": 0, "role": "main"}, {"index": 1, "role": "helper"}],
+        }, base=base)
+        report("settings: two cards on for ling -> 400 (single-device engine)",
+               status == 400, f"status={status}")
+
+        # --- a top-level "parallel" (the qwen4 setup spelling): shown in
+        # the form, edited where it lives, not as a new flag ---
+        status, body = http("GET", "/api/models/q4-smoke/settings", base=base)
+        report("settings: a top-level parallel reads back (the models list "
+               "already shows it)",
+               status == 200 and isinstance(body, dict)
+               and body.get("parallel") == 16 and body.get("context") == 344064,
+               f"status={status} body={body}")
+        status, _ = http("PUT", "/api/models/q4-smoke/settings", {
+            "context": 344064, "parallel": 8, "prefill": 0, "vram_reserve_mib": 0,
+            "gpus": [{"index": 0, "role": "main"}, {"index": 1, "role": "helper"}],
+        }, base=base)
+        disk = json.loads(q4_config.read_text())
+        args = disk.get("args") or []
+        report("settings: the slot count is edited where it lives",
+               status == 200 and disk.get("parallel") == 8
+               and "--parallel" not in args
+               and args[args.index("--max-context") + 1] == "344064",
+               f"status={status} parallel={disk.get('parallel')} args={args}")
+        status, _ = http("PUT", "/api/models/q4-smoke/settings", {
+            "context": 344064, "parallel": 0, "prefill": 0, "vram_reserve_mib": 0,
+            "gpus": [{"index": 0, "role": "main"}, {"index": 1, "role": "helper"}],
+        }, base=base)
+        disk = json.loads(q4_config.read_text())
+        report("settings: 0 clears the top-level parallel (the engine's own "
+               "default)",
+               status == 200 and "parallel" not in disk,
+               f"status={status} disk={disk.get('parallel')}")
     except Exception as exc:
         report("settings: second instance", False, repr(exc))
     finally:

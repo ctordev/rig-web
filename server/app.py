@@ -831,11 +831,20 @@ async def ws_term(ws: WebSocket):
 # as the engine's setup wrote it, and nothing is written unless every value
 # passes the checks the engine would apply at start.
 _ARG_FLAGS = {
-    "context": ("--max-context", "--max-ctx"),
+    # --max-context (GGUF builds), --max-ctx (.strata) and --ctx (the ling32
+    # engine) are the same knob: read and replace whichever is present
+    "context": ("--max-context", "--max-ctx", "--ctx"),
     "parallel": ("--parallel",),
     "prefill": ("--prefill",),
     "vram_reserve_mib": ("--vram-reserve-mib",),
 }
+# The ling32 engine takes --ctx and knows none of the qwen4 knob flags:
+# --parallel / --prefill / --vram-reserve-mib in its args would make it
+# refuse to start ("unknown option"). It is also single-device: a helper
+# card beside the Main would land first in the visibility list and take the
+# whole engine, so exactly one card may be on.
+_LING_FAMILY = "ling"
+_LING_CTX_FLAGS = ("--ctx", "--max-ctx", "--max-context")
 _SETTINGS_MAX_CONTEXT = 4 * 1024 * 1024
 # read-modify-write конфига одной модели: два параллельных PUT не должны
 # потерять изменения друг друга или оставить половину JSON
@@ -959,9 +968,28 @@ def _arg_drop(args: list, key: str) -> list:
     return starter_args.arg_drop(args, _ARG_FLAGS[key])
 
 
-def _arg_set(args: list, key: str, value: int) -> list:
-    """Replace (or append) the flag's value; 0 clears it (engine default)."""
-    return starter_args.arg_set(args, _ARG_FLAGS[key], value)
+def _arg_set(args: list, key: str, value: int,
+             flags: tuple[str, ...] | None = None) -> list:
+    """Replace (or append) the flag's value; 0 clears it (engine default).
+
+    ``flags`` overrides the spelling table: arg_set keeps a spelling that is
+    already in the args and appends ``flags[0]``, so a per-family tuple picks
+    the canonical form of a flag that is not there yet."""
+    return starter_args.arg_set(args, flags or _ARG_FLAGS[key], value)
+
+
+def _cfg_int(raw: dict, *keys: str) -> int | None:
+    """The first integer of the config's top-level fields (setup wrote some
+    knobs there: the qwen4 "parallel"), None when there is none."""
+    for k in keys:
+        v = raw.get(k)
+        if isinstance(v, bool) or v is None:
+            continue
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 @app.get("/api/models/{model_id}/settings")
@@ -1009,10 +1037,16 @@ def api_model_settings(model_id: str):
                           "name": str(cards.get(str(idx)) or f"GPU {idx}"),
                           "role": role_of.get(idx, "off")})
     args = _config_args(raw)
+    # the qwen4 setup wrote the slot count as a top-level "parallel", not as
+    # an --parallel flag: the form must show it (the models list already does)
+    par = _arg_get(args, "parallel")
+    if par is None:
+        par = _cfg_int(raw, "parallel", "n_parallel")
     return {"ok": True, "id": model_id, "starter": row.get("starter"),
             "config": path.name,
+            "family": row.get("family") or "",
             "context": _arg_get(args, "context") or 0,
-            "parallel": _arg_get(args, "parallel") or 0,
+            "parallel": par or 0,
             "prefill": _arg_get(args, "prefill") or 0,
             "vram_reserve_mib": _arg_get(args, "vram_reserve_mib") or 0,
             "gpus": items}
@@ -1053,6 +1087,24 @@ def api_model_settings_write(model_id: str, req: ModelSettingsBody):
     if len(mains) != 1:
         return JSONResponse({"ok": False, "error": "ровно одна карта должна быть «main»"},
                             status_code=400)
+    family = (row.get("family") or "").strip()
+    is_ling = family == _LING_FAMILY
+    on_cards = [i for i, r in role_of.items() if r != "off"]
+    if is_ling and len(on_cards) > 1:
+        return JSONResponse(
+            {"ok": False, "error": "движок ling32 однодевайсный: включите ровно "
+                                  "одну карту (main) — вторая всё равно не "
+                                  "используется, но забирает видимость первой"},
+            status_code=400)
+    if is_ling and (req.parallel or req.prefill or req.vram_reserve_mib):
+        unknown = [name for name, v in (
+            ("--parallel", req.parallel), ("--prefill", req.prefill),
+            ("--vram-reserve-mib", req.vram_reserve_mib)) if v]
+        return JSONResponse(
+            {"ok": False, "error": "движок ling32 не знает флаг "
+                                  f"{' '.join(unknown)} (пул экспертов и слоты "
+                                  "он планирует сам): поле не для этой модели"},
+            status_code=400)
     if not (0 <= req.context <= _SETTINGS_MAX_CONTEXT):
         return JSONResponse({"ok": False, "error": "контекст: 0 … 4 194 304 (0 — умолчание)"},
                             status_code=400)
@@ -1086,8 +1138,24 @@ def api_model_settings_write(model_id: str, req: ModelSettingsBody):
         raw["gpu_order"] = "as_given"
         raw["gpu_cards"] = {str(i): (names.get(i) or f"GPU {i}") for i in order}
         args = _config_args(raw)
-        args = _arg_set(args, "context", req.context)
-        args = _arg_set(args, "parallel", req.parallel)
+        # the ling32 engine spells the context flag --ctx and refuses the
+        # flag names it does not know, so a fresh --max-context append must
+        # not land in its args
+        args = _arg_set(args, "context", req.context,
+                        flags=_LING_CTX_FLAGS if is_ling else None)
+        # parallel: a flag when the args carry one, the top-level field when
+        # the setup wrote it there (the qwen4 "parallel": the launcher reads
+        # both, the flag wins — so edit it where it lives)
+        if starter_args.arg_get(args, _ARG_FLAGS["parallel"]) is not None:
+            args = _arg_set(args, "parallel", req.parallel)
+        elif any(k in raw for k in ("parallel", "n_parallel")):
+            key = "parallel" if "parallel" in raw else "n_parallel"
+            if req.parallel > 0:
+                raw[key] = req.parallel
+            else:
+                raw.pop(key, None)  # 0 = the engine's own default
+        elif req.parallel > 0:
+            args = _arg_set(args, "parallel", req.parallel)
         args = _arg_set(args, "prefill", req.prefill)
         args = _arg_set(args, "vram_reserve_mib", req.vram_reserve_mib)
         raw["args"] = args
