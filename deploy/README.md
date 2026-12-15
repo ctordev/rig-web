@@ -356,7 +356,7 @@ drop-in. Первоисточник правды — `server/config.py`; те ж
 | `RIG_WEB_CPU_POWER_CMD` | (пусто) | команда чтения мощности ЦП; пусто — `sudo -n turbostat` |
 | `RIG_WEB_USD_RUB` | (пусто) | дефолтный курс USD→RUB; пусто — дефолт `collectors/usage.py` |
 | `RIG_WEB_TARIFF_RUB_KWH` | (пусто) | дефолтный тариф, руб/кВт·ч; пусто — дефолт `collectors/usage.py` |
-| `RIG_WEB_STOP_SCRIPT` | `rig-stop.sh` | скрипт остановки (имя в `RIG_WEB_STRATA_DIR` или абсолютный путь) |
+| `RIG_WEB_STOP_SCRIPT` | (пусто) | пусто — встроенная остановка (`server/rigstop.py`, функционал `rig-stop.sh` перенесён в сервис); задано — внешний скрипт остановки (имя в `RIG_WEB_STRATA_DIR` или абсолютный путь) |
 | `RIG_WEB_STARTER_GLOB` | `run-*.sh` | глоб стартеров в каталоге Strata |
 | `RIG_WEB_VPN_IFACE` | `wg0` | интерфейс WireGuard для кнопки VPN на дашборде |
 | `RIG_WEB_VPN_CONF_DIR` | `/etc/wireguard` | каталог wg-quick-конфигов; кнопка видна только там, где есть `<iface>.conf` |

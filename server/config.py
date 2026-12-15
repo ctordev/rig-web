@@ -208,8 +208,10 @@ TARIFF_RUB_KWH = _env_positive_price("RIG_WEB_TARIFF_RUB_KWH")
 # -- start/stop helpers -----------------------------------------------------------
 
 # Stop script and starter glob: a bare name is resolved against STRATA_DIR,
-# an absolute path is used as-is.
-STOP_SCRIPT = os.environ.get("RIG_WEB_STOP_SCRIPT", "rig-stop.sh")
+# an absolute path is used as-is. Empty (the default) — the native stop in
+# the service (server/rigstop.py: the rig-stop.sh functionality moved into
+# it); a set value keeps the external-script path.
+STOP_SCRIPT = os.environ.get("RIG_WEB_STOP_SCRIPT", "")
 STARTER_GLOB = os.environ.get("RIG_WEB_STARTER_GLOB", "run-*.sh")
 
 # -- VPN button --------------------------------------------------------------------

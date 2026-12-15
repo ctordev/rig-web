@@ -40,6 +40,21 @@ def ensure_test_env() -> Path:
     root = _ROOT
     strata = root / "empty-strata"
     strata.mkdir(exist_ok=True)
+    # the test default for the stop path is the marker script, never the
+    # native one: a test that forgets to patch config.STOP_SCRIPT must not
+    # reach real process signalling on a machine with a live engine (the
+    # rig's QA gate runs this suite while the production engine is up)
+    stop = strata / "rig-stop.sh"
+    stop.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -eu\n"
+        "here=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n"
+        "mkdir -p \"$here/markers\"\n"
+        "printf '%s\\n' \"stop:$*\" >> \"$here/markers/stops.log\"\n"
+        "exit 0\n",
+        encoding="utf-8")
+    stop.chmod(0o755)
+    (strata / "markers").mkdir(exist_ok=True)
     data = root / "data"
     logs = root / "logs"
     data.mkdir(exist_ok=True)
@@ -52,6 +67,7 @@ def ensure_test_env() -> Path:
         "RIG_WEB_DATA_DIR": str(data),
         "RIG_WEB_LOG_DIR": str(logs),
         "RIG_WEB_STRATA_DIR": str(strata),
+        "RIG_WEB_STOP_SCRIPT": "rig-stop.sh",
         "RIG_WEB_ENGINE_HOST": "127.0.0.1",
         "RIG_WEB_ENGINE_PORT": str(free_port()),
         "RIG_WEB_GPU_BACKEND": "off",

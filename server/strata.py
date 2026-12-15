@@ -1,7 +1,9 @@
 """Strata model management: list starters, start/stop, engine state.
 
-Read-only towards the Strata directory (starters, configs, the stop script).
-In fake mode start/stop do nothing and answer {"ok": true, "fake": true}.
+Read-only towards the Strata directory (starters, configs; the stop script
+only when RIG_WEB_STOP_SCRIPT names one — the default stop is native,
+server/rigstop.py). In fake mode start/stop do nothing and answer
+{"ok": true, "fake": true}.
 """
 import json
 import logging
@@ -15,6 +17,7 @@ from pathlib import Path
 
 import config
 import lastmodel
+import rigstop
 import starter_args
 # fake-mode fixtures, shared with collectors/strata.py and the smoke tests
 from fakes import _FAKE_CURRENT, _FAKE_MODELS
@@ -531,20 +534,25 @@ def start_model(model_id: str) -> dict:
 
 
 def stop_model(model_id: str) -> dict:
-    """Stop the engine via the configured stop script."""
+    """Stop the engine: natively (rigstop) or via an external stop script."""
     item = find_model(model_id)
     if item is None and config.FAKE:
         return {"ok": False, "code": 404, "error": "unknown model"}
     if config.FAKE:
         return {"ok": True, "fake": True}
-    # a bare name resolves against STRATA_DIR, an absolute path is used as-is
-    stop_script = Path(config.STOP_SCRIPT)
-    if not stop_script.is_absolute():
-        stop_script = Path(config.STRATA_DIR) / stop_script
+    # RIG_WEB_STOP_SCRIPT: пусто (дефолт) — встроенная остановка в сервисе
+    # (rigstop.py: функционал rig-stop.sh перенесён в него); заданное
+    # значение — внешний скрипт: голое имя резолвится против STRATA_DIR,
+    # абсолютный путь используется как есть.
+    stop_script = None
+    if config.STOP_SCRIPT:
+        stop_script = Path(config.STOP_SCRIPT)
+        if not stop_script.is_absolute():
+            stop_script = Path(config.STRATA_DIR) / stop_script
     with _ctl_lock:
         _expire_stopping()
         _expire_starting()
-        # One engine sits on the port, so rig-stop.sh kills whatever serves
+        # One engine sits on the port, so the stop kills whatever serves
         # it: the decision must rest on a fresh id, never on the cached
         # `running` flag / `item["running"]` — they still named A while B
         # already served the port, and «Стоп» on A's card killed B.
@@ -553,8 +561,8 @@ def stop_model(model_id: str) -> dict:
             return _unknown_engine()
         current = (eng.get("model_id") or "") if eng.get("up") else ""
         # loading проверяется ДО current != model_id: во время загрузки B
-        # старый движок A ещё может отвечать, но rig-stop.sh — единственный
-        # способ прервать загрузку B.
+        # старый движок A ещё может отвечать, но остановка (встроенная или
+        # внешний скрипт) — единственный способ прервать загрузку B.
         loading = model_id in _starting
         if item is None:
             # Модель запущена не из наших стартеров (например, руками из
@@ -568,7 +576,7 @@ def stop_model(model_id: str) -> dict:
                 return {"ok": False, "code": 409,
                         "error": f"работает другая модель: {current} — остановка отменена"}
             return {"ok": False, "code": 409, "error": "not running"}
-        if not stop_script.is_file():
+        if stop_script is not None and not stop_script.is_file():
             return {"ok": False, "code": 500,
                     "error": f"stop script missing: {stop_script}"}
         if _stopping:
@@ -578,40 +586,64 @@ def stop_model(model_id: str) -> dict:
         # Installed before the script starts, dropped in finally: the lock is
         # released for the run, and this is what keeps a start out of the gap.
         _stopping[model_id] = time.monotonic()
-    # rig-stop.sh runs outside the lock: it can take tens of seconds and
-    # must not block the next start/stop decision
-    try:
-        try:
-            out = subprocess.run(["bash", str(stop_script)], capture_output=True,
-                                 text=True, cwd=str(stop_script.parent),
-                                 timeout=_STOP_TIMEOUT_SEC)
-        except subprocess.TimeoutExpired:
-            # not a silent 500: the script may have killed the engine and hung
-            # afterwards, so the answer follows what the port says now
-            eng = _engine_state_fresh()
-            if _confirmed_down(eng):
-                _clear_starting()   # движок один: остановлена любая загрузка
-                lastmodel.mark_stopped(model_id)
-                return {"ok": True}
-            if not eng.get("known"):
-                return {"ok": False, "code": 503,
-                        "error": "rig-stop.sh timed out; состояние движка неизвестно"}
-            return {"ok": False, "code": 500, "error": "rig-stop.sh timed out"}
-        if out.returncode != 0:
-            # a failed script keeps the load guard unless the engine is
-            # provably gone: clearing it here let a start kill a live load
-            if _confirmed_down(_engine_state_fresh()):
-                _clear_starting()
-            return {"ok": False, "code": 500,
-                    "error": out.stderr.strip() or "rig-stop.sh failed"}
-        # Successful stop = the aborted load is over (a rig-stop.sh that
-        # returned 0 without killing anything leaves the model up, and a
-        # stale guard would only block its next start with a bogus 409).
+    # остановка идёт вне лока: она может занять десятки секунд и не должна
+    # блокировать следующее решение start/stop. Три исхода (успех, отказ,
+    # таймаут) обрабатываются одинаково для скриптового и встроенного пути —
+    # ответы и коды контракта не менялись.
+
+    def _stopped_ok() -> dict:
+        # Successful stop = the aborted load is over (a stop that returned
+        # ok without killing anything leaves the model up, and a stale guard
+        # would only block its next start with a bogus 409).
         # Движок один — сбрасываем ВСЕ загрузки, включая чужие.
         _clear_starting()
         # остановка прошла через нас — при перезагрузке ничего не запускаем
         lastmodel.mark_stopped(model_id)
         return {"ok": True}
+
+    def _timed_out(note: str) -> dict:
+        # not a silent 500: the stop may have killed the engine and hung
+        # afterwards, so the answer follows what the port says now
+        eng = _engine_state_fresh()
+        if _confirmed_down(eng):
+            return _stopped_ok()
+        if not eng.get("known"):
+            return {"ok": False, "code": 503,
+                    "error": f"{note}; состояние движка неизвестно"}
+        return {"ok": False, "code": 500, "error": note}
+
+    def _failed(detail: str) -> dict:
+        # a failed stop keeps the load guard unless the engine is
+        # provably gone: clearing it here let a start kill a live load
+        if _confirmed_down(_engine_state_fresh()):
+            _clear_starting()
+        return {"ok": False, "code": 500, "error": detail}
+
+    try:
+        if stop_script is not None:
+            try:
+                out = subprocess.run(["bash", str(stop_script)], capture_output=True,
+                                     text=True, cwd=str(stop_script.parent),
+                                     timeout=_STOP_TIMEOUT_SEC)
+            except subprocess.TimeoutExpired:
+                return _timed_out("внешний stop-скрипт не завершился за "
+                                  f"{_STOP_TIMEOUT_SEC:.0f} с")
+            if out.returncode != 0:
+                return _failed(out.stderr.strip() or "stop script failed")
+            return _stopped_ok()
+        outcome = rigstop.stop_engine(
+            ports=(config.ENGINE_PORT, rigstop.VISION_PORT),
+            strata_dir=config.STRATA_DIR,
+            deadline=time.monotonic() + _STOP_TIMEOUT_SEC)
+        if outcome["timeout"]:
+            return _timed_out("встроенная остановка не уложилась в бюджет "
+                              f"{_STOP_TIMEOUT_SEC:.0f} с")
+        if not outcome["ok"]:
+            return _failed(f"остановка не удалась: {outcome['detail']}")
+        _log.info("audit: native stop %s: killed=%s detail=%s",
+                  model_id, outcome["killed"] or "none",
+                  outcome["detail"] or "ports free")
+        return _stopped_ok()
     finally:
         with _ctl_lock:
             _stopping.pop(model_id, None)
