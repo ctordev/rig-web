@@ -99,6 +99,11 @@ export interface EngineState {
    *  web app (chat + the standard Monitor tab) is served there too
    *  (RIG_WEB_ENGINE_PORT, 8080 by default) */
   port?: number | null;
+  /** the load in flight (the daemon's start guard): which model is loading
+   *  and when (epoch seconds), null when none. Server-side truth for the
+   *  pending row: «отменить» clears only the tab-local wait, so the row —
+   *  and its «Стоп» — stays visible from here, in every tab */
+  loading?: { model_id: string; since: number } | null;
 }
 
 // monitor — snapshot of `GET /v1/telemetry` (sanitized telemetry v1),

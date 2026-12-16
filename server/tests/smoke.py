@@ -1391,6 +1391,12 @@ def check_engine_offtick():
         report("hub tick takes the engine block from the cache, no inline HTTP",
                dt < 0.05 and isinstance(blk.get("engine"), dict),
                f"dt={dt * 1000:.1f} ms engine={blk.get('engine')}")
+        # the loading guard rides on every engine block (null when no load
+        # is in flight): the UI's pending row is drawn from it, so the key
+        # must never go missing — a degraded/fake block included
+        report("engine block always carries the loading key",
+               isinstance(blk.get("engine"), dict) and "loading" in blk["engine"],
+               f"engine keys: {sorted((blk.get('engine') or {}).keys())}")
     finally:
         config.FAKE, cs._poll_engine_fresh = orig[0], orig[3]
         cs._ENGINE_CACHE.clear()

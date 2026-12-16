@@ -117,6 +117,14 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const [now, setNow] = useState(() => Date.now());
   const pendingRef = useRef<PendingStart | null>(null);
   pendingRef.current = pending;
+  /* the daemon's own load guard — the server-side truth about what is
+     loading. «отменить» clears only the tab-local wait, so the loading row
+     (timer, «Стоп», disabled «Пуск» elsewhere) is derived from this: it
+     survives the cancel and shows up in a tab that never saw the start.
+     The id is a separate primitive so the tick effect below does not re-run
+     on every snapshot (a fresh object each tick would starve its interval) */
+  const serverLoading = snapshot?.strata?.engine?.loading ?? null;
+  const serverLoadingId = serverLoading?.model_id ?? null;
   // delayed /api/models refresh past the backend's ~3 s list cache
   const reloadDelay = useRef(0);
   useEffect(() => () => window.clearTimeout(reloadDelay.current), []);
@@ -166,13 +174,14 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
     if (evCount > 0) reload();
   }, [evCount, reload]);
 
-  // tick the elapsed-time indicator while a model loads
+  // tick the elapsed-time indicator while a model loads — the local wait or
+  // the server-side guard alike (a cancelled or second-tab load still ticks)
   useEffect(() => {
-    if (!pending) return;
+    if (!pending && !serverLoadingId) return;
     setNow(Date.now());
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
-  }, [pending]);
+  }, [pending, serverLoadingId]);
 
   const finishPending = useCallback(
     (id: string) => {
@@ -295,8 +304,10 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   };
 
   // the log always shows the engine's model — or the one being started, so
-  // the load progress is visible there too; clicks in the list do not move it
-  const logModelId = pending?.id ?? currentId ?? null;
+  // the load progress is visible there too; clicks in the list do not move
+  // it. The daemon's guard comes first (server-side truth), then this tab's
+  // optimistic pending, then what the engine serves
+  const logModelId = serverLoadingId ?? pending?.id ?? currentId ?? null;
 
   // family groups over the backend order (slots asc, ties by context asc):
   // the Map seats each family at its first occurrence, so a family never
@@ -335,6 +346,11 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
           badge={
             snapshot == null ? (
               <Badge tone="dim">подключение…</Badge>
+            ) : serverLoading && !engineUp ? (
+              /* the engine is down and the daemon is booting a model: the
+                 badge that used to read «движок остановлен» during a load
+                 now names what is loading */
+              <Badge tone="warn">загрузка: {serverLoading.model_id}</Badge>
             ) : engineKnown === false ? (
               <Badge tone="warn">движок не отвечает</Badge>
             ) : engineUp ? (
@@ -359,9 +375,20 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                   {g.items.map((m) => {
                     const isCurrent = currentId === m.id;
                     const isPending = pending?.id === m.id;
-                    const elapsed = isPending ? Math.max(0, Math.round((now - pending.startedAt) / 1000)) : 0;
-                    const pct = isPending ? Math.min(96, Math.round((elapsed / LOAD_ESTIMATE_SEC) * 100)) : 0;
-                    const overloaded = elapsed > 240;
+                    /* the row is loading if this tab waits for it (pending)
+                       or the daemon guards it (serverLoading) — after
+                       «отменить» only the latter remains, and the row must
+                       not drop its timer and «Стоп» */
+                    const isServerLoading = serverLoading?.model_id === m.id;
+                    const isLoading = isPending || isServerLoading;
+                    const elapsedMs = isPending
+                      ? now - pending.startedAt
+                      : isServerLoading && serverLoading
+                        ? now - serverLoading.since * 1000
+                        : 0;
+                    const elapsed = Math.max(0, Math.round(elapsedMs / 1000));
+                    const pct = isLoading ? Math.min(96, Math.round((elapsed / LOAD_ESTIMATE_SEC) * 100)) : 0;
+                    const overloaded = isLoading && elapsed > 240;
                     const u = usageFor(m);
                     // a model that runs one stream at a time has no path to
                     // speak of: every use is the single-stream path, so the
@@ -373,11 +400,11 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                         className="model-row"
                         data-tip={`${m.starter} · ${m.config}`}
                       >
-                        <span className={`model-dot${isPending ? " warn" : isCurrent || m.running ? " ok" : ""}`} />
+                        <span className={`model-dot${isLoading ? " warn" : isCurrent || m.running ? " ok" : ""}`} />
                         <div className="model-main">
                           <span className="model-id mono">{m.name}</span>
                           <div className="model-sub">
-                            {isPending ? (
+                            {isLoading ? (
                               <span className={`load-text${overloaded ? " warn" : ""}`}>
                                 {elapsed} с{overloaded ? " (затянулось)" : ""}
                               </span>
@@ -387,7 +414,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {m.parallel > 0 && ` · ${m.parallel} слот.`}
                               </span>
                             )}
-                            {!isPending && u && (u.tps > 0 || u.tps_stream > 0) && (
+                            {!isLoading && u && (u.tps > 0 || u.tps_stream > 0) && (
                               <>
                                 {u.tps_stream > 0 && (
                                   <span
@@ -432,25 +459,31 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                           >
                             Стоп
                           </button>
-                        ) : isPending ? (
+                        ) : isLoading ? (
                           <>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              data-tip="снять ожидание: загрузка на риге продолжается, кнопка лишь перестаёт ждать готовности"
-                              onClick={cancelPending}
-                            >
-                              отменить
-                            </button>
-                            {/* the backend allows stop while loading and runs
-                                rig-stop.sh — the only way to interrupt a stuck
-                                load (TASK.md). Without this button the UI had
-                                no way out until the 5-min timeout, after which
-                                «Пуск» only got a 409 «already loading». */}
+                            {isPending && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                data-tip="снять ожидание: загрузка на риге продолжается, кнопка лишь перестаёт ждать готовности"
+                                onClick={cancelPending}
+                              >
+                                отменить
+                              </button>
+                            )}
+                            {/* the backend allows stop while loading (the
+                                built-in rigstop stops whatever answers on the
+                                engine port) — the only way to interrupt a
+                                stuck load. Without this button the UI had no
+                                way out after «отменить» cleared the tab's
+                                wait: every «Пуск» got a 409 «another model is
+                                loading» until the 5-min TTL. Driven by the
+                                server-side guard too, so it survives
+                                «отменить» and shows in a second tab. */}
                             <button
                               type="button"
                               className="btn btn-sm btn-danger"
-                              data-tip="прервать загрузку на риге — rig-stop.sh остановит то, что сейчас отвечает на порту движка"
+                              data-tip="прервать загрузку на риге — встроенная остановка снимет то, что сейчас отвечает на порту движка"
                               onClick={() => void onStop(m)}
                             >
                               Стоп
@@ -460,13 +493,13 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                           <button
                             type="button"
                             className="btn btn-sm btn-primary"
-                            disabled={pending !== null}
+                            disabled={pending !== null || serverLoadingId != null}
                             onClick={() => void onStart(m)}
                           >
                             Пуск
                           </button>
                         )}
-                        {isPending && (
+                        {isLoading && (
                           <div className="progress model-progress">
                             <i style={{ width: `${pct}%` }} />
                           </div>

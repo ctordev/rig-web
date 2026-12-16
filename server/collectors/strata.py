@@ -22,6 +22,7 @@ from pathlib import Path
 
 import config
 import fakes
+import strata as models_ctl
 
 _log = logging.getLogger("rig-web.collectors.strata")
 
@@ -119,6 +120,8 @@ def _fake():
             "context": cur["context"],
             "parallel": cur["parallel"],
             "port": config.ENGINE_PORT,
+            # fake mode never guards a load: the key is here for shape parity
+            "loading": None,
         },
         "monitor": {
             # the real telemetry carries it and events._compact projects it
@@ -693,6 +696,10 @@ def collect() -> dict:
     # whole hub whenever the engine went silent (model load) — see
     # _engine_snapshot
     engine = _engine_snapshot()
+    # the daemon's own load guard rides along: the UI draws its pending row
+    # from this, so «отменить» (which clears the tab-local wait only) can
+    # never hide a load the backend still guards
+    engine["loading"] = models_ctl.loading_state()
     monitor = None
     if engine["up"]:
         if not engine["parallel"]:

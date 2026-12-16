@@ -280,6 +280,27 @@ def _clear_starting(model_id: str | None = None) -> None:
         _clear_starting_locked(model_id)
 
 
+def loading_state() -> dict | None:
+    """The load in flight, for the UI: ``{"model_id", "since"}`` or None.
+
+    start_model refuses a second start while `_starting` is non-empty, so
+    there is at most one entry. The registry's monotonic stamp is converted
+    to wall-clock epoch seconds here — any client can date the load from
+    it. Expired guards are dropped first (the watcher or the starter died
+    and the TTL is up), so the UI never shows a load the backend no longer
+    guards. Published on every snapshot as `strata.engine.loading`; the
+    Models tab draws its pending row from it, which is what keeps the
+    loading row — and its «Стоп» — visible after «отменить» cleared the
+    tab-local wait, and in a second tab that never saw the start."""
+    with _ctl_lock:
+        _expire_starting()
+        if not _starting:
+            return None
+        model_id, guard_ts = next(iter(_starting.items()))
+        return {"model_id": model_id,
+                "since": time.time() - (time.monotonic() - guard_ts)}
+
+
 def _reap_start_proc(proc: subprocess.Popen | None) -> None:
     """Пожать завершившийся стартер, не блокируя поток.
 

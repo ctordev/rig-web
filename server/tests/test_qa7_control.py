@@ -447,5 +447,40 @@ class PumpDrainTests(unittest.TestCase):
                 self.assertIsNone(tailer._drain_new_locked())
 
 
+class LoadingStateTests(unittest.TestCase):
+    """strata.engine.loading: состояние загрузки для UI. После «отменить»
+    (которое снимает лишь локальное ожидание тама) строка загрузки и её
+    «Стоп» рисуются отсюда — в том числе с другого таба."""
+
+    def setUp(self):
+        with strata._ctl_lock:
+            strata._starting.clear()
+        self.addCleanup(self._clear)
+
+    def _clear(self):
+        with strata._ctl_lock:
+            strata._starting.clear()
+
+    def test_no_guard_is_none(self):
+        self.assertIsNone(strata.loading_state())
+
+    def test_guard_set_reports_id_and_wall_clock(self):
+        with strata._ctl_lock:
+            strata._starting["m1"] = time.monotonic()
+        state = strata.loading_state()
+        self.assertIsNotNone(state)
+        self.assertEqual(state["model_id"], "m1")
+        # since — wall-clock epoch, не monotonic: клиенту нужно датировать
+        self.assertAlmostEqual(state["since"], time.time(), delta=5.0)
+
+    def test_expired_guard_is_dropped_and_not_reported(self):
+        with strata._ctl_lock:
+            strata._starting["m1"] = (
+                time.monotonic() - strata._STARTING_TTL_SEC - 1)
+        self.assertIsNone(strata.loading_state())
+        with strata._ctl_lock:
+            self.assertNotIn("m1", strata._starting)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

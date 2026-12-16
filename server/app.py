@@ -159,7 +159,9 @@ def _fallback_blocks() -> dict:
             "engine": {"up": False, "known": False, "reason": "error",
                        "model_id": "", "state": "down",
                        "context": 0, "parallel": 0,
-                       "port": config.ENGINE_PORT},
+                       "port": config.ENGINE_PORT,
+                       # the degraded path cannot know the daemon's guards
+                       "loading": None},
             "monitor": None,
         },
         "comfy": {"progress": {

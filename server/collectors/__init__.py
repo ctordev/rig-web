@@ -114,6 +114,9 @@ _BLOCKS = {
             "context": 0,
             "parallel": 0,
             "port": config.ENGINE_PORT,
+            # the degraded path cannot know the daemon's guards: a null here
+            # is the honest reading, and the live collect() overwrites it
+            "loading": None,
         },
         "monitor": None,
     },
