@@ -47,6 +47,18 @@ _MONITOR_FETCH_LOCK = threading.Lock()
 _SLOT_MAP: dict = {}
 _SLOT_MAP_LOCK = threading.Lock()
 _SLOT_MAP_CAP = 4000      # bound the map: drop the oldest entries past it
+# The engine wrapper gates rates.answer_tok_s (= live.tok_s) on the state of
+# the MOST RECENTLY started request: while that request is still reading its
+# prompt the field is null even when every other slot decodes at full speed,
+# and the chart zero-fills the null — the speed line stands still exactly
+# when several streams run at once (the 2026-12-17 report). Strata's own TUI
+# does not use the gated field: it derives the aggregate from the delta of
+# rates.output_tokens_server_counter between consecutive samples
+# (terminal/strata_cli/monitor.py, with_aggregate_rate). Same trick here:
+# _RATE_PREV holds the previous sample, _note_answer_rate() folds each new
+# telemetry snapshot into rates.answer_tok_s.
+_RATE_PREV: dict | None = None
+_RATE_MAX_DT_S = 30.0
 # /metrics `live` fields the progress card shows: the operation's phase, its
 # prefill and generation counters, and the live speeds
 _LIVE_KEYS = (
@@ -596,6 +608,42 @@ def slot_map() -> dict:
         return dict(_SLOT_MAP)
 
 
+def _note_answer_rate(data) -> None:
+    """Fold one telemetry sample into the aggregate answer rate.
+
+    rates.answer_tok_s becomes the counter's delta rate — tokens/s across
+    ALL streams, ungated by the last request's state — and answer_window_s
+    the interval it was measured over. The counter is cumulative and the
+    in-flight-to-totals transition is atomic server-side, so a malformed
+    sample in between does not break the chain (the delta between the two
+    valid samples around it is still correct). When a rate cannot be
+    derived — first sample after start, engine restart (instance change or
+    counter regression), a gap past _RATE_MAX_DT_S — the engine's own value
+    stands: a narrow window beats a made-up number.
+    """
+    global _RATE_PREV
+    if not isinstance(data, dict):
+        return
+    rates = data.get("rates")
+    if not isinstance(rates, dict):
+        return
+    counter = rates.get("output_tokens_server_counter")
+    sampled_at = data.get("sampled_at")
+    if not isinstance(counter, (int, float)) or not isinstance(sampled_at, (int, float)):
+        return          # malformed sample: the baseline survives, the chain continues
+    instance = data.get("instance")
+    instance = instance.get("id") if isinstance(instance, dict) else None
+    prev = _RATE_PREV
+    _RATE_PREV = {"counter": counter, "at": sampled_at, "instance": instance}
+    if prev is None or prev.get("instance") != instance:
+        return
+    dt = sampled_at - prev["at"]
+    if dt <= 0 or dt > _RATE_MAX_DT_S or counter < prev["counter"]:
+        return
+    rates["answer_tok_s"] = round((counter - prev["counter"]) / dt, 1)
+    rates["answer_window_s"] = round(dt, 1)
+
+
 def _store_monitor(data, live) -> None:
     """Atomically publish a telemetry/live pair with a post-request stamp."""
     with _MONITOR_LOCK:
@@ -633,6 +681,7 @@ def _worker_loop():
                 data = _fetch_telemetry() if up else None
                 if data is not None:
                     _note_slots(data)
+                    _note_answer_rate(data)
                 live = _fetch_live() if up else None
                 _store_monitor(data, live)
         except Exception:
@@ -677,6 +726,7 @@ def _monitor_snapshot():
                 data = _fetch_telemetry()
                 if data is not None:
                     _note_slots(data)
+                    _note_answer_rate(data)
                 live = _fetch_live()
                 _store_monitor(data, live)
                 cache = _monitor_cache()

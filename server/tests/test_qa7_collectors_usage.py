@@ -637,6 +637,86 @@ class SlotMapOrderTests(unittest.TestCase):
             self.assertEqual(sc._SLOT_MAP["long"], 7)
 
 
+class AnswerRateDerivationTests(unittest.TestCase):
+    """The aggregate answer rate is derived from the output counter's delta,
+    not from the engine's state-gated live.tok_s: while the most recently
+    started request reads its prompt the gated field is null even when other
+    slots decode, and the speed chart stands still (2026-12-17 report)."""
+
+    def setUp(self):
+        from collectors import strata as sc
+        self.sc = sc
+        self._old_prev = sc._RATE_PREV
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        self.sc._RATE_PREV = self._old_prev
+
+    def _sample(self, counter, sampled_at, instance="eng-1", answer=None,
+                window=None):
+        return {
+            "sampled_at": sampled_at,
+            "instance": {"id": instance},
+            "rates": {"answer_tok_s": answer, "answer_window_s": window,
+                      "prefill_tok_s": 1200.0,
+                      "output_tokens_server_counter": counter},
+        }
+
+    def test_first_sample_keeps_the_engine_value(self):
+        d = self._sample(1000, 100.0, answer=12.0, window=2.0)
+        self.sc._note_answer_rate(d)
+        self.assertEqual(d["rates"]["answer_tok_s"], 12.0)
+        self.assertEqual(d["rates"]["answer_window_s"], 2.0)
+
+    def test_counter_delta_derives_the_aggregate(self):
+        self.sc._note_answer_rate(self._sample(1000, 100.0))
+        d = self._sample(1120, 101.0)   # 120 tokens in 1 s
+        self.sc._note_answer_rate(d)
+        self.assertEqual(d["rates"]["answer_tok_s"], 120.0)
+        self.assertEqual(d["rates"]["answer_window_s"], 1.0)
+
+    def test_derivation_stands_when_the_gate_nulls_out(self):
+        # the whole point of the fix: the engine reports answer_tok_s=null
+        # while the last request reads its prompt; the derived rate must
+        # stand in its place (and over any stale non-null value)
+        self.sc._note_answer_rate(self._sample(1000, 100.0))
+        d = self._sample(1150, 101.0, answer=999.0)
+        self.sc._note_answer_rate(d)
+        self.assertEqual(d["rates"]["answer_tok_s"], 150.0)
+
+    def test_engine_restart_resets_the_baseline(self):
+        self.sc._note_answer_rate(self._sample(1000, 100.0))
+        d = self._sample(5, 101.0, instance="eng-2", answer=9.0)
+        self.sc._note_answer_rate(d)
+        self.assertEqual(d["rates"]["answer_tok_s"], 9.0)
+
+    def test_counter_regression_keeps_the_engine_value(self):
+        self.sc._note_answer_rate(self._sample(1000, 100.0))
+        d = self._sample(900, 101.0, answer=7.0)
+        self.sc._note_answer_rate(d)
+        self.assertEqual(d["rates"]["answer_tok_s"], 7.0)
+
+    def test_gap_past_the_cap_is_not_a_rate(self):
+        self.sc._note_answer_rate(self._sample(1000, 100.0))
+        d = self._sample(5000, 200.0, answer=3.0)   # dt=100s > the 30s cap
+        self.sc._note_answer_rate(d)
+        self.assertEqual(d["rates"]["answer_tok_s"], 3.0)
+        # the baseline re-anchors on the new sample: the next one derives
+        d2 = self._sample(5040, 201.0)
+        self.sc._note_answer_rate(d2)
+        self.assertEqual(d2["rates"]["answer_tok_s"], 40.0)
+
+    def test_malformed_sample_does_not_break_the_chain(self):
+        # the counter is cumulative: a junk sample in between leaves the
+        # delta between the two valid samples around it correct
+        self.sc._note_answer_rate(self._sample(1000, 100.0))
+        self.sc._note_answer_rate({"rates": "garbage"})
+        self.sc._note_answer_rate({"sampled_at": "x"})
+        d = self._sample(1100, 101.0)
+        self.sc._note_answer_rate(d)
+        self.assertEqual(d["rates"]["answer_tok_s"], 100.0)
+
+
 class PruneRetentionTests(unittest.TestCase):
     """Prune: chunked deletes, the speed-window cleanup for models whose raw
     rows are gone, and the reset guard's 2× retention."""
