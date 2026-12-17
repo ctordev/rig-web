@@ -1412,6 +1412,17 @@ a.btn {
   margin-bottom: 4px;
 }
 
+/* The Strata speed charts (the speed cards on the dashboard and the Strata
+   tab - everything except Comfy's own speed card) stack their legend one
+   chip per line instead: the two-series cards (answer, pcie) get an
+   explicit two-line legend that never reflows with the digits' width.
+   Everywhere else the legend stays the shared flex row above. */
+.speed-card:not(.comfy-daemon) .chart-legend {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+
 /* One line, ellipsised at the chart width: in the four-column grids a column
    is ~150-220 px wide and a chip carrying a long legend label («память, % …
    (занято … / свободно … ГиБ)») is wider than that — nowrap with no max-width
