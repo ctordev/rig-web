@@ -402,6 +402,12 @@ export interface ModelsResponse {
   /** currently served model id, "" when the engine has none */
   current: string;
   items: ModelItem[];
+  /** rolling speed windows (last 1000 uses per model), same shape as the
+   *  /api/stats speeds — the Models tab renders its speed chips from the
+   *  list alone instead of a separate stats scan. Optional: an older
+   *  backend (or an error fallback) omits the field and the chips stay
+   *  empty */
+  speeds?: StatsSpeed[];
 }
 
 export interface StartStopResponse {

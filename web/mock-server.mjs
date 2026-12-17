@@ -625,7 +625,27 @@ function buildModels() {
       a.parallel - b.parallel ||
       a.context - b.context ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+    speeds: buildSpeeds(),
   };
+}
+
+// The rolling speed windows ride on BOTH /api/stats and /api/models: the
+// Models tab renders its speed chips from the list response alone, so the
+// two answers must carry the same numbers (reset-aware: a per-model or
+// full reset drops the rows, exactly like the stats endpoint does)
+function buildSpeeds() {
+  return MODELS.slice(0, 3)
+    .filter((m) => !resetAll && !resetModels.has(m.id))
+    .map((m, i) => ({
+      model: m.id,
+      model_raw: m.id,
+      tps: r1(70 + i * 9),
+      tps_stream: r1(24 + i * 3),
+      requests: 1000,
+      solo_requests: 400,
+      multi_requests: 600,
+      active: true,
+    }));
 }
 
 // ---------------------------------------------------------------- history --
@@ -900,16 +920,7 @@ function buildStats(url) {
   }
   totals.api_cost_rub = r2(totals.api_cost_usd * prices.usd_rub);
   totals.energy_rub = r2(((totals.energy_wh.gpu + totals.energy_wh.cpu) / 1000) * prices.tariff_rub_kwh);
-  const speeds = MODELS.slice(0, 3).filter((m) => !resetAll && !resetModels.has(m.id)).map((m, i) => ({
-    model: m.id,
-    model_raw: m.id,
-    tps: r1(70 + i * 9),
-    tps_stream: r1(24 + i * 3),
-    requests: 1000,
-    solo_requests: 400,
-    multi_requests: 600,
-    active: true,
-  }));
+  const speeds = buildSpeeds();
 
   return {
     window: win,

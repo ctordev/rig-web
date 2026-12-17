@@ -11,7 +11,6 @@ import {
   errorText,
   fetchModels,
   fetchState,
-  fetchStats,
   fmtContext,
   startModel,
   stopModel,
@@ -147,25 +146,25 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   }, { abortPrevious: true });
 
   // rough journal-derived figures per model: the rolling speed window (last
-  // 1000 uses) with its size; the cost lives in the Stats tab
-  const [usage, setUsage] = useState<Record<string, { tps: number; tps_stream: number; requests: number; solo: number; multi: number }>>({});
-  usePoll((signal, isCurrent) => {
-    return fetchStats("all", null, { signal })
-      .then((s) => {
-        if (!isCurrent()) return;
-        const next: Record<string, { tps: number; tps_stream: number; requests: number; solo: number; multi: number }> = {};
-        for (const sp of s.speeds ?? []) {
-          const key = sp.model_raw ?? sp.model;
-          next[key] = { tps: sp.tps, tps_stream: sp.tps_stream, requests: sp.requests, solo: sp.solo_requests, multi: sp.multi_requests };
-        }
-        setUsage(next);
-      })
-      .catch(() => undefined);
-  }, 30000);
+  // 1000 uses) with its size; the cost lives in the Stats tab. The backend
+  // rides the same speeds on /api/models itself (the old separate
+  // fetchStats("all") scan of the whole journal was the heaviest periodic
+  // request of the app); a backend without the field leaves the map empty
+  // and the chips silent — degradation without an error
+  const usage = useMemo(() => {
+    const next: Record<string, { tps: number; tps_stream: number; requests: number; solo: number; multi: number }> = {};
+    for (const sp of models?.speeds ?? []) {
+      const key = sp.model_raw ?? sp.model;
+      next[key] = { tps: sp.tps, tps_stream: sp.tps_stream, requests: sp.requests, solo: sp.solo_requests, multi: sp.multi_requests };
+    }
+    return next;
+  }, [models]);
 
-  useEffect(() => {
-    reload();
-  }, [reload]);
+  // the model list doubles as the periodic speed refresh: reload() runs on
+  // mount and every 30 s after the previous answer settled, so the chips
+  // never age past ~30 s without a second request. Actions and the SSE
+  // "models" event still reload on demand through the same guard
+  usePoll(() => reload(), 30000);
 
   // backend announces model-list changes over SSE ("models" event)
   const modelsEv = useSSE<ModelsResponse>("/api/events", { event: "models" });
