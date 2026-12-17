@@ -255,8 +255,8 @@ class StopEngineTests(unittest.TestCase):
 
 
 class NativeStopWiringTests(unittest.TestCase):
-    """stop_model по встроенному пути — run/Popen и зонд движка полностью
-    застаблены (дисциплина StopDuringLoadTests из qa2)."""
+    """stop_model по встроенному пути — _run_capped/Popen и зонд движка
+    полностью застаблены (дисциплина StopDuringLoadTests из qa2)."""
 
     def setUp(self):
         self.old = {"FAKE": config.FAKE, "STRATA_DIR": config.STRATA_DIR,
@@ -281,7 +281,9 @@ class NativeStopWiringTests(unittest.TestCase):
             mock.patch.object(strata, "find_model",
                               lambda mid: {"id": mid, "starter": "run-x.sh"}),
             mock.patch.object(strata.rigstop, "stop_engine", self._fake_native),
-            mock.patch.object(strata.subprocess, "run", self._fake_run),
+            # K3: the stop script runs through the bounded runner now; the
+            # stub keeps this test at the stop_model wiring level.
+            mock.patch.object(strata, "_run_capped", self._fake_capped),
             mock.patch.object(strata, "_engine_state_fresh",
                               lambda: dict(self.engine_state)),
             mock.patch.object(strata.lastmodel, "mark_stopped",
@@ -292,6 +294,7 @@ class NativeStopWiringTests(unittest.TestCase):
         with strata._ctl_lock:
             strata._starting.clear()
             strata._stopping.clear()
+            strata._start_procs.clear()
 
     def tearDown(self):
         for p in reversed(self.patches):
@@ -301,15 +304,16 @@ class NativeStopWiringTests(unittest.TestCase):
         with strata._ctl_lock:
             strata._starting.clear()
             strata._stopping.clear()
+            strata._start_procs.clear()
         self.tmp.cleanup()
 
     def _fake_native(self, **kw):
         self.native_calls.append(kw)
         return dict(self.native_result)
 
-    def _fake_run(self, cmd, **kw):
+    def _fake_capped(self, cmd, **kw):
         self.run_calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, "", "")
+        return 0, b""
 
     def _stop_loading(self, mid="B"):
         with strata._ctl_lock:

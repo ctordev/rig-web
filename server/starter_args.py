@@ -49,12 +49,25 @@ def _flags(flags: str | Iterable[str]) -> tuple[str, ...]:
     return tuple(str(f) for f in flags)
 
 
+def _parse_value(text: str) -> int | None:
+    """Числовое значение флага; отрицательное — как нечисловое (K12).
+
+    Отрицательные context/parallel/prefill движок не понимает: прочитать
+    их как значение — значит показать в форме настроек бессмыслицу и при
+    сохранении записать её обратно в конфиг."""
+    try:
+        value = int(float(text))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if value >= 0 else None
+
+
 def arg_get(args: list[str], flags: str | Iterable[str]) -> int | None:
     """Значение флага (``--flag value`` или ``--flag=value``).
 
     Возвращается последнее вхождение: именно оно выигрывает при запуске, если
-    в старом конфиге уже накопились дубли.  Нечисловое/отсутствующее значение
-    даёт ``None``.
+    в старом конфиге уже накопились дубли.  Нечисловое, отрицательное или
+    отсутствующее значение даёт ``None``.
     """
     names = _flags(flags)
     found: int | None = None
@@ -63,10 +76,7 @@ def arg_get(args: list[str], flags: str | Iterable[str]) -> int | None:
         arg = args[i]
         if arg in names:
             if i + 1 < len(args) and not args[i + 1].startswith("--"):
-                try:
-                    found = int(float(args[i + 1]))
-                except (TypeError, ValueError, OverflowError):
-                    found = None
+                found = _parse_value(args[i + 1])
                 i += 2
                 continue
             i += 1
@@ -74,10 +84,7 @@ def arg_get(args: list[str], flags: str | Iterable[str]) -> int | None:
         for name in names:
             prefix = name + "="
             if arg.startswith(prefix):
-                try:
-                    found = int(float(arg[len(prefix):]))
-                except (TypeError, ValueError, OverflowError):
-                    found = None
+                found = _parse_value(arg[len(prefix):])
                 break
         i += 1
     return found

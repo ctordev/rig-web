@@ -199,6 +199,28 @@ def _cfg_int(raw: dict, *keys: str) -> int | None:
     return None
 
 
+def _stored_context(path: Path) -> int:
+    """The context the config currently stores; 0 when unknown (C3).
+
+    The prefill-vs-context cross-check needs a bound even when the request
+    omits context: a partial PUT {prefill: 8192} against a stored 4096 used
+    to pass validation and only fail when the engine refused to start — the
+    worst possible moment. The flag spellings are read first (the same table
+    read_settings uses), then the top-level fields setup sometimes wrote; an
+    unreadable or odd config yields 0, which means "no bound stored" and
+    leaves the check at the absolute range only."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(raw, dict):
+        return 0
+    ctx = _arg_get(_config_args(raw), "context")
+    if ctx is None:
+        ctx = _cfg_int(raw, "max_context_length", "context_length")
+    return ctx or 0
+
+
 class SettingsGpu(BaseModel):
     index: int
     role: str
@@ -322,12 +344,18 @@ def write_settings(model_id: str, req: ModelSettingsBody):
     if req.parallel is not None and not (0 <= req.parallel <= 256):
         return JSONResponse({"ok": False, "error": "слотов: 0 … 256 (0 — умолчание)"},
                             status_code=400)
-    # the prefill-vs-context cross-check needs both fields: an omitted context
-    # leaves prefill bounded by the absolute range only
+    # the prefill-vs-context cross-check needs both fields. C3: when the
+    # request omits context, the bound is the one the config stores — an
+    # omitted context used to leave prefill bounded by the absolute range
+    # only, so a partial PUT could write prefill > context and the engine
+    # would refuse to start much later. 0 means "no bound known": range only.
+    eff_context = req.context
+    if eff_context is None and req.prefill is not None:
+        eff_context = _stored_context(path)
     if req.prefill is not None and (
             not (0 <= req.prefill <= _SETTINGS_MAX_CONTEXT)
-            or (req.context is not None and req.context > 0
-                and req.prefill > req.context)):
+            or (eff_context is not None and eff_context > 0
+                and req.prefill > eff_context)):
         return JSONResponse({"ok": False, "error": "prefill: 0 … контекст (0 — умолчание)"},
                             status_code=400)
     if req.vram_reserve_mib is not None and not (0 <= req.vram_reserve_mib <= 65536):

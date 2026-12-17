@@ -84,6 +84,10 @@ _ENGINE_STALE_SEC = 5.0
 _ENGINE_LOG_SEC = 30.0
 _last_engine_err_log = 0.0
 _last_engine_stale_log = 0.0
+# C12: the telemetry worker's failures used to be swallowed silently
+# (`except Exception: pass`) — a dead monitor left no trace in the journal.
+# Same throttle as the engine poller: one traceback per _ENGINE_LOG_SEC.
+_last_worker_err_log = 0.0
 # guards the engine/parallel caches; never held across network or file I/O
 _ENGINE_LOCK = threading.Lock()
 _ENGINE_CACHE = {"ts": 0.0, "data": None}
@@ -670,6 +674,7 @@ def _worker_loop():
 
     The engine block comes from the engine poller's cache — this loop only
     decides whether the telemetry endpoints are worth a request this cycle."""
+    global _last_worker_err_log
     while True:
         t0 = time.monotonic()
         try:
@@ -685,7 +690,12 @@ def _worker_loop():
                 live = _fetch_live() if up else None
                 _store_monitor(data, live)
         except Exception:
-            pass
+            # C12: never swallow a worker failure silently (the engine
+            # poller's rule): one traceback per _ENGINE_LOG_SEC.
+            now = time.monotonic()
+            if now - _last_worker_err_log > _ENGINE_LOG_SEC:
+                _last_worker_err_log = now
+                _log.exception("monitor worker failed")
         time.sleep(max(0.05, _MONITOR_REFRESH_SEC - (time.monotonic() - t0)))
 
 

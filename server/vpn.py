@@ -105,13 +105,22 @@ def _parse_handshake_age(text: str) -> float | None:
     return total if found else None
 
 
-def _parse_handshakes_dump(text: str) -> dict[str, int]:
+def _parse_handshakes_dump(text: str) -> dict[str, int] | None:
     """Вывод `wg show <iface> latest-handshakes` -> {public_key: epoch}.
 
     Формат: `<public-key>\\t<unix-epoch>` на строку; 0 (или отсутствие
-    пира) = «никогда».  Битые строки пропускаются."""
+    пира) = «никогда».  Битые строки пропускаются.
+
+    C4: вывод с текстом и нулём разобранных строк — это не «нет пиров», а
+    формат не тот (смена wg-tools), поэтому None, и вызывающий уходит на
+    запасной plain-парсинг; раньше возвращался пустой dict, и статус
+    вечно показывал handshake_age_s=None при живом туннеле. Пустой вывод
+    (пира нет вовсе) — по-прежнему {}: ни одного рукопожатия."""
     out: dict[str, int] = {}
+    seen_text = False
     for line in text.splitlines():
+        if line.strip():
+            seen_text = True
         parts = line.split()
         if len(parts) < 2:
             continue
@@ -119,6 +128,8 @@ def _parse_handshakes_dump(text: str) -> dict[str, int]:
             out[parts[0]] = int(parts[1])
         except ValueError:
             continue
+    if not out and seen_text:
+        return None
     return out
 
 
@@ -220,7 +231,10 @@ def configured() -> bool:
     except Exception:  # noqa: BLE001 - no sudo: no button, not an error
         val = False
     with _LOCK:
-        _CONF_CACHE.update(ts=now, val=val)
+        # K9: stamp AFTER the probe — sudo can take seconds (its timeout is
+        # 5 s), and a pre-call stamp would store an entry that is already
+        # stale (or expires immediately) by the time it is written.
+        _CONF_CACHE.update(ts=time.monotonic(), val=val)
     return val
 
 

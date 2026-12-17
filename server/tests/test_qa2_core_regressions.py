@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """QA-2: CORE-1/CORE-2 P0 regressions (no real engine, no production)."""
-import subprocess
 import tempfile
 import time
 import unittest
@@ -26,7 +25,15 @@ class UnknownEngineStateTests(unittest.TestCase):
                     stop_status, stop_body = app.post(
                         "/api/models/alpha/stop", timeout=8)
                     # Neither destructive action may reach the fake scripts.
-                    time.sleep(0.2)
+                    # The calls are synchronous inside the request handler,
+                    # so the 503 answers already prove nothing was launched;
+                    # K43: a fixed sleep only masked false passes on slow
+                    # filesystems — wait for a positive liveness signal
+                    # instead (the app survived both requests).
+                    self.assertTrue(
+                        wait_for(lambda: app.get("/api/state")[0] == 200,
+                                 timeout=5),
+                        "the app stopped answering after start/stop")
                     self.assertEqual(start_status, 503,
                                      f"start {mode}: {start_status} {start_body}")
                     self.assertEqual(stop_status, 503,
@@ -59,7 +66,7 @@ class UnknownEngineStateTests(unittest.TestCase):
 
 
 class StopDuringLoadTests(unittest.TestCase):
-    """In-process contract checks with run/Popen fully stubbed."""
+    """In-process contract checks with the stop runner and Popen stubbed."""
 
     def setUp(self):
         try:
@@ -83,14 +90,17 @@ class StopDuringLoadTests(unittest.TestCase):
         self.run_calls = []
         self.popen_calls = []
 
-        def fake_run(cmd, **kwargs):
+        def fake_capped(cmd, **kwargs):
             self.run_calls.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, "", "")
+            return 0, b""
 
         self.patches = [
             mock.patch.object(strata, "find_model",
                               lambda mid: {"id": mid, "starter": "run-x.sh"}),
-            mock.patch.object(strata.subprocess, "run", fake_run),
+            # K3: the stop script runs through the bounded runner now; the
+            # stub keeps this test at the stop_model wiring level (the cap
+            # logic itself is covered in qa7).
+            mock.patch.object(strata, "_run_capped", fake_capped),
             mock.patch.object(strata.subprocess, "Popen",
                               lambda *a, **k: self.popen_calls.append((a, k))),
         ]
@@ -99,6 +109,7 @@ class StopDuringLoadTests(unittest.TestCase):
         with strata._ctl_lock:
             strata._starting.clear()
             strata._stopping.clear()
+            strata._start_procs.clear()
 
     def tearDown(self):
         for patch in reversed(self.patches):
@@ -108,6 +119,7 @@ class StopDuringLoadTests(unittest.TestCase):
         with self.strata._ctl_lock:
             self.strata._starting.clear()
             self.strata._stopping.clear()
+            self.strata._start_procs.clear()
         self.tmp.cleanup()
 
     def _engine(self, model_id: str):
