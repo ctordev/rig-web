@@ -1,6 +1,6 @@
 # rig-web
 
-Web UI for the Strata rig (192.168.1.6): model launcher + live monitor.
+Web UI for the Strata rig (`RIG_HOST` from `deploy.conf`): model launcher + live monitor.
 Source lives here; the rig only receives deploys.
 
 ## Read first
@@ -12,14 +12,14 @@ Source lives here; the rig only receives deploys.
 - `server/`  FastAPI backend (runs on the rig; own venv, never Strata's)
 - `web/`     Vite 5 + React 18 + TS frontend, built to `web/dist`, served by the backend
 - `deploy/`  deploy.sh (rsync + venv + systemd unit + restart), rig-web.service
-            (system unit: автозапуск при загрузке, User=ashirin, port 8090)
+            (system unit: автозапуск при загрузке, User=`<rig-user>`, port 8090)
 - `scripts/` integration checks
 
 ## Rules
 
 - Port **8090** for this app; Strata production is **8080** — never touch it.
-- Never edit files under `/home/ashirin/Strata` from this project; read-only use
-  (starters, configs).
+- Never edit files under the Strata checkout (`~/Strata`) from this project;
+  read-only use (starters, configs).
 - Node on this workstation is 18.13: pin `vite@^5`, `react@^18`, `typescript@^5`.
 - Develop locally with `RIG_WEB_FAKE=1` (synthetic metrics, no real start/stop).
 - `npm run build` in `web/` must pass (tsc) before any deploy.
@@ -30,7 +30,8 @@ Source lives here; the rig only receives deploys.
 
 ## Никогда не проверять на живом прод-стенде
 
-- Прод: `http://192.168.1.6:8090`. На нём **запрещены любые проверки, способные
+- Прод: риг по `RIG_HOST` (порт 8090, см. `deploy/deploy.conf`).
+  На нём **запрещены любые проверки, способные
   изменить или стереть данные**: деструктивные POST (`/api/stats/reset` и любые
   reset/wipe-эндпоинты), мутации журнала `data/usage.db`, старт/стоп моделей
   ради проверки и т.п. Это уже привело к потере журнала статистики
