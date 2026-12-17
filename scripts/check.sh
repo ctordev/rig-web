@@ -190,7 +190,10 @@ RIG_WEB_BUILD=check \
 BPID=$!
 
 _ready=0
-for _ in $(seq 1 40); do
+# K41: бюджет готовности не должен быть жёстче startup_timeout=20 у QA-харнесса
+# (harness.py): на медленной машине 40×0.25 с (~12 с) давали ложный «fake
+# backend не поднялся». 100×0.25 с = 25 с — с запасом над 20 с.
+for _ in $(seq 1 100); do
   if curl -sf -m 2 "http://127.0.0.1:$PORT/api/state" > /dev/null 2>&1; then
     _ready=1
     break
@@ -335,7 +338,10 @@ fi
 
 # фронтенд
 if [ -d web ]; then
-  if (cd web && { [ -d node_modules ] || npm ci; } && npm run build); then
+  # K42: npm ci не только при отсутствии node_modules, но и когда
+  # package-lock.json новее каталога — иначе устаревший node_modules после
+  # изменения lock проходил бы проверку, а сборка могла бы разойтись.
+  if (cd web && if [ ! -d node_modules ] || [ package-lock.json -nt node_modules ]; then npm ci; fi && npm run build); then
     ok "web build"
   else
     bad "web build"

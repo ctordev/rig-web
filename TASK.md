@@ -1,23 +1,25 @@
 # rig-web — веб-интерфейс запуска моделей Strata и мониторинга рига
 
 Задача от 2026-12-06. Исходники живут в этом репозитории (`~/work/rig-web`),
-деплой — на риг `192.168.1.6` (EPYC 7413, 2×V100-32GB PCIe, 125 ГиБ RAM, Astra Linux).
+деплой — на риг `<rig-host>` (EPYC 7413, 2×V100-32GB PCIe, 125 ГиБ RAM, Astra Linux).
+Здесь и далее: `<rig-host>` — хост рига, `<user>` — пользователь рига,
+`<rig-dir>` — каталог деплоя на риге, `<strata-dir>` — корень checkout'а Strata.
 
 ## Требования пользователя
 
-1. Список моделей для запуска (все стартеры `run-*.sh` в `/home/ashirin/Strata/terminal`).
+1. Список моделей для запуска (все стартеры `run-*.sh` в `<strata-dir>/terminal`).
 2. Анализ загрузки сервера в реальном времени: ЦП, видеокарты, память,
    операции с диском (в т.ч. скорость загрузки модели при старте движка).
 3. Красивый интерфейс (тёмная тема, графики, аккуратность).
 4. Архитектура, которую легко модернизировать: коллекторы — отдельный
    модуль-плагин, API-слой отделён от UI.
 5. Анализ работы Страта — как в родном веб-интерфейсе
-   (`/home/ashirin/Strata/app/host`, React+Vite) или мониторе (`monitor.sh`):
+   (`<strata-dir>/app/host`, React+Vite) или мониторе (`monitor.sh`):
    слоты, очередь, tok/s, состояние инстанса, события.
 6. Репозиторий исходников храним здесь; на сервер делаем деплой (rsync + запуск).
 7. Задача ведётся в отдельном workspace OpenCode (этот каталог).
 8. Веб-интерфейс стартует при загрузке системы: system unit `rig-web.service`
-   (User=ashirin, 8090); `deploy.sh` ставит и включает юнит, деплой перезапускает
+   (User=<user>, 8090); `deploy.sh` ставит и включает юнит, деплой перезапускает
    его через `systemctl restart`. Установка юнита необязательна: без `sudo -n`
    на риге деплой продолжается с предупреждением (рестарт — через systemd либо
    nohup-фолбэк), чтобы новый код не остался на диске при старом процессе.
@@ -25,8 +27,8 @@
 ## Стек (решения приняты, не пересматривать без причины)
 
 - **Backend**: Python 3 + FastAPI + uvicorn + psutil. Свой venv; на риге
-  `/home/ashirin/rig-web/.venv` (создаёт deploy-скрипт, там Python 3.14).
-  Венв Strata (`/home/ashirin/Strata/terminal/.venv`) и его зависимости
+  `<rig-dir>/.venv` (создаёт deploy-скрипт, там Python 3.14).
+  Венв Strata (`<strata-dir>/terminal/.venv`) и его зависимости
   не трогать и не использовать.
 - **Realtime**: SSE `GET /api/events` (событие `snapshot` раз в 2 Гц — 500 мс;
   событие `models`). Для метрик WebSocket не нужен — они однонаправленны;
@@ -86,7 +88,7 @@ rig-web/
 │   ├── deploy.sh         # rsync -> риг, venv, pip install, рестарт на 8090
 │   ├── comfyui-progress-node/  # кастомный узел ComfyUI: зеркалирует события
 │   │                     #   выполнения промпта в файл для rig-web
-│   ├── rig-web.service   # system unit: автозапуск при загрузке (User=ashirin)
+│   ├── rig-web.service   # system unit: автозапуск при загрузке (User=<user>)
 │   └── README.md
 ├── scripts/              # интеграционные проверки (make check)
 │   └── check.sh          # fake-backend + все эндпоинты + сборка + smoke
@@ -281,8 +283,7 @@ gpus: [{index, role}]}`; четыре числовых поля необязат
 модели вне списка стартеров сохраняют разбиение по компонентам. reused-токены (кэш-хиты)
 имеют собственную цену `price_cached_usd` (раньше был множитель `cached_factor` —
 старые сохранённые настройки мигрируют при чтении); fresh и reused токены —
-отдельные числа в плитках, таблице, корзинах и графиках, экономия от кэша
-(reused × (prompt − cached)) показана отдельным графиком. Переключатель
+отдельные числа в плитках, таблице, корзинах и графиках. Переключатель
 «reused в учёте» убирает reuse-токены из графиков, стоимости и таблицы (fresh +
 вывод; стоимость пересчитывается на клиенте по той же формуле, данные не меняются),
 «Накопительно» рисует нарастающие итоги. Клик по дневному
@@ -299,19 +300,19 @@ gpus: [{index, role}]}`; четыре числовых поля необязат
  "first_ts": 1796000000.0,
  "totals": {"requests": 21, "prompt_tokens": 1200000, "fresh": 300000, "reused": 900000,
             "output_tokens": 20000, "prompt_ms": 135000.0, "decode_ms": 238000.0,
-            "api_cost_usd": 0.42, "api_cost_rub": 37.8, "cache_saved_usd": 1.1,
+            "api_cost_usd": 0.42, "api_cost_rub": 37.8,
             "energy_wh": {"gpu": 5400.0, "cpu": 2100.0}, "measured_sec": 21600.0,
             "energy_rub": 45.0},
  "buckets": [{"t": 1796600000, "requests": 4, "prompt": 90000, "fresh": 10000,
               "reused": 80000, "output": 1200, "gpu_wh": 210.5, "cpu_wh": 90.1,
-              "measured_sec": 3600.0, "api_cost_usd": 0.03, "saved_usd": 0.016}],
+              "measured_sec": 3600.0, "api_cost_usd": 0.03}],
  "speeds": [{"model": "qwen3.8-flash-next-unsloth-ud-q4_k_xl", "requests": 1000,
              "solo_requests": 400, "tps_stream": 83.2,
              "multi_requests": 600, "tps": 97.9, "active": true}],
  "by_model": [{"model": "qwen3.8-flash-next-unsloth-ud-q4_k_xl", "requests": 21,
                "prompt": 1200000, "fresh": 300000, "reused": 900000,
                "output": 20000, "decode_ms": 238000.0, "last_ts": 1796700000.0,
-               "api_cost_usd": 0.42, "saved_usd": 0.18, "active": true}],
+               "api_cost_usd": 0.42, "active": true}],
  "prices": {"label": "deepseek-v3", "price_in_usd": 0.27, "price_cached_usd": 0.07,
             "price_out_usd": 1.1, "usd_rub": 90.0, "tariff_rub_kwh": 6.0}}
 ```
@@ -465,13 +466,26 @@ UUID-пин, юнит работает на всех картах «из кор�
 | `RIG_WEB_VPN_IFACE` | `wg0` | интерфейс WireGuard для переключателя VPN в шапке |
 | `RIG_WEB_VPN_CONF_DIR` | `/etc/wireguard` | каталог wg-quick-конфигов; кнопка видна только там, где есть `<iface>.conf` |
 
+### Переменные деплоя (deploy.sh, рабочая станция)
+
+Полная таблица переменных деплоя (`RIG_HOST`, `RIG_USER`, `RIG_GROUP`,
+`RIG_DIR`, `RIG_HOME`, `RIG_WEB_PORT`, `RIG_PYTHON`, `SSH_OPTS`,
+`COMFY_DIR`) — в `deploy/README.md`, раздел «Переменные деплоя»; задаются
+через `deploy/deploy.conf` или окружение, окружение имеет приоритет.
+Здесь — две переменные, специфичные для guard-проверок:
+
+| Переменная | По умолчанию | Назначение |
+|---|---|---|
+| `RIG_CHECK_LOCAL` | `0` | `1` — `deploy.sh --check` использует локальный `realpath -m` вместо ssh на риг (для guard-тестов) |
+| `RIG_DEPLOY_CONF` | `deploy/deploy.conf` | альтернативный конфиг; пустая строка или `/dev/null` отключает чтение машинного файла (для герметичных тестов) |
+
 ## Ограничения (правила машины)
 
 - Агент никогда не делает `git push`; деплой — rsync по ssh.
 - Один прод-движок на 8080; переключение моделей только стартерами
   (каждый стартер сам зовёт `rig-stop.sh`).
 - Никаких `api_key` (Strata работает с `--no-api-key`).
-- Файлы `/home/ashirin/Strata` из этого проекта не менять — только читать
+- Файлы `<strata-dir>` из этого проекта не менять — только читать
   (стартеры, конфиги).
 - Backend обязан деградировать без движка: `strata.engine.up=false`,
   страница мониторинга показывает «движок остановлен», без 500.

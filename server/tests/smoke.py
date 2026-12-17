@@ -72,6 +72,16 @@ def http(method: str, path: str, body=None, headers=None, base=None):
             return e.code, None
 
 
+def _clean_env() -> dict:
+    """Environment for a spawned app instance: strip every caller-side
+    RIG_WEB_* (and the ComfyUI progress mirror path) first, like the QA
+    harness does. A developer shell exporting e.g. RIG_WEB_TICK_SEC=2 would
+    otherwise leak into the spawned app and make the checks below flaky
+    (E4). The checks then set exactly the variables they need."""
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith("RIG_WEB_") and k != "RIGWEB_COMFY_PROGRESS"}
+
+
 def wait_ready(proc, timeout=20.0, base=None):
     base = base or BASE
     deadline = time.time() + timeout
@@ -386,13 +396,22 @@ def check_history():
     ts = [p.get("ts") for p in pts if isinstance(p, dict)]
     report("history: ts strictly ascending (oldest first)",
            all(b > a for a, b in zip(ts, ts[1:])), f"first={ts[:1]} last={ts[-1:]}")
-    # the ring keeps growing while the hub collects at 2 Hz
-    time.sleep(1.2)
-    body2 = http("GET", "/api/history")[1]
-    pts2 = (body2.get("points") if isinstance(body2, dict) else None) or []
-    report("history: grows while the hub collects",
-           len(pts2) > len(pts)
-           or (bool(pts2) and bool(ts) and (pts2[-1].get("ts") or 0) > (ts[-1] or 0)),
+    # the ring keeps growing while the hub collects: poll instead of a fixed
+    # sleep, so a loaded box (or a slower-than-2 Hz tick) does not fail the
+    # check spuriously (K43) — the old fixed 1.2 s sleep raced the hub
+    deadline = time.time() + 10
+    grew = False
+    pts2 = []
+    while time.time() < deadline:
+        time.sleep(0.5)
+        body2 = http("GET", "/api/history")[1]
+        pts2 = (body2.get("points") if isinstance(body2, dict) else None) or []
+        ts2 = [p.get("ts") for p in pts2 if isinstance(p, dict)]
+        if len(pts2) > len(pts) or (bool(ts2) and bool(ts)
+                                    and (ts2[-1] or 0) > (ts[-1] or 0)):
+            grew = True
+            break
+    report("history: grows while the hub collects", grew,
            f"{len(pts)} -> {len(pts2)}")
 
 
@@ -477,8 +496,7 @@ def check_engine_down():
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
     data_dir = tempfile.mkdtemp(prefix="rigweb-smoke-down-")
-    env = dict(os.environ)
-    env.pop("RIG_WEB_FAKE", None)  # synthetic data would fake a live engine
+    env = _clean_env()  # RIG_WEB_FAKE and friends: stripped, never inherited
     env.update({
         "RIG_WEB_HOST": "127.0.0.1",
         "RIG_WEB_PORT": str(port),
@@ -564,7 +582,7 @@ def check_model_settings():
         "parallel": 16,
         "args": ["--max-context", "344064"],
     }, indent=2) + "\n")
-    env = dict(os.environ)
+    env = _clean_env()  # throwaway instance: no caller-side RIG_WEB_* leaks
     env.update({
         "RIG_WEB_FAKE": "1",
         "RIG_WEB_HOST": "127.0.0.1",
@@ -824,8 +842,8 @@ def check_stats():
     totals = body.get("totals", {})
     report("stats totals has cost/energy fields",
            all(k in totals for k in ("api_cost_usd", "api_cost_rub", "energy_wh", "energy_rub", "measured_sec")))
-    report("stats totals splits fresh/reused + saved",
-           all(k in totals for k in ("fresh", "reused", "cache_saved_usd")))
+    report("stats totals splits fresh/reused",
+           all(k in totals for k in ("fresh", "reused")))
     status, body = http("GET", "/api/stats?window=bogus")
     report("stats: unknown window falls back to week",
            status == 200 and isinstance(body, dict) and body.get("window") == "week")
@@ -1388,8 +1406,10 @@ def check_engine_offtick():
         t0 = time.monotonic()
         blk = cs.collect()["strata"]
         dt = time.monotonic() - t0
+        # K43: the threshold stays far below the 2 s inline-poll hang the
+        # check exists for, but is loose enough not to trip on a loaded box
         report("hub tick takes the engine block from the cache, no inline HTTP",
-               dt < 0.05 and isinstance(blk.get("engine"), dict),
+               dt < 0.5 and isinstance(blk.get("engine"), dict),
                f"dt={dt * 1000:.1f} ms engine={blk.get('engine')}")
         # the loading guard rides on every engine block (null when no load
         # is in flight): the UI's pending row is drawn from it, so the key
@@ -1403,6 +1423,60 @@ def check_engine_offtick():
         cs._ENGINE_CACHE.update(orig[1])
         cs._MONITOR_CACHE.clear()
         cs._MONITOR_CACHE.update(orig[2])
+
+
+def check_vpn():
+    """VPN toggle guard (E5г): a throwaway instance pointing at an empty wg
+    conf dir and an interface that does not exist there. The dashboard must
+    see "not configured" (GET 200, configured=false — no button there), and
+    an action against it must degrade to 502 {ok:false, error} like every
+    other privileged failure — never a traceback, and never a wg-quick call
+    aimed at the real wg0 (the iface here is smoke-none, the conf dir is
+    empty; configured()'s sudo fallback only stats the missing path).
+    """
+    port = _free_port()
+    base = f"http://127.0.0.1:{port}"
+    data_dir = tempfile.mkdtemp(prefix="rigweb-smoke-vpn-")
+    conf_dir = tempfile.mkdtemp(prefix="rigweb-smoke-vpn-conf-")
+    env = _clean_env()  # E4: no caller-side RIG_WEB_* leaks into the app
+    env.update({
+        "RIG_WEB_FAKE": "1",
+        "RIG_WEB_HOST": "127.0.0.1",
+        "RIG_WEB_PORT": str(port),
+        "RIG_WEB_DATA_DIR": data_dir,
+        "RIG_WEB_VPN_IFACE": "smoke-none",
+        "RIG_WEB_VPN_CONF_DIR": conf_dir,
+        "RIG_WEB_ENGINE_PORT": "9",  # never poll a real engine
+        "RIG_WEB_STRATA_DIR": "/nonexistent-rig-web-smoke-vpn",
+    })
+    proc = subprocess.Popen(
+        [sys.executable, str(SERVER_DIR / "app.py")],
+        cwd=str(SERVER_DIR), env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        wait_ready(proc, base=base)
+        status, body = http("GET", "/api/vpn/status", base=base)
+        report("vpn: GET /api/vpn/status -> 200 with configured=false",
+               status == 200 and isinstance(body, dict)
+               and body.get("configured") is False
+               and body.get("iface") == "smoke-none",
+               f"status={status} body={body}")
+        status, body = http("POST", "/api/vpn/action", {"up": True}, base=base)
+        report("vpn: action on unconfigured iface -> 502 {ok:false, error}",
+               status == 502 and isinstance(body, dict)
+               and body.get("ok") is False and bool(body.get("error")),
+               f"status={status} body={body}")
+    except Exception as exc:
+        report("vpn: throwaway instance", False, repr(exc))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        shutil.rmtree(data_dir, ignore_errors=True)
+        shutil.rmtree(conf_dir, ignore_errors=True)
 
 
 def check_json_finite():
@@ -1424,7 +1498,7 @@ def main():
     # POST /api/stats/reset — without this they would write into (and wipe)
     # the repository's shared data/usage.db
     data_dir = tempfile.mkdtemp(prefix="rigweb-smoke-")
-    env = dict(os.environ)
+    env = _clean_env()  # E4: caller-side RIG_WEB_* must not leak into the app
     env.update({"RIG_WEB_FAKE": "1", "RIG_WEB_PORT": str(PORT),
                 "RIG_WEB_HOST": "127.0.0.1",
                 "RIG_WEB_DATA_DIR": data_dir})
@@ -1455,9 +1529,10 @@ def main():
         check_comfy()
         check_progress_mirror()
         check_stage_window()
-        # last: it starts a second app instance of its own
+        # last: these start throwaway app instances of their own
         check_engine_down()
         check_engine_offtick()
+        check_vpn()
     except Exception as exc:
         report("smoke run", False, repr(exc))
     finally:

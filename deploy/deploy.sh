@@ -42,44 +42,70 @@ EOF
   shift
 done
 
-# machine-specific overrides, not in git (cp deploy.conf.example deploy.conf);
-# sourced with set -a so plain KEY=value lines land in the environment.
-# RIG_DEPLOY_CONF=/dev/null (или пустая строка) отключает файл. В --check
-# после конфига восстанавливается ПОЛНОЕ исходное состояние guard-переменных:
-# значения, которых в окружении не было, снимаются (unset), иначе локальный
-# машинный файл подменял бы входы guard-тестов.
-_ENV_NAMES=(RIG_HOST RIG_USER RIG_DIR RIG_HOME RIG_GROUP RIG_WEB_PORT RIG_PYTHON SSH_OPTS COMFY_DIR RIG_CHECK_LOCAL)
-declare -A _ENV_SNAPSHOT=()
-if [ "$MODE" = check ]; then
-  for _name in "${_ENV_NAMES[@]}"; do
-    if declare -p "$_name" &>/dev/null; then
-      _ENV_SNAPSHOT["$_name"]=${!_name}
-    fi
+# machine-specific overrides, not in git (cp deploy.conf.example deploy.conf).
+# B1: the ENVIRONMENT wins over the file — deploy.conf only fills variables
+# that are not already set in the environment. Previously the file was sourced
+# under `set -a` and silently overrode exported variables, so
+# `RIG_HOST=staging make deploy` would deploy to the host from the conf.
+# A variable that is set in the environment counts as set even when empty
+# (${!name+x}). Lines are parsed as plain assignments ([export ]NAME=value)
+# with single-line values, as in deploy.conf.example; comments and any other
+# shell code in the file are ignored. RIG_DEPLOY_CONF=/dev/null (or an empty
+# string) disables the file.
+# _CONF_ADDED lists the names taken from the file so --check can unset them
+# again (K40: the machine file must never feed the guard tests — previously
+# only the known variable names were restored and arbitrary conf variables
+# leaked through).
+_CONF_ADDED=()
+_load_deploy_conf() {
+  local conf=${RIG_DEPLOY_CONF-$HERE/deploy/deploy.conf}
+  [ -n "$conf" ] && [ -f "$conf" ] || return 0
+  local line name
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line#"${line%%[![:space:]]*}"}
+    case "$line" in ''|'#'*) continue ;; esac
+    case "$line" in
+      export\ *)
+        line=${line#export}
+        line=${line#"${line%%[![:space:]]*}"}
+        ;;
+    esac
+    case "$line" in
+      *=*) ;;
+      *) continue ;;
+    esac
+    name=${line%%=*}
+    # strict identifier: a case glob cannot express "only these characters"
+    # ([A-Za-z_][A-Za-z0-9_]* would let ANY string through — the trailing *
+    # matches anything — and a bad name then crashes the loader at ${!name+x}).
+    [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    [ -n "${!name+x}" ] && continue
+    eval "$line"
+    export "$name"
+    _CONF_ADDED+=("$name")
+  done < "$conf"
+}
+# K40: --check runs against the pristine environment — unset everything the
+# conf introduced (they were applied above only so deploy mode sees them).
+_restore_conf_env() {
+  local _name
+  for _name in ${_CONF_ADDED[@]+"${_CONF_ADDED[@]}"}; do
+    unset "$_name"
   done
-fi
-_conf=${RIG_DEPLOY_CONF-$HERE/deploy/deploy.conf}
-if [ -n "$_conf" ] && [ -f "$_conf" ]; then
-  set -a
-  # shellcheck source=/dev/null
-  . "$_conf"
-  set +a
-fi
+  _CONF_ADDED=()
+}
+_load_deploy_conf
 if [ "$MODE" = check ]; then
-  for _name in "${_ENV_NAMES[@]}"; do
-    if [ -n "${_ENV_SNAPSHOT[$_name]+set}" ]; then
-      printf -v "$_name" '%s' "${_ENV_SNAPSHOT[$_name]}"
-    elif declare -p "$_name" &>/dev/null; then
-      # пришло из deploy.conf, в окружении не было — снимаем, чтобы
-      # guard-тесты --check не наследовали машинные значения.
-      unset "$_name"
-    fi
-  done
+  _restore_conf_env
 fi
 
-# defaults; deploy.conf (above) and the exported environment take precedence
-RIG_HOST=${RIG_HOST:-192.168.1.6}
+# defaults; the exported environment and deploy.conf (applied above) take
+# precedence. E6: no personal defaults for RIG_HOST/RIG_DIR — they must come
+# from deploy/deploy.conf or the environment (fail-fast validation in the
+# arguments section below).
+RIG_HOST=${RIG_HOST:-}
 RIG_USER=${RIG_USER:-}
-RIG_DIR=${RIG_DIR:-/home/ashirin/rig-web}
+RIG_DIR=${RIG_DIR:-}
 RIG_HOME=${RIG_HOME:-}
 RIG_GROUP=${RIG_GROUP:-}
 RIG_WEB_PORT=${RIG_WEB_PORT:-8090}
@@ -122,6 +148,9 @@ if [ "${#SSH_ARGV[@]}" -gt 0 ]; then
   _rsync_ssh_cmd+=" $(printf '%q ' "${SSH_ARGV[@]}")"
 fi
 
+# bash-specific quoting: printf %q is a bash builtin and the shebang above
+# guarantees bash; the remote side receives the already-quoted string via
+# `bash -c` (see _ssh_bash_stdin), never parses it itself.
 _sh_quote() { printf '%q' "$1"; }
 
 # Выполнить bash-скрипт на риге, передав значения позиционными параметрами.
@@ -380,29 +409,52 @@ cd "$dir"
 sig=$("$py" -c "import sys; print(\"{}.{}.{}|{}\".format(sys.version_info[0], sys.version_info[1], sys.version_info[2], sys.implementation.name))")
 want="command=$py
 python=$sig"
-stamp=.venv/.rigweb-python
-if [ -x .venv/bin/python ]; then
-  current=$(.venv/bin/python -c "import sys; print(\"{}.{}.{}|{}\".format(sys.version_info[0], sys.version_info[1], sys.version_info[2], sys.implementation.name))" 2>/dev/null || true)
-  if [ -z "$current" ] || [ "$current" != "$sig" ]; then
-    rm -rf .venv
+stamp_rel=.venv/.rigweb-python
+# E3: never rm -rf .venv out from under a running service. A rebuild is
+# staged next to it (.venv.new): the old tree keeps serving until the swap,
+# and a failed venv/pip step leaves the old venv untouched — a manual unit
+# restart afterwards still starts the old code instead of a crash-loop.
+venv_ok() {
+  [ -x "$1/bin/python" ] && "$1/bin/python" -c "import sys; print(\"{}.{}.{}|{}\".format(sys.version_info[0], sys.version_info[1], sys.version_info[2], sys.implementation.name))" >/dev/null 2>&1
+}
+rebuild=0
+if [ -e .venv ] && ! venv_ok .venv; then
+  rebuild=1
+elif [ -f "$stamp_rel" ] && [ "$(cat "$stamp_rel" 2>/dev/null || true)" != "$want" ]; then
+  rebuild=1
+fi
+if [ "$rebuild" = 1 ]; then
+  rm -rf .venv.new
+  mkdir -p .venv.new
+  "$py" -m venv .venv.new
+  .venv.new/bin/pip install -q -r server/requirements.txt
+  printf "%s\n" "$want" > .venv.new/.rigweb-python
+  # Swap: the new tree takes the name; the old one moves aside so a failed
+  # restart can be rolled back by hand (README, "Откат"). .venv.old is
+  # removed on the next rebuild. The rename window between the two mv is
+  # microseconds; a lazy import landing exactly in it fails once, same class
+  # of window as any in-place dependency change.
+  rm -rf .venv.old
+  if [ -e .venv ]; then mv .venv .venv.old; fi
+  mv .venv.new .venv
+else
+  # Top up the LIVE venv without recreating it: requirements are pinned with
+  # ==, so this only adds what is missing and never re-resolves existing
+  # versions. (Lazy imports of the old process may still pick these up —
+  # documented trade-off of not stopping the service for a venv update.)
+  if [ ! -x .venv/bin/python ]; then
+    # fresh install: nothing is running on it yet, create in place
+    "$py" -m venv .venv
   fi
-elif [ -e .venv ]; then
-  rm -rf .venv
+  mkdir -p .venv
+  if [ ! -f "$stamp_rel" ] || [ "$(cat "$stamp_rel" 2>/dev/null || true)" != "$want" ]; then
+    printf "%s\n" "$want" > "$stamp_rel.tmp"
+    mv -f "$stamp_rel.tmp" "$stamp_rel"
+  fi
+  # requirements.txt is pinned with ==: versions are fixed by the file itself,
+  # so --upgrade is not needed and must not silently pull new releases.
+  .venv/bin/pip install -q -r server/requirements.txt
 fi
-if [ -f "$stamp" ] && [ "$(cat "$stamp" 2>/dev/null || true)" != "$want" ]; then
-  rm -rf .venv
-fi
-if [ ! -x .venv/bin/python ]; then
-  "$py" -m venv .venv
-fi
-mkdir -p .venv
-if [ ! -f "$stamp" ] || [ "$(cat "$stamp" 2>/dev/null || true)" != "$want" ]; then
-  printf "%s\n" "$want" > "$stamp.tmp"
-  mv -f "$stamp.tmp" "$stamp"
-fi
-# requirements.txt pinned через ==: версии фиксированы самим файлом, поэтому
-# --upgrade не нужен и не должен молча подтягивать новые релизы.
-.venv/bin/pip install -q -r server/requirements.txt
 ' "$RIG_DIR" "$RIG_PYTHON"
 }
 
@@ -487,6 +539,15 @@ _on_exit() {
 }
 
 # ---------------------------------------------------------------- arguments
+# E6: RIG_HOST/RIG_DIR have no built-in defaults — they must come from
+# deploy/deploy.conf or the environment; fail fast with a pointer instead of
+# deploying to a guessed host.
+if [ -z "$RIG_HOST" ]; then
+  _fail "RIG_HOST не задан — создай deploy/deploy.conf из deploy.conf.example или экспортируй переменную"
+fi
+if [ -z "$RIG_DIR" ]; then
+  _fail "RIG_DIR не задан — создай deploy/deploy.conf из deploy.conf.example или экспортируй переменную (каталог деплоя на риге)"
+fi
 _validate_raw_rig_dir "$RIG_DIR"
 
 # RIG_USER: the user part of user@host, or determined once via ssh whoami.
@@ -529,6 +590,11 @@ case "$RIG_HOME" in
 esac
 if [[ "$RIG_HOME" =~ [[:space:]] ]]; then
   _fail "RIG_HOME='$RIG_HOME' содержит whitespace"
+fi
+# K45: COMFY_DIR ends up in remote rsync targets and test paths — reject
+# whitespace in it like RIG_DIR (empty is valid: the step is skipped).
+if [[ "${COMFY_DIR:-}" =~ [[:space:]] ]]; then
+  _fail "COMFY_DIR='$COMFY_DIR' содержит whitespace — укажи путь без пробелов/табуляций"
 fi
 case "$RIG_WEB_PORT" in
   ''|*[!0-9]*) _fail "RIG_WEB_PORT='$RIG_WEB_PORT' должен быть числом" ;;
@@ -580,12 +646,48 @@ if [ "$MODE" = check ]; then
   exit 0
 fi
 
+# E2: one deploy at a time per rig+dir. Two parallel `make deploy` runs race
+# the .prev backup against the other's rsync --delete and fight over the unit
+# restart. The lock is a flock on a workstation-local file keyed by
+# RIG_HOST:RIG_DIR (deploys to different rigs never block each other); it is
+# held for the whole deploy and released automatically on exit, including on
+# a crash. NOTE: this covers this workstation only — two different
+# workstations deploying to the same rig are not serialized by it.
+if command -v flock >/dev/null 2>&1; then
+  _lock_key=$(printf '%s' "$RIG_HOST:$RIG_DIR" | sha256sum | cut -c1-16)
+  _lock_file="${TMPDIR:-/tmp}/rig-web-deploy-${_lock_key}.lock"
+  exec 9>"$_lock_file"
+  if ! flock -n 9; then
+    echo "FAIL: уже идёт деплой rig-web на $RIG_HOST:$RIG_DIR (lock: $_lock_file)" >&2
+    echo "FAIL: дождись завершения другого деплоя; если деплоя точно нет — удали lock-файл" >&2
+    exit 1
+  fi
+else
+  echo "WARN: flock не найден — деплой без защиты от параллельных запусков" >&2
+fi
+
 # Deploy identity (K6): короткий git SHA плюс отпечаток незакоммиченного
 # дерева. Один SHA на грязном checkout не отличает новый код от уже
 # запущенного процесса того же коммита — health-check принял бы старый процесс.
 _build_sha=$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || true)
 if [ -z "$_build_sha" ]; then
-  RIG_WEB_BUILD=dev
+  # K39: no git metadata — two consecutive deploys with different content
+  # must still get different identities, otherwise the health-check cannot
+  # tell the new process from a previous deploy's. Hash the payload instead,
+  # with the same exclusions as the rsync below (unanchored: .git,
+  # node_modules, .venv, __pycache__, *.log, .env; root-anchored: data dirs,
+  # deploy/deploy.conf).
+  _payload_sha=$(
+    { tar -C "$HERE" \
+        --exclude=.git --exclude=node_modules --exclude=.venv \
+        --exclude=__pycache__ --exclude='*.log' --exclude=.env \
+        --exclude=./data --exclude=./data-fake \
+        --exclude=./.dev-data --exclude=./.dev-data2 \
+        --exclude=./deploy/deploy.conf \
+        -cf - . 2>/dev/null || true; } | sha256sum | cut -c1-12
+  )
+  [ -n "$_payload_sha" ] || _payload_sha=$(date +%s)
+  RIG_WEB_BUILD="dev-$_payload_sha"
 elif [ -n "$(git -C "$HERE" status --porcelain 2>/dev/null)" ]; then
   _build_dirty=$(
     {
@@ -634,6 +736,11 @@ _step "backend: smoke (fake-режим, временные каталоги)"
   exit 1
 }
 
+# K38: errtrace — without `set -E` the ERR trap is not inherited by
+# functions, so failures inside _sync_venv/_rig_smoke/_restart_service would
+# never update _failed_line (the FAIL message would carry the step but no
+# line number).
+set -E
 trap '_failed_line=$LINENO' ERR
 trap _on_exit EXIT
 
@@ -708,6 +815,12 @@ _step "чистка вне-systemd инстансов"
 # outside systemd (left by a previous deploy's nohup fallback): it would make
 # `systemctl restart` succeed — the job forks, the new instance dies on
 # EADDRINUSE, and the health-check gets OK from the orphan running old code.
+# E1: the pattern alone does NOT identify the deploy's own instances — the
+# unit's ExecStart goes through /usr/bin/env, which disappears from cmdline
+# after exec, so the live systemd process matches the same pattern. Killing
+# it when `systemctl stop` above failed (broken sudo) would be an unintended
+# kill of the running service. The remote step therefore skips every PID
+# whose cgroup belongs to rig-web.service: those are managed by the unit.
 # Паттерн собирается локально в отдельную переменную и передаётся на риг
 # позиционным параметром: локальные кавычки больше не проходят через
 # ssh-строку. [_dir_re] экранирует ERE-метасимволы пути; [.]venv не даёт
@@ -717,9 +830,23 @@ _pkill_pattern="^${_dir_re}/[.]venv/bin/python([[:space:]]|$)"
 _ssh_bash '
 set -uo pipefail
 pattern=$1
-pkill -f "$pattern" 2>/dev/null || true
+# Kill only instances OUTSIDE the rig-web.service cgroup (see E1 above).
+# pgrep -f matches the full cmdline like pkill did; the pattern is ^-anchored,
+# so neither pgrep itself nor this bash -c wrapper can match it.
+kill_non_systemd() {
+  local sig=$1 pid cg pids
+  pids=$(pgrep -f "$pattern" 2>/dev/null) || true
+  for pid in $pids; do
+    cg=$(cat "/proc/$pid/cgroup" 2>/dev/null) || continue
+    case "$cg" in
+      *rig-web.service*) continue ;;
+    esac
+    kill "$sig" "$pid" 2>/dev/null || true
+  done
+}
+kill_non_systemd -TERM
 sleep 1
-pkill -9 -f "$pattern" 2>/dev/null || true
+kill_non_systemd -KILL
 sleep 1
 ' "$_pkill_pattern"
 
