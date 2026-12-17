@@ -19,7 +19,13 @@ matches neither (uvicorn's WebSocket lines, foreign loggers) is kept."""
 import logging
 import re
 
+# The exact endpoints the UI polls, compared against the path with the query
+# string stripped.  Exact matching on purpose: a prefix match used to swallow
+# the low-frequency GETs that share a prefix (/api/stats/prices,
+# /api/models/<id>/log, /api/models/<id>/settings) and hide them from the
+# access log for no reason.
 _SKIP = (
+    "/api/state",
     "/api/vpn/status",
     "/api/comfy/status",
     "/api/term/sessions",
@@ -31,6 +37,16 @@ _SKIP = (
 # window=day HTTP/1.1" 200». For records that carry no args.
 _LINE_RE = re.compile(
     r'"(GET|POST|PUT|DELETE|PATCH|HEAD) (\S+) HTTP/[\d.]+" (\d{3})')
+
+
+def _endpoint(path: str) -> str:
+    """The path without query/fragment: «/api/stats?window=day» -> «/api/stats»."""
+    cut = len(path)
+    for sep in ("?", "#"):
+        idx = path.find(sep)
+        if 0 <= idx < cut:
+            cut = idx
+    return path[:cut]
 
 
 def _access_line(record: logging.LogRecord):
@@ -58,6 +74,7 @@ class PollFilter(logging.Filter):
         method, path, status = line
         # only the read-only poll GETs go; every mutation (POST/PUT/...) and
         # every 4xx/5xx stays in the journal even on a poll endpoint
-        if method in ("GET", "HEAD") and status < 400 and path.startswith(_SKIP):
+        if (method in ("GET", "HEAD") and status < 400
+                and _endpoint(path) in _SKIP):
             return False
         return True

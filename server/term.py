@@ -55,6 +55,7 @@ import threading
 import time
 
 from fastapi import WebSocket
+from fastapi.concurrency import run_in_threadpool
 
 import config
 
@@ -417,6 +418,17 @@ class TermSession:
                 os.close(self.fd)
             except OSError:
                 pass
+        # the pidfd is closed only by _note_exited (reaper path), which never
+        # runs on a failed start: one descriptor would leak per attempt. Same
+        # lock and None-handoff as _note_exited — a reaper that did start may
+        # have closed it already.
+        with self._pid_lock:
+            if self._pidfd is not None:
+                try:
+                    os.close(self._pidfd)
+                except OSError:
+                    pass
+                self._pidfd = None
 
     # ------------------------------------------------------------ output way
     def _to_loop(self, fn, *args) -> None:
@@ -1172,7 +1184,11 @@ async def run_session(ws: WebSocket, sid: int | None) -> None:
                 await ws.close()
                 return
         if session is None:
-            new_sid = create_session(asyncio.get_running_loop())
+            # pty.fork + shell resolution + session threads are blocking work
+            # (the REST path already runs them in a threadpool): keep them
+            # off the event loop here too
+            loop = asyncio.get_running_loop()
+            new_sid = await run_in_threadpool(create_session, loop)
             session = get_session(new_sid)
             if session is None:
                 raise TermError(f"сессия {new_sid} исчезла сразу после создания")

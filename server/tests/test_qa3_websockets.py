@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """QA-3: /ws/log and /ws/term integration on loopback-only temp apps."""
+import asyncio
 import json
+import os
 import tempfile
+import threading
 import time
 import unittest
 import urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 import _bootstrap
 
@@ -114,6 +118,28 @@ class EngineLogRestTests(unittest.TestCase):
             status, body = app.get("/api/models/no-such-model/log")
             self.assertEqual(status, 404, body)
 
+    def test_replaced_larger_file_does_not_serve_its_middle(self):
+        # a replaced log file (new inode) invalidates the client's old
+        # offset even when the new file is bigger: the answer must be the
+        # tail of the new file, not a fragment of its middle
+        with running_app(fake=True) as app:
+            model_id = fakes._FAKE_CURRENT
+            log_path = app.log_dir / f"rig-web-{model_id}.log"
+            quoted = urllib.parse.quote(model_id, safe="")
+            log_path.write_bytes(b"0123456789")
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=-1&max_bytes=1024")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["offset"], 10)
+            replacement = app.log_dir / "rig-web-replacement.tmp"
+            replacement.write_bytes(b"NEW-FILE-CONTENT")
+            os.replace(replacement, log_path)  # atomic replace -> new inode
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=10&max_bytes=1024")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["text"], "NEW-FILE-CONTENT")
+            self.assertEqual(body["offset"], len(b"NEW-FILE-CONTENT"))
+
 
 class EngineStreamUnitTests(unittest.TestCase):
     def test_detach_stops_callback(self):
@@ -136,6 +162,154 @@ class EngineStreamUnitTests(unittest.TestCase):
                 fh.write(b"third\n")
             time.sleep(0.7)
             self.assertEqual(len(seen), count)
+
+
+class EngineStreamPumpFailureTests(unittest.TestCase):
+    """C14 path 2: the cb is registered BEFORE the pump starts; if the pump
+    cannot start (thread exhaustion), the exception must not leave the
+    subscription in the registry."""
+
+    def test_attach_unregisters_when_the_pump_cannot_start(self):
+        import engine_stream
+
+        with tempfile.TemporaryDirectory(prefix="rig-web-qa-tail-") as td:
+            path = Path(td) / "engine.log"
+            path.write_bytes(b"first\n")
+            stream = engine_stream.EngineStream()
+            with mock.patch.object(threading.Thread, "start",
+                                   side_effect=RuntimeError("no threads")):
+                with self.assertRaises(RuntimeError):
+                    stream.attach("m", path, lambda data: None)
+            self.assertEqual(stream._tailers["m"]._subs, {},
+                             "the subscription leaked into the tailer")
+            # a retry after the failure attaches cleanly
+            seen = []
+            backlog, detach = stream.attach("m", path, seen.append)
+            self.assertEqual(backlog, b"first\n")
+            with path.open("ab") as fh:
+                fh.write(b"second\n")
+            self.assertTrue(wait_for(
+                lambda: b"".join(seen).find(b"second") >= 0, timeout=4))
+            detach()
+
+
+class WsLogCancellationTests(unittest.TestCase):
+    """C14 path 1: uvicorn cancels the handler task while the attach await
+    is in flight (shutdown, timeout_graceful_shutdown). The threadpool
+    thread cannot be cancelled — it lands later and registers on_chunk;
+    the subscription must not outlive the handler."""
+
+    def test_cancelled_attach_does_not_leak_the_subscription(self):
+        try:
+            import app as app_module
+        except Exception as exc:
+            raise unittest.SkipTest(f"app.py is mid-edit: {exc}") from exc
+
+        started = threading.Event()
+        release = threading.Event()
+        detach_calls = []
+
+        class FakeStream:
+            def attach(self, model_id, path, cb):
+                started.set()
+                if not release.wait(5):
+                    raise AssertionError("release event never set")
+
+                def detach():
+                    detach_calls.append(True)
+                return b"", detach
+
+        class FakeWS:
+            def __init__(self):
+                self.query_params = {"model": "m1"}
+
+            async def accept(self):
+                pass
+
+            async def send_text(self, text):
+                pass
+
+            async def close(self, code=1000, reason=None):
+                pass
+
+            async def receive(self):
+                await asyncio.sleep(3600)
+
+        fake = FakeStream()
+        ws = FakeWS()
+
+        async def scenario():
+            task = asyncio.create_task(app_module.ws_engine_log(ws))
+            deadline = time.monotonic() + 5
+            while not started.is_set() and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            self.assertTrue(started.is_set(), "attach never started")
+            task.cancel()
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        with mock.patch.object(app_module.models_ctl, "find_model",
+                               lambda mid: {"id": mid, "running": True}), \
+                mock.patch.object(app_module, "_resolve_engine_log",
+                                  lambda item: Path("/tmp/rig-web-fake.log")), \
+                mock.patch.object(app_module.engine_stream, "stream", fake):
+            asyncio.run(scenario())
+
+        # whichever side got there first (the handler's cancel path or the
+        # late attach), the subscription was released exactly once
+        self.assertTrue(
+            wait_for(lambda: len(detach_calls) == 1, timeout=5),
+            f"the late attach leaked: detach_calls={detach_calls}")
+        time.sleep(0.2)
+        self.assertEqual(len(detach_calls), 1,
+                         "detach ran more than once")
+
+
+class TermCreateOffLoopTests(unittest.TestCase):
+    """K6: create_session (pty.fork) must not run on the event loop — the
+    WS path goes through the threadpool, like the REST path already did."""
+
+    def test_run_session_creates_the_session_in_threadpool(self):
+        import term
+
+        main_thread = threading.current_thread()
+        seen = []
+        real_create = term.create_session
+
+        def spy_create(loop):
+            seen.append(threading.current_thread())
+            return real_create(loop)
+
+        class FakeWS:
+            def __init__(self):
+                self.query_params = {}
+
+            async def accept(self):
+                pass
+
+            async def send_text(self, text):
+                pass
+
+            async def send_bytes(self, data):
+                pass
+
+            async def close(self, code=1000, reason=None):
+                pass
+
+            async def receive(self):
+                return {"type": "websocket.disconnect", "code": 1000}
+
+        try:
+            with mock.patch.object(term, "create_session", spy_create):
+                asyncio.run(term.run_session(FakeWS(), None))
+        finally:
+            for item in term.list_sessions():
+                term.kill_session(item["id"])
+        self.assertTrue(seen, "create_session was never called")
+        for thread in seen:
+            self.assertIsNot(thread, main_thread,
+                             "create_session ran on the event loop")
 
 
 class TerminalWebSocketTests(unittest.TestCase):

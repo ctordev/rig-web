@@ -27,12 +27,12 @@ _QUEUE_MAX = 4
 
 # server-side chart history: a compact projection of every snapshot, so a
 # freshly opened page draws full charts instead of waiting for the buffer to
-# fill. The window is time-based now: HISTORY_SEC seconds wide, i.e. a ring
-# buffer of HISTORY_SEC / TICK_SEC points (defaults: 1200 s / 0.5 s = 2400
-# points, ~1.4 MB of memory). The client's widest window is 15 min plus a
-# left-edge lead, so the default 20-min window keeps 15-min charts full on
-# the left after a reload.
-_HISTORY_MAX = max(1, int(config.HISTORY_SEC / config.TICK_SEC))
+# fill. The window is time-based now: HISTORY_SEC seconds wide. The ring size
+# is config.HISTORY_POINTS — the single validated formula in config.py, so a
+# guard change there cannot diverge silently from this module. The client's
+# widest window is 15 min plus a left-edge lead, so the default 20-min window
+# keeps 15-min charts full on the left after a reload.
+_HISTORY_MAX = config.HISTORY_POINTS
 _HISTORY: collections.deque = collections.deque(maxlen=_HISTORY_MAX)
 
 # every frame starts with its event name; the backpressure code tells a
@@ -261,6 +261,9 @@ class Hub:
             try:
                 q.put_nowait(_sse_frame(event, data))
             except asyncio.QueueFull:
+                # unreachable today (maxsize=4, two seeds, no await between
+                # the puts): kept as a guard so a future seed/maxsize change
+                # degrades to a dropped seed instead of breaking subscribe()
                 break
         return q
 

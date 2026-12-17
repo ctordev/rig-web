@@ -3,13 +3,11 @@
 Run:  RIG_WEB_FAKE=1 RIG_WEB_PORT=18090 RIG_WEB_DATA_DIR=.dev-data python server/app.py
 """
 import asyncio
-import copy
 import inspect
 import ipaddress
 import json
 import logging
 import math
-import os
 import socket
 import threading
 import time
@@ -136,61 +134,15 @@ def _log_model_list_failure(exc: BaseException) -> None:
 
 
 # ---------------------------------------------------------------- api state
-def _fallback_blocks() -> dict:
-    """Собрать fallback-блоки из общего источника коллекторов.
-
-    ``collectors.fallbacks()`` — единый источник нейтральных блоков (и
-    degraded-state, и registry-фолбэков), поэтому disk.fs/procs/comfy не
-    могут исчезнуть из одной из двух веток.  Ветка по REGISTRY, которая
-    подменяла тогда ещё отсутствовавшую фабрику, удалена как недостижимая.
-    """
-    source = collectors.fallbacks()
-    base = {
-        "cpu": {"load1": 0.0, "load5": 0.0, "load15": 0.0, "cores_pct": [],
-                "temp_c": None},
-        "gpus": [],
-        "mem": {"total_gib": 0.0, "used_gib": 0.0, "avail_gib": 0.0,
-                "swap_used_gib": 0.0, "hugepages_mib": None},
-        "disk": {"read_mib_s": 0.0, "write_mib_s": 0.0, "io_pct": 0.0,
-                 "top": [], "fs": []},
-        "net": {"rx_mib_s": 0.0, "tx_mib_s": 0.0},
-        "procs": {"top": [], "total": 0},
-        "strata": {
-            "engine": {"up": False, "known": False, "reason": "error",
-                       "model_id": "", "state": "down",
-                       "context": 0, "parallel": 0,
-                       "port": config.ENGINE_PORT,
-                       # the degraded path cannot know the daemon's guards
-                       "loading": None},
-            "monitor": None,
-        },
-        "comfy": {"progress": {
-            "state": "idle", "prompt_id": None, "node": None, "value": 0,
-            "max": 0, "pct": None, "updated": 0.0, "link": "down",
-            "node_class": None,
-        }},
-    }
-    def _deep_merge(dst: dict, extra: dict) -> dict:
-        for key, value in extra.items():
-            if isinstance(value, dict) and isinstance(dst.get(key), dict):
-                _deep_merge(dst[key], value)
-            else:
-                dst[key] = copy.deepcopy(value)
-        return dst
-
-    _deep_merge(base, source)
-    engine = base.setdefault("strata", {}).setdefault("engine", {})
-    engine.setdefault("known", False)
-    engine.setdefault("reason", "error")
-    return base
-
-
 def _degraded_state() -> dict:
     """Contract-shaped empty snapshot for the cold-hub + failing-collectors
     fallback: the frontend reads state.strata.engine.up and the chart blocks
     unconditionally, so a bare {} was a degradation-contract break exactly
-    when the box was hardest to reach."""
-    return {"ts": time.time(), "build": config.BUILD, **_fallback_blocks()}
+    when the box was hardest to reach.  collectors.fallbacks() is the single
+    source of the neutral blocks (the registry fallbacks share it), so the
+    degraded shape cannot drift from a live one — there is deliberately no
+    local literal to merge on top."""
+    return {"ts": time.time(), "build": config.BUILD, **collectors.fallbacks()}
 
 
 @api.get("/api/state")
@@ -380,11 +332,19 @@ def api_model_stop(model_id: str, request: Request = None):
     return resp
 
 
-# -------------------------------------------------------------- engine log
+# -------------------------------------------------- engine log (REST tail)
 _LOG_MAX_BYTES = 262_144  # per poll: cap the delta so the UI never chokes
+# Last (dev, ino) seen per log path: a replaced log file (rotation, a restart
+# that recreates it) makes the client's old offset point into the middle of a
+# different file. The REST tail is stateless on the client side, so the
+# replacement is detected here — the same inode check the WS tailer does
+# (engine_stream._read_new_locked); on a replacement the read jumps to the
+# tail of the new file instead of serving its middle.
+_LOG_FILE_IDENTS: dict[str, tuple[int, int]] = {}
+_LOG_FILE_IDENTS_LOCK = threading.Lock()
 
 
-# ------------------------------------------------- engine output stream (WS)
+# --------------------------------------------------- engine log file picking
 def _resolve_engine_log(item: dict) -> Path | None:
     """Where the live terminal output of this model goes: the UI-created file
     or the terminal-dir tee of a by-hand launch; newest mtime wins. When
@@ -424,9 +384,19 @@ def api_model_log(model_id: str, offset: int = -1, max_bytes: int = _LOG_MAX_BYT
     if path is None or not path.is_file():
         return {"path": None, "size": 0, "offset": 0, "text": "", "running": running}
     try:
-        size = path.stat().st_size
+        st = path.stat()
+        ident = (st.st_dev, st.st_ino)
+        with _LOG_FILE_IDENTS_LOCK:
+            seen = _LOG_FILE_IDENTS.get(str(path))
+            _LOG_FILE_IDENTS[str(path)] = ident
+        # a replaced file (new inode) invalidates the client's offset even
+        # when the new file is bigger: jump to its tail instead of serving
+        # the middle of a different file
+        replaced = seen is not None and seen != ident
+        size = st.st_size
         # negative or stale offset (file replaced/truncated) -> jump to the tail
-        start = max(0, size - max_bytes) if (offset < 0 or offset > size) else offset
+        start = (max(0, size - max_bytes)
+                 if (offset < 0 or offset > size or replaced) else offset)
         with path.open("rb") as fh:
             fh.seek(start)
             data = fh.read(max_bytes)
@@ -526,14 +496,48 @@ async def ws_engine_log(ws: WebSocket):
         # frame and its reconnect loop (not a silent stuck socket) handles it
         await ws.send_text(json.dumps({"type": "meta", "model": model_id,
                                        "path": str(path) if path else None}))
+        # attach cannot be cancelled mid-flight: the threadpool thread finishes
+        # it and registers on_chunk even when this handler task is cancelled
+        # (uvicorn shutdown, timeout_graceful_shutdown=3), and a plain
+        # `except Exception` misses CancelledError — the late subscription
+        # would stat the log file for the life of the process. The flag+box
+        # hands the detach to whichever side gets there first, so the
+        # subscription never outlives the handler.
+        attach_guard = threading.Lock()
+        attach_state = {"detach": None, "abandoned": False}
+
+        def _attach():
+            backlog, sub_detach = engine_stream.stream.attach(
+                model_id, path, on_chunk)
+            with attach_guard:
+                if attach_state["abandoned"]:
+                    gone = True
+                else:
+                    attach_state["detach"] = sub_detach
+                    gone = False
+            if gone:
+                sub_detach()  # the handler is already gone: do not leak the sub
+            return backlog, sub_detach
+
         try:
             # attach reads up to 400 KB of backlog under the pump's lock:
             # blocking file IO must not hold the event loop
-            backlog, detach = await run_in_threadpool(
-                engine_stream.stream.attach, model_id, path, on_chunk)
+            backlog, detach = await run_in_threadpool(_attach)
         except Exception:
+            # attach failed on its own (e.g. the pump could not start — the
+            # engine_stream side unregisters a half-registered cb itself):
+            # close and let the client's reconnect loop handle it
             await ws.close()
             return
+        except BaseException:
+            # CancelledError: mark the in-flight attach abandoned (it
+            # self-detaches when it lands) and detach whatever already landed
+            with attach_guard:
+                attach_state["abandoned"] = True
+                landed = attach_state["detach"]
+            if landed is not None:
+                landed()
+            raise
 
         async def _pump() -> None:
             nonlocal queued
@@ -1030,7 +1034,7 @@ def _static_allowed_hosts() -> set:
         hosts.add(socket.gethostname().lower())
     except OSError:
         pass
-    for raw in os.environ.get("RIG_WEB_ALLOWED_HOSTS", "").split(","):
+    for raw in config.ALLOWED_HOSTS.split(","):
         h = raw.strip().lower()
         if h:
             hosts.add(h)
@@ -1075,7 +1079,7 @@ class SameOriginWrites:
 
     LocalNetOnly only proves the TCP peer is on the LAN, and the browser is
     the LAN's own client — a page fetched from anywhere can post to
-    http://192.168.1.6:8090 from that browser. A plain HTML form needs
+    http://<rig-host>:8090 from that browser. A plain HTML form needs
     neither a preflight nor a body: `POST /api/stats/reset` with no fields
     wiped the journal, start/stop killed the model. Browsers label such
     requests, so for POST/PUT/PATCH/DELETE:
@@ -1088,10 +1092,9 @@ class SameOriginWrites:
     would break every script in the repo.
 
     A DNS-rebinding page reaches us under its OWN host name (Host and Origin
-    match), so this layer alone does not stop rebinding — it stops cross-site
-    forms and XHR, whose Origin names the foreign page. Blocking rebinding
-    needs a Host allowlist, which is out of scope here; the LAN bound stays as
-    LocalNetOnly sets it.
+    match), so the Origin check alone would not stop it either: the Host
+    allowlist enforced below — for every request, GET included — closes that
+    hole. The LAN bound stays as LocalNetOnly sets it.
 
     A loopback Origin is allowed on purpose: the Vite dev server (localhost:
     5173) proxies /api with changeOrigin=true, so Host is rewritten to the

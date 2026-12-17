@@ -84,6 +84,17 @@ class DegradedShapeTests(unittest.TestCase):
         self.assertIn("progress", state["comfy"])
         self.assertIsNone(state["mem"].get("hugepages_mib"))
 
+    @needs_app
+    def test_degraded_state_is_exactly_the_collectors_fallbacks(self):
+        # the degraded state IS collectors.fallbacks() (+ ts/build): one
+        # source, no local literal whose edits could be silently ignored
+        import collectors
+        state = app_module._degraded_state()
+        fallbacks = collectors.fallbacks()
+        self.assertEqual(set(state), set(fallbacks) | {"ts", "build"})
+        for key, value in fallbacks.items():
+            self.assertEqual(state[key], value, key)
+
 
 class StatsHttpValidationTests(unittest.TestCase):
     def test_custom_inf_and_huge_bounds_fall_back_instead_of_500(self):

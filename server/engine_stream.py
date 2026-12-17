@@ -47,7 +47,15 @@ class _Tailer:
             self._seq += 1
             backlog = self._read_tail_locked()
             self._subs[key] = cb
-            self._ensure_pump_locked()
+            try:
+                self._ensure_pump_locked()
+            except BaseException:
+                # a pump that never started would never drain cb: unregister
+                # before the exception leaves (a RuntimeError from thread
+                # exhaustion used to leave the subscription in the registry
+                # for the life of the process — stat-polling a dead file)
+                self._subs.pop(key, None)
+                raise
 
             def detach() -> None:
                 with self._lock:

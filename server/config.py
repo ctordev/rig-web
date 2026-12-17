@@ -66,8 +66,8 @@ PORT = _env_int("RIG_WEB_PORT", 8090)
 # git short sha; a plain source checkout answers "dev".
 BUILD = os.environ.get("RIG_WEB_BUILD", "dev") or "dev"
 # Strata starters and configs live in the terminal directory. The default
-# follows the user's home, so the same tree works for any rig user (on the
-# current rig: /home/ashirin/Strata/terminal).
+# follows the user's home, so the same tree works for any rig user
+# (<strata-dir>/terminal, where <strata-dir> is the Strata checkout root).
 STRATA_DIR = Path(os.environ.get("RIG_WEB_STRATA_DIR",
                                  str(Path.home() / "Strata" / "terminal")))
 FAKE = os.environ.get("RIG_WEB_FAKE", "") == "1"
@@ -75,6 +75,12 @@ FAKE = os.environ.get("RIG_WEB_FAKE", "") == "1"
 # Comma-separated CIDRs allowed to reach the app (plus loopback always).
 # The rig-web UI has no auth, so by default it stays LAN-only.
 ALLOWED_NETS = os.environ.get("RIG_WEB_ALLOWED_NET", "192.168.1.0/24")
+
+# Extra Host names that pass the DNS-rebinding guard (comma-separated; the
+# machine's own hostname, its interface addresses and loopback are always
+# allowed). Empty by default. Read here like every other env var: app.py used
+# to pull it straight from os.environ, which sidestepped this config layer.
+ALLOWED_HOSTS = os.environ.get("RIG_WEB_ALLOWED_HOSTS", "")
 
 # The engine's HTTP port: where rig-web polls the production engine and the
 # port the engine's built-in web app (chat + the standard Monitor tab) is
@@ -138,6 +144,10 @@ if not math.isfinite(_HISTORY_POINTS) or _HISTORY_POINTS > 1_000_000:
     raise SystemExit(
         "RIG_WEB_HISTORY_SEC/RIG_WEB_TICK_SEC: too many history points "
         f"({_HISTORY_POINTS!r})")
+# The ring size in points, computed once: events.py uses this value instead
+# of recomputing the formula, so a guard change here cannot diverge silently
+# from the hub's deque.
+HISTORY_POINTS = max(1, int(_HISTORY_POINTS))
 # Seconds between model-list polls (their own thread, see events.py).
 MODELS_POLL_SEC = _env_positive_float("RIG_WEB_MODELS_POLL_SEC", 5.0)
 # Seconds a stop may wait for the engine before it is declared failed.

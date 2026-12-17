@@ -162,5 +162,19 @@ class SameOriginWritesTests(unittest.TestCase):
         self.assertEqual(messages[0].get("code"), 1008)
 
 
+class AllowedHostsConfigTests(unittest.TestCase):
+    def test_static_allowed_hosts_read_config(self):
+        # RIG_WEB_ALLOWED_HOSTS is read through config.py (the single env
+        # layer), not os.environ inside app.py
+        with mock.patch.object(config, "ALLOWED_HOSTS",
+                               "rig.example, Extra.Example ,"):
+            hosts = app_module._static_allowed_hosts()
+        self.assertIn("rig.example", hosts)
+        self.assertIn("extra.example", hosts)
+        # the static core is always there
+        self.assertIn("localhost", hosts)
+        self.assertIn("127.0.0.1", hosts)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

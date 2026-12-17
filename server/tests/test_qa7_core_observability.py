@@ -75,10 +75,11 @@ class PollFilterTests(unittest.TestCase):
         # status_code существует только на копии record внутри
         # AccessFormatter.formatMessage — фильтры логгера работают раньше,
         # поэтому фильтр обязан разбирать record.args
+        self.assertFalse(self._kept("GET", "/api/state", 200))
         self.assertFalse(self._kept("GET", "/api/models", 200))
-        self.assertFalse(self._kept("GET", "/api/models/alpha/log", 200))
         self.assertFalse(self._kept("GET", "/api/stats?window=day", 200))
         self.assertFalse(self._kept("GET", "/api/vpn/status", 200))
+        self.assertFalse(self._kept("GET", "/api/term/sessions", 200))
         self.assertFalse(self._kept("HEAD", "/api/comfy/status", 304))
 
     def test_mutation_is_kept(self):
@@ -89,13 +90,34 @@ class PollFilterTests(unittest.TestCase):
     def test_error_on_poll_endpoint_is_kept(self):
         self.assertTrue(self._kept("GET", "/api/models", 500))
         self.assertTrue(self._kept("GET", "/api/stats", 404))
+        self.assertTrue(self._kept("GET", "/api/state", 500))
         self.assertTrue(self._kept("POST", "/api/power", 502))
 
-    def test_state_is_not_a_skip_endpoint(self):
-        # у /api/state нет префикса в _SKIP: живой опрос состояния виден
-        # в журнале и с кодом 200, и с 500
-        self.assertTrue(self._kept("GET", "/api/state", 200))
+    def test_state_poll_is_dropped_but_errors_stay(self):
+        # /api/state is the most frequent poll (every 2 s during a model
+        # load): its 200s are dropped, errors stay in the journal
+        self.assertFalse(self._kept("GET", "/api/state", 200))
         self.assertTrue(self._kept("GET", "/api/state", 500))
+
+    def test_subpaths_of_poll_endpoints_are_kept(self):
+        # matching is exact: a prefix match used to swallow these
+        # low-frequency GETs together with the polls (/api/stats/prices,
+        # /api/models/<id>/log, /api/models/<id>/settings)
+        self.assertTrue(self._kept("GET", "/api/stats/prices", 200))
+        self.assertTrue(self._kept("GET", "/api/models/alpha/log", 200))
+        self.assertTrue(self._kept(
+            "GET", "/api/models/alpha/log?offset=10", 200))
+        self.assertTrue(self._kept("GET", "/api/models/alpha/settings", 200))
+        # segment boundary: a longer path with the prefix is no poll either
+        self.assertTrue(self._kept("GET", "/api/statemachine", 200))
+
+    def test_query_is_stripped_before_the_comparison(self):
+        # the regex fallback receives the raw line with the query — the
+        # filter must cut it off, same as for a path from record.args
+        rec = _record('127.0.0.1:52344 - "GET /api/stats?window=day HTTP/1.1" 200')
+        self.assertFalse(self.f.filter(rec))
+        rec2 = _record('127.0.0.1:52344 - "GET /api/stats/prices HTTP/1.1" 200')
+        self.assertTrue(self.f.filter(rec2))
 
     def test_message_only_records_use_the_regex_fallback(self):
         poll = _record('127.0.0.1:52344 - "GET /api/vpn/status HTTP/1.1" 200')
@@ -272,6 +294,44 @@ class PriceEnvTests(unittest.TestCase):
         proc = self._import_config_with()
         self.assertEqual(proc.returncode, 0, proc.stdout)
         self.assertIn("None None", proc.stdout)
+
+
+class HistoryPointsTests(unittest.TestCase):
+    """config.HISTORY_POINTS is the single validated ring-size formula;
+    events.py must use the exported value instead of recomputing it."""
+
+    def _import_with(self, **env_over):
+        with tempfile.TemporaryDirectory(prefix="rig-web-qa7-hp-") as td:
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith("RIG_WEB_")}
+            env.update({
+                "RIG_WEB_FAKE": "1",
+                "RIG_WEB_DATA_DIR": td,
+                "RIG_WEB_STRATA_DIR": td,
+                "RIG_WEB_GPU_BACKEND": "off",
+                "PYTHONDONTWRITEBYTECODE": "1",
+            })
+            for key, value in env_over.items():
+                env[key] = str(value)
+            return subprocess.run(
+                [sys.executable, "-c",
+                 "import config, events;"
+                 " print(config.HISTORY_POINTS, events._HISTORY_MAX)"],
+                cwd=str(_bootstrap.SERVER_DIR), env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, timeout=30)
+
+    def test_events_uses_the_exported_formula(self):
+        proc = self._import_with(RIG_WEB_HISTORY_SEC="3",
+                                 RIG_WEB_TICK_SEC="0.5")
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertEqual(proc.stdout.split(), ["6", "6"])
+
+    def test_guard_rejects_absurd_rings(self):
+        proc = self._import_with(RIG_WEB_HISTORY_SEC="2000000",
+                                 RIG_WEB_TICK_SEC="1")
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn("RIG_WEB_HISTORY_SEC", proc.stdout)
 
 
 # -------------------------------------------------------------- comfy device
