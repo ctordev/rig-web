@@ -23,9 +23,12 @@ table, so editing a price recomputes the whole history retroactively.
 
 Everything degrades quietly: engine down -> no new requests, GPU/CPU energy
 keeps flowing; turbostat unavailable -> cpu_wh stays 0 (the UI shows "—").
-A turbostat sample that starts failing at runtime is bridged for at most
-30 s and beyond that integrates nothing — stale wattage must not pile up as
-fictitious energy over a long outage.
+A turbostat sample that starts failing at runtime is bridged with the last
+real wattage for at most _CPU_HOLD_SEC (30 s); during a longer outage nothing
+is measured, but the integration cursor survives up to _CPU_MAX_GAP_SEC
+(80 s), so a sample that recovers within that window integrates the whole
+gap at the recovered wattage and a longer one is discarded — stale wattage
+must not pile up as fictitious energy over an unbounded outage.
 
 Two details of the journal that the speed window depends on:
 
@@ -172,6 +175,7 @@ from .usage_ingest import (
     _ALIAS_CACHE,
     _ALIAS_FAIL_TTL_SEC,
     _ALIAS_TTL_SEC,
+    _ALIASES_DIRTY,
     _CPU_HOLD_SEC,
     _CPU_MAX_GAP_SEC,
     _LOG_EVERY,
@@ -195,6 +199,7 @@ from .usage_ingest import (
     _last_err_log,
     _log,
     _mark_seen,
+    _migrate_dirty_names,
     _migrate_model_names,
     _model_aliases,
     _parallel_of,
@@ -222,7 +227,6 @@ from .usage_stats import (
     _default_prices,
     _migrate_prices,
     _read_prices,
-    _saved_usd_for,
     _usd_for,
     delete_comfy_stage_times,
     get_prices,

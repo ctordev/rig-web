@@ -971,5 +971,178 @@ class ConcurrencyTests(unittest.TestCase):
             self.assertEqual(n, 2 * 30 * 5)
 
 
+class ResetGuardCoverageTests(unittest.TestCase):
+    """The reset guard must cover every id the DELETE touches: the old top-N
+    cap ordered by admission time let a long request that was still in the
+    engine's deque come back after a restart (the in-memory fast path is
+    empty then)."""
+
+    def test_guard_covers_all_deleted_ids_not_only_the_newest(self):
+        with usage_sandbox() as (usage, _root):
+            now = time.time()
+            n = 10002   # more than the old 10 000-id cap
+            with usage._db_lock, usage._db({}) as con:
+                con.executemany(
+                    "INSERT INTO requests(id, ts, model, prompt_tokens,"
+                    " reused, output_tokens, prompt_ms, decode_ms,"
+                    " duration_s, finish, slot) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    [(f"r{i}", now - (n - i), "m", 1, 0, 1, 0.0, 0.0,
+                      0.0, "stop", None) for i in range(n)])
+            result = usage.reset("m")
+            self.assertTrue(result.get("ok"), result)
+            self.assertEqual(result["deleted"]["requests"], n)
+
+            # a fresh process: the in-memory fast path is empty, only the
+            # persistent guard remains
+            for name in ("_SEEN_IDS", "_SEEN_SET", "_RESET_IDS"):
+                obj = getattr(usage, name, None)
+                if hasattr(obj, "clear"):
+                    obj.clear()
+            # the engine's deque re-offers the OLDEST id: its admission time
+            # is older than any top-N window the guard used to cover
+            usage._record_requests("m", [_request("r0", now - n)])
+            with usage._db_lock, usage._db({}) as con:
+                self.assertEqual(con.execute(
+                    "SELECT COUNT(*) FROM requests").fetchone()[0], 0)
+
+
+class StopWorkerTimeoutTests(unittest.TestCase):
+    """A stop whose join timed out leaves the worker alive: the started flag
+    must stay set so the next start never spawns a twin (two workers would
+    integrate the same watts twice)."""
+
+    def test_timed_out_stop_keeps_a_single_worker(self):
+        with usage_sandbox() as (usage, _root):
+            ing = usage.usage_ingest   # the live owner behind the facade
+            old_loop = ing._worker_loop
+            gate = threading.Event()
+            ing._worker_loop = lambda *a, **k: gate.wait()
+            self.addCleanup(setattr, ing, "_worker_loop", old_loop)
+
+            # a worker that ignores the stop event (a stuck tick): the join
+            # in stop_worker times out and the thread stays alive
+            stuck_gate = threading.Event()
+            stuck = threading.Thread(target=stuck_gate.wait, daemon=True,
+                                     name="qa7-stuck-worker")
+            stuck.start()
+            ing._worker_started = True
+            ing._worker_thread = stuck
+
+            usage.stop_worker(timeout=0.1)
+            self.assertTrue(ing._worker_started)
+            self.assertIs(ing._worker_thread, stuck)
+
+            # a start while the old worker is alive must not create a twin
+            usage.start_worker()
+            self.assertIs(ing._worker_thread, stuck)
+
+            # the stuck worker finally exits: it is reaped and the next start
+            # spawns a fresh worker
+            stuck_gate.set()
+            stuck.join(5)
+            usage.start_worker()
+            fresh = ing._worker_thread
+            self.assertIsNot(fresh, stuck)
+            self.assertTrue(fresh.is_alive())
+
+            gate.set()
+            fresh.join(5)
+            self.assertFalse(fresh.is_alive())
+
+
+class AliasRecoveryMigrationTests(unittest.TestCase):
+    """Rows journaled under the raw engine spelling while the alias scan was
+    failing must be migrated when the scan recovers — the one-time migration
+    at worker start only ever saw a healthy scan."""
+
+    def test_recovery_reruns_the_name_migration(self):
+        import json as _json
+        import tempfile
+        from pathlib import Path
+        starter = tempfile.TemporaryDirectory(prefix="rig-web-qa-aliases-")
+        self.addCleanup(starter.cleanup)
+        with usage_sandbox(strata_dir=starter.name) as (usage, _root):
+            ing = usage.usage_ingest
+            (Path(starter.name) / "strata-test.json").write_text(
+                _json.dumps({"args": ["serve", "--native",
+                                      "/models/Qwen4-Test.strata"]}))
+            now = time.time()
+
+            def boom():
+                raise OSError("unreadable starter dir")
+
+            # the outage: the scan fails, the row journals under the raw
+            # engine spelling (the resolver cannot map it)
+            with mock.patch("strata.list_models", side_effect=boom):
+                usage._model_aliases()
+                self.assertFalse(usage._ALIAS_CACHE.get("ok", True))
+                usage._record_requests("Qwen4-Test.strata",
+                                       [_request("raw-1", now - 5)])
+            # recovery: the scan succeeds again — the dirty flag is set …
+            items = {"items": [{"id": "test-model",
+                                "config": "strata-test.json",
+                                "parallel": 4}]}
+            with mock.patch("strata.list_models", return_value=items):
+                usage._ALIAS_CACHE["ts"] -= usage._ALIAS_FAIL_TTL_SEC + 1.0
+                usage._model_aliases()
+                self.assertTrue(ing._ALIASES_DIRTY)
+                # … and the worker's re-run migrates the outage rows
+                usage._migrate_dirty_names()
+            self.assertFalse(ing._ALIASES_DIRTY)
+            with usage._db_lock, usage._db({}) as con:
+                models = {r[0] for r in con.execute(
+                    "SELECT DISTINCT model FROM requests")}
+            self.assertEqual(models, {"test-model"})
+            # a no-op while the flag is clear
+            usage._migrate_dirty_names()
+
+
+class TurbostatRecheckTests(unittest.TestCase):
+    """The found turbostat path is re-checked too: removing the package must
+    not disable cpu_wh silently until the next restart."""
+
+    def test_found_path_is_rechecked_after_the_minute(self):
+        with usage_sandbox() as (usage, _root):
+            ing = usage.usage_ingest
+            old_path, old_ts = ing._turbostat, ing._turbostat_ts
+            self.addCleanup(setattr, ing, "_turbostat", old_path)
+            self.addCleanup(setattr, ing, "_turbostat_ts", old_ts)
+            ing._turbostat = None
+            ing._turbostat_ts = 0.0
+            with mock.patch("shutil.which",
+                            return_value="/usr/bin/turbostat") as which:
+                self.assertEqual(ing._find_turbostat(), "/usr/bin/turbostat")
+                # cached while the minute has not passed
+                self.assertEqual(ing._find_turbostat(), "/usr/bin/turbostat")
+                self.assertEqual(which.call_count, 1)
+                # the minute passed: re-check even though a path is cached —
+                # and a removed package is detected
+                ing._turbostat_ts -= 61.0
+                with mock.patch("shutil.which", return_value=None):
+                    self.assertIsNone(ing._find_turbostat())
+
+
+class CpuPowerParsingTests(unittest.TestCase):
+    """The reading is the LAST non-empty line of stdout as a single number:
+    a numeric header, a trailing average or a second column must not win
+    over the data row (the old vals[-1] picked up whatever came last)."""
+
+    def test_last_nonempty_line_single_number_is_the_reading(self):
+        import config
+        old_fake, old_cmd = config.FAKE, config.CPU_POWER_CMD
+        config.FAKE = False
+        self.addCleanup(setattr, config, "FAKE", old_fake)
+        self.addCleanup(setattr, config, "CPU_POWER_CMD", old_cmd)
+        with usage_sandbox() as (usage, _root):
+            def w(cmd: str):
+                config.CPU_POWER_CMD = cmd
+                return usage._cpu_power_w(time.time())
+
+            self.assertEqual(w(r"printf '61.25\n'"), 61.25)
+            self.assertEqual(w(r"printf '42 43\n61.25\n'"), 61.25)
+            self.assertIsNone(w(r"printf '61.25\navg 55.0\n'"))
+            self.assertIsNone(w(r"printf '61.25 30.0\n'"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

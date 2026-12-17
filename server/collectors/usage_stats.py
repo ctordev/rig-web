@@ -13,7 +13,7 @@ import config
 
 from . import usage_ingest
 from .usage_ingest import _RESET_IDS, _forget_seen, _remember_reset_ids
-from .usage_store import _db, _db_lock
+from .usage_store import _db, _db_lock, _set_meta
 
 
 # $ per 1M tokens + money conversions — editable via the UI, applied
@@ -125,9 +125,10 @@ def _read_prices(con) -> dict:
 
 
 def get_prices() -> dict:
-    pars = usage_ingest._parallel_map()   # a cold first connect migrates: resolve before the lock
+    # no starter map here: this path never reads it, and a cold first connect
+    # resolves one lazily inside _connect() only if a migration needs it
     try:
-        with _db_lock, _db(pars) as con:
+        with _db_lock, _db() as con:
             return _read_prices(con)
     except Exception:
         return _default_prices()
@@ -136,8 +137,7 @@ def get_prices() -> dict:
 def set_prices(patch: dict) -> dict:
     # read-modify-write under one lock: two overlapping PUTs must not lose
     # each other's fields (single-admin LAN, but it costs nothing)
-    pars = usage_ingest._parallel_map()   # a cold first connect migrates: resolve before the lock
-    with _db_lock, _db(pars) as con:
+    with _db_lock, _db() as con:
         try:
             prices = _read_prices(con)
         except Exception:
@@ -160,9 +160,7 @@ def set_prices(patch: dict) -> dict:
                 prices["price_cached_usd"] = prices["price_in_usd"] * factor
         if "label" in patch and patch["label"] is not None:
             prices["label"] = str(patch["label"])[:48]
-        con.execute("INSERT INTO meta(key, value) VALUES('prices', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (json.dumps(prices, allow_nan=False),))
+        _set_meta(con, "prices", json.dumps(prices, allow_nan=False))
         return prices
 
 
@@ -174,14 +172,7 @@ def _usd_for(prompt_sum: float, reused_sum: float, out_sum: float, p: dict) -> f
             + out_sum * p["price_out_usd"]) / 1e6
 
 
-def _saved_usd_for(reused_sum: float, p: dict) -> float:
-    """What the cache hits saved: reused tokens billed at the cached price
-    instead of the fresh one."""
-    return reused_sum * max(p["price_in_usd"] - p["price_cached_usd"], 0.0) / 1e6
-
-
 def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
-    prices = get_prices()
     now = time.time()
 
     # custom range: explicit [from, to) in epoch seconds; the bucket follows
@@ -212,6 +203,12 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
 
     pars = usage_ingest._parallel_map()   # a cold first connect migrates: resolve before the lock
     with _db_lock, _db(pars) as con:
+        # prices ride the same connection as the stats: one poll is one
+        # SQLite connection, and the response cannot mix two price reads
+        try:
+            prices = _read_prices(con)
+        except Exception:
+            prices = _default_prices()   # unreadable settings: start over
         # the read path sums the hour rollups, never the raw journal: ~24 rows
         # a day no matter how many requests piled up, and the window aligns to
         # the same hour boundaries the buckets use
@@ -252,9 +249,14 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             "SELECT COALESCE(SUM(gpu_wh),0), COALESCE(SUM(cpu_wh),0),"
             " COALESCE(SUM(gpu_meas_s),0), COALESCE(SUM(cpu_meas_s),0) FROM energy"
             " WHERE hour>=? AND hour<?", (start, stop)).fetchone()
+        # GROUP BY/SUM like the energy query below: one daily bucket holds up
+        # to 24 hour rows, and a plain SELECT fed them into a dict keyed by
+        # bucket — the repeats overwrote each other and a single hour survived
+        # (prod 2026-12-17: the bar sums came out many times below the totals)
         rows = con.execute(
-            "SELECT CAST((hour - ?) / ? AS INT) b, requests, prompt, reused,"
-            " output FROM agg_hour WHERE hour>=? AND hour<?",
+            "SELECT CAST((hour - ?) / ? AS INT) b, SUM(requests),"
+            " SUM(prompt), SUM(reused), SUM(output)"
+            " FROM agg_hour WHERE hour>=? AND hour<? GROUP BY b",
             (start, bucket, start, stop)).fetchall()
         erows = con.execute(
             "SELECT CAST((hour - ?) / ? AS INT) b, SUM(gpu_wh), SUM(cpu_wh),"
@@ -265,7 +267,10 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             "SELECT model, SUM(requests), SUM(prompt), SUM(reused),"
             " SUM(output), SUM(decode_ms), MAX(last_ts) FROM agg_model"
             " WHERE hour>=? AND hour<? GROUP BY model"
-            " ORDER BY SUM(prompt)+SUM(output) DESC LIMIT 12",
+            # the model tie-break keeps the top-12 composition deterministic
+            # when two models share the prompt+output sum: without it the
+            # boundary row migrated between polls and the table twitched
+            " ORDER BY SUM(prompt)+SUM(output) DESC, model LIMIT 12",
             (start, stop)).fetchall()
         # rolling speed windows are window-independent: the last 1000 uses
         # of each path (GEN vs slots), each on its own
@@ -303,7 +308,6 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             "cpu_wh": round(e[2], 2) if e else 0.0,
             "measured_sec": round(max(e[3] or 0, e[4] or 0), 1) if e else 0.0,
             "api_cost_usd": round(_usd_for(prompt, reused, out, prices), 6),
-            "saved_usd": round(_saved_usd_for(reused, prices), 6),
         })
 
     reused_total = min(tok["reused"], tok["prompt_tokens"])
@@ -325,7 +329,6 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             "fresh": max(tok["prompt_tokens"] - reused_total, 0),
             "api_cost_usd": round(api_usd, 6),
             "api_cost_rub": round(api_usd * prices["usd_rub"], 4),
-            "cache_saved_usd": round(_saved_usd_for(reused_total, prices), 6),
             "energy_wh": energy_wh,
             "measured_sec": measured_sec,
             "energy_rub": round((e_sums[0] + e_sums[1]) / 1000.0 * prices["tariff_rub_kwh"], 4),
@@ -360,7 +363,6 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
                 "fresh": max(mrow[2] - min(mrow[3], mrow[2]), 0),
                 "output": mrow[4], "decode_ms": mrow[5], "last_ts": mrow[6],
                 "api_cost_usd": round(_usd_for(mrow[2], min(mrow[3], mrow[2]), mrow[4], prices), 6),
-                "saved_usd": round(_saved_usd_for(min(mrow[3], mrow[2]), prices), 6),
                 # false when the model has no starter on the rig anymore; an
                 # unnamed journal row ("—") is not accused of anything
                 "active": ((not mrow[0] or mrow[0] in pars) if pars else True),
@@ -389,8 +391,7 @@ def reset(model: str | None = None) -> dict:
     merged into the persistent reset_guard (never replaced) and
     _record_requests skips them, across restarts too. The in-memory seen-set
     and the telemetry slot map are dropped with the rows."""
-    pars = usage_ingest._parallel_map()   # a cold first connect migrates: resolve before the lock
-    with _db_lock, _db(pars) as con:
+    with _db_lock, _db() as con:
         if model is not None:
             guarded_ids = _remember_reset_ids(con, model)
             # subtract this model's contribution from the long hour rollups;
@@ -449,11 +450,7 @@ def save_comfy_stage_times(rows: list) -> None:
     restart; an empty list is a no-op."""
     if not rows:
         return
-    # pars resolved before the lock: this helper may be the first to open the
-    # db, and the cold migration's window rebuild must not run the starter
-    # scan (a directory walk + a possible engine poll) under _db_lock
-    pars = usage_ingest._parallel_map()
-    with _db_lock, _db(pars) as con:
+    with _db_lock, _db() as con:
         con.executemany(
             "INSERT INTO comfy_stage_times(model, stage, runs, total_sec,"
             " last_sec, first, samples, updated) VALUES(?,?,?,?,?,?,?,?)"
@@ -473,8 +470,7 @@ def delete_comfy_stage_times(model: str | None = None) -> int:
     """Drop the persisted stage rows — one model, or every model when None;
     returns how many rows went. A SQLite failure raises (the caller keeps
     its in-memory state untouched, so nothing is lost on a failed reset)."""
-    pars = usage_ingest._parallel_map()   # a cold first connect migrates: resolve before the lock
-    with _db_lock, _db(pars) as con:
+    with _db_lock, _db() as con:
         if model is None:
             return con.execute("DELETE FROM comfy_stage_times").rowcount
         return con.execute(
@@ -488,8 +484,7 @@ def load_comfy_stage_times() -> list:
     A SQLite failure raises: the caller must distinguish «no stages yet» from
     «could not read», otherwise its next flush would overwrite the stored
     history with a session-only base."""
-    pars = usage_ingest._parallel_map()   # a cold first connect migrates: resolve before the lock
-    with _db_lock, _db(pars) as con:
+    with _db_lock, _db() as con:
         rows = con.execute(
             "SELECT model, stage, runs, total_sec, last_sec, first, samples"
             " FROM comfy_stage_times").fetchall()
@@ -516,8 +511,7 @@ def load_meta(key: str) -> str | None:
     A SQLite failure raises: «no value yet» and «journal unavailable» must
     not look the same to the caller (comfy.py keeps its stage base unloaded
     and retries instead of overwriting history with a session-only base)."""
-    pars = usage_ingest._parallel_map()   # a cold first connect migrates: resolve before the lock
-    with _db_lock, _db(pars) as con:
+    with _db_lock, _db() as con:
         row = con.execute("SELECT value FROM meta WHERE key=?",
                           (key,)).fetchone()
     return row[0] if row else None
@@ -528,8 +522,5 @@ def save_meta(key: str, value: str) -> None:
 
     A SQLite failure raises (the caller decides whether to retry); there is
     no «absent» case to confuse it with."""
-    pars = usage_ingest._parallel_map()   # a cold first connect migrates: resolve before the lock
-    with _db_lock, _db(pars) as con:
-        con.execute("INSERT INTO meta(key, value) VALUES(?,?)"
-                    " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (key, value))
+    with _db_lock, _db() as con:
+        _set_meta(con, key, value)

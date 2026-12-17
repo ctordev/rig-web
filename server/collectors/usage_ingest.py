@@ -66,8 +66,9 @@ _worker_stop = threading.Event()
 # set when the starter scan recovers after a failure: the speed windows were
 # computed with an unknown slot count in the meantime and must be refreshed
 _SPEED_DIRTY = False
-# turbostat is resolved lazily and, while absent, re-checked at most once a
-# minute: the package may be installed long after the service started
+# turbostat is resolved lazily and re-checked at most once a minute in both
+# directions: the package may be installed long after the service started —
+# and removed just as quietly later
 _turbostat: str | None = None
 _turbostat_ts = 0.0
 # `parallel` the model's starter declares, keyed by model id: the lookup walks
@@ -85,17 +86,34 @@ _PAR_MAP: dict = {"ts": None, "map": {}, "ok": True}
 
 
 def _find_turbostat() -> str | None:
+    """turbostat's path, re-checked at most once a minute in both directions.
+
+    The absent branch is re-checked because the package may be installed long
+    after the service started; the found branch is re-checked too because the
+    package may be removed just as quietly later — a cached path that no
+    longer exists would otherwise disable cpu_wh silently until the restart.
+    """
     global _turbostat, _turbostat_ts
-    if _turbostat is None and time.monotonic() - _turbostat_ts > 60.0:
-        _turbostat_ts = time.monotonic()
-        _turbostat = shutil.which("turbostat")
+    now = time.monotonic()
+    if now - _turbostat_ts > 60.0:
+        # one resolve attempt per minute in BOTH directions: found stays
+        # cached for the minute (re-checked so a removal is seen), absent
+        # stays cached too (re-checked so an install is seen) — the tick
+        # must not shutil.which() on every call while the package is out
+        _turbostat_ts = now
+        found = shutil.which("turbostat")
+        if found != _turbostat:
+            _log.info("usage: turbostat %s",
+                      f"found at {found}" if found else "gone from PATH")
+        _turbostat = found
     return _turbostat
 
 
 def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
                 gpu_s: float = 0.0, cpu_s: float = 0.0) -> None:
-    pars = _parallel_map()   # a cold first connect may need it: resolve before the lock
-    with _db_lock, _db(pars) as con:
+    # no starter map here: the energy write never reads it, and a cold first
+    # connect resolves one lazily only if a migration needs it
+    with _db_lock, _db() as con:
         con.execute(
             "INSERT INTO energy(hour, gpu_wh, cpu_wh, gpu_meas_s, cpu_meas_s) "
             "VALUES(?,?,?,?,?) "
@@ -118,6 +136,10 @@ def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
 _ALIAS_TTL_SEC = 300.0
 _ALIAS_CACHE: dict = {"ts": None, "map": {}, "ok": True}
 _ALIAS_FAIL_TTL_SEC = 5.0
+# set when the alias scan recovers after a failure: rows journaled under the
+# raw engine spelling during the outage must be migrated to the starter-list
+# ids (the migration at worker start only ever saw a healthy scan)
+_ALIASES_DIRTY = False
 
 
 def _model_aliases() -> dict[str, str]:
@@ -130,6 +152,7 @@ def _model_aliases() -> dict[str, str]:
     Models tab joins its speed chips on it. The aliases come from each
     starter's config args (the --model path's basename and stem), so
     nothing about the engines is hardcoded here."""
+    global _ALIASES_DIRTY
     now = time.monotonic()
     if _ALIAS_CACHE["ts"] is not None:
         ttl = (_ALIAS_TTL_SEC if _ALIAS_CACHE.get("ok", True)
@@ -173,7 +196,12 @@ def _model_aliases() -> dict[str, str]:
         # spelling then journals as-is, as it always did — and the failure
         # itself is cached briefly instead of rescanning every tick
         ok = False
+    was_ok = _ALIAS_CACHE.get("ok", True)
     _ALIAS_CACHE.update(ts=now, map=out, ok=ok)
+    if ok and not was_ok:
+        # recovery after a failed scan: rows that landed under the raw engine
+        # spelling during the outage need the name migration re-run
+        _ALIASES_DIRTY = True
     return out
 
 
@@ -253,6 +281,26 @@ def _migrate_model_names() -> None:
                     "SELECT 1 FROM requests WHERE model=? LIMIT 1",
                     (new,)).fetchone():
                 usage_speeds._refresh_speed(con, new, pars.get(new))
+
+
+def _migrate_dirty_names() -> None:
+    """Re-run the model-name migration after the alias scan recovered.
+
+    While the starter dir was unreadable the resolver could not map the
+    engine's spelling, so rows journaled during the outage kept the raw name
+    and split the model in two. The scan recovery marks _ALIASES_DIRTY (the
+    _SPEED_DIRTY pattern) and the worker re-runs the migration on its next
+    tick. Cheap no-op while the flag is clear; the flag is restored if the
+    migration fails, so the next tick retries."""
+    global _ALIASES_DIRTY
+    if not _ALIASES_DIRTY:
+        return
+    _ALIASES_DIRTY = False
+    try:
+        _migrate_model_names()
+    except Exception:
+        _ALIASES_DIRTY = True
+        raise
 
 
 def _parallel_map() -> dict[str, int]:
@@ -411,7 +459,8 @@ def _rebuild_agg(con, par_map=None, refresh_speed: bool = True) -> None:
 # deleted came straight back on the next tick. The guard is persistent
 # (reset_guard table) and every reset MERGES its ids into it — two resets in a
 # row must not resurrect the first one's rows. It is cleaned only by age
-# (retention), never by a reset.
+# (retention), never by a reset. The cap is only a historical bound on the
+# fast-path memory: the guard table itself carries every id a reset deleted.
 _RESET_IDS_CAP = 10000
 _RESET_IDS: set = set()
 
@@ -421,15 +470,18 @@ def _remember_reset_ids(con, model: str | None) -> set:
 
     Runs BEFORE the DELETE: the rows are still there to be read. `model is not
     None` selects that model's rows (the empty string is the unnamed model);
-    None guards the whole journal. Returns the ids so the caller can update
-    the in-memory fast path only after the transaction commits."""
+    None guards the whole journal. The predicate matches the DELETE verbatim
+    and WITHOUT a limit: a long request still sitting in the engine's deque
+    can carry an admission time older than 10 000 newer rows of the same
+    model, and a top-N cap would let exactly that id come back after a restart
+    (the in-memory fast path is empty then). Returns the ids so the caller can
+    update the in-memory fast path only after the transaction commits."""
     sql = "SELECT id FROM requests"
     args: tuple = ()
     if model is not None:
         sql += " WHERE model=?"
         args = (model,)
-    ids = {rid for (rid,) in con.execute(
-        sql + " ORDER BY ts DESC LIMIT ?", (*args, _RESET_IDS_CAP))}
+    ids = {rid for (rid,) in con.execute(sql, args)}
     now = time.time()
     con.executemany(
         "INSERT INTO reset_guard(id, ts) VALUES(?,?)"
@@ -656,7 +708,11 @@ def _cpu_power_w(now: float):
     """CPU package watts via turbostat (reads the AMD energy MSR as root).
 
     RIG_WEB_CPU_POWER_CMD replaces the whole command: another machine may
-    read package power through a different tool or without sudo.
+    read package power through a different tool or without sudo. Contract
+    for a replacement: the LAST non-empty line of stdout carries the reading
+    as a single number. The parser reads that line and nothing else — the
+    old «last number anywhere in stdout» could pick up a numeric header, a
+    trailing average or another column instead of the data row.
     """
     if config.FAKE:
         return 60.0 + 40.0 * (0.5 + 0.5 * math.sin(now / 17.0))
@@ -671,13 +727,15 @@ def _cpu_power_w(now: float):
         out = subprocess.run(argv, capture_output=True, text=True, timeout=5.0)
         if out.returncode != 0:
             return None
-        vals = []
-        for token in out.stdout.split():
-            try:
-                vals.append(float(token))
-            except ValueError:
-                pass
-        return vals[-1] if vals else None
+        line = ""
+        for raw in reversed(out.stdout.splitlines()):
+            line = raw.strip()
+            if line:
+                break
+        tokens = line.split()
+        if len(tokens) != 1:
+            return None   # a shape this parser does not know: no guesswork
+        return float(tokens[0])
     except Exception:
         return None
 
@@ -745,7 +803,7 @@ def _prune_old_rows(par_map=None) -> int:
     # very moment its raw rows went — and a rig-web restart (empty in-memory
     # _RESET_IDS) then let the engine's deque re-offer those ids straight
     # back into the journal. The table stays small (one row per deleted id,
-    # bounded by _RESET_IDS_CAP per reset), so the extra lifetime costs
+    # bounded by the journal size per reset), so the extra lifetime costs
     # nothing worth protecting.
     guard_cut = time.time() - 2 * _RETENTION_DAYS * 86400
     with _db_lock, _db(par_map) as con:
@@ -862,6 +920,9 @@ def _worker_loop(stop_event=None):
             # the starter scan recovered: recompute windows that were split
             # with unknown slot counts during the outage
             _refresh_dirty_speeds()
+            # ... and re-run the name migration for rows that landed under
+            # the raw engine spelling while the alias scan was failing
+            _migrate_dirty_names()
         except Exception:
             # never let one bad tick kill the ledger thread — but never
             # swallow it either: a bare `pass` here cost a silent hole in the
@@ -875,13 +936,20 @@ def _worker_loop(stop_event=None):
 
 
 def start_worker() -> None:
-    """Start the ledger thread once; a stopped worker can be started again."""
+    """Start the ledger thread once; a stopped worker can be started again.
+
+    A stop whose join timed out leaves the old thread alive: it keeps the
+    started flag set, so this never spawns a twin beside it (two workers
+    would integrate the same watts twice). A dead thread left over from such
+    a stop is reaped here instead."""
     global _worker_started, _worker_thread, _worker_stop
-    if _worker_started:
-        return
     with _worker_lock:
         if _worker_started:
-            return
+            if _worker_thread is not None and _worker_thread.is_alive():
+                return
+            # the old worker is gone: reap its state and start fresh
+            _worker_thread = None
+            _worker_started = False
         _worker_stop = threading.Event()
         _worker_thread = threading.Thread(
             target=_worker_loop, daemon=True, name="rig-web-usage")
@@ -899,6 +967,9 @@ def stop_worker(timeout: float = 2.0) -> None:
 
     Called by the app lifespan. The worker waits on the Event, so a normal
     stop is immediate; the join timeout only bounds a tick stuck in sqlite.
+    A timed-out join leaves the worker alive and the started flag set: the
+    next start_worker() then declines to spawn a second worker until the old
+    one is really gone (double energy integration otherwise).
     """
     global _worker_started, _worker_thread
     with _worker_lock:
@@ -910,6 +981,7 @@ def stop_worker(timeout: float = 2.0) -> None:
     if thread is not threading.current_thread():
         thread.join(timeout)
     with _worker_lock:
-        if _worker_thread is thread:
+        # the flag may be cleared only once the thread is really finished
+        if _worker_thread is thread and not thread.is_alive():
             _worker_thread = None
             _worker_started = False

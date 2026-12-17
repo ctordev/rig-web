@@ -308,12 +308,12 @@ def _backfill_agg_model_prompt(con) -> None:
 def _connect(par_map=None) -> sqlite3.Connection:
     """Open the journal and, once per process, run the migrations.
 
-    `par_map` is the starter-declared slots ({model id: parallel}) resolved by
-    the caller BEFORE _db_lock: the migration's window rebuild needs it, and
-    the scan behind it walks the starter directory (and may poll the engine),
-    which has no business happening under the lock. Every production caller
-    resolves it before the locks; the cold fallback below is a safety net for
-    direct _db() users (tests) only."""
+    `par_map` is the starter-declared slots ({model id: parallel}) the
+    migration's one-time rebuilds need. Resolving it walks the starter
+    directory and may poll the engine, which has no business happening under
+    the lock: the callers that need the map resolve it BEFORE _db_lock.
+    Callers that never read it pass None; the cold path below then resolves
+    one lazily, only when a one-time rebuild actually needs it."""
     global _SCHEMA_READY, _SCHEMA_READY_KEY
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(config.USAGE_DB, timeout=5.0)
@@ -401,10 +401,14 @@ def _connect(par_map=None) -> sqlite3.Connection:
                             " ON requests(model, ts, id)")
                 _set_meta(con, "model_ts_id_v1", "1")
             # legacy rows carry Wh but no measured seconds — the service sampled
-            # the whole hour, so assume full coverage once (after this, Wh and
-            # seconds always grow together and the condition never matches again)
-            con.execute("UPDATE energy SET gpu_meas_s=3600 WHERE gpu_meas_s=0 AND gpu_wh>0")
-            con.execute("UPDATE energy SET cpu_meas_s=3600 WHERE cpu_meas_s=0 AND cpu_wh>0")
+            # the whole hour, so assume full coverage once. Meta-keyed like the
+            # neighbouring migrations: after this Wh and seconds always grow
+            # together, and re-running the full energy scan on every process
+            # start is noise, not work
+            if not con.execute("SELECT 1 FROM meta WHERE key='energy_meas_v1'").fetchone():
+                con.execute("UPDATE energy SET gpu_meas_s=3600 WHERE gpu_meas_s=0 AND gpu_wh>0")
+                con.execute("UPDATE energy SET cpu_meas_s=3600 WHERE cpu_meas_s=0 AND cpu_wh>0")
+                _set_meta(con, "energy_meas_v1", "1")
             # -- stage 1 durable: schema objects and the legacy data fixes above.
             # The migration runs as explicit stages, each committed on its own:
             # executescript() commits the pending transaction implicitly (it
@@ -417,22 +421,11 @@ def _connect(par_map=None) -> sqlite3.Connection:
             # a crash re-runs the chain on the next connect and the stages
             # below pick up exactly where the meta keys say.
             con.commit()
-            if par_map is None:
-                # a cold path (the caller skipped pars — direct _db() users;
-                # the production callers all resolve it BEFORE the locks, see
-                # the module docstring of _connect): the starter scan behind
-                # _parallel_map() walks run-*.sh and may poll the engine, so
-                # it must not run under _db_lock/_schema_lock for long
-                par_map = usage_ingest._parallel_map()
             # -- stage 2: the hour/model rollups, seeded from the journals
             # that predate them. The speed windows are rebuilt in stage 3 (or
             # by the speed chain), so the rebuild itself does not refresh them.
-            rebuilt_agg = False
-            if not con.execute("SELECT 1 FROM meta WHERE key='agg_v1'").fetchone():
-                usage_ingest._rebuild_agg(con, par_map, refresh_speed=False)
-                rebuilt_agg = True
-            _backfill_agg_model_prompt(con)
-            con.commit()
+            need_agg = not con.execute(
+                "SELECT 1 FROM meta WHERE key='agg_v1'").fetchone()
             # -- stage 3: the speed windows. One-time speed migrations v6..v9:
             # each step used to recompute the windows from scratch; on a
             # fresh/upgrading journal the whole chain is one recompute now: v6
@@ -442,6 +435,19 @@ def _connect(par_map=None) -> sqlite3.Connection:
                              if not con.execute(
                                  "SELECT 1 FROM meta WHERE key=?",
                                  (f"speed_v{v}",)).fetchone()]
+            if par_map is None and (need_agg or missing_speed):
+                # a cold connect with no caller-resolved map: the starter scan
+                # behind _parallel_map() walks run-*.sh and may poll the
+                # engine, so it runs here only when a one-time rebuild
+                # actually needs it — callers that never migrate pass None
+                # and pay nothing for it
+                par_map = usage_ingest._parallel_map()
+            rebuilt_agg = False
+            if need_agg:
+                usage_ingest._rebuild_agg(con, par_map, refresh_speed=False)
+                rebuilt_agg = True
+            _backfill_agg_model_prompt(con)
+            con.commit()
             if missing_speed:
                 if 6 in missing_speed:
                     con.execute("DROP TABLE IF EXISTS agg_speed")
