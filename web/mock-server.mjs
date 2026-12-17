@@ -784,7 +784,7 @@ function buildStats(url) {
   const totals = {
     requests: 0, prompt_tokens: 0, fresh: 0, reused: 0, output_tokens: 0,
     prompt_ms: 0, decode_ms: 0, api_cost_usd: 0, api_cost_rub: 0,
-    cache_saved_usd: 0, energy_wh: { gpu: 0, cpu: 0 }, measured_sec: 0,
+    energy_wh: { gpu: 0, cpu: 0 }, measured_sec: 0,
     energy_rub: 0,
   };
   for (let i = 0; i < count; i++) {
@@ -801,7 +801,6 @@ function buildStats(url) {
     const measured = Math.min(bucketSec, Math.max(0, to - t));
     const cost =
       (fresh * prices.price_in_usd + reused * prices.price_cached_usd + output * prices.price_out_usd) / 1e6;
-    const saved = (reused * Math.max(prices.price_in_usd - prices.price_cached_usd, 0)) / 1e6;
     buckets.push({
       t,
       requests,
@@ -813,7 +812,6 @@ function buildStats(url) {
       cpu_wh: cpuWh,
       measured_sec: measured,
       api_cost_usd: r2(cost),
-      saved_usd: r2(saved),
     });
     totals.requests += requests;
     totals.prompt_tokens += prompt;
@@ -823,14 +821,12 @@ function buildStats(url) {
     totals.prompt_ms += requests * 420;
     totals.decode_ms += requests * 2100;
     totals.api_cost_usd += cost;
-    totals.cache_saved_usd += saved;
     totals.energy_wh.gpu += gpuWh;
     totals.energy_wh.cpu += cpuWh;
     totals.measured_sec += measured;
   }
   totals.api_cost_usd = r2(totals.api_cost_usd);
   totals.api_cost_rub = r2(totals.api_cost_usd * prices.usd_rub);
-  totals.cache_saved_usd = r2(totals.cache_saved_usd);
   totals.energy_wh.gpu = r1(totals.energy_wh.gpu);
   totals.energy_wh.cpu = r1(totals.energy_wh.cpu);
   totals.energy_rub = r2(((totals.energy_wh.gpu + totals.energy_wh.cpu) / 1000) * prices.tariff_rub_kwh);
@@ -850,7 +846,6 @@ function buildStats(url) {
       decode_ms: requests * 1900,
       last_ts: to - 60,
       api_cost_usd: r2((prompt * prices.price_in_usd + requests * 240 * prices.price_out_usd) / 1e6),
-      saved_usd: r2((reused * Math.max(prices.price_in_usd - prices.price_cached_usd, 0)) / 1e6),
       active: true,
     };
   });
@@ -877,7 +872,6 @@ function buildStats(url) {
         (b.fresh * prices.price_in_usd + b.reused * prices.price_cached_usd
           + b.output * prices.price_out_usd) / 1e6,
       );
-      b.saved_usd = r2((b.reused * Math.max(prices.price_in_usd - prices.price_cached_usd, 0)) / 1e6);
     }
     totals.requests = 0;
     totals.prompt_tokens = 0;
@@ -887,7 +881,6 @@ function buildStats(url) {
     totals.prompt_ms = Math.round(totals.prompt_ms * factor);
     totals.decode_ms = Math.round(totals.decode_ms * factor);
     totals.api_cost_usd = 0;
-    totals.cache_saved_usd = 0;
     totals.energy_wh = { gpu: 0, cpu: 0 };
     totals.measured_sec = 0;
     for (const b of buckets) {
@@ -897,13 +890,11 @@ function buildStats(url) {
       totals.reused += b.reused;
       totals.output_tokens += b.output;
       totals.api_cost_usd += b.api_cost_usd;
-      totals.cache_saved_usd += b.saved_usd;
       totals.energy_wh.gpu += b.gpu_wh;
       totals.energy_wh.cpu += b.cpu_wh;
       totals.measured_sec += b.measured_sec;
     }
     totals.api_cost_usd = r2(totals.api_cost_usd);
-    totals.cache_saved_usd = r2(totals.cache_saved_usd);
     totals.energy_wh.gpu = r1(totals.energy_wh.gpu);
     totals.energy_wh.cpu = r1(totals.energy_wh.cpu);
   }
