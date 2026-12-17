@@ -172,6 +172,33 @@ def _usd_for(prompt_sum: float, reused_sum: float, out_sum: float, p: dict) -> f
             + out_sum * p["price_out_usd"]) / 1e6
 
 
+def _speed_row(s, pars: dict) -> dict:
+    """One agg_speed row -> the speeds element of the API. Shared by
+    get_stats() and get_speeds() so the two answers cannot drift."""
+    return {
+        "model": s[0],
+        "model_raw": s[0] or "",
+        "requests": s[1],
+        "solo_requests": s[2],
+        # GEN path: requests that decoded without overlapping another
+        "tps_stream": round(s[3] / (s[4] / 1000), 1) if s[4] > 0 else 0.0,
+        "multi_requests": s[5],
+        # slot path: total throughput of the overlapping runs
+        "tps": round(s[6] / (s[7] / 1000), 1) if s[7] > 0 else 0.0,
+        # the journal outlives the config: a model whose starter is
+        # gone from the rig is marked inactive (an empty pars map means
+        # an unreadable starter dir, and then nobody is blamed)
+        # same exemption as by_model: an unnamed journal row ("") is
+        # not accused of a missing starter
+        "active": ((not s[0] or s[0] in pars) if pars else True),
+    }
+
+
+_SPEED_QUERY = (
+    "SELECT model, requests, solo_requests, solo_output, solo_ms,"
+    " multi_requests, multi_output, multi_union_ms FROM agg_speed")
+
+
 def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
     now = time.time()
 
@@ -274,10 +301,7 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             (start, stop)).fetchall()
         # rolling speed windows are window-independent: the last 1000 uses
         # of each path (GEN vs slots), each on its own
-        speeds = con.execute(
-            "SELECT model, requests, solo_requests, solo_output, solo_ms,"
-            " multi_requests, multi_output, multi_union_ms FROM agg_speed"
-        ).fetchall()
+        speeds = con.execute(_SPEED_QUERY).fetchall()
 
     # r rows are (bucket index, count, prompt, reused, output): drop the join
     # key from the value so the loop below reads count/prompt/reused/output
@@ -334,27 +358,7 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             "energy_rub": round((e_sums[0] + e_sums[1]) / 1000.0 * prices["tariff_rub_kwh"], 4),
         },
         "buckets": buckets,
-        "speeds": [
-            {
-                "model": s[0],
-                "model_raw": s[0] or "",
-                "requests": s[1],
-                "solo_requests": s[2],
-                # GEN path: requests that decoded without overlapping another
-                "tps_stream": round(s[3] / (s[4] / 1000), 1) if s[4] > 0 else 0.0,
-                "multi_requests": s[5],
-                # slot path: total throughput of the overlapping runs
-                "tps": round(s[6] / (s[7] / 1000), 1) if s[7] > 0 else 0.0,
-                # the journal outlives the config: a model whose starter is
-                # gone from the rig is marked inactive (pars is resolved
-                # above; an empty map means an unreadable starter dir, and
-                # then nobody is blamed)
-                # same exemption as by_model: an unnamed journal row ("") is
-                # not accused of a missing starter
-                "active": ((not s[0] or s[0] in pars) if pars else True),
-            }
-            for s in speeds
-        ],
+        "speeds": [_speed_row(s, pars) for s in speeds],
         "by_model": [
             {
                 "model": mrow[0] or "—",
@@ -371,6 +375,23 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
         ],
         "prices": prices,
     }
+
+
+def get_speeds() -> list[dict]:
+    """The rolling speed windows on their own — the /api/models `speeds`
+    field (D5): the same agg_speed rows and active flag the /api/stats
+    speeds carry, on their own rolling windows (the last 1000 uses of each
+    path per model) and independent of any report window.
+
+    A SQLite failure raises: «no journal yet» and «journal unreadable» must
+    not look the same to the caller — the /api/models route degrades the
+    field to [] instead of reporting an empty journal as an error."""
+    # the starter map resolves before the lock, exactly as get_stats does:
+    # a cold first connect migrates and needs it ready-made
+    pars = usage_ingest._parallel_map()
+    with _db_lock, _db(pars) as con:
+        rows = con.execute(_SPEED_QUERY).fetchall()
+    return [_speed_row(s, pars) for s in rows]
 
 
 def reset(model: str | None = None) -> dict:

@@ -103,6 +103,10 @@ _FORWARD = {
     "_find_turbostat": [usage_ingest],
     "_parallel_map": [usage_ingest],
     "_refresh_speed": [usage_speeds],
+    # D5: /api/models carries the rolling speeds — a new public name must
+    # resolve on the facade too (K26: a name missing from the forwarding
+    # dies silently)
+    "get_speeds": [usage_stats],
 }
 
 

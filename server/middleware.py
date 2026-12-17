@@ -1,0 +1,282 @@
+"""The ASGI middleware stack: network bound, security headers, same-origin.
+
+Split out of app.py (pure move — the code below is carried over block for
+block): these classes are self-contained ASGI middleware that depend on no
+routes, so they live on their own while the routes stay in app.py.  app.py
+re-exports the names, so existing imports and tests keep resolving them from
+the app namespace unchanged.
+"""
+import ipaddress
+import socket
+import time
+from urllib.parse import urlsplit
+
+import psutil
+
+from fastapi.responses import JSONResponse, PlainTextResponse
+
+import config
+
+# ---------------------------------------------------------- access network
+def _allowed_nets():
+    nets = []
+    for part in config.ALLOWED_NETS.split(","):
+        part = part.strip()
+        if part:
+            try:
+                nets.append(ipaddress.ip_network(part, strict=False))
+            except ValueError:
+                # fail fast, but name the variable and the bad value — a
+                # bare ValueError at import time was an unreadable traceback
+                # in the systemd restart loop
+                raise SystemExit(
+                    f"RIG_WEB_ALLOWED_NET: invalid CIDR: {part!r}") from None
+    # loopback always allowed: health-checks and local tooling
+    nets.append(ipaddress.ip_network("127.0.0.0/8"))
+    nets.append(ipaddress.ip_network("::1/128"))
+    return nets
+
+
+def _normalize_ip(addr):
+    """IPv4-mapped IPv6 (::ffff:127.0.0.1) -> обычный IPv4.
+
+    На dual-stack сокете клиент loopback приходит именно в mapped-форме и без
+    нормализации не попадает ни в 127.0.0.0/8, ни в ::1/128.
+    """
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return mapped if mapped is not None else addr
+
+
+class LocalNetOnly:
+    """ASGI middleware: reject peers outside the allowed LAN (plus loopback).
+
+    The rig-web UI carries no auth, so by default it stays open only to the
+    local network (RIG_WEB_ALLOWED_NET). Covers HTTP and WebSocket scopes;
+    a WebSocket closed before accept becomes an HTTP 403 on the handshake.
+    """
+
+    def __init__(self, app, nets):
+        self.app = app
+        self.nets = nets
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            client = scope.get("client") or ("", 0)
+            try:
+                addr = _normalize_ip(ipaddress.ip_address(client[0]))
+            except ValueError:
+                addr = None
+            if addr is None or not any(addr in net for net in self.nets):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1008})
+                else:
+                    resp = PlainTextResponse(
+                        f"403: only local network ({config.ALLOWED_NETS})", status_code=403
+                    )
+                    await resp(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+class SecurityHeaders:
+    """Минимальные anti-clickjacking заголовки на API и статике."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message.get("type") == "http.response.start":
+                headers = message.setdefault("headers", [])
+                names = {k.lower() for k, _v in headers}
+                if b"content-security-policy" not in names:
+                    headers.append((b"content-security-policy",
+                                    b"frame-ancestors 'none'"))
+                if b"x-frame-options" not in names:
+                    headers.append((b"x-frame-options", b"DENY"))
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+# --------------------------------------------------- same-origin writes only
+_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_SAFE_FETCH_SITES = {"same-origin", "none"}
+
+
+def _host_and_port(value: str) -> tuple[str, int | None]:
+    """(lowercase host, explicit port) from an Origin URL or a Host header."""
+    raw = (value or "").strip()
+    if not raw:
+        return "", None
+    if "//" not in raw:  # a Host header carries no scheme
+        raw = "//" + raw
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+        # Host не содержит userinfo/path/query; иначе "evil.com@localhost"
+        # разбирался бы как localhost и обходил allowlist.
+        if (parts.username is not None or parts.password is not None
+                or parts.path not in ("", "/")
+                or parts.query or parts.fragment):
+            return "", None
+    except ValueError:  # garbage like "host:port-here" matches nothing
+        return "", None
+    host = (parts.hostname or "").lower().rstrip(".")
+    try:
+        host = str(_normalize_ip(ipaddress.ip_address(host)))
+    except ValueError:
+        pass
+    return host, port
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Is this host name/address the local machine?"""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return _normalize_ip(ipaddress.ip_address(host)).is_loopback
+    except ValueError:
+        return False
+
+
+def _static_allowed_hosts() -> set:
+    """Host names this machine answers on regardless of the network state."""
+    hosts = {"localhost", "127.0.0.1", "::1"}
+    if config.FAKE:
+        # Starlette/FastAPI TestClient ходит с Host: testserver; fake mode
+        # используется только в локальных тестах/разработке
+        hosts.add("testserver")
+    try:
+        hosts.add(socket.gethostname().lower())
+    except OSError:
+        pass
+    for raw in config.ALLOWED_HOSTS.split(","):
+        h = raw.strip().lower()
+        if h:
+            hosts.add(h)
+    return hosts
+
+
+_STATIC_ALLOWED_HOSTS = _static_allowed_hosts()
+# Interface addresses change under a running service (a LAN that came up
+# after boot, DHCP), and one psutil hiccup at import must not leave every
+# LAN-IP write a 403 for the life of the process — the router refused the
+# UI's own buttons from http://<lan-ip>:8090 after such a start. The
+# dynamic half is rebuilt at most this often; a failed refresh keeps the
+# last known set.
+_IFACE_ALLOWED_HOSTS: tuple[float, frozenset] = (0.0, frozenset())
+_IFACE_ALLOWED_TTL_SEC = 30.0
+
+
+def _allowed_hosts() -> set:
+    """The Host values this machine answers on. DNS rebinding sends
+    Host == Origin == attacker.com from a page that resolved to the rig,
+    which slips the Origin check above; a Host allowlist closes that hole."""
+    global _IFACE_ALLOWED_HOSTS
+    now = time.monotonic()
+    stamp, addrs = _IFACE_ALLOWED_HOSTS
+    if now - stamp > _IFACE_ALLOWED_TTL_SEC:
+        try:
+            fresh = frozenset(
+                a.address
+                for if_addrs in psutil.net_if_addrs().values()
+                for a in if_addrs
+                if a.family == socket.AF_INET
+            )
+            _IFACE_ALLOWED_HOSTS = (now, fresh)
+            addrs = fresh
+        except Exception:
+            pass  # keep the last known addresses
+    return _STATIC_ALLOWED_HOSTS | set(addrs)
+
+
+class SameOriginWrites:
+    """ASGI middleware: refuse cross-site writes (CSRF / DNS rebinding).
+
+    LocalNetOnly only proves the TCP peer is on the LAN, and the browser is
+    the LAN's own client — a page fetched from anywhere can post to
+    http://<rig-host>:8090 from that browser. A plain HTML form needs
+    neither a preflight nor a body: `POST /api/stats/reset` with no fields
+    wiped the journal, start/stop killed the model. Browsers label such
+    requests, so for POST/PUT/PATCH/DELETE:
+
+      * an `Origin` whose host differs from the request `Host` -> 403;
+      * a `Sec-Fetch-Site` outside {same-origin, none} -> 403.
+
+    No such headers at all (curl, smoke, local scripts) pass: they are not
+    browsers, the peer check already covers them, and requiring an Origin
+    would break every script in the repo.
+
+    A DNS-rebinding page reaches us under its OWN host name (Host and Origin
+    match), so the Origin check alone would not stop it either: the Host
+    allowlist enforced below — for every request, GET included — closes that
+    hole. The LAN bound stays as LocalNetOnly sets it.
+
+    A loopback Origin is allowed on purpose: the Vite dev server (localhost:
+    5173) proxies /api with changeOrigin=true, so Host is rewritten to the
+    backend while the browser's Origin stays localhost — and no foreign page
+    can borrow a loopback Origin.
+
+    WebSocket handshakes get the same check: a browser sends Origin on a WS
+    upgrade just like on a form post, and /ws/term is an interactive shell —
+    the one endpoint that must not be reachable cross-site.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        scope_type = scope.get("type")
+        if scope_type not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        headers = {}
+        for key, value in scope.get("headers") or ():
+            headers.setdefault(key.decode("latin-1").lower(),
+                               value.decode("latin-1"))
+        mutating = (scope_type == "http"
+                    and scope.get("method", "GET").upper() in _MUTATING_METHODS)
+        h_host, h_port = _host_and_port(headers.get("host", ""))
+        error = None
+        # Host allowlist действует и на GET: DNS-rebinding читает ответы
+        # тоже.  HTTP/1.1 требует Host; локальный health-check проходит, если
+        # использует loopback-Host (localhost/127.0.0.1/::1).
+        if not h_host:
+            error = "host header required"
+        elif h_host.lower() not in _allowed_hosts():
+            error = (f"host not allowed: {headers.get('host', '')!r} "
+                     f"(DNS-rebinding guard)")
+        if error is None and (mutating or scope_type == "websocket"):
+            origin = headers.get("origin")
+            if origin is not None:
+                o_host, o_port = _host_and_port(origin)
+                # an explicit port on both sides must agree; a missing one
+                # (Host "rig" vs Origin "http://rig") is not a mismatch
+                same = bool(o_host) and o_host == h_host and not (
+                    o_port is not None and h_port is not None and o_port != h_port)
+                # dev proxy: Vite (localhost:5173) forwards /api with
+                # changeOrigin=true, so Host is the backend address while the
+                # browser Origin stays localhost — and no foreign page can
+                # borrow a loopback Origin
+                dev_proxy = _is_loopback_host(o_host) and _is_loopback_host(h_host)
+                if not (same or dev_proxy):
+                    error = (f"cross-origin write refused: Origin {origin!r} "
+                             f"!= Host {headers.get('host', '')!r}")
+            site = headers.get("sec-fetch-site")
+            if error is None and site is not None and site.lower() not in _SAFE_FETCH_SITES:
+                error = f"cross-site write refused: Sec-Fetch-Site {site!r}"
+        if error is not None:
+            if scope_type == "websocket":
+                # WebSocket уже не HTTP-ответ: JSONResponse здесь давал 500.
+                # close до accept — корректный отказ handshake.
+                await send({"type": "websocket.close", "code": 1008})
+            else:
+                resp = JSONResponse({"ok": False, "error": error}, status_code=403)
+                await resp(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
