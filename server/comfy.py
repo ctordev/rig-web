@@ -50,25 +50,17 @@ rebind through ``comfy.<name>`` (``UNIT_PATH``, the mirror reader state,
 ``_last_stage_flush``): the submodules reach them through the facade at call
 time, so a rebinding there stays live everywhere.
 """
-import asyncio
-import collections
-import json
 import logging
-import math
 import os
-import queue as _queue
-import re
-import subprocess
-import tempfile
+# K29: the facade used to carry the pre-split module's whole stdlib import
+# surface for the tests' mock namespace. Only ``subprocess`` stays: the QA
+# tests patch ``comfy.subprocess.run`` (the patch is global to the module
+# either way, but the attribute must exist on the facade). ``threading`` is
+# used by the background stage flush (K27).
+import subprocess  # noqa: F401
 import threading
 import time
-import urllib.parse
-import urllib.request
 from pathlib import Path
-
-# The facade keeps the original module's import surface: ``comfy.subprocess``
-# is a mock.patch target in the QA tests, and the namespace stays drop-in
-# compatible for anything that reached the stdlib names through ``comfy``.
 
 PORT = 8188
 UNIT_PATH = Path("/etc/systemd/system/comfyui.service")
@@ -121,7 +113,24 @@ _log = logging.getLogger("rig-web.comfy")
 # (comfy_http) are owned by their modules; the re-exports above keep the
 # facade namespace drop-in compatible.
 
-_last_running = 0
+# K21: None until the first poll observes the queue — after a rig-web restart
+# the previous run state is unknown, and the drain edge in status() fires only
+# on an observed running -> empty transition. The unobserved first edge is
+# harmless: the history cache is cold at startup (ts=0), so the first poll
+# refreshes the history immediately anyway.
+_last_running: int | None = None
+
+# C9: throttled stamp of the «daemon device not matched to a host GPU»
+# warning (name formats of nvidia-smi and /system_stats may differ).
+_unmatched_log_at = 0.0
+
+# K27: the stage flush persists to the journal under _stage_io_lock, which the
+# 2 Hz mirror poll may hold (busy_timeout up to ~5 s): status() must not wait
+# for it. The flush goes to a thread; concurrent polls coalesce into one
+# pending flush — the merge is idempotent, a coalesced duplicate loses
+# nothing (the next poll or the 30 s schedule picks the log up).
+_stage_flush_lock = threading.Lock()
+_stage_flush_pending = False
 
 # ---- progress mirror file ----------------------------------------------------
 # Written by the deploy/comfyui-progress-node custom node (ComfyUI sends
@@ -170,6 +179,55 @@ _LAST_MODEL_SAVED: "str | None" = None  # what the journal already carries
 _last_stage_flush = time.time()
 
 
+def _queue_row(job: dict, status: str) -> dict:
+    """One row of the «Runs» table for a queued job (F14): a running row
+    carries the elapsed-time anchor (``started_at``), a pending row has none
+    yet; every other field is identical."""
+    return {
+        "id": job["id"],
+        "at": job.get("started_at") if status == "running" else None,
+        "ms": None,
+        "sec_per_step": None,
+        "status": status,
+        "error": "",
+        "model": job["primary"],
+        "loras": job["loras"],
+        "files": job["files"],
+        "steps": job["steps"],
+        "size": ([job["width"], job["height"]]
+                 if job["width"] and job["height"] else None),
+        "cached": 0,
+        "outputs": 0,
+    }
+
+
+def _flush_stages_work() -> None:
+    global _stage_flush_pending
+    try:
+        flush_stages()
+    except Exception:  # noqa: BLE001 - the journal is best-effort telemetry
+        _log.exception("comfy: background stage flush failed")
+    finally:
+        with _stage_flush_lock:
+            _stage_flush_pending = False
+
+
+def _flush_stages_later() -> None:
+    """Hand the stage flush to a background thread (K27): status() returns
+    the merged in-memory state without paying the journal I/O."""
+    global _stage_flush_pending
+    with _stage_flush_lock:
+        if _stage_flush_pending:
+            return
+        _stage_flush_pending = True
+    try:
+        threading.Thread(target=_flush_stages_work, daemon=True,
+                         name="rig-web-comfy-stageflush").start()
+    except Exception:  # noqa: BLE001 - thread exhaustion: retry next poll
+        with _stage_flush_lock:
+            _stage_flush_pending = False
+
+
 # -------------------------------------------------------------------- status
 
 def _not_installed() -> dict:
@@ -197,7 +255,7 @@ def _not_installed() -> dict:
 def status() -> dict:
     """One poll for the tab: the unit, the daemon's own statistics, the queue
     and the recently finished runs."""
-    global _last_running
+    global _last_running, _unmatched_log_at
     if not installed():
         return _not_installed()
 
@@ -214,17 +272,30 @@ def status() -> dict:
 
     dev_hosts, dev_default = unit_pinned_hosts()
     # unpinned («all») daemon: its cuda:i indices follow torch's own
-    # enumeration order, so match each card to the host index by model name
-    # (the same model twice would be ambiguous — rare enough to accept). When
-    # pinned, the UI's cfg mapping is exact by construction and stays used.
+    # enumeration order, so match each card to the host index — by UUID when
+    # /system_stats carries one (nvidia-smi always does; exact, independent
+    # of name formats), by model name otherwise (the same model twice would
+    # be ambiguous — rare enough to accept). Name formats differ between the
+    # two sources (prefixes, truncations), so a device that matches nothing
+    # is logged throttled instead of failing silently (C9): the UI would
+    # otherwise fall back to the daemon index without any sign. When pinned,
+    # the UI's cfg mapping is exact by construction and stays used.
     gpu_info = _gpu_info() if not dev_hosts else {}
     devices = []
+    unmatched: list[str] = []
     for d in (stats or {}).get("devices") or []:
         name = str(d.get("name") or "")
         host_idx = None
         if gpu_info:
-            host_idx = next((h for h, v in gpu_info.items()
-                             if v["name"] and v["name"] in name), None)
+            uuid = str(d.get("uuid") or d.get("gpu_uuid") or "")
+            if uuid:
+                host_idx = next((h for h, v in gpu_info.items()
+                                 if v["uuid"] == uuid), None)
+            if host_idx is None:
+                host_idx = next((h for h, v in gpu_info.items()
+                                 if v["name"] and v["name"] in name), None)
+            if host_idx is None:
+                unmatched.append(name or f"index {d.get('index')}")
         devices.append({
             "name": name,
             "type": str(d.get("type") or ""),
@@ -235,6 +306,14 @@ def status() -> dict:
             "torch_total_gib": _gib(d.get("torch_vram_total")),
             "torch_free_gib": _gib(d.get("torch_vram_free")),
         })
+    if unmatched and now - _unmatched_log_at >= _GAP_LOG_SEC:
+        # C9: make the silent fallback visible in the journal — the UI shows
+        # the daemon indices for these cards until the name formats agree.
+        _unmatched_log_at = now
+        _log.warning(
+            "comfy: %d daemon device(s) not matched to host GPUs (%s): the "
+            "VRAM/temperature charts fall back to the daemon indices",
+            len(unmatched), ", ".join(unmatched[:4]))
 
     running, pending = _queue_items(queue)
     _remember(running)
@@ -299,21 +378,9 @@ def status() -> dict:
     # history plus the runs still in flight: the table always shows the queue
     merged = list(history["items"])
     for job in running:
-        merged.insert(0, {
-            "id": job["id"], "at": job.get("started_at"), "ms": None,
-            "sec_per_step": None, "status": "running", "error": "", "model": job["primary"],
-            "loras": job["loras"], "files": job["files"], "steps": job["steps"],
-            "size": [job["width"], job["height"]] if job["width"] and job["height"] else None,
-            "cached": 0, "outputs": 0,
-        })
+        merged.insert(0, _queue_row(job, "running"))
     for job in pending:
-        merged.insert(0, {
-            "id": job["id"], "at": None, "ms": None,
-            "sec_per_step": None, "status": "pending", "error": "", "model": job["primary"],
-            "loras": job["loras"], "files": job["files"], "steps": job["steps"],
-            "size": [job["width"], job["height"]] if job["width"] and job["height"] else None,
-            "cached": 0, "outputs": 0,
-        })
+        merged.insert(0, _queue_row(job, "pending"))
     merged.sort(key=lambda r: (r["status"] == "pending", -(r.get("at") or 0)))
     merged = merged[:25]
 
@@ -329,7 +396,10 @@ def status() -> dict:
 
     up = _uptime_sec(props.get("ExecMainStartTimestampMonotonic"))
     rss = _num(props.get("MemoryCurrent"))
-    flush_stages()   # persist the stage log before the UI reads it
+    # K27: persist the stage log in the background — a busy journal must not
+    # stall the tab's status poll; the response below carries the merged
+    # in-memory state either way.
+    _flush_stages_later()
     return {
         "installed": True,
         "active": is_active,

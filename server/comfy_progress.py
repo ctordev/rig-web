@@ -61,6 +61,11 @@ _log = logging.getLogger("rig-web.comfy")
 # 2 Hz tick.
 _GAP_LOG_SEC = 60.0
 
+# C6: throttled logging of broken mirror events. The fold skips a broken
+# event and advances the high-water past it, so the poll never re-reads the
+# same file — but the operator must still see that an event was lost.
+_bad_event_log_at = 0.0
+
 _mirror_meta_lock = threading.Lock()
 _mirror_save_lock = threading.Lock()
 
@@ -291,9 +296,17 @@ def _apply_event(msg: dict) -> None:
     # other event re-checks the class of the node the run moved to; the
     # interval bounds are the events' own timestamps, not the poll's clock
     ts = msg.get("ts")
-    if (not isinstance(ts, (int, float))
-            or not math.isfinite(float(ts))):
+    if not isinstance(ts, (int, float)):
         ts = time.time()
+    else:
+        try:
+            if not math.isfinite(float(ts)):
+                ts = time.time()
+        except (OverflowError, ValueError):
+            # C6: a gigantic int (corrupt or hand-written payload) has no
+            # float representation — treat it as «no usable timestamp»
+            # instead of letting the exception block the whole fold.
+            ts = time.time()
     if typ in _TERMINAL or (typ == "executing" and data.get("node") is None):
         with _progress_lock:
             last_pid = comfy._LAST_PROMPT
@@ -368,11 +381,11 @@ def _restore_mirror_high_water() -> None:
 def _persist_mirror_state(writer: str | None, seq: int) -> None:
     """Persist the high-water after a successful fold (best effort).
 
-    The sequence is written first: if the writer key is lost in a crash, the
-    next process sees the *old* writer with a new seq and the writer mismatch
-    on the file makes it re-read the ring rather than skip it. For the same
-    writer the seq is already durable, which is the case that matters for
-    replay protection.
+    Both keys land in ONE transaction (K26): a crash between two separate
+    commits would leave the new seq with the old writer (or the reverse),
+    and the next process would misread the pair — the writer mismatch would
+    re-read the ring (or a stale seq would silence fresh events). Written
+    through the journal's own primitives so the pair is atomic on the file.
     """
     import comfy  # the facade owns the mirror scalars (tests/smoke rebind them)
     seq = int(seq)
@@ -386,8 +399,9 @@ def _persist_mirror_state(writer: str | None, seq: int) -> None:
             return
         try:
             from collectors import usage
-            usage.save_meta("comfy_mirror_seq", str(seq))
-            usage.save_meta("comfy_mirror_writer", writer or "")
+            with usage._db_lock, usage._db() as con:
+                usage._set_meta(con, "comfy_mirror_seq", str(seq))
+                usage._set_meta(con, "comfy_mirror_writer", writer or "")
         except Exception:
             return
         comfy._mirror_persisted = (writer, seq)
@@ -432,7 +446,12 @@ def poll_progress_file() -> None:
     folds, so restarting rig-web does not replay the ring into the stage
     aggregates. A malformed event is isolated: the rest of the batch still
     folds and the high-water only advances past events that were processed.
+    An event that throws while folding is skipped with the high-water moved
+    past it (C6): stopping at the gap would freeze the fold forever — the
+    mtime guard would re-read the same file every tick, stumble on the same
+    event and log it without throttling.
     """
+    global _bad_event_log_at
     import comfy  # the facade owns the mirror scalars (tests/smoke rebind them)
     now = time.time()
     _expire_progress(now)
@@ -556,12 +575,18 @@ def poll_progress_file() -> None:
         try:
             _apply_event(ev)
         except Exception:  # noqa: BLE001 - one bad event must not lose the batch
-            _log.exception("comfy: failed to fold mirror event seq=%s", ev["seq"])
-            batch_ok = False
-            # Stop at the gap. Applying a later seq would advance the
-            # high-water past the failed event and skip it forever on the
-            # next read; leaving the mtime untouched retries from here.
-            break
+            # C6: skip the broken event and move the high-water past it —
+            # stopping here would freeze the fold forever (the mtime guard
+            # would re-read the same file every 2 Hz tick, trip over the
+            # same event and log it without throttling). One event is lost;
+            # the rest of the ring still folds.
+            if now - _bad_event_log_at >= _GAP_LOG_SEC:
+                _bad_event_log_at = now
+                _log.exception("comfy: failed to fold mirror event seq=%s; "
+                               "skipped", ev["seq"])
+            comfy._mirror_seq = ev["seq"]
+            applied = True
+            continue
         comfy._mirror_seq = ev["seq"]
         applied = True
     if batch_ok and seq > comfy._mirror_seq:
@@ -582,19 +607,41 @@ def poll_progress_file() -> None:
 
 
 def _ws_disconnected() -> None:
-    """Clear the run fields when the status socket goes away.
+    """Mark the status socket down; the run state itself survives (C8).
 
-    The mirror remains the progress source, so the next mirrored event can
-    start a fresh interval; meanwhile the UI must not show an idle link with
-    the dead run's prompt id, value and max (COMFY-4).
+    The mirror file is the progress source now, and a WS disconnect says
+    nothing about the run: resetting here showed a false «idle» in the
+    middle of a live run — during a long model load the mirror does not
+    change, so the mtime guard would not re-fold it and the tab would keep
+    showing the lie. The run state is reset only where it is provably dead:
+    mirror loss / unreadable file (_mirror_unreadable), a writer change or
+    daemon restart (poll_progress_file), or the staleness timeout
+    (_expire_progress). COMFY-4 (never show a dead run's prompt id on an
+    idle link) stays covered by those paths.
     """
-    import comfy  # the facade owns _LAST_PROMPT (the tests rebind it there)
-    now = time.time()
     with _progress_lock:
-        _PROGRESS.update(state="idle", prompt_id=None, node=None, value=0,
-                         max=0, pct=None, link="down")
-        comfy._LAST_PROMPT = None
-    comfy_stages._close_all_stages(now)
+        _PROGRESS["link"] = "down"
+
+
+# K30: the WS branch folds whatever ComfyUI broadcasts; today that is only
+# `status` frames (execution events go to the submitter's socket), so a
+# double fold cannot happen. If broadcast execution events ever arrive, a
+# frame carrying a seq must not be folded twice: frames at or below the last
+# seq folded from this socket are skipped. Frames without a seq cannot be
+# deduplicated — they pass through (the current behaviour).
+_ws_last_seq = 0
+
+
+def _ws_frame_dup(msg: dict) -> bool:
+    """True when a WS frame's seq was already folded (K30)."""
+    global _ws_last_seq
+    seq = msg.get("seq")
+    if not isinstance(seq, int) or isinstance(seq, bool):
+        return False
+    if seq <= _ws_last_seq:
+        return True
+    _ws_last_seq = seq
+    return False
 
 
 async def progress_loop() -> None:
@@ -630,6 +677,8 @@ async def progress_loop() -> None:
                     except ValueError:
                         continue
                     if isinstance(msg, dict):
+                        if _ws_frame_dup(msg):
+                            continue
                         try:
                             _apply_event(msg)
                         except Exception:  # noqa: BLE001 - isolate a bad frame

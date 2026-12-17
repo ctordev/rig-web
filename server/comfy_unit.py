@@ -11,12 +11,20 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 UNIT = "comfyui"
 
 _log = logging.getLogger("rig-web.comfy")
+
+# C7: the whole set_devices operation (read -> edit -> backup -> write ->
+# daemon-reload -> restart) is serialized, the same way vpn.py serializes its
+# toggle: two concurrent POSTs would interleave their read-modify-write, the
+# backup would capture the intermediate state, and one call's rollback would
+# erase the other's change.
+_device_lock = threading.Lock()
 
 
 # --------------------------------------------------------------------- unit
@@ -69,28 +77,40 @@ def _uptime_sec(mono_us: str | None) -> float | None:
     return max(0.0, boot - mono / 1_000_000)
 
 
-def unit_devices() -> list[int]:
+def _unit_text() -> str | None:
+    """The unit file text; None when it cannot be read. K28: one read feeds
+    every lookup of a status poll instead of re-reading the file per getter."""
+    import comfy
+    try:
+        return comfy.UNIT_PATH.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def unit_devices(text: str | None = None) -> list[int]:
     """The --cuda-device list the unit launches with ([] when not named or
     «all»: every visible card). ComfyUI accepts a comma-separated list —
     one instance then spreads a pipeline's parts across those cards (the
-    node widgets offer gpu:0/gpu:1); parallel QUEUES still need instances."""
-    import comfy
-    try:
-        text = comfy.UNIT_PATH.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    node widgets offer gpu:0/gpu:1); parallel QUEUES still need instances.
+    ``text`` carries an already-read unit file (K28); None reads it now."""
+    if text is None:
+        text = _unit_text()
+    if text is None:
         return []
-    m = re.search(r"--cuda-device[ =]([\d,]+)", text)
+    # K23: tolerate spaces inside the list («--cuda-device 0, 1» from a
+    # hand-edited unit); the value stops at the newline, never at a space.
+    m = re.search(r"--cuda-device[ =]([\d, ]+)", text)
     if not m:
         return []
     return [int(x) for x in m.group(1).split(",") if x.strip().isdigit()]
 
 
-def unit_default_device() -> int | None:
-    """The --default-device the unit names (None when it does not)."""
-    import comfy
-    try:
-        text = comfy.UNIT_PATH.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+def unit_default_device(text: str | None = None) -> int | None:
+    """The --default-device the unit names (None when it does not).
+    ``text`` carries an already-read unit file (K28); None reads it now."""
+    if text is None:
+        text = _unit_text()
+    if text is None:
         return None
     m = re.search(r"--default-device[ =](\d+)", text)
     return int(m.group(1)) if m else None
@@ -150,10 +170,8 @@ def unit_pinned_hosts() -> tuple[list[int], int | None]:
     answers from CUDA_VISIBLE_DEVICES; a legacy unit without the pin falls back
     to reading --cuda-device as host indices (the old, order-dependent
     behaviour) so nothing regresses before the next re-apply."""
-    import comfy
-    try:
-        text = comfy.UNIT_PATH.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    text = _unit_text()
+    if text is None:
         return [], None
     uuids = _visible_uuids(text)
     if uuids:
@@ -167,7 +185,9 @@ def unit_pinned_hosts() -> tuple[list[int], int | None]:
         # no --default-device is written any more: ComfyUI defaults to cuda:0,
         # i.e. the first card of the pin list
         return hosts, (hosts[0] if hosts else None)
-    return unit_devices(), unit_default_device()
+    # K28: the one read feeds both legacy lookups — status() polls this every
+    # second while the tab is open.
+    return unit_devices(text), unit_default_device(text)
 
 
 # ------------------------------------------------------------------- control
@@ -208,14 +228,16 @@ def _backup_unit(bak: Path) -> bool:
     return True
 
 
-def _rollback_unit(bak: Path, backed_up: bool) -> str:
-    """Restore the unit from the backup and reload systemd (B3).
+def _rollback_unit(bak: Path, backed_up: bool, *,
+                   bring_back: bool = False) -> str:
+    """Restore the unit from the backup, reload systemd and — when the failed
+    change left the daemon down (bring_back) — retry its restart (B3/C5).
 
     Returns a human-readable status for the caller's error message: the
-    operator must be able to tell a restored unit from a half-written one.
-    The daemon-reload after the restore is best effort — the file restore
-    itself already happened, and a failing systemd here must not mask the
-    original failure.
+    operator must be able to tell a restored unit from a half-written one,
+    and whether the daemon is actually back up. The daemon-reload and the
+    retry restart are best effort — the file restore itself already happened,
+    and a failing systemd here must not mask the original failure.
     """
     import comfy
     if not backed_up or not bak.is_file():
@@ -232,7 +254,25 @@ def _rollback_unit(bak: Path, backed_up: bool) -> str:
         _systemctl("daemon-reload")
     except Exception:  # noqa: BLE001 - the restore itself already happened
         pass
-    return "юнит восстановлен из бэкапа, ComfyUI работает на старой конфигурации карт"
+    if not bring_back:
+        # The daemon never went down (the change failed before the restart):
+        # it keeps running the previous configuration.
+        return ("юнит восстановлен из бэкапа, "
+                "ComfyUI работает на старой конфигурации карт")
+    # C5: the failed restart left the daemon down — restoring the file alone
+    # would not bring it back. Retry best effort and report the actual
+    # outcome: an honest «still down» beats a false «running».
+    try:
+        state = action("restart")
+    except Exception as exc:  # noqa: BLE001 - the retry failed too
+        return ("юнит восстановлен из бэкапа, но ComfyUI не поднялся после "
+                f"повторного рестарта ({exc}) — нужно ручное вмешательство")
+    if state == "active":
+        return ("юнит восстановлен из бэкапа, ComfyUI перезапущен на старой "
+                "конфигурации карт")
+    return ("юнит восстановлен из бэкапа, но ComfyUI не активен после "
+            f"повторного рестарта (состояние: {state}) — "
+            "нужно ручное вмешательство")
 
 
 def set_devices(devices: list[int], default: int | None = None) -> None:
@@ -247,81 +287,93 @@ def set_devices(devices: list[int], default: int | None = None) -> None:
     pin — the unit then runs every card, out of the box. Removing a pin that
     was never set is a no-op on the file: the regex simply matches nothing and
     the unit still converges to «all cards» (the restart happens either way,
-    so the change stays idempotent)."""
-    import comfy
-    try:
-        text = comfy.UNIT_PATH.read_text(encoding="utf-8")
-    except UnicodeDecodeError as exc:
-        # The readers above parse with errors="replace" because they only
-        # read; this text is written back, so replacement characters would
-        # corrupt the unit — refuse instead (app.py answers 502 with it).
-        raise RuntimeError(
-            f"cannot edit the unit: it is not valid UTF-8 ({exc})") from exc
-    # B3: the --cuda-device addition must land on the ExecStart line that
-    # runs main.py only: a bare "main.py" search also matches a comment above
-    # it and would corrupt the unit. No such line — nothing to extend, say so.
-    exec_re = re.compile(r"^\s*ExecStart=.*main\.py.*$", re.M)
-    if re.search(r"--cuda-device[ =]\S+", text):
-        text = re.sub(r"--cuda-device[ =]\S+", "--cuda-device all", text)
-    elif exec_re.search(text):
-        text = exec_re.sub(r"\g<0> --cuda-device all", text, count=1)
-    else:
-        raise RuntimeError("unit has no main.py ExecStart to extend")
-    text = re.sub(r"\s*--default-device[ =]\d+", "", text)
-    env_re = re.compile(r"^\s*Environment=CUDA_VISIBLE_DEVICES=[^\n]*\n?", re.M)
-    if devices:
-        umap = _gpu_info()
-        missing = [int(d) for d in devices if int(d) not in umap]
-        if missing:
-            raise RuntimeError(f"нет UUID для карт {missing}; пропинговать нельзя")
-        # ComfyUI defaults to cuda:0, i.e. the first visible card, so the
-        # default is ordered first in the pin list.
-        order = ([default] + [d for d in devices if d != default]) \
-            if default is not None and default in devices else list(devices)
-        line = "Environment=CUDA_VISIBLE_DEVICES=" + \
-            ",".join(umap[int(d)]["uuid"] for d in order) + "\n"
-        if env_re.search(text):
-            text = env_re.sub(line, text, count=1)
-        else:
-            text = re.sub(r"(^ExecStart=[^\n]*\n)", rf"\1{line}",
-                          text, count=1, flags=re.M)
-    else:
-        text = env_re.sub("", text, count=1)
-    # B3: keep the previous unit text next to the file before overwriting it,
-    # so a failed daemon-reload/restart below can roll back instead of leaving
-    # the daemon on a configuration nobody can restore by hand.
-    bak = comfy.UNIT_PATH.parent / (comfy.UNIT_PATH.name + ".rigweb-bak")
-    backed_up = _backup_unit(bak)
-    # mkstemp gives an unpredictable 0600 path, so the privileged copy cannot
-    # be redirected through a pre-created symlink (COMFY-5/C17).
-    fd, tmp = tempfile.mkstemp(prefix="rigweb-comfyui-", suffix=".service")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        r = subprocess.run(["sudo", "-n", "cp", "--", tmp, str(comfy.UNIT_PATH)],
-                           capture_output=True, text=True, timeout=10)
-    finally:
+    so the change stays idempotent).
+
+    The whole operation is serialized by ``_device_lock`` (C7)."""
+    with _device_lock:
+        import comfy
         try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-    if r.returncode != 0:
-        raise RuntimeError((r.stderr or "cannot write the unit").strip()[:300])
-    # B3: daemon-reload used to be fire-and-forget; a failed one would restart
-    # the daemon on a half-loaded configuration with the old unit text already
-    # gone. Check it and roll the file back when it fails.
-    try:
-        r = _systemctl("daemon-reload")
-        detail = "" if r.returncode == 0 else \
-            (r.stderr or r.stdout or "daemon-reload failed").strip()[:300]
-    except Exception as exc:  # noqa: BLE001 - a sudo/systemd error is a reload failure
-        detail = f"daemon-reload failed: {exc}"
-    if detail:
-        raise RuntimeError(
-            f"comfyui: {detail}; {_rollback_unit(bak, backed_up)}")
-    try:
-        action("restart")
-    except Exception as exc:  # noqa: BLE001 - any restart failure rolls back
-        raise RuntimeError(
-            f"comfyui: restart failed ({exc}); "
-            f"{_rollback_unit(bak, backed_up)}") from exc
+            text = comfy.UNIT_PATH.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            # The readers above parse with errors="replace" because they only
+            # read; this text is written back, so replacement characters would
+            # corrupt the unit — refuse instead (app.py answers 502 with it).
+            raise RuntimeError(
+                f"cannot edit the unit: it is not valid UTF-8 ({exc})") from exc
+        # B3: the --cuda-device addition must land on the ExecStart line that
+        # runs main.py only: a bare "main.py" search also matches a comment above
+        # it and would corrupt the unit. No such line — nothing to extend, say so.
+        exec_re = re.compile(r"^\s*ExecStart=.*main\.py.*$", re.M)
+        # K23: the value may be «all» or a comma-separated index list with
+        # spaces after the commas («--cuda-device 0, 1» from a hand-edited
+        # unit); the pattern must cover the whole list, or the rewrite would
+        # leave its tail («all 1») behind.
+        cuda_re = re.compile(r"--cuda-device[ =]\S+(?:[ \t]+\d+)*")
+        if cuda_re.search(text):
+            text = cuda_re.sub("--cuda-device all", text)
+        elif exec_re.search(text):
+            text = exec_re.sub(r"\g<0> --cuda-device all", text, count=1)
+        else:
+            raise RuntimeError("unit has no main.py ExecStart to extend")
+        text = re.sub(r"\s*--default-device[ =]\d+", "", text)
+        env_re = re.compile(r"^\s*Environment=CUDA_VISIBLE_DEVICES=[^\n]*\n?", re.M)
+        if devices:
+            umap = _gpu_info()
+            missing = [int(d) for d in devices if int(d) not in umap]
+            if missing:
+                raise RuntimeError(f"нет UUID для карт {missing}; пропинговать нельзя")
+            # ComfyUI defaults to cuda:0, i.e. the first visible card, so the
+            # default is ordered first in the pin list.
+            order = ([default] + [d for d in devices if d != default]) \
+                if default is not None and default in devices else list(devices)
+            line = "Environment=CUDA_VISIBLE_DEVICES=" + \
+                ",".join(umap[int(d)]["uuid"] for d in order) + "\n"
+            if env_re.search(text):
+                text = env_re.sub(line, text, count=1)
+            else:
+                text = re.sub(r"(^ExecStart=[^\n]*\n)", rf"\1{line}",
+                              text, count=1, flags=re.M)
+        else:
+            text = env_re.sub("", text, count=1)
+        # B3: keep the previous unit text next to the file before overwriting it,
+        # so a failed daemon-reload/restart below can roll back instead of leaving
+        # the daemon on a configuration nobody can restore by hand.
+        bak = comfy.UNIT_PATH.parent / (comfy.UNIT_PATH.name + ".rigweb-bak")
+        backed_up = _backup_unit(bak)
+        # mkstemp gives an unpredictable 0600 path, so the privileged copy cannot
+        # be redirected through a pre-created symlink (COMFY-5/C17).
+        fd, tmp = tempfile.mkstemp(prefix="rigweb-comfyui-", suffix=".service")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            r = subprocess.run(["sudo", "-n", "cp", "--", tmp, str(comfy.UNIT_PATH)],
+                               capture_output=True, text=True, timeout=10)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or "cannot write the unit").strip()[:300])
+        # B3: daemon-reload used to be fire-and-forget; a failed one would restart
+        # the daemon on a half-loaded configuration with the old unit text already
+        # gone. Check it and roll the file back when it fails.
+        try:
+            r = _systemctl("daemon-reload")
+            detail = "" if r.returncode == 0 else \
+                (r.stderr or r.stdout or "daemon-reload failed").strip()[:300]
+        except Exception as exc:  # noqa: BLE001 - a sudo/systemd error is a reload failure
+            detail = f"daemon-reload failed: {exc}"
+        if detail:
+            # The daemon never went down here (the restart below is what
+            # brings it up), so the rollback does not retry a restart.
+            raise RuntimeError(
+                f"comfyui: {detail}; {_rollback_unit(bak, backed_up)}")
+        try:
+            action("restart")
+        except Exception as exc:  # noqa: BLE001 - any restart failure rolls back
+            # C5: the failed restart left the daemon down — the rollback must
+            # bring it back (best effort) and say what actually happened.
+            raise RuntimeError(
+                f"comfyui: restart failed ({exc}); "
+                f"{_rollback_unit(bak, backed_up, bring_back=True)}") from exc
