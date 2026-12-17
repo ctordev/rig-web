@@ -9,9 +9,13 @@ WireGuard shows no control rather than a dead one.
 Every sudo invocation leaves a line in the journal (sudo logs itself), so
 the status poll is throttled two ways: the payload is cached for _TTL_SEC
 and `configured()` for _CONF_TTL_SEC, no matter how many tabs ask. The
-state is read from the PLAIN `wg show` text — this rig's wg-tools
-(v1.0.20250521) refuses the `json` argument outright. Handshake ages come
-from the machine-readable `wg show <iface> latest-handshakes` dump
+caches are single-flight (F1, TTLCache.get_or_set): a wave of pollers
+meeting an expired entry runs the sudo probe once, the rest wait on the
+key's lock — the old hand-rolled dicts let every concurrent poller spawn
+its own probe. The state is read from the PLAIN `wg show` text — this
+rig's wg-tools (v1.0.20250521) refuses the `json` argument outright.
+Handshake ages come from the machine-readable
+`wg show <iface> latest-handshakes` dump
 (<pubkey>\\t<unix-epoch>, stable for years); the plain view's human
 durations («1 minute, 23 seconds ago», «Never») are only the fallback —
 the old code float()'d them under a plural «latest handshakes:» prefix
@@ -29,18 +33,55 @@ import threading
 import time
 
 import config
+from collectors._util import TTLCache
 
-_LOCK = threading.Lock()
 # Вся toggle-операция целиком (чтение состояния -> wg-quick -> инвалидация
-# кэша -> сбор нового статуса).  _LOCK выше держался лишь вокруг кэша, и
-# два параллельных клика ползунка оба видели already=False: второй
-# wg-quick падал «already exists» и UI получал 502 вместо идемпотентного
-# успеха.
+# кэша -> сбор нового статуса).  Два параллельных клика ползунка оба видели
+# already=False: второй wg-quick падал «already exists» и UI получал 502
+# вместо идемпотентного успеха.
 _ACTION_LOCK = threading.Lock()
 _TTL_SEC = 15.0        # status cache; also caps the sudo spawns per minute
 _CONF_TTL_SEC = 60.0   # configured() changes on a human timescale
-_CACHE: dict = {"ts": 0.0, "data": None}
-_CONF_CACHE: dict = {"ts": 0.0, "val": None}
+
+
+class _StampCache(TTLCache):
+    """TTLCache with the small dict surface the old hand-rolled caches had.
+
+    The status and configured caches used to be plain dicts
+    ``{"ts": ..., "data"/"val": ...}``: the QA suite resets them with
+    ``update(ts=0.0, ...)`` and the K9 regression test reads the stamp with
+    ``["ts"]``.  The shim keeps that surface — ``update`` empties the cache,
+    ``["ts"]`` reports when the entry was last stored — so the migration to
+    the single-flight TTLCache changes no caller.  ``set`` stamps after the
+    value exists (get_or_set calls it only once the factory returned), which
+    is the K9 rule: the stamp must never predate the sudo probe.
+    """
+
+    def __init__(self, ttl: float):
+        super().__init__(ttl)
+        self._last_ts = 0.0
+
+    def set(self, key, value, ttl=None):
+        result = super().set(key, value, ttl)
+        self._last_ts = self._clock()
+        return result
+
+    def update(self, ts=0.0, **_ignored):
+        """Legacy reset only: ``update(ts=0.0, val=None)`` empties the cache."""
+        self.clear()
+        self._last_ts = float(ts) if ts is not None else self._clock()
+
+    def __getitem__(self, key):
+        if key == "ts":
+            return self._last_ts
+        raise KeyError(key)
+
+
+_CACHE = _StampCache(_TTL_SEC)
+_CONF_CACHE = _StampCache(_CONF_TTL_SEC)
+# one entry per cache: the last status build, the last configured() answer
+_STATUS_KEY = "status"
+_CONF_KEY = "configured"
 
 _UNITS = {"B": 1.0, "KiB": 2**10, "MiB": 2**20, "GiB": 2**30}
 
@@ -209,6 +250,19 @@ def _show() -> dict | None:
     return {"interface": iface, "peers": peers}
 
 
+def _probe_configured(path: str) -> bool:
+    """The cached configured() factory: sudo `test -f` on the conf path.
+
+    A spawn failure is a False like any other failure — and it is cached
+    for the ttl, exactly as the pre-TTLCache code did."""
+    try:
+        r = subprocess.run(["sudo", "-n", "test", "-f", path],
+                           capture_output=True, timeout=5)
+        return r.returncode == 0
+    except Exception:  # noqa: BLE001 - no sudo: no button, not an error
+        return False
+
+
 def configured() -> bool:
     """A wg-quick config for the interface exists: the button's precondition.
 
@@ -219,30 +273,27 @@ def configured() -> bool:
     path = _conf_path()
     if os.path.isfile(path):
         return True
-    now = time.monotonic()
-    with _LOCK:
-        if (_CONF_CACHE["val"] is not None
-                and now - _CONF_CACHE["ts"] < _CONF_TTL_SEC):
-            return bool(_CONF_CACHE["val"])
-    try:
-        r = subprocess.run(["sudo", "-n", "test", "-f", path],
-                           capture_output=True, timeout=5)
-        val = r.returncode == 0
-    except Exception:  # noqa: BLE001 - no sudo: no button, not an error
-        val = False
-    with _LOCK:
-        # K9: stamp AFTER the probe — sudo can take seconds (its timeout is
-        # 5 s), and a pre-call stamp would store an entry that is already
-        # stale (or expires immediately) by the time it is written.
-        _CONF_CACHE.update(ts=time.monotonic(), val=val)
-    return val
+    # Single-flight (F1): a wave of pollers meeting the expired cache runs
+    # the sudo probe once — the rest wait on the key's lock instead of
+    # spawning their own.  The stamp lands after the probe (K9): get_or_set
+    # stores only once the factory returned.  The ttl is read from the
+    # module global on every call, so the knob stays patchable.
+    return bool(_CONF_CACHE.get_or_set(
+        _CONF_KEY, lambda: _probe_configured(path), ttl=_CONF_TTL_SEC))
 
 
 def status() -> dict:
     """The channel state the button renders; cached for _TTL_SEC."""
-    with _LOCK:
-        if _CACHE["data"] is not None and time.monotonic() - _CACHE["ts"] < _TTL_SEC:
-            return dict(_CACHE["data"])
+    # Single-flight (F1): N parallel pollers on an expired cache run the
+    # whole build once; the ttl is read from the module global on every
+    # call so the knob stays patchable.  Callers keep getting their own
+    # copy, as before.
+    out = _CACHE.get_or_set(_STATUS_KEY, _build_status, ttl=_TTL_SEC)
+    return dict(out)
+
+
+def _build_status() -> dict:
+    """The uncached status build — the get_or_set factory."""
     out = {
         "configured": configured(),
         "iface": config.VPN_IFACE,
@@ -278,9 +329,7 @@ def status() -> dict:
             out["tx_mib"] = round(sum(tx), 1) if tx else None
             out["endpoint"] = next((p["endpoint"] for p in peers
                                     if p.get("endpoint")), None)
-    with _LOCK:
-        _CACHE.update(ts=time.monotonic(), data=out)
-    return dict(out)
+    return out
 
 
 def set_up(up: bool) -> dict:
@@ -293,16 +342,16 @@ def set_up(up: bool) -> dict:
 
     Вся операция — под _ACTION_LOCK: два параллельных toggle раньше оба
     видели already=False, и второй wg-quick падал «already exists» (502);
-    _LOCK вокруг кэша параллельность не исключал.  Последовательные
-    вызовы работают как прежде."""
+    кэш сам по себе параллельность не исключал (и не исключает:
+    single-flight дедуплицирует лишь промах одного ключа).
+    Последовательные вызовы работают как прежде."""
     iface = _checked_iface()
     with _ACTION_LOCK:
         if not configured():
             raise RuntimeError(f"интерфейс {iface} не сконфигурирован")
         already = _show() is not None
         if (up and already) or (not up and not already):
-            with _LOCK:
-                _CACHE.update(ts=0.0, data=None)
+            _CACHE.invalidate(_STATUS_KEY)
             return status()
         r = subprocess.run(
             ["sudo", "-n", "wg-quick", "up" if up else "down", iface],
@@ -310,6 +359,5 @@ def set_up(up: bool) -> dict:
         )
         if r.returncode != 0:
             raise RuntimeError((r.stderr or r.stdout or "wg-quick failed").strip()[:300])
-        with _LOCK:
-            _CACHE.update(ts=0.0, data=None)
+        _CACHE.invalidate(_STATUS_KEY)
         return status()

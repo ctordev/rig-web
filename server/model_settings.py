@@ -13,9 +13,7 @@ app (циклических импортов нет).
 import fnmatch
 import json
 import logging
-import os
 import shutil
-import tempfile
 import threading
 from pathlib import Path
 
@@ -26,6 +24,7 @@ import collectors
 import config
 import starter_args
 import strata as models_ctl
+from collectors._util import atomic_write
 
 # Имя логгера намеренно «rig-web.app»: строка «settings: GPUs at start» в
 # журнале не должна менять вид после выноса блока в модуль (ноль
@@ -60,28 +59,13 @@ _SETTINGS_WRITE_LOCK = threading.Lock()
 
 def _write_config_atomic(path: Path, text: str) -> None:
     """Атомарно записать конфиг, сохранив mode исходника."""
-    mode = path.stat().st_mode & 0o7777
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp",
-                                    dir=str(path.parent))
-    try:
-        os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fd = -1
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_name, path)
-    except Exception:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    # K7: the shared helper fsyncs the directory after os.replace, so the
+    # rename itself is durable — the old hand-rolled write stopped at the
+    # replace and a power cut could leave the config missing or stale.  The
+    # mode is stat'ed here, explicitly: the helper keeps mkstemp's private
+    # 0600 when mode is not given, and a run config must keep the mode the
+    # setup wrote it with.
+    atomic_write(path, text, mode=path.stat().st_mode & 0o7777)
 
 
 def _model_row(model_id: str) -> dict | None:

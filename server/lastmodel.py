@@ -12,14 +12,14 @@
   НЕ запускается повторно; запомненная running-модель (ре)запускается;
   остановленная — нет.
 
-Запись атомарная (tmp + os.replace) под замком: поток автозапуска и
-start/stop-запросы пишут в файл параллельно.
+Запись атомарная (tmp + os.replace + fsync каталога) под замком: поток
+автозапуска и start/stop-запросы пишут в файл параллельно.
 """
 import json
-import os
 import threading
 
 import config
+from collectors._util import atomic_write
 
 _LOCK = threading.Lock()
 
@@ -51,15 +51,18 @@ def _write(model_id, running):
         try:
             target = path()
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_suffix(".tmp")
-            # flush+fsync до replace: без него os.replace публикует файл,
-            # данные которого могут остаться только в кэше ядра — после
-            # перезагрузки журнал перечитывается пустым или оборванным
-            with open(tmp, "w", encoding="utf-8") as fh:
-                fh.write(payload)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, target)
+            # Mode, deliberately not tightened to mkstemp's private 0600:
+            # an existing journal keeps its own mode (a deploy or a hand
+            # chmod may have set it); a fresh file gets 0o644 — what the
+            # old open() under the usual umask produced.
+            try:
+                mode = target.stat().st_mode & 0o7777
+            except OSError:
+                mode = 0o644
+            # tmp + replace + directory fsync in the shared helper (K7):
+            # without the directory fsync the rename is not durable, and a
+            # power cut can leave the journal empty or torn after a reboot
+            atomic_write(target, payload, mode=mode)
         except OSError:
             # Журнал вспомогательный: полный диск или чужой каталог не должны
             # ронять start/stop — автозапуск просто пойдёт по пустому журналу.
