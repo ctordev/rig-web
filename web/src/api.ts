@@ -13,5 +13,5 @@ export * from "./api/derive";
 export * from "./api/format";
 export * from "./api/storage";
 
-export { SseChannel, subscribeSse } from "./sse";
+export { SseChannel, subscribeSse, backoffDelay } from "./sse";
 export type { SseStatus, SseSubscriber } from "./sse";

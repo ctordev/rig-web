@@ -546,6 +546,10 @@ export type ComfyProgress = {
   node_class?: string | null;
   /** mirror link state: "up" | "down" (older servers omit it) */
   link?: string | null;
+  /** epoch seconds of the last /ws status frame behind the progress; the
+   *  current backend always sends it (typed optional like `link`: older
+   *  servers may omit it). The UI does not read it yet */
+  status_updated?: number;
 };
 
 /** one stage's timing estimate from the run log (model, class, measured
@@ -666,8 +670,6 @@ export interface StatsBucket {
   /** seconds the collectors actually measured in this bucket (0 = no data) */
   measured_sec: number;
   api_cost_usd: number;
-  /** what the cache hits saved in this bucket */
-  saved_usd: number;
 }
 
 export interface StatsModel {
@@ -683,7 +685,6 @@ export interface StatsModel {
   decode_ms: number;
   last_ts: number;
   api_cost_usd: number;
-  saved_usd: number;
   /** false when the model has no starter on the rig anymore — the journal
    *  outlives the config; absent when the backend is older */
   active?: boolean;
@@ -738,7 +739,6 @@ export interface StatsResponse {
     decode_ms: number;
     api_cost_usd: number;
     api_cost_rub: number;
-    cache_saved_usd: number;
     energy_wh: { gpu: number; cpu: number };
     /** seconds the collectors actually measured in the window */
     measured_sec: number;

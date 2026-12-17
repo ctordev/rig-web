@@ -542,6 +542,15 @@ span.hint {
   background: var(--danger-solid);
 }
 
+/* the VPN toggle armed by the first click: the track keeps its up/off/stale
+   colour and an outline marks «the next click within 5 s fires wg-quick» —
+   down drops the tunnel routes, so the toggle is two-press like every
+   destructive control */
+.switch[data-state="armed"] .switch-track {
+  outline: 2px solid var(--warn-solid);
+  outline-offset: 2px;
+}
+
 .dash-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

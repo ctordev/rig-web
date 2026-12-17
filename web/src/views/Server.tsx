@@ -7,11 +7,12 @@
 // session (the button for a hung process: it takes the whole job tree down),
 // × ends it; both confirm with a second click, like the power buttons.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { Badge, Card } from "../components/ui";
+import { TERM_THEME } from "../components/termTheme";
 import { useArmConfirm } from "../components/useArmConfirm";
 import { useGuardedFetch } from "../components/useGuardedFetch";
 import {
@@ -26,30 +27,6 @@ import {
 } from "../api";
 
 type ConnState = "connecting" | "open" | "closed" | "exit";
-
-const TERM_THEME = {
-  background: "#0d1119",
-  foreground: "#d5dee8",
-  cursor: "#7ee2a8",
-  cursorAccent: "#0d1119",
-  selectionBackground: "#264f7880",
-  black: "#0d1119",
-  red: "#e06c75",
-  green: "#98c379",
-  yellow: "#e5c07b",
-  blue: "#61afef",
-  magenta: "#c678dd",
-  cyan: "#56b6c2",
-  white: "#d5dee8",
-  brightBlack: "#5c6370",
-  brightRed: "#e06c75",
-  brightGreen: "#98c379",
-  brightYellow: "#e5c07b",
-  brightBlue: "#61afef",
-  brightMagenta: "#c678dd",
-  brightCyan: "#56b6c2",
-  brightWhite: "#ffffff",
-};
 
 /** Russian plural: 1 сессия / 2 сессии / 5 сессий */
 function pluralSessions(n: number): string {
@@ -552,7 +529,9 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
   );
 }
 
-export default function Server() {
+// memo: App re-renders at 2 Hz off the SSE stream; this tab takes no props,
+// so without memo every tick re-rendered the terminal registry for nothing
+export default memo(function Server() {
   const powerArm = useArmConfirm<"reboot" | "shutdown">();
   const [msg, setMsg] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
 
@@ -563,12 +542,18 @@ export default function Server() {
     try {
       const d = await powerAction(action);
       if (d.ok) {
+        // the contract carries the delay (delay_s): print the server's own
+        // number instead of a hardcoded «~1 с» that would lie the moment the
+        // backend changes it; an older backend without the field keeps ~1 с
+        const delay = typeof d.delay_s === "number" && Number.isFinite(d.delay_s)
+          ? `через ~${Math.max(0, Math.round(d.delay_s))} с`
+          : "через ~1 с";
         setMsg({
           tone: "warn",
           text:
             action === "reboot"
-              ? "команда отправлена: сервер перезагрузится через ~1 с"
-              : "команда отправлена: сервер выключится через ~1 с",
+              ? `команда отправлена: сервер перезагрузится ${delay}`
+              : `команда отправлена: сервер выключится ${delay}`,
         });
       } else {
         setMsg({ tone: "err", text: `ошибка: ${d.error ?? "неизвестная ошибка"}` });
@@ -612,4 +597,4 @@ export default function Server() {
       <TerminalManager wide />
     </div>
   );
-}
+});

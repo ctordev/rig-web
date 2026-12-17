@@ -5,39 +5,36 @@
 // a per-model table, an editable price list with a dedicated cached-token price
 // (cost is recomputed retroactively on read) and a journal reset.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
+  bucketLabel,
+  compact,
   errorText,
   fetchStats,
   fmtClock,
+  fmtHours,
+  fmtRub,
   fmtUsd,
+  fmtWh,
+  fromYmd,
+  plain,
   resetStats,
   savePrices,
   storageGet,
   storageRemove,
   storageSet,
   usePoll,
+  ymd,
   type Prices,
   type StatsRange,
   type StatsResponse,
   type StatsWindow,
 } from "../api";
+import { Bars } from "../components/Bars";
 import { Badge, Card, Stats as StatRow } from "../components/ui";
+import { useArmConfirm } from "../components/useArmConfirm";
 import { useGuardedFetch } from "../components/useGuardedFetch";
 import { C } from "../palette";
-
-// phone breakpoint for the bar labels; a change listener (not a matchMedia
-// read in render) so the label density follows rotations/resizes
-function useNarrow(query = "(max-width: 700px)"): boolean {
-  const [narrow, setNarrow] = useState(() => window.matchMedia(query).matches);
-  useEffect(() => {
-    const mq = window.matchMedia(query);
-    const onChange = () => setNarrow(mq.matches);
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, [query]);
-  return narrow;
-}
 
 const WINDOWS: { id: StatsWindow; label: string }[] = [
   { id: "day", label: "Сутки" },
@@ -56,250 +53,6 @@ const PRESETS: Prices[] = [
   { label: "claude-sonnet", price_in_usd: 3, price_cached_usd: 0.3, price_out_usd: 15, usd_rub: 90, tariff_rub_kwh: 6 },
   { label: "llama-3.3-70b", price_in_usd: 0.61, price_cached_usd: 0.61, price_out_usd: 0.87, usd_rub: 90, tariff_rub_kwh: 6 },
 ];
-
-// ------------------------------------------------------------------ formats
-
-const compact = new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 1 });
-const plain = new Intl.NumberFormat("ru-RU");
-
-function fmtRub(v: number | undefined): string {
-  if (v === undefined || !Number.isFinite(v)) return "—";
-  return `${v >= 100 ? plain.format(Math.round(v)) : v.toFixed(2)} ₽`;
-}
-
-function fmtWh(wh: number | undefined): string {
-  if (wh === undefined || !Number.isFinite(wh)) return "—";
-  if (wh <= 0) return "—";
-  if (wh >= 1000) return `${(wh / 1000).toFixed(2)} кВт·ч`;
-  if (wh < 10) return `${wh.toFixed(1)} Вт·ч`;
-  return `${wh.toFixed(0)} Вт·ч`;
-}
-
-function fmtHours(ms: number | undefined): string {
-  if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return "—";
-  const h = ms / 3_600_000;
-  if (h >= 1) return `${h.toFixed(1)} ч`;
-  const m = ms / 60_000;
-  return m >= 1 ? `${m.toFixed(0)} мин` : `${Math.round(ms / 1000)} с`;
-}
-
-function bucketLabel(t: number, bucketSec: number): string {
-  const d = new Date(t * 1000);
-  return bucketSec >= 86400
-    ? d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" })
-    : d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-}
-
-/** local YYYY-MM-DD for <input type="date"> */
-function ymd(sec: number): string {
-  const d = new Date(sec * 1000);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function fromYmd(s: string): number | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
-  const t = new Date(`${s}T00:00:00`).getTime() / 1000;
-  return Number.isFinite(t) ? t : null;
-}
-
-// --------------------------------------------------------------------- bars
-
-interface Series {
-  label: string;
-  color: string;
-  values: number[];
-  /** bars stack; lines overlay the same scale */
-  kind?: "bar" | "line";
-}
-
-/** ~4 gridlines at round steps (1/2/5 × 10^n) with the top rounded up */
-function niceScale(max: number): { top: number; step: number } {
-  if (!(max > 0)) return { top: 1, step: 0.25 };
-  const pow = 10 ** Math.floor(Math.log10(max / 4));
-  const m = max / 4 / pow;
-  const step = (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * pow;
-  return { top: Math.ceil(max / step) * step, step };
-}
-
-/**
- * Column chart with a real Y scale: round gridlines with labels, a dashed
- * average line over buckets that have data, value labels above the columns
- * when there are few of them, a hover crosshair + tooltip listing every
- * series (the native <title> could not compete), and an optional click
- * action per column (day drill-down). Small series stay visible thanks to a
- * minimum bar height — the exact value is in the tooltip.
- */
-function Bars({
-  series,
-  labels,
-  fmt,
-  onBarClick,
-  clickHint,
-  extra,
-  showAvg = true,
-}: {
-  series: Series[];
-  labels: string[];
-  fmt: (v: number) => string;
-  onBarClick?: (i: number) => void;
-  clickHint?: string;
-  /** extra tooltip lines for bucket i */
-  extra?: (i: number) => string[];
-  showAvg?: boolean;
-}) {
-  const [hover, setHover] = useState<number | null>(null);
-  const bars = series.filter((s) => s.kind !== "line");
-  const lines = series.filter((s) => s.kind === "line");
-  const totals = labels.map((_, i) => bars.reduce((s, x) => s + (x.values[i] ?? 0), 0));
-  const max = Math.max(0, ...totals, ...lines.flatMap((s) => s.values));
-  const { top, step } = niceScale(max);
-  const ticks: number[] = [];
-  for (let v = step; v <= top + step / 2; v += step) ticks.push(v);
-  const n = Math.max(labels.length, 1);
-  const bw = 100 / n;
-  const pad = Math.min(bw * 0.15, 0.9);
-  // eight labels across on desktop, six on phones — «05.12» at 12 px clips
-  // in a ~260 px plot; the breakpoint arrives through a change listener
-  const narrow = useNarrow();
-  const every = Math.max(1, Math.ceil(n / (narrow ? 6 : 8)));
-  // average of the bucket sums over buckets that actually have data
-  const activeN = totals.filter((t) => t > 0).length;
-  const avg = showAvg && activeN > 0 ? totals.reduce((s, t) => s + t, 0) / activeN : 0;
-  const y = (v: number) => 100 - (Math.min(v, top) / top) * 100;
-  const tipLeft = hover === null ? 0 : (hover + 0.5) * bw;
-  const tipShift = tipLeft < 34 ? "0" : tipLeft > 66 ? "-100%" : "-50%";
-  return (
-    <div className="bars">
-      <div className="bars-plot">
-        <div className="bars-grid mono">
-          {ticks.map((v) => (
-            <span key={v} style={{ bottom: `${(v / top) * 100}%` }}>
-              {fmt(v)}
-            </span>
-          ))}
-        </div>
-        <div className="bars-canvas" onMouseLeave={() => setHover(null)}>
-          <svg className="bars-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
-            {ticks.map((v) => (
-              <line key={v} x1="0" y1={y(v)} x2="100" y2={y(v)} className="bars-gridline" vectorEffect="non-scaling-stroke" />
-            ))}
-            <line x1="0" y1="0.5" x2="100" y2="0.5" className="bars-topline" vectorEffect="non-scaling-stroke" />
-            {hover !== null && <rect x={hover * bw} y="0" width={bw} height="100" className="bars-hover" />}
-            {labels.map((_, i) => (
-              <g key={i}>
-                {(() => {
-                  let acc = 0;
-                  return bars.map((s) => {
-                    const v = s.values[i] ?? 0;
-                    if (v <= 0) return null;
-                    const h = Math.min(Math.max((v / top) * 100, 1.6), 100 - acc);
-                    acc += h;
-                    return (
-                      <rect key={s.label} x={i * bw + pad} y={100 - acc} width={Math.max(bw - pad * 2, 0.4)} height={h} style={{ fill: s.color }} />
-                    );
-                  });
-                })()}
-              </g>
-            ))}
-            {avg > 0 && (
-              <line x1="0" y1={y(avg)} x2="100" y2={y(avg)} className="bars-avg" vectorEffect="non-scaling-stroke" />
-            )}
-            {lines.map((s) => {
-              // skip the dead zero stretch at the edges: a ledger that starts
-              // mid-period would otherwise draw a flat line along the axis
-              const nz = s.values.map((v, i) => (v > 0 ? i : -1)).filter((i) => i >= 0);
-              if (nz.length === 0) return null;
-              const pts: string[] = [];
-              for (let i = nz[0]; i <= nz[nz.length - 1]; i++) {
-                pts.push(`${(i + 0.5) * bw},${y(s.values[i] ?? 0)}`);
-              }
-              return (
-                <polyline key={s.label} points={pts.join(" ")} className="bars-line" style={{ stroke: s.color }} vectorEffect="non-scaling-stroke" />
-              );
-            })}
-            {labels.map((_, i) => (
-              <rect
-                key={`hit${i}`}
-                className={`bars-hit${onBarClick ? " bars-hit-act" : ""}`}
-                x={i * bw}
-                y={0}
-                width={bw}
-                height={100}
-                fill="transparent"
-                onMouseEnter={() => setHover(i)}
-                // touch has no hover: a tap shows the tooltip on charts
-                // without a drill-down, and a second tap hides it again
-                onClick={() =>
-                  onBarClick ? onBarClick(i) : setHover((h) => (h === i ? null : i))
-                }
-              />
-            ))}
-          </svg>
-          {n <= 14 &&
-            totals.map((t, i) =>
-              t > 0 ? (
-                <span key={i} className="bars-val mono" style={{ left: `${(i + 0.5) * bw}%`, bottom: `calc(${(t / top) * 100}% + 3px)` }}>
-                  {fmt(t)}
-                </span>
-              ) : null
-            )}
-          {hover !== null && hover < labels.length && (
-            <div className="bars-tip" style={{ left: `${tipLeft}%`, transform: `translateX(${tipShift})` }}>
-              <div className="bars-tip-title">
-                {labels[hover]}
-                {onBarClick && clickHint ? ` — ${clickHint}` : ""}
-              </div>
-              {bars.map((s) => (
-                <div key={s.label} className="bars-tip-row">
-                  <i style={{ background: s.color }} />
-                  <span>{s.label}</span>
-                  <b className="mono">{fmt(s.values[hover] ?? 0)}</b>
-                </div>
-              ))}
-              {lines.map((s) => (
-                <div key={s.label} className="bars-tip-row">
-                  <i className="bars-tip-line" style={{ background: s.color }} />
-                  <span>{s.label}</span>
-                  <b className="mono">{fmt(s.values[hover] ?? 0)}</b>
-                </div>
-              ))}
-              {bars.length > 1 && (
-                <div className="bars-tip-row bars-tip-sum">
-                  <span>итого</span>
-                  <b className="mono">{fmt(totals[hover] ?? 0)}</b>
-                </div>
-              )}
-              {extra?.(hover).map((row, k) => (
-                <div key={k} className="bars-tip-extra">
-                  {row}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-      <div className="bars-x mono">
-        {labels.map((lab, i) => (
-          <span key={i} className="bars-xi">{i % every === 0 ? lab : ""}</span>
-        ))}
-      </div>
-      <div className="bars-legend">
-        {series.map((s) => (
-          <span key={s.label}>
-            <i className={s.kind === "line" ? "bars-legend-line" : ""} style={{ background: s.color }} />
-            {s.label}
-          </span>
-        ))}
-        {avg > 0 && (
-          <span>
-            <i className="bars-legend-line" style={{ background: "var(--text-faint)" }} />
-            в среднем {fmt(avg)}
-          </span>
-        )}
-      </div>
-    </div>
-  );
-}
 
 // -------------------------------------------------------------------- form
 
@@ -329,7 +82,10 @@ function toForm(p: Prices): PriceForm {
 
 // --------------------------------------------------------------------- view
 
-export function Stats() {
+// memo: App re-renders at 2 Hz off the SSE stream; this tab takes no props
+// and reads no stream itself, so without memo every tick re-rendered the
+// whole per-model table (hundreds of SVG nodes) for nothing
+export const Stats = memo(function Stats() {
   // the period: a preset chip or a manual/drilled custom range; the custom
   // range survives a reload (localStorage)
   const [range, setRange] = useState<StatsRange | null>(() => {
@@ -375,7 +131,12 @@ export function Stats() {
   const dirty = useRef(false);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const [confirmReset, setConfirmReset] = useState(false);
+  // full-journal reset: the same two-press arming as every other destructive
+  // control, with the shared 5 s window — an armed wipe button must not sit
+  // armed indefinitely (the 2026-12-11 incident: a manual reset wiped the
+  // whole journal with no backup)
+  const resetArm = useArmConfirm<"reset">();
+  const armedReset = resetArm.armed === "reset";
 
   // one timer for the save/reset message: a newer message replaces the
   // pending clear instead of stacking timers; successes clear in 2.5 s,
@@ -525,7 +286,6 @@ export function Stats() {
   const onReset = async () => {
     try {
       await resetStats();
-      setConfirmReset(false);
       showMsg("журнал очищен", 2500);
       load();
     } catch (e) {
@@ -900,17 +660,25 @@ export function Stats() {
             </button>
           </div>
           <div className="price-reset">
-            {confirmReset ? (
+            {armedReset ? (
               <>
-                <button type="button" className="btn btn-danger" onClick={onReset}>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => {
+                    // the second press within the 5 s window fires; after it
+                    // the arming is gone with or without a click
+                    if (resetArm.press("reset")) void onReset();
+                  }}
+                >
                   Точно удалить весь журнал?
                 </button>{" "}
-                <button type="button" className="btn" onClick={() => setConfirmReset(false)}>
+                <button type="button" className="btn" onClick={resetArm.disarm}>
                   Отмена
                 </button>
               </>
             ) : (
-              <button type="button" className="btn btn-danger" onClick={() => setConfirmReset(true)}>
+              <button type="button" className="btn btn-danger" onClick={() => resetArm.press("reset")}>
                 Сбросить метрики
               </button>
             )}
@@ -920,4 +688,4 @@ export function Stats() {
       </div>
     </div>
   );
-}
+});

@@ -10,6 +10,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   fmtClock,
   fmtContext,
+  fmtCount,
   fmtNum,
   fmtUptime,
   effRequestState,
@@ -104,11 +105,6 @@ function slotStateClass(state: string | null | undefined): string {
 
 function num(v: number | null | undefined, digits = 0): string {
   return fmtNum(v ?? null, digits);
-}
-
-function fmtTok(v: number | null | undefined): string {
-  if (v === null || v === undefined) return "—";
-  return v.toLocaleString("ru-RU");
 }
 
 function gib(bytes: number | null | undefined, digits = 1): string {
@@ -425,9 +421,9 @@ export function Strata({
           />
           <Stats
             items={[
-              { label: "запросов с загрузки", value: fmtTok(totals.requests) },
-              { label: "prompt токенов", value: fmtTok(totals.prompt_tokens) },
-              { label: "output токенов", value: fmtTok(totals.output_tokens) },
+              { label: "запросов с загрузки", value: fmtCount(totals.requests) },
+              { label: "prompt токенов", value: fmtCount(totals.prompt_tokens) },
+              { label: "output токенов", value: fmtCount(totals.output_tokens) },
               { label: "boot time", value: fmtClock(inst.boot_time ?? null) },
               { label: "источник", value: monitor.source ?? "—" },
             ]}
@@ -506,7 +502,7 @@ export function Strata({
           title="Скорость"
           badge={
             <Badge tone={activeCount > 0 ? "ok" : "dim"}>
-              output всего: {fmtTok(rates.output_tokens_server_counter)}
+              output всего: {fmtCount(rates.output_tokens_server_counter)}
             </Badge>
           }
         >
@@ -629,11 +625,11 @@ export function Strata({
                       : null;
                 const nums =
                   state === "reading" && total != null && total > 0 && read != null && readPct != null
-                    ? `${fmtTok(read)} / ${fmtTok(total)} токенов · ${readPct} %`
+                    ? `${fmtCount(read)} / ${fmtCount(total)} токенов · ${readPct} %`
                     : gen != null && gen > 0
-                      ? `${fmtTok(gen)} токенов${max ? ` / ${fmtTok(max)}` : ""}${rate != null ? ` · ${num(rate, 1)} t/s` : ""}`
+                      ? `${fmtCount(gen)} токенов${max ? ` / ${fmtCount(max)}` : ""}${rate != null ? ` · ${num(rate, 1)} t/s` : ""}`
                       : (total != null && total > 0) || waited != null
-                        ? `${total != null && total > 0 ? `${fmtTok(total)} prompt${waited != null ? " · " : ""}` : ""}${waited != null ? `${num(waited, 1)} с` : ""}`
+                        ? `${total != null && total > 0 ? `${fmtCount(total)} prompt${waited != null ? " · " : ""}` : ""}${waited != null ? `${num(waited, 1)} с` : ""}`
                         : null;
                 const bar =
                   state === "reading" && readPct != null
@@ -692,7 +688,7 @@ export function Strata({
                 <i style={{ background: "var(--green)" }} />Decoding
               </span>
               <span className="legend-chip">
-                <i style={{ background: "var(--violet)" }} />кэш {fmtTok(cacheTokens)} tok
+                <i style={{ background: "var(--violet)" }} />кэш {fmtCount(cacheTokens)} tok
               </span>
             </>
           }
@@ -714,7 +710,7 @@ export function Strata({
                     <div className="slot-body">
                       <div className="slot-line">
                         <span className="slot-k">held</span>
-                        <span className="slot-v mono">{held != null ? `${fmtTok(held)} tok` : "—"}</span>
+                        <span className="slot-v mono">{held != null ? `${fmtCount(held)} tok` : "—"}</span>
                       </div>
                       <div className="slot-line">
                         <span className="slot-k">tok/s</span>
@@ -723,13 +719,13 @@ export function Strata({
                       {c.prompt_tokens != null && (
                         <div className="slot-line">
                           <span className="slot-k">prompt</span>
-                          <span className="slot-v mono">{fmtTok(c.prompt_tokens)} tok</span>
+                          <span className="slot-v mono">{fmtCount(c.prompt_tokens)} tok</span>
                         </div>
                       )}
                       {c.generated != null && (
                         <div className="slot-line">
                           <span className="slot-k">gen</span>
-                          <span className="slot-v mono">{fmtTok(c.generated)} tok</span>
+                          <span className="slot-v mono">{fmtCount(c.generated)} tok</span>
                         </div>
                       )}
                       {c.elapsed_s != null && (
@@ -747,7 +743,7 @@ export function Strata({
                     </div>
                   ) : (
                     <div className="slot-body slot-body-idle">
-                      {held != null && held > 0 ? <>кэш<br />{fmtTok(held)} tok</> : "ожидание"}
+                      {held != null && held > 0 ? <>кэш<br />{fmtCount(held)} tok</> : "ожидание"}
                     </div>
                   )}
                   {/* per-slot speed history lives inside the slot's plate now */}
@@ -822,7 +818,7 @@ export function Strata({
                   const promptLabel =
                     eff === "reading" && (r.prompt_read ?? lv?.prompt_read) != null
                       ? `${num(r.prompt_read ?? lv?.prompt_read)}/${num(r.prompt_tokens ?? lv?.prompt_total)}`
-                      : fmtTok(r.prompt_tokens ?? lv?.prompt_total);
+                      : fmtCount(r.prompt_tokens ?? lv?.prompt_total);
                   return (
                     <tr key={`${r.id ?? "req"}-${i}`}>
                       <td className="mono">{r.id}</td>
@@ -835,7 +831,7 @@ export function Strata({
                       </td>
                       <td className="num">{promptLabel}</td>
                       <td className="num" data-tip={lv && opActive ? "счётчик из /metrics live (у соло-пути своих полей в телеметрии нет)" : undefined}>
-                        {fmtTok(out)}
+                        {fmtCount(out)}
                       </td>
                       <td className="num">{rate != null ? num(rate, 1) : "—"}</td>
                       <td className="num">{r.first_engine_token_s != null ? `${num(r.first_engine_token_s, 2)} с` : "—"}</td>
@@ -905,17 +901,17 @@ export function Strata({
                           {fin ? <Badge tone={fin.tone}>{fin.label}</Badge>
                                : <Badge tone="dim">{r.finish ?? "—"}</Badge>}
                         </td>
-                        <td className="num">{num(r.duration_s, 1)} с</td>
-                        <td className="num">{fmtTok(r.prompt_tokens)}</td>
+                        <td className="num">{r.duration_s != null ? `${num(r.duration_s, 1)} с` : "—"}</td>
+                        <td className="num">{fmtCount(r.prompt_tokens)}</td>
                         <td className="num">{reuse != null ? `${num(reuse, 0)} %` : "—"}</td>
-                        <td className="num">{fmtTok(r.output_tokens)}</td>
+                        <td className="num">{fmtCount(r.output_tokens)}</td>
                         <td className="num" data-tip={r.prompt_ms != null ? `${num(r.prompt_ms, 0)} мс` : undefined}>
                           {prefillRate != null ? num(prefillRate, 0) : "—"}
                         </td>
                         <td className="num" data-tip={r.decode_ms != null ? `${num(r.decode_ms, 0)} мс` : undefined}>
                           {decodeRate != null ? num(decodeRate, 1) : "—"}
                         </td>
-                        <td className="num">{num(r.first_engine_token_s, 2)} с</td>
+                        <td className="num">{r.first_engine_token_s != null ? `${num(r.first_engine_token_s, 2)} с` : "—"}</td>
                       </tr>
                     );
                   })}

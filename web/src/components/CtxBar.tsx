@@ -4,10 +4,7 @@
 // (ctxFill in api.ts): the fullest slot in multi mode, the engine's live
 // operation when no request sits in a slot.
 
-import { ctxFill, type StateSnapshot } from "../api";
-
-const fmt = (v: number | null | undefined): string =>
-  v == null || !Number.isFinite(v) ? "—" : Math.round(v).toLocaleString("ru-RU");
+import { ctxFill, fmtCount, type StateSnapshot } from "../api";
 
 /** Above this share the bar turns red: a context that close leaves no room
  *  for the next turn's prompt and the engine starts evicting. */
@@ -26,7 +23,7 @@ export function CtxBar({ snapshot }: { snapshot: StateSnapshot | null }) {
       <div className="ctx-fill-head">
         <span className="ctx-fill-label">контекст</span>
         <span className="ctx-fill-val mono">
-          {used == null ? "—" : `${fmt(used)} / ${fmt(max)}`}
+          {used == null ? "—" : `${fmtCount(used)} / ${fmtCount(max)}`}
           {pct != null && <span className="ctx-fill-pct"> ({pct.toFixed(1)} %)</span>}
         </span>
       </div>

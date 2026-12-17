@@ -19,6 +19,7 @@ import {
   errorText,
   fetchComfyStatus,
   fmtClock,
+  fmtDuration,
   fmtNum,
   pcieSum,
   storageGet,
@@ -39,23 +40,10 @@ import { useGuardedFetch } from "../components/useGuardedFetch";
 import { tempColor } from "../components/heat";
 import { C, FILL } from "../palette";
 
-const errText = errorText;
-
-/** seconds as «2 ч 5 мин» / «12 мин» / «40 с» */
-function fmtSec(sec: number | null | undefined): string {
-  if (sec === null || sec === undefined || !Number.isFinite(sec) || sec < 0) return "—";
-  const s = Math.round(sec);
-  if (s < 60) return `${s} с`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m} мин ${s % 60} с`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h} ч ${m % 60} мин`;
-  return `${Math.floor(h / 24)} д ${h % 24} ч`;
-}
-
+/** milliseconds as a duration (the shared fmtDuration's units) */
 function fmtMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "—";
-  return fmtSec(ms / 1000);
+  return fmtDuration(ms / 1000);
 }
 
 function fmtSize(run: ComfyRun): string {
@@ -132,6 +120,32 @@ function runTone(status: string): "ok" | "err" | "warn" | "info" | "dim" {
   return "dim";
 }
 
+/** one series per involved card for a single GPU field: the per-card
+ *  histories (temperature, utilisation, VRAM) were byte-identical apart
+ *  from the field they read, so they share one builder. `field` returns
+ *  null for a card that did not report the value — a gap, not zero. */
+function histByField(
+  points: HistoryPoint[],
+  activeIdxs: number[],
+  field: (g: GpuState) => number | null,
+): { times: number[]; series: (number | null)[][] } {
+  // no active card → no series at all, so the chart's placeholder shows
+  // (a non-empty times with zero series would draw a bare empty axis)
+  if (activeIdxs.length === 0) return { times: [], series: [] };
+  const times: number[] = [];
+  const perIdx = new Map<number, (number | null)[]>();
+  for (const idx of activeIdxs) perIdx.set(idx, []);
+  for (const p of points) {
+    if (!p.ts) continue;
+    times.push(p.ts);
+    for (const idx of activeIdxs) {
+      const g = (p.gpus ?? []).find((x) => x.idx === idx);
+      perIdx.get(idx)!.push(g ? field(g) : null);
+    }
+  }
+  return { times, series: activeIdxs.map((idx) => perIdx.get(idx)!) };
+}
+
 export function Comfy({
   latest,
   points,
@@ -185,7 +199,7 @@ export function Comfy({
       setErr(null);
     } catch (e) {
       if (!isCurrent()) return;
-      setErr(errText(e));
+      setErr(errorText(e));
     }
   });
 
@@ -207,7 +221,7 @@ export function Comfy({
       await comfyAction(action);
       await load();
     } catch (e) {
-      setErr(errText(e));
+      setErr(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -225,7 +239,7 @@ export function Comfy({
       await comfyResetStages(model);
       await load();
     } catch (e) {
-      setErr(errText(e));
+      setErr(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -259,7 +273,7 @@ export function Comfy({
       setGpuOpen(false);      // the unit restart is visible in the tab itself
       await load();
     } catch (e) {
-      setErr(errText(e));
+      setErr(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -286,23 +300,10 @@ export function Comfy({
     return [...set].sort((a, b) => a - b);
   }, [cfg, points, gpus]);
   // temperature history of those cards: one series per card
-  const tempHist = useMemo(() => {
-    // no active card → no series at all, so the chart's placeholder shows
-    // (a non-empty times with zero series would draw a bare empty axis)
-    if (activeIdxs.length === 0) return { times: [], series: [] };
-    const times: number[] = [];
-    const perIdx = new Map<number, (number | null)[]>();
-    for (const idx of activeIdxs) perIdx.set(idx, []);
-    for (const p of points) {
-      if (!p.ts) continue;
-      times.push(p.ts);
-      for (const idx of activeIdxs) {
-        const g = (p.gpus ?? []).find((x) => x.idx === idx);
-        perIdx.get(idx)!.push(g?.temp_c ?? null);
-      }
-    }
-    return { times, series: activeIdxs.map((idx) => perIdx.get(idx)!) };
-  }, [points, activeIdxs]);
+  const tempHist = useMemo(
+    () => histByField(points, activeIdxs, (g) => g.temp_c ?? null),
+    [points, activeIdxs],
+  );
   const tempSpecs = useMemo(
     () => activeIdxs.map((idx, i) => ({
       label: `GPU ${idx}`,
@@ -315,21 +316,10 @@ export function Comfy({
   );
   // utilisation, one series per involved card — the temperature chart's
   // shape: the load chart used to follow only the first pinned card
-  const utilHist = useMemo(() => {
-    if (activeIdxs.length === 0) return { times: [] as number[], series: [] as (number | null)[][] };
-    const times: number[] = [];
-    const perIdx = new Map<number, (number | null)[]>();
-    for (const idx of activeIdxs) perIdx.set(idx, []);
-    for (const p of points) {
-      if (!p.ts) continue;
-      times.push(p.ts);
-      for (const idx of activeIdxs) {
-        const g = (p.gpus ?? []).find((x) => x.idx === idx);
-        perIdx.get(idx)!.push(g?.util_pct ?? null);
-      }
-    }
-    return { times, series: activeIdxs.map((idx) => perIdx.get(idx)!) };
-  }, [points, activeIdxs]);
+  const utilHist = useMemo(
+    () => histByField(points, activeIdxs, (g) => g.util_pct ?? null),
+    [points, activeIdxs],
+  );
   const utilSpecs = useMemo(
     () => activeIdxs.map((idx, i) => ({
       label: `GPU ${idx}`,
@@ -338,21 +328,10 @@ export function Comfy({
     [activeIdxs],
   );
   // VRAM, one series per involved card — the same shape as utilisation
-  const vramHist = useMemo(() => {
-    if (activeIdxs.length === 0) return { times: [] as number[], series: [] as (number | null)[][] };
-    const times: number[] = [];
-    const perIdx = new Map<number, (number | null)[]>();
-    for (const idx of activeIdxs) perIdx.set(idx, []);
-    for (const p of points) {
-      if (!p.ts) continue;
-      times.push(p.ts);
-      for (const idx of activeIdxs) {
-        const g = (p.gpus ?? []).find((x) => x.idx === idx);
-        perIdx.get(idx)!.push(g?.mem_used_mib != null ? g.mem_used_mib / 1024 : null);
-      }
-    }
-    return { times, series: activeIdxs.map((idx) => perIdx.get(idx)!) };
-  }, [points, activeIdxs]);
+  const vramHist = useMemo(
+    () => histByField(points, activeIdxs, (g) => (g.mem_used_mib != null ? g.mem_used_mib / 1024 : null)),
+    [points, activeIdxs],
+  );
   const vramSpecs = useMemo(
     () => activeIdxs.map((idx, i) => ({
       label: `GPU ${idx}`,
@@ -457,7 +436,10 @@ export function Comfy({
 
   return (
     <div className="comfy-view">
-      {err && <div className="alert alert-err">{err}</div>}
+      {/* the GPU modal carries the error itself while it is open (applyDevices
+          failures happen there): showing it in both places printed the same
+          text twice, so the top alert yields to the modal */}
+      {err && !gpuOpen && <div className="alert alert-err">{err}</div>}
       <div className="dash-grid comfy-grid">
         <Card
           title="ComfyUI"
@@ -468,7 +450,7 @@ export function Comfy({
           <Stats
             items={[
               { label: "версия", value: st?.version || "—" },
-              { label: "uptime", value: fmtSec(st?.uptime_sec) },
+              { label: "uptime", value: fmtDuration(st?.uptime_sec) },
               { label: "pid", value: st?.pid ? String(st.pid) : "—" },
               { label: "CPU", value: st?.cpu_pct != null ? `${fmtNum(st.cpu_pct, 1)} %` : "—" },
             ]}
@@ -586,7 +568,7 @@ export function Comfy({
                       // feedback there
                       `генерация: ${stageLabel(prog.node_class) ?? "…"}${
                         st?.running?.[0]?.elapsed_sec != null
-                          ? ` · ${fmtSec(st.running[0].elapsed_sec)}`
+                          ? ` · ${fmtDuration(st.running[0].elapsed_sec)}`
                           : ""
                       }`
                   : prog.state === "error"
@@ -635,13 +617,13 @@ export function Comfy({
                     <span className="comfy-stage-label">{stageLabel(t.stage)}</span>
                     <span className="comfy-stage-cls mono">{t.stage}</span>
                     <span className="comfy-stage-num mono">
-                      ~{fmtSec(t.avg_sec)}
+                      ~{fmtDuration(t.avg_sec)}
                     </span>
                     <span className="comfy-stage-runs mono">{t.runs}×</span>
                   </div>
                 ))}
                 {stageGroupTotal > 0 && (
-                  <div className="comfy-stage-total mono">итого ~{fmtSec(stageGroupTotal)}</div>
+                  <div className="comfy-stage-total mono">итого ~{fmtDuration(stageGroupTotal)}</div>
                 )}
               </div>
             )}
@@ -740,7 +722,7 @@ export function Comfy({
               <div className="comfy-job-head">
                 <span className="mono comfy-job-model">{job.primary || job.id}</span>
                 <span className="comfy-job-time">
-                  {job.elapsed_sec != null ? `идёт ${fmtSec(job.elapsed_sec)}` : "в работе"}
+                  {job.elapsed_sec != null ? `идёт ${fmtDuration(job.elapsed_sec)}` : "в работе"}
                 </span>
               </div>
               <div className="hint">{promptLine(job)}</div>

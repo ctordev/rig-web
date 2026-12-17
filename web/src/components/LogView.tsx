@@ -10,7 +10,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Terminal as XTerm } from "@xterm/xterm";
-import { fetchModelLog } from "../api";
+import { backoffDelay, fetchModelLog } from "../api";
+import { TERM_THEME } from "./termTheme";
 import "@xterm/xterm/css/xterm.css"; // styles are small; the JS stays lazy
 
 const RECONNECT_MS = 2000;
@@ -26,13 +27,6 @@ function isUiLogPath(path: string): boolean {
   const name = path.split(/[\\/]/).pop() ?? "";
   return /^rig-web-.+\.log$/i.test(name);
 }
-
-const TERM_THEME = {
-  background: "#0a0e16",
-  foreground: "#c8d3f5",
-  cursor: "#c8d3f5",
-  selectionBackground: "#264f7880",
-};
 
 export function LogView({ modelId, running }: { modelId: string | null; running: boolean }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -84,16 +78,12 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     const queueReconnect = () => {
       if (disposed) return;
       if (reconnect !== null) window.clearTimeout(reconnect);
-      // exponential backoff like the SSE channel (sse.ts): a socket that
-      // keeps dying (a backend restart, a dead rig) must not be retried
-      // every 2 s forever. The jitter keeps every open tab from reconnecting
-      // in the same millisecond; the banner below still appears after
+      // exponential backoff with jitter, the shared helper (sse.ts): a socket
+      // that keeps dying (a backend restart, a dead rig) must not be retried
+      // every 2 s forever; the banner below still appears after
       // FAILURES_BEFORE_ERROR, exactly as before
       const attempts = Math.max(0, failures - 1);
-      const delay = Math.min(
-        RECONNECT_MS * 2 ** attempts * (1 + Math.random() * 0.2),
-        MAX_RECONNECT_MS,
-      );
+      const delay = backoffDelay(RECONNECT_MS, attempts, MAX_RECONNECT_MS);
       reconnect = window.setTimeout(() => {
         reconnect = null;
         connect();

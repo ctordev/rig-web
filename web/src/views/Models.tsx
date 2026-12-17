@@ -518,11 +518,12 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
           badge={logModelId ? <Badge tone="info">{logModelId}</Badge> : undefined}
           className="log-card"
         >
-          {/* pending means the starter process behind the log is alive; with
-              no start in flight, logModelId is by construction the engine's
-              current model (or null with the engine down), so the explicit
-              id comparison used here was a constant */}
-          <LogView modelId={logModelId} running={pending !== null || engineUp} />
+          {/* the lamp reads «процесс движка работает» while the starter behind
+              the log is alive: this tab's pending start, the daemon's own load
+              guard (a load started in another tab streams its log here too —
+              without serverLoadingId the lamp said «процесс остановлен» over
+              a live stream), or the running engine */}
+          <LogView modelId={logModelId} running={pending !== null || serverLoadingId != null || engineUp} />
         </Card>
       </div>
 

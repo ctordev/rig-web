@@ -10,11 +10,14 @@ import { useEffect, useRef, useState } from "react";
  * `press(key)` returns true when the call FIRES (the key was armed and the
  * timer is dropped) and false when it only ARMS the key. Pressing another
  * key re-arms without firing the previous one; the timeout disarms silently.
- * The timer dies with the component, like the hand-rolled copies did.
+ * `disarm()` drops the armed key at once (a «Отмена» control next to the
+ * armed button). The timer dies with the component, like the hand-rolled
+ * copies did.
  */
 export function useArmConfirm<K extends string>(timeoutMs = 5000): {
   armed: K | null;
   press: (key: K) => boolean;
+  disarm: () => void;
 } {
   const [armed, setArmed] = useState<K | null>(null);
   const timer = useRef(0);
@@ -29,5 +32,9 @@ export function useArmConfirm<K extends string>(timeoutMs = 5000): {
     timer.current = window.setTimeout(() => setArmed(null), timeoutMs);
     return false;
   };
-  return { armed, press };
+  const disarm = (): void => {
+    window.clearTimeout(timer.current);
+    setArmed(null);
+  };
+  return { armed, press, disarm };
 }

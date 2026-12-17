@@ -2,8 +2,8 @@
 // network. uPlot charts over a rolling window fed by the SSE snapshot stream.
 
 import { useMemo, useState, type ReactNode } from "react";
-import type { HistoryPoint, MonitorRequest, StateSnapshot } from "../api";
-import { effRequestState, fmtNum, lastValue, liveActive, speedHist } from "../api";
+import type { DiskTopProc, HistoryPoint, MonitorRequest, StateSnapshot } from "../api";
+import { effRequestState, fmtCount, fmtNum, lastValue, liveActive, speedHist } from "../api";
 import { Chart, type SeriesSpec } from "../components/Chart";
 import { CtxBar } from "../components/CtxBar";
 import { CpuCores } from "../components/CpuCores";
@@ -149,12 +149,6 @@ const PCIE_AVG_SPECS: SeriesSpec[] = [
   { label: "среднее, МиБ/с", color: C.amber },
 ];
 
-// a counter, not a rate: no fraction, and digit separators like the Strata
-// tab's «output всего» (the old fmtNum(..., 1) printed "12345.0")
-function fmtCount(v: number | null | undefined): string {
-  return v == null ? "—" : Math.round(v).toLocaleString("ru-RU");
-}
-
 function avg(arr: readonly (number | null | undefined)[] | undefined): number | null {
   if (!arr || arr.length === 0) return null;
   // a broken sensor must not poison the mean: NaN/Infinity/null are gaps,
@@ -288,7 +282,16 @@ export function Dashboard({
 
   const topProcs = useMemo(() => {
     const top = [...(latest?.disk?.top ?? [])];
-    top.sort((a, b) => b.read_mib_s + b.write_mib_s - (a.read_mib_s + a.write_mib_s));
+    // the contract types read/write as numbers, but a null would poison the
+    // comparator with NaN and shuffle the top arbitrarily: rows missing a
+    // rate sink to the bottom instead
+    const ioSum = (p: DiskTopProc): number => (p.read_mib_s ?? 0) + (p.write_mib_s ?? 0);
+    top.sort((a, b) => {
+      const aGap = a.read_mib_s == null || a.write_mib_s == null;
+      const bGap = b.read_mib_s == null || b.write_mib_s == null;
+      if (aGap !== bGap) return aGap ? 1 : -1;
+      return ioSum(b) - ioSum(a);
+    });
     return top.slice(0, 8);
   }, [latest]);
   const fss = latest?.disk?.fs ?? [];
@@ -416,11 +419,11 @@ export function Dashboard({
   // alone, so a pure prefill — reading, no tokens answered yet — showed
   // «движок простаивает» under lit Reading/Generating chips. latest===null
   // (the first ~500 ms after page open, before the first live frame) reads
-  // neutral — a fresh page must not flash "stopped" while connecting
-  // English, like the state lamps it summarises, and the tone follows the
-  // state: grey at rest, cyan while reading (the prefill chart's colour),
-  // green while answering, red when the engine is down, amber when the
-  // monitor cannot say
+  // neutral — a fresh page must not flash "stopped" while connecting.
+  // The badge text is English, like the state lamps it summarises, and the
+  // tone follows the state: grey at rest, cyan while reading (the prefill
+  // chart's colour), green while answering, red when the engine is down,
+  // amber when the monitor cannot say
   const speedBadge: { tone: "ok" | "warn" | "err" | "info" | "dim"; text: string } =
     latest == null
       ? { tone: "dim", text: "Connecting…" }

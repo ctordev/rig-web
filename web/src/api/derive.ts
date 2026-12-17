@@ -161,7 +161,10 @@ export function speedHist(points: HistoryPoint[]) {
     act0,
     // rx+tx sum: the one number the PCI chart shows (both null = gap)
     pcieTotal,
-    pcieMean: trailingMean(times, pcieTotal, 30),
+    // same blanking rule as ansMean: a gap (engine stopped, no monitor) blanks
+    // the mean at once — a mean trailing a stopped engine would draw a line
+    // over the empty chart from data measured before the stop
+    pcieMean: trailingMean(times, pcieTotal, 30).map((m, i) => (pcieTotal[i] == null ? null : m)),
   };
 }
 

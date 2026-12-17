@@ -24,6 +24,18 @@ export const MAX_BACKOFF_MS = 10_000;
 export const SILENCE_MS = 15_000;
 export const MIN_LIVE_MS = 5_000;
 
+/** Exponential reconnect delay with jitter, shared by the SSE channel and the
+ *  log WebSocket (LogView): a socket that keeps dying (a backend restart, a
+ *  dead rig) must not be retried at a fixed pace forever, and the jitter
+ *  keeps every open tab from reconnecting in the same millisecond. `attempt`
+ *  is zero-based; the cap defaults to the shared MAX_BACKOFF_MS. */
+export function backoffDelay(baseMs: number, attempt: number, capMs = MAX_BACKOFF_MS): number {
+  return Math.min(
+    baseMs * 2 ** Math.max(0, attempt) * (1 + Math.random() * 0.2),
+    capMs,
+  );
+}
+
 /** every live socket, keyed by URL; App and Models share one `/api/events` */
 const channels = new Map<string, SseChannel>();
 
@@ -144,12 +156,7 @@ export class SseChannel {
     if (this.subs.size === 0) return;
     if (this.timer !== undefined) return; // one error → one timer
     if (this.openedAt > 0 && Date.now() - this.openedAt >= MIN_LIVE_MS) this.retry = 0;
-    // jitter: without it every open tab reconnects in the same millisecond
-    // after a server restart
-    const delay = Math.min(
-      this.baseDelay() * 2 ** this.retry * (1 + Math.random() * 0.2),
-      MAX_BACKOFF_MS,
-    );
+    const delay = backoffDelay(this.baseDelay(), this.retry);
     this.retry += 1;
     this.connected = false;
     this.lastError = `${reason}, переподключение через ${Math.round(delay / 1000)} с`;
