@@ -362,9 +362,13 @@ class CheckModeTests(unittest.TestCase):
                                   timeout=_TIMEOUT)
 
     def _safe_dir(self) -> str:
-        """A deploy-dir-looking path inside the repo that must never exist:
-        --check only realpath's it, never creates anything."""
-        return str(REPO / "rig-web-qa8-nonexistent")
+        """A deploy-dir-looking path that must never exist: --check only
+        realpath's it, never creates anything. Deliberately not repo-
+        relative — a checkout under a forbidden prefix (e.g. a worktree
+        under /tmp) would make --check reject the path before the
+        behaviour under test. Two segments under $HOME pass the guard
+        everywhere: not the /home/<user> home-root ban, no system prefix."""
+        return str(Path.home() / "rig-web-qa8" / "nonexistent")
 
     def test_env_port_beats_conf_port(self):
         # B1 observable through --check: the env value reaches validation
