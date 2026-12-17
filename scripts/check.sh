@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# check.sh — интеграционная проверка на рабочей станции:
-# QA-набор (run_qa.py) + backend в fake-режиме + все эндпоинты + SSE +
-# сборка фронтенда. Плюс guard-тесты deploy.sh, dry-run rsync excludes,
-# bash -n/shellcheck.
+# check.sh — workstation integration check:
+# backend gates (QA suite + smoke, single point scripts/gates.sh) + backend
+# in fake mode + all endpoints + SSE + frontend build. Plus deploy.sh guard
+# tests, rsync excludes (against deploy/rsync-excludes.txt), bash -n/shellcheck.
 # SC2317: cleanup вызывается через trap, shellcheck его не видит.
 # shellcheck disable=SC2317
 set -euo pipefail
@@ -14,12 +14,13 @@ bad() { printf "CHECK FAIL %s\n" "$1"; FAIL=1; }
 
 if [ ! -f server/app.py ]; then bad "server/app.py не найден"; exit 1; fi
 
-# venv
+# venv: the single bootstrap is scripts/ensure-venv.sh (the Makefile calls
+# the same script; the rebuild criterion is the .rigweb-python stamp — see
+# its comments)
 PY=server/.venv/bin/python
-if [ ! -x "$PY" ]; then
-  echo "== создаю server/.venv"
-  python3 -m venv server/.venv || { bad "создание venv"; exit 1; }
-  "$PY" -m pip install -q -r server/requirements.txt || { bad "pip install"; exit 1; }
+if ! bash scripts/ensure-venv.sh; then
+  bad "server/.venv (scripts/ensure-venv.sh)"
+  exit 1
 fi
 [ -x "$PY" ] || { bad "нет python в server/.venv"; exit 1; }
 
@@ -35,11 +36,12 @@ cleanup() {
 trap cleanup EXIT
 
 # ---------------------------------------------------------------- shell syntax
-for f in deploy/deploy.sh scripts/check.sh; do
+for f in deploy/deploy.sh scripts/check.sh scripts/ensure-venv.sh scripts/gates.sh; do
   if bash -n "$f"; then ok "bash -n $f"; else bad "bash -n $f"; fi
 done
 if command -v shellcheck >/dev/null 2>&1; then
-  if shellcheck -x deploy/deploy.sh scripts/check.sh; then
+  if shellcheck -x deploy/deploy.sh scripts/check.sh \
+     scripts/ensure-venv.sh scripts/gates.sh; then
     ok "shellcheck"
   else
     bad "shellcheck"
@@ -95,9 +97,13 @@ else
 fi
 
 # ------------------------------------------------------- rsync exclude tests
-# Точные anchored-шаблоны deploy.sh. Проверяем dry-run план и реальную копию
-# во временный каталог: верхнеуровневые каталоги не едут, одноимённые
-# вложенные каталоги обязаны остаться (иначе шаблон не anchored).
+# F13(е): the exclude patterns have a single source, deploy/rsync-excludes.txt
+# — this test reads the same file deploy.sh hands to rsync
+# --exclude-from, so check and deploy cannot drift apart. We validate the
+# dry-run plan and an actual copy in a temp dir: top-level dirs matching
+# root-anchored patterns must not travel, while same-named nested dirs must
+# survive (else the pattern is not anchored); unanchored patterns exclude
+# matches at any depth.
 if ! command -v rsync >/dev/null 2>&1; then
   bad "rsync не найден"
 else
@@ -106,6 +112,9 @@ else
   mkdir -p "$_rs/data" "$_rs/data-fake" "$_rs/.dev-data" "$_rs/.dev-data2" \
     "$_rs/server/data" "$_rs/sub/.dev-data" "$_rs/sub/.dev-data2" \
     "$_rs/nested/data-fake" \
+    "$_rs/.git" "$_rs/node_modules" "$_rs/.venv" "$_rs/__pycache__" \
+    "$_rs/sub/__pycache__" "$_rs/deploy" "$_rs/nested/deploy" \
+    "$_rs/nested" \
     "$_rs/keep" "$_rd"
   printf x > "$_rs/data/top.txt"
   printf x > "$_rs/data-fake/top.txt"
@@ -115,10 +124,28 @@ else
   printf x > "$_rs/sub/.dev-data/keep.txt"
   printf x > "$_rs/sub/.dev-data2/keep.txt"
   printf x > "$_rs/nested/data-fake/keep.txt"
+  printf x > "$_rs/.git/config"
+  printf x > "$_rs/node_modules/pkg.js"
+  printf x > "$_rs/.venv/pyvenv.cfg"
+  printf x > "$_rs/__pycache__/mod.pyc"
+  printf x > "$_rs/sub/__pycache__/mod.pyc"
+  printf x > "$_rs/app.log"
+  printf x > "$_rs/.env"
+  printf x > "$_rs/nested/.env"
+  printf x > "$_rs/deploy/deploy.conf"
+  printf x > "$_rs/deploy/deploy.sh"
+  printf x > "$_rs/nested/deploy/deploy.conf"
   printf x > "$_rs/keep/root.txt"
-  # Синхронно с rsync-excludes deploy.sh: править ОБА места вместе, иначе
-  # тест соврёт (здесь дубль шаблонов, а не вызов deploy.sh).
-  _rs_excludes=(--exclude /data/ --exclude /data-fake/ --exclude /.dev-data/ --exclude /.dev-data2/)
+
+  # The patterns are read from THE SAME file deploy.sh uses.
+  _rs_excludes=()
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    case "$_line" in ''|'#'*) continue ;; esac
+    _rs_excludes+=(--exclude "$_line")
+  done < deploy/rsync-excludes.txt
+  if [ "${#_rs_excludes[@]}" -eq 0 ]; then
+    bad "deploy/rsync-excludes.txt пуст — валидировать нечего"
+  fi
 
   if _plan=$(rsync -ain --delete "${_rs_excludes[@]}" "$_rs/" "$_rd/" 2>&1); then
     if printf '%s\n' "$_plan" | grep -Eq '(^| )(data|data-fake|\.dev-data|\.dev-data2)/'; then
@@ -138,35 +165,57 @@ else
     bad "rsync dry-run: $_plan"
   fi
 
-  if rsync -a --delete "${_rs_excludes[@]}" "$_rs/" "$_rd/" \
-     && [ ! -e "$_rd/data" ] && [ ! -e "$_rd/data-fake" ] && [ ! -e "$_rd/.dev-data" ] \
-     && [ ! -e "$_rd/.dev-data2" ] \
-     && [ -f "$_rd/server/data/keep.txt" ] \
-     && [ -f "$_rd/sub/.dev-data/keep.txt" ] \
-     && [ -f "$_rd/sub/.dev-data2/keep.txt" ] \
-     && [ -f "$_rd/nested/data-fake/keep.txt" ]; then
-    ok "rsync: фактическая копия соответствует anchored excludes"
-  else
-    bad "rsync: фактическая копия нарушила excludes"
+  # The actual copy: the same patterns, no dry-run — it verifies that every
+  # pattern of the excludes file took effect where expected. rsync semantics:
+  # a pattern without a leading / matches the END of ANY path (any depth; an
+  # internal slash takes part in the match — deploy/deploy.conf cuts itself
+  # out of nested deploy/ dirs too), a pattern with a leading / matches only
+  # at the transfer root (/data/ leaves server/data alone).
+  if ! rsync -a --delete "${_rs_excludes[@]}" "$_rs/" "$_rd/"; then
+    bad "rsync: фактическая копия не завершилась"
+  fi
+  _rs_ok=1
+  for _p in data data-fake .dev-data .dev-data2 \
+            .git node_modules .venv __pycache__ sub/__pycache__ \
+            app.log .env nested/.env deploy/deploy.conf \
+            nested/deploy/deploy.conf; do
+    if [ -e "$_rd/$_p" ]; then
+      bad "rsync: исключённый путь попал в копию: $_p"
+      _rs_ok=0
+    fi
+  done
+  for _p in server/data/keep.txt sub/.dev-data/keep.txt \
+            sub/.dev-data2/keep.txt nested/data-fake/keep.txt \
+            deploy/deploy.sh keep/root.txt; do
+    if [ ! -e "$_rd/$_p" ]; then
+      bad "rsync: обязательный путь отсутствует в копии: $_p"
+      _rs_ok=0
+    fi
+  done
+  if [ "$_rs_ok" = 1 ]; then
+    ok "rsync: копия соответствует deploy/rsync-excludes.txt (anchored + неанкоренные)"
   fi
 fi
 
-# ------------------------------------------------------------- QA-набор
-# B14: раньше ни один гейт не звал run_qa.py — регрессии middleware/websocket/
-# деградации/resume/stats не ловились до прода. Провал обязан дать bad +
-# FAIL=1, а не мгновенный выход: set -e не срабатывает внутри условия if.
-# Внешняя env-обвязка не нужна: run_qa.py сам изолирует каждый файл в
-# отдельном процессе и поднимает окружение через _bootstrap.
-if "$PY" server/tests/run_qa.py; then
-  ok "server QA (run_qa.py)"
+# -------------------------------------------- backend gates (QA + smoke)
+# B14: no gate used to call run_qa.py — middleware/websocket/degradation/
+# resume/stats regressions only surfaced in prod. F13(з): the single entry
+# point is scripts/gates.sh (deploy.sh and make test call it too): QA suite +
+# smoke in a hermetic env (temp data dir and ComfyUI progress mirror). A
+# failure must produce bad + FAIL=1, not an instant exit: set -e does not
+# fire inside an if condition.
+if bash scripts/gates.sh; then
+  ok "backend gates (QA + smoke, scripts/gates.sh)"
 else
-  bad "server QA (run_qa.py)"
+  bad "backend gates (QA + smoke, scripts/gates.sh)"
 fi
 
 # ------------------------------------------------------------- fake backend
 # свободный порт через bind-тест: фиксированные 18099/18100 ломали два
 # параллельных `make check` (EADDRINUSE у второго) и мешали любому, кто занял
-# эти порты. CHECK_PORT переопределяет выбор (нужен для отладки).
+# эти порты. CHECK_PORT переопределяет выбор (нужен для отладки). The smoke
+# port is picked inside scripts/gates.sh (smoke chooses a free one itself;
+# SMOKE_PORT stays unset).
 free_port() {
   "$PY" -c 'import socket
 s = socket.socket()
@@ -175,8 +224,6 @@ print(s.getsockname()[1])
 s.close()'
 }
 PORT=${CHECK_PORT:-$(free_port)}
-# порт для smoke — тоже свободный: PORT+1 мог быть занят чужим процессом
-SMOKE_PORT=${CHECK_SMOKE_PORT:-$(free_port)}
 LOG=$CHECK_DATA/server.log
 
 # RIG_WEB_STRATA_DIR — в несуществующий каталог: иначе на машине с настоящим
@@ -363,19 +410,11 @@ else
   bad "каталог web/ не найден"
 fi
 
-# smoke бэкенда. Если файла нет, успех check.sh означает только базовое
-# покрытие — не заявляем полное.
+# The backend smoke ran above inside scripts/gates.sh; all that is left here
+# is to tell a full run from the basic coverage when smoke.py is absent.
 SMOKE_RAN=0
 if [ -f server/tests/smoke.py ]; then
   SMOKE_RAN=1
-  mkdir -p "$CHECK_DATA/smoke-data"
-  if RIG_WEB_DATA_DIR=$CHECK_DATA/smoke-data SMOKE_PORT=$SMOKE_PORT \
-      RIGWEB_COMFY_PROGRESS=$CHECK_DATA/smoke-progress.json \
-      "$PY" server/tests/smoke.py; then
-    ok "server smoke"
-  else
-    bad "server smoke"
-  fi
 else
   echo "CHECK NOTE server/tests/smoke.py отсутствует — smoke не запускался"
 fi

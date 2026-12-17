@@ -861,14 +861,17 @@ async def ws_term(ws: WebSocket):
 # _SETTINGS_WRITE_LOCK, .bak и хелперы блока) живут в
 # server/model_settings.py; здесь тонкие хендлеры с прежними именами и
 # сигнатурами (см. заметку про power выше — почему без include_router).
+# K13: the functions answer with dicts — a failure carries its HTTP code
+# under "code" (the strata_ctl convention) and _action_response wraps it,
+# like every other action here.
 @api.get("/api/models/{model_id}/settings")
 def api_model_settings(model_id: str):
-    return model_settings.read_settings(model_id)
+    return _action_response(model_settings.read_settings(model_id), 200)
 
 
 @api.put("/api/models/{model_id}/settings")
 def api_model_settings_write(model_id: str, req: ModelSettingsBody):
-    return model_settings.write_settings(model_id, req)
+    return _action_response(model_settings.write_settings(model_id, req), 200)
 
 
 # ------------------------------------------------------------------- SSE

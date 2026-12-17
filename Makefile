@@ -13,54 +13,21 @@ REQ := $(CURDIR)/server/requirements.txt
 # но сам рецепт может выйти без pip/пересоздания, если всё актуально.
 FORCE:
 
-# stamp file instead of bin/python itself: bin/python is a symlink to the
-# system python — make's mtime comparison follows symlinks (and touching the
-# link would touch the system file) — so a re-run on a ready directory never
-# updates the target's mtime and make re-ran venv+pip on every call.
+# The venv bootstrap lives in scripts/ensure-venv.sh — the single place
+# that decides "when to rebuild the venv" (stamp .rigweb-python: Python
+# version + implementation; dependency top-up driven by the
+# requirements.txt mtime). scripts/check.sh calls the same script — no
+# duplicated logic. The rig side of deploy.sh (_sync_venv) uses the same
+# criterion but runs over ssh and rebuilds via the staged .venv.new/.venv.old
+# swap (fix E3) — see its comments.
+#
+# The stamp file is make's "nothing to do" marker: bin/python itself cannot
+# serve (it is a symlink to the system python — make's mtime comparison
+# follows symlinks, so make would re-run venv+pip on every call).
 VENV_STAMP := $(CURDIR)/server/.venv/.rigweb-stamp
-# Отдельный stamp с версией Python: при смене PYTHON/интерпретатора старый
-# venv нельзя переиспользовать (бинарные пакеты и пути привязаны к версии).
-VENV_PY_STAMP := $(CURDIR)/server/.venv/.rigweb-python
 
-# Версия + implementation: python3 и python3.12 могут указывать на разные
-# интерпретаторы. Путь к executable сюда специально не входит: venv, созданный
-# из активированного venv, имеет другой sys.executable, но ту же версию, и
-# сравнение путей зациклило бы пересоздание.
-PY_SIG_CMD = $(PYTHON) -c 'import sys; print("{}.{}.{}|{}".format(sys.version_info[0], sys.version_info[1], sys.version_info[2], sys.implementation.name))'
-VENV_PY_SIG_CMD = $(PY) -c 'import sys; print("{}.{}.{}|{}".format(sys.version_info[0], sys.version_info[1], sys.version_info[2], sys.implementation.name))'
-
-$(VENV_PY_STAMP): FORCE
-	@_want=$$($(PY_SIG_CMD) 2>/dev/null); \
-	if [ -z "$$_want" ]; then \
-		echo "FAIL: $(PYTHON) не запускается — нужен Python 3 с модулем venv" >&2; \
-		exit 1; \
-	fi; \
-	if [ -e server/.venv ] && [ ! -x "$(PY)" ]; then \
-		rm -rf server/.venv; \
-	fi; \
-	if [ -x "$(PY)" ]; then \
-		_have=$$($(VENV_PY_SIG_CMD) 2>/dev/null || true); \
-		if [ -z "$$_have" ] || [ "$$_have" != "$$_want" ]; then \
-			echo "== Python изменился — пересоздаю server/.venv"; \
-			rm -rf server/.venv; \
-		fi; \
-	fi; \
-	mkdir -p server/.venv; \
-	if [ ! -f "$@" ] || [ "$$(cat "$@" 2>/dev/null || true)" != "$$_want" ]; then \
-		printf '%s\n' "$$_want" > "$@"; \
-	fi
-
-$(VENV_STAMP): $(REQ) $(VENV_PY_STAMP) FORCE
-	@if [ -x "$(PY)" ] && [ -f "$@" ] && [ "$@" -nt "$(REQ)" ] && [ "$@" -nt "$(VENV_PY_STAMP)" ]; then \
-		exit 0; \
-	fi; \
-	if [ ! -x "$(PY)" ]; then \
-		echo "== создаю server/.venv"; \
-		$(PYTHON) -m venv server/.venv || exit 1; \
-	fi; \
-	$(PY) -m pip install -q --upgrade pip || exit 1; \
-	$(PY) -m pip install -q -r "$(REQ)" || exit 1; \
-	touch "$@"
+$(VENV_STAMP): $(REQ) FORCE
+	@bash scripts/ensure-venv.sh
 
 venv: $(VENV_STAMP)
 
@@ -82,13 +49,12 @@ dev: $(VENV_STAMP)
 build:
 	cd web && npm ci && npm run build
 
-# B14: QA-набор был вне гейтов — прогоняем его здесь вместе со smoke.
-# run_qa.py сам изолирует файлы и поднимает окружение; порядок: сначала
-# быстрый smoke, затем QA.
+# B14: the QA suite was outside the gates. The backend gates (QA + smoke)
+# live in scripts/gates.sh — the single place a new gate is added (deploy.sh
+# and scripts/check.sh call it too); run_qa.py isolates the files and raises
+# the environment itself.
 test: $(VENV_STAMP)
-	@if [ -f server/tests/smoke.py ]; then $(PY) server/tests/smoke.py; \
-	else echo "server/tests/smoke.py ещё нет — пропускаю"; fi
-	@$(PY) server/tests/run_qa.py
+	@bash scripts/gates.sh
 
 check: $(VENV_STAMP)
 	bash scripts/check.sh

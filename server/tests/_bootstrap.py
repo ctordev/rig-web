@@ -26,6 +26,27 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def write_marker_stop(directory) -> Path:
+    """Write the marker ``rig-stop.sh`` into ``directory``; return its path.
+
+    The single source of the script text (F13(б)): ensure_test_env() and
+    harness.TempStrata write exactly this file. The contract the marker
+    scripts implement: the stop path only appends «stop:<args>» to
+    markers/stops.log and never signals a real process.
+    """
+    stop = Path(directory) / "rig-stop.sh"
+    stop.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -eu\n"
+        "here=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n"
+        "mkdir -p \"$here/markers\"\n"
+        "printf '%s\\n' \"stop:$*\" >> \"$here/markers/stops.log\"\n"
+        "exit 0\n",
+        encoding="utf-8")
+    stop.chmod(0o755)
+    return stop
+
+
 def ensure_test_env() -> Path:
     """Point config imports at throwaway directories and fake mode.
 
@@ -44,16 +65,7 @@ def ensure_test_env() -> Path:
     # native one: a test that forgets to patch config.STOP_SCRIPT must not
     # reach real process signalling on a machine with a live engine (the
     # rig's QA gate runs this suite while the production engine is up)
-    stop = strata / "rig-stop.sh"
-    stop.write_text(
-        "#!/usr/bin/env bash\n"
-        "set -eu\n"
-        "here=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n"
-        "mkdir -p \"$here/markers\"\n"
-        "printf '%s\\n' \"stop:$*\" >> \"$here/markers/stops.log\"\n"
-        "exit 0\n",
-        encoding="utf-8")
-    stop.chmod(0o755)
+    write_marker_stop(strata)
     (strata / "markers").mkdir(exist_ok=True)
     data = root / "data"
     logs = root / "logs"

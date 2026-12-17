@@ -9,6 +9,11 @@ api_model_settings_write, зарегистрированные теми же д�
 не используется намеренно: FastAPI 0.165 кладёт в app.routes ленивую
 заглушку _IncludedRouter вместо конкретных маршрутов).  Модуль не импортирует
 app (циклических импортов нет).
+
+K13: read/write_settings answer with dicts only — a failure carries its
+HTTP code under "code" (the strata_ctl convention) and the thin app.py
+handlers turn it into a response via _action_response; the module no
+longer builds HTTP responses itself.
 """
 import fnmatch
 import json
@@ -17,7 +22,6 @@ import shutil
 import threading
 from pathlib import Path
 
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import collectors
@@ -222,17 +226,42 @@ class ModelSettingsBody(BaseModel):
     gpus: list[SettingsGpu]
 
 
+class SettingsResult(dict):
+    """A dict answer that also carries the HTTP face of a failure.
+
+    K13: read/write_settings answer with dicts only — like every other
+    action in the app (the strata_ctl convention), a failure is
+    ``{"ok": False, "error": ..., "code": <http status>}`` and the thin
+    app.py handlers turn it into a response via _action_response.  The
+    status_code/body attributes mirror the pre-K13 JSONResponse for the
+    callers that used to receive one directly, so a failure still reads
+    as a failure to them (getattr(resp, "status_code", 200), resp.body).
+    """
+
+    def __init__(self, payload: dict):
+        super().__init__(payload)
+        self.status_code = int(payload["code"])
+        # the wire bytes the handlers send: _action_response pops "code"
+        # before rendering, so body carries the payload without it
+        self.body = json.dumps({k: v for k, v in payload.items() if k != "code"},
+                               ensure_ascii=False,
+                               separators=(",", ":")).encode("utf-8")
+
+
+def _settings_error(message: str, code: int) -> SettingsResult:
+    """One failure shape for the whole block (K13)."""
+    return SettingsResult({"ok": False, "error": message, "code": code})
+
+
 def read_settings(model_id: str):
     row = _model_row(model_id)
     path = _editable_config((row or {}).get("config") or "")
     if row is None or path is None:
-        return JSONResponse({"ok": False, "error": "модель или её конфиг не найдены"},
-                            status_code=404)
+        return _settings_error("модель или её конфиг не найдены", 404)
     try:
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
-        return JSONResponse({"ok": False, "error": f"не прочитать конфиг: {exc}"},
-                            status_code=500)
+        return _settings_error(f"не прочитать конфиг: {exc}", 500)
     if not isinstance(raw, dict):
         raw = {}
     roles = raw.get("gpu_roles")
@@ -285,49 +314,38 @@ def write_settings(model_id: str, req: ModelSettingsBody):
     row = _model_row(model_id)
     path = _editable_config((row or {}).get("config") or "")
     if row is None or path is None:
-        return JSONResponse({"ok": False, "error": "модель или её конфиг не найдены"},
-                            status_code=404)
+        return _settings_error("модель или её конфиг не найдены", 404)
     allowed_roles = ("main", "helper", "off")
     bad_roles = sorted({g.role for g in req.gpus if g.role not in allowed_roles})
     if bad_roles:
-        return JSONResponse(
-            {"ok": False, "error": f"неизвестная роль GPU: {', '.join(bad_roles)}"
-                                  f" (допустимо: main, helper, off)"},
-            status_code=400)
+        return _settings_error(f"неизвестная роль GPU: {', '.join(bad_roles)}"
+                               f" (допустимо: main, helper, off)", 400)
     if len({g.index for g in req.gpus}) != len(req.gpus):
-        return JSONResponse({"ok": False, "error": "GPU не должны повторяться"},
-                            status_code=400)
+        return _settings_error("GPU не должны повторяться", 400)
     role_of = {g.index: g.role for g in req.gpus}
     mains = [i for i, r in role_of.items() if r == "main"]
     if len(mains) != 1:
-        return JSONResponse({"ok": False, "error": "ровно одна карта должна быть «main»"},
-                            status_code=400)
+        return _settings_error("ровно одна карта должна быть «main»", 400)
     family = (row.get("family") or "").strip()
     is_ling = family == _LING_FAMILY
     on_cards = [i for i, r in role_of.items() if r != "off"]
     if is_ling and len(on_cards) > 1:
-        return JSONResponse(
-            {"ok": False, "error": "движок ling32 однодевайсный: включите ровно "
-                                  "одну карту (main) — вторая всё равно не "
-                                  "используется, но забирает видимость первой"},
-            status_code=400)
+        return _settings_error("движок ling32 однодевайсный: включите ровно "
+                               "одну карту (main) — вторая всё равно не "
+                               "используется, но забирает видимость первой", 400)
     if is_ling and (req.parallel or req.prefill or req.vram_reserve_mib):
         unknown = [name for name, v in (
             ("--parallel", req.parallel), ("--prefill", req.prefill),
             ("--vram-reserve-mib", req.vram_reserve_mib)) if v]
         # None-поля выше отброшены (if v), проверка не меняется: 0/None —
         # «значение не задано», для ling32 запрещено любое ненулевое
-        return JSONResponse(
-            {"ok": False, "error": "движок ling32 не знает флаг "
-                                  f"{' '.join(unknown)} (пул экспертов и слоты "
-                                  "он планирует сам): поле не для этой модели"},
-            status_code=400)
+        return _settings_error("движок ling32 не знает флаг "
+                               f"{' '.join(unknown)} (пул экспертов и слоты "
+                               "он планирует сам): поле не для этой модели", 400)
     if req.context is not None and not (0 <= req.context <= _SETTINGS_MAX_CONTEXT):
-        return JSONResponse({"ok": False, "error": "контекст: 0 … 4 194 304 (0 — умолчание)"},
-                            status_code=400)
+        return _settings_error("контекст: 0 … 4 194 304 (0 — умолчание)", 400)
     if req.parallel is not None and not (0 <= req.parallel <= 256):
-        return JSONResponse({"ok": False, "error": "слотов: 0 … 256 (0 — умолчание)"},
-                            status_code=400)
+        return _settings_error("слотов: 0 … 256 (0 — умолчание)", 400)
     # the prefill-vs-context cross-check needs both fields. C3: when the
     # request omits context, the bound is the one the config stores — an
     # omitted context used to leave prefill bounded by the absolute range
@@ -340,20 +358,16 @@ def write_settings(model_id: str, req: ModelSettingsBody):
             not (0 <= req.prefill <= _SETTINGS_MAX_CONTEXT)
             or (eff_context is not None and eff_context > 0
                 and req.prefill > eff_context)):
-        return JSONResponse({"ok": False, "error": "prefill: 0 … контекст (0 — умолчание)"},
-                            status_code=400)
+        return _settings_error("prefill: 0 … контекст (0 — умолчание)", 400)
     if req.vram_reserve_mib is not None and not (0 <= req.vram_reserve_mib <= 65536):
-        return JSONResponse({"ok": False, "error": "VRAM reserve: 0 … 65536 МиБ"},
-                            status_code=400)
+        return _settings_error("VRAM reserve: 0 … 65536 МиБ", 400)
     with _SETTINGS_WRITE_LOCK:
         try:
             raw = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
-            return JSONResponse({"ok": False, "error": f"не прочитать конфиг: {exc}"},
-                                status_code=500)
+            return _settings_error(f"не прочитать конфиг: {exc}", 500)
         if not isinstance(raw, dict):
-            return JSONResponse({"ok": False, "error": "конфиг не объект JSON"},
-                                status_code=500)
+            return _settings_error("конфиг не объект JSON", 500)
         # helpers first, Main last: the engine reads the visibility order that
         # way (the same rule its own roles-to-list builder uses)
         order = sorted(i for i, r in role_of.items() if r == "helper") + mains
@@ -397,6 +411,5 @@ def write_settings(model_id: str, req: ModelSettingsBody):
             shutil.copy2(path, path.with_name(path.name + ".bak"))
             _write_config_atomic(path, text)
         except OSError as exc:
-            return JSONResponse({"ok": False, "error": f"не записать: {exc}"},
-                                status_code=500)
+            return _settings_error(f"не записать: {exc}", 500)
     return {"ok": True, "id": model_id, "config": path.name}

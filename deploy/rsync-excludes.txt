@@ -1,0 +1,25 @@
+# deploy/rsync-excludes.txt — единый источник исключений rsync при деплое.
+# deploy.sh передаёт этот файл в rsync --exclude-from; scripts/check.sh
+# валидирует выгрузку против того же файла (дубля шаблонов больше нет).
+#
+# Синтаксис — как у rsync --exclude (man rsync, раздел ANCHORING):
+#   - шаблон с ведущим / матчится только в корне выгрузки: /data/
+#     исключает верхнеуровневый data/ (server/data при этом уезжает);
+#   - шаблон без ведущего / матчится по концу любого пути: .git, *.log,
+#     .env, __pycache__ — на любом уровне; deploy/deploy.conf (внутренний
+#     слэш) вырезает deploy.conf и во вложенных deploy/ тоже;
+#   - пустые строки и строки, начинающиеся с #, игнорируются.
+#
+# Каталог данных (data/) и машинный конфиг (deploy/deploy.conf) в выгрузку
+# не едут: журнал переживает деплои, конфиг — файл рабочей станции.
+.git
+node_modules
+.venv
+__pycache__
+*.log
+/data/
+/data-fake/
+/.dev-data/
+/.dev-data2/
+.env
+deploy/deploy.conf

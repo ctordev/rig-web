@@ -6,8 +6,9 @@
 
 ## Запуск
 
-Набор теперь в гейтах: `make test`, `make check` (scripts/check.sh) и локальный
-гейт деплоя (deploy.sh, перед smoke) зовут `run_qa.py` на `server/.venv`.
+Набор в гейтах: `make test`, `make check` (scripts/check.sh) и гейт деплоя
+(deploy.sh) зовут `scripts/gates.sh` — единственную точку входа бэкенд-гейтов
+(QA-набор + smoke) на `server/.venv`.
 
 ```bash
 # из корня репозитория; каждый файл изолируется в отдельном процессе
@@ -51,12 +52,35 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=server:server/tests \
 - `test_qa6_resume.py` — журнал последней модели (lastmodel) и автозапуск при
   старте демона: adopt чужой модели с порта, запуск запомненной, отказ
   остановленной, fake-режим без потока.
+- `test_qa7_collectors_usage.py` — usage-коллекторы: энергия (turbostat/
+  nvidia-fallback), окна скоростей, prune, reset-guard, миграции журнала.
+- `test_qa7_comfy.py` — ComfyUI: зеркало прогресса (seq/writer/epoch),
+  stage-логи, set-devices (pin/rollback).
+- `test_qa7_control.py` — контрольная плоскость: start/stop (C1/C2/K2/K4),
+  guard'ы загрузки, VPN-iface, stored context настроек, term close_all.
+- `test_qa7_core_observability.py` — аудит-журнал, SSE-хаб (в т.ч. штамп
+  loading, G4), цены из env, компактная проекция истории.
+- `test_qa7_rigstop.py` — встроенная остановка движка (rigstop): сигналы,
+  порт, дедлайн, guard'ы.
+- `test_qa8_comfy_parity.py` — паритет run-событий узла прогресса и бэкенда.
+- `test_qa8_deploy_guards.py` — guard'ы deploy.sh: загрузка conf (B1),
+  --check fail-fast, рендер юнита (E5).
+- `test_qa8_stats_buckets.py` — агрегация корзин: сумма часов = totals.
+- `test_qa9_utils.py` — общие компоненты: TTLCache single-flight,
+  atomic_write (fsync-порядок), Throttled, BoundedQueue.
+- `test_qa9_app.py` — перенос мидлварей (ре-экспорт), speeds в /api/models
+  (успех/fallback/журнал недоступен), бюджет ws_engine_log.
+- `test_qa9_misc.py` — atomic_write у писателей конфигов, mode-решения,
+  VPN single-flight (один sudo на волну).
+- `test_qa9_strata.py` — фасад strata (имена, идентичность, ноль
+  определений), single-flight скана списка, штамп loading хабом.
+- `test_qa9_term.py` — фасад term, окно клиента на BoundedQueue (pin/
+  chunk-cap/дропы), жизненный цикл сессий.
+- `test_qa9_dedup.py` — инварианты дедупликации: единые источники
+  маркерного скрипта, venv-бутстрапа, rsync-excludes, гейтов; контракт K13.
 
 ## Ожидаемые падения
 
-Пока Wave 1 правил код параллельно, новые контракты помечались
-`@unittest.expectedFailure`. После интеграции этих правок все пометки сняты:
-текущий набор должен быть полностью зелёным. Если тесты запускаются на более
-старом срезе Wave 1, временно верните декоратор на конкретный контракт, а после
-его починки обязательно снимите — неожиданный успех unittest тоже считает
-отдельным результатом.
+Раздел пуст по построению: набор полностью зелёный, `expectedFailure`-пометок
+нет. Неожиданный успех — тоже результат; возвращайте декоратор только
+временно, на конкретный известный контракт, и снимайте после починки.

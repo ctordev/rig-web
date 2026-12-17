@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from _bootstrap import SERVER_DIR, free_port
+from _bootstrap import SERVER_DIR, free_port, write_marker_stop
 
 
 def wait_for(predicate, timeout: float = 5.0, interval: float = 0.02):
@@ -246,17 +246,8 @@ class TempStrata:
         self.close()
 
     def _write_stop(self):
-        stop = self.root / "rig-stop.sh"
-        stop.write_text(
-            "#!/usr/bin/env bash\n"
-            "set -eu\n"
-            "here=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n"
-            "mkdir -p \"$here/markers\"\n"
-            "printf '%s\\n' \"stop:$*\" >> \"$here/markers/stops.log\"\n"
-            "exit 0\n",
-            encoding="utf-8",
-        )
-        stop.chmod(0o755)
+        # the marker script text lives in _bootstrap (single source, F13(б))
+        write_marker_stop(self.root)
 
     def add_model(self, model_id: str = "alpha", *,
                   starter: str | None = None,

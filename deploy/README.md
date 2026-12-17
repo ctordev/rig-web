@@ -28,18 +28,20 @@ make deploy        # = bash deploy/deploy.sh
 1. Собирает фронтенд: `npm ci && npm run build` на каждом деплое (безусловно —
    устаревший `web/dist` не должен уезжать на риг; `npm run build` гоняет `tsc -b`,
    это обязательная проверка перед деплоем).
-2. Прогоняет локальные гейты бэкенда в fake-режиме: сначала QA-набор
-   (`server/tests/run_qa.py`), затем smoke (`server/tests/smoke.py`); провал
-   любого из них отменяет деплой до rsync.
+2. Прогоняет локальные гейты бэкенда в fake-режиме — единой точкой
+   `scripts/gates.sh` (её же зовут `make test` и `scripts/check.sh`): сначала
+   QA-набор (`server/tests/run_qa.py`), затем smoke (`server/tests/smoke.py`);
+   провал любого из них отменяет деплой до rsync.
 3. Берёт lock-файл на рабочей станции (flock по `RIG_HOST:RIG_DIR`): второй
    параллельный деплой отклоняется с понятной ошибкой (фикс E2; защита
    покрывает только эту рабочую станцию). Затем бэкапит прежнюю версию на
    риге в `$RIG_DIR.prev` (rsync без `.venv`: сотни
    мегабайт зависимостей в бэкапе не нужны).
-4. rsync проекта. Исключения `/data/`, `/data-fake/`, `/.dev-data/`,
-   `/.dev-data2/` заякорены в корне выгрузки: верхнеуровневый журнал не
-   затирается, а одноимённые каталоги глубже в дереве продолжают
-   синхронизироваться.
+4. rsync проекта. Исключения — единый список `deploy/rsync-excludes.txt`
+   (deploy.sh передаёт его в `--exclude-from`, тот же файл читает
+   `scripts/check.sh`). Ведущий `/` в шаблоне заякоривает его в корне
+   выгрузки: верхнеуровневый журнал не затирается, а одноимённые каталоги
+   глубже в дереве продолжают синхронизироваться.
 5. Ставит узел зеркалирования прогресса в ComfyUI
    (`deploy/comfyui-progress-node` → `$COMFY_DIR/custom_nodes/rigweb_progress`;
    только если `COMFY_DIR` задан и каталог `custom_nodes` на месте). Сам
@@ -336,19 +338,12 @@ make (`make deploy RIG_HOST=x`): GNU make (проверено на 4.3) эксп
 не делать, и поведение рецептов может измениться — на окружение и deploy.conf
 полагаться можно всегда.
 
-| Переменная | По умолчанию | Назначение |
-|---|---|---|
-| `RIG_HOST` | (не задан) | куда деплоить: хост/IP, `user@host` или ssh-алиас; обязательна — из conf или окружения |
-| `RIG_USER` | (из `RIG_HOST` или `ssh whoami`) | пользователь на риге |
-| `RIG_DIR` | (не задан) | каталог деплоя на риге; обязателен — из conf или окружения; абсолютный, без `..` и whitespace. На риге канонизируется через `realpath -m`; `/`, `/home`, `/home/<user>`, `$RIG_HOME`, `$RIG_HOME/Strata` и потомки, системные префиксы отклоняются |
-| `RIG_HOME` | `/home/<RIG_USER>` | домашний каталог пользователя (в юнит, `Environment=HOME`); канонизируется вместе с `RIG_DIR` |
-| `RIG_GROUP` | `<RIG_USER>` | группа процесса в systemd-юните (`Group=`) |
-| `RIG_WEB_PORT` | `8090` | только порт health-check'а; порт приложения — `RIG_WEB_PORT` в `/etc/rig-web.env` |
-| `RIG_PYTHON` | `python3` | чем создавать venv на риге; версия/implementation Python и сама команда сохраняются в `.venv/.rigweb-python`, при смене venv пересоздаётся |
-| `SSH_OPTS` | `-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4` | опции ssh (BatchMode против зависания на пароле, таймауты, keep-alive, `-i` ключ); недостающие `BatchMode`/`ConnectTimeout` добавляются автоматически |
-| `COMFY_DIR` | (пусто) | корень checkout'а ComfyUI на риге (например, `/home/<user>/comfyui/ComfyUI`); если задан, деплой ставит узел зеркалирования прогресса (`custom_nodes/rigweb_progress`) — без него на вкладке ComfyUI не будет пошагового прогресса. Шаг необязательный |
-| `RIG_CHECK_LOCAL` | `0` | `1` — `deploy.sh --check` использует локальный `realpath -m` вместо ssh на риг (для guard-тестов) |
-| `RIG_DEPLOY_CONF` | `deploy/deploy.conf` | альтернативный конфиг; пустая строка или `/dev/null` отключает чтение машинного файла (для герметичных тестов) |
+Канонический перечень всех одиннадцати переменных деплоя — с комментариями
+по каждой (валидация `RIG_DIR`, порт health-check'а, подписи venv, опции ssh) —
+в `deploy/deploy.conf.example`: `RIG_HOST`, `RIG_USER`, `RIG_DIR`, `RIG_HOME`,
+`RIG_GROUP`, `RIG_WEB_PORT`, `RIG_PYTHON`, `SSH_OPTS`, `COMFY_DIR`,
+`RIG_CHECK_LOCAL`, `RIG_DEPLOY_CONF`. Это первоисточник, дублей таблицы здесь
+больше нет: правится или example, или ваш `deploy/deploy.conf`.
 
 ### Переменные приложения (RIG_WEB_*, на риге)
 
@@ -379,9 +374,9 @@ drop-in. Первоисточник правды — `server/config.py`; те ж
 | `RIG_WEB_GPU_BACKEND` | `auto` | бэкенд GPU-коллектора: `auto`\|`nvidia`\|`amd`\|`off` |
 | `RIG_WEB_NVIDIA_SMI` | (пусто) | путь к `nvidia-smi`; пусто — искать в `PATH` |
 | `RIG_WEB_LSPCI` | (пусто) | путь к `lspci`; пусто — искать в `PATH` |
-| `RIG_WEB_CPU_POWER_CMD` | (пусто) | команда чтения мощности ЦП; пусто — `sudo -n turbostat` |
-| `RIG_WEB_USD_RUB` | (пусто) | дефолтный курс USD→RUB; пусто — дефолт `collectors/usage.py` |
-| `RIG_WEB_TARIFF_RUB_KWH` | (пусто) | дефолтный тариф, руб/кВт·ч; пусто — дефолт `collectors/usage.py` |
+| `RIG_WEB_CPU_POWER_CMD` | (пусто) | команда чтения мощности ЦП; пусто — `sudo -n turbostat` (контракт команды — TASK.md, «Переменные окружения») |
+| `RIG_WEB_USD_RUB` | (пусто) | дефолтный курс USD→RUB; пусто — дефолт `collectors/usage_stats.py` |
+| `RIG_WEB_TARIFF_RUB_KWH` | (пусто) | дефолтный тариф, руб/кВт·ч; пусто — дефолт `collectors/usage_stats.py` |
 | `RIG_WEB_STOP_SCRIPT` | (пусто) | пусто — встроенная остановка (`server/rigstop.py`, функционал `rig-stop.sh` перенесён в сервис); задано — внешний скрипт остановки (имя в `RIG_WEB_STRATA_DIR` или абсолютный путь) |
 | `RIG_WEB_STARTER_GLOB` | `run-*.sh` | глоб стартеров в каталоге Strata |
 | `RIG_WEB_VPN_IFACE` | `wg0` | интерфейс WireGuard для кнопки VPN на дашборде |

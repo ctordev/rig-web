@@ -401,6 +401,14 @@ _install_comfy_node() {
 }
 
 _sync_venv() {
+  # F13(д): the "when to rebuild the venv" criterion is shared with the
+  # local side — the .venv/.rigweb-python stamp holding the interpreter
+  # signature (version + implementation). The local side (Makefile +
+  # scripts/check.sh) lives in scripts/ensure-venv.sh; this block cannot
+  # call it — it runs on the rig over ssh. The one rig-side difference is
+  # sacred (E3): the venv is never removed from under a running service —
+  # a rebuild is staged in .venv.new and swapped in atomically, the old
+  # tree moves aside to .venv.old.
   _ssh_bash '
 set -euo pipefail
 dir=$1
@@ -674,9 +682,9 @@ if [ -z "$_build_sha" ]; then
   # K39: no git metadata — two consecutive deploys with different content
   # must still get different identities, otherwise the health-check cannot
   # tell the new process from a previous deploy's. Hash the payload instead,
-  # with the same exclusions as the rsync below (unanchored: .git,
-  # node_modules, .venv, __pycache__, *.log, .env; root-anchored: data dirs,
-  # deploy/deploy.conf).
+  # with the same exclusions as the rsync below (canonical list:
+  # deploy/rsync-excludes.txt; the tar escape hatches differ in shape —
+  # --exclude=./data instead of the anchored /data/).
   _payload_sha=$(
     { tar -C "$HERE" \
         --exclude=.git --exclude=node_modules --exclude=.venv \
@@ -715,26 +723,18 @@ echo "   каталог: $RIG_DIR, порт health-check: $RIG_WEB_PORT, python:
 _step "frontend: npm ci && npm run build"
 (cd "$HERE/web" && npm ci && npm run build)
 
-# Бэкенд-гейты живут на своём venv репозитория и герметичны (fake-режим,
-# временные каталоги); провал любого из них отменяет деплой до rsync.
+# The backend gates live on the repository's own venv and are hermetic
+# (fake mode, temp dirs); any of them failing cancels the deploy before
+# rsync. F13(з): the gate list moved to scripts/gates.sh — the single
+# entry point check.sh and `make test` call as well, so a new gate is
+# added in one place and reaches all three callers.
 [ -x "$HERE/server/.venv/bin/python" ] || _fail "нет server/.venv — выполни make venv (или make deploy)"
 
-_step "backend: QA-набор (server/tests/run_qa.py)"
-# B14: QA-набор (middleware, websockets, деградация, progress node, resume,
-# stats-регрессии) раньше не был в гейтах вообще — регрессия уезжала на прод.
-# run_qa.py сам изолирует каждый файл в отдельном процессе.
-"$HERE/server/.venv/bin/python" "$HERE/server/tests/run_qa.py" || {
-  echo "FAIL: QA-проверки не прошли — деплой отменён" >&2
+_step "backend: гейты (QA-набор + smoke, scripts/gates.sh)"
+if ! bash "$HERE/scripts/gates.sh"; then
+  echo "FAIL: бэкенд-гейты не прошли — деплой отменён" >&2
   exit 1
-}
-
-_step "backend: smoke (fake-режим, временные каталоги)"
-# гейтом деплоя был только tsc: регрессия бэкенда уезжала на риг, где
-# единственная проверка — 200 на /api/state. smoke быстрый.
-"$HERE/server/.venv/bin/python" "$HERE/server/tests/smoke.py" || {
-  echo "FAIL: smoke-проверки не прошли — деплой отменён" >&2
-  exit 1
-}
+fi
 
 # K38: errtrace — without `set -E` the ERR trap is not inherited by
 # functions, so failures inside _sync_venv/_rig_smoke/_restart_service would
@@ -764,13 +764,13 @@ fi
 _step "rsync -> $RIG_HOST:$RIG_DIR"
 _ssh_bash 'mkdir -p "$1"' "$RIG_DIR"
 _rsync_started=1
-# Ведущий / в exclude якорит шаблон в корне выгрузки: верхнеуровневые data/,
-# data-fake/, .dev-data/ и .dev-data2/ остаются на риге, а одноимённые
-# каталоги глубже (например server/data) по-прежнему синхронизируются.
+# F13(е): the excludes live in deploy/rsync-excludes.txt — the single
+# source scripts/check.sh validates against. A leading / in a pattern
+# anchors it to the transfer root: the top-level data/, data-fake/,
+# .dev-data/ and .dev-data2/ dirs stay on the rig, while same-named dirs
+# deeper in the tree (e.g. server/data) are still synced.
 rsync -a --delete -e "$_rsync_ssh_cmd" \
-  --exclude .git --exclude node_modules --exclude .venv --exclude __pycache__ --exclude '*.log' \
-  --exclude /data/ --exclude /data-fake/ --exclude /.dev-data/ --exclude /.dev-data2/ \
-  --exclude .env --exclude deploy/deploy.conf \
+  --exclude-from="$HERE/deploy/rsync-excludes.txt" \
   "$HERE/" "$RIG_HOST:$RIG_DIR/"
 
 _step "ComfyUI: узел зеркалирования прогресса"

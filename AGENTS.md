@@ -12,8 +12,13 @@ Source lives here; the rig only receives deploys.
 - `server/`  FastAPI backend (runs on the rig; own venv, never Strata's)
 - `web/`     Vite 5 + React 18 + TS frontend, built to `web/dist`, served by the backend
 - `deploy/`  deploy.sh (rsync + venv + systemd unit + restart), rig-web.service
-            (system unit: автозапуск при загрузке, User=`<rig-user>`, port 8090)
-- `scripts/` integration checks
+            (system unit: автозапуск при загрузке, User=`<rig-user>`, port 8090),
+            `rsync-excludes.txt` (the single exclude list deploy.sh and check.sh
+            read — do not inline the patterns anywhere else)
+- `scripts/` integration checks (`check.sh`) and the shared entry points:
+            `gates.sh` (the backend gates QA+smoke — called by deploy.sh,
+            check.sh and `make test`), `ensure-venv.sh` (the single local
+            server/.venv bootstrap — called by the Makefile and check.sh)
 
 ## Rules
 
@@ -27,6 +32,12 @@ Source lives here; the rig only receives deploys.
 - No `git push` to remotes; deploys go over ssh/rsync (see `deploy/README.md`).
 - The backend must degrade gracefully when the engine is down:
   `strata.engine.up=false`, UI shows "engine stopped", never a 500.
+- `server/collectors/usage.py` is a facade (G5) over `usage_store` /
+  `usage_speeds` / `usage_ingest` / `usage_stats`: production code keeps
+  importing `from collectors import usage` — do not rewrite those imports to
+  the sibling modules. A new public name must be added to the facade (a
+  re-export or the `_FORWARD` map), or consumers of the facade never see it
+  (K26).
 
 ## Никогда не проверять на живом прод-стенде
 

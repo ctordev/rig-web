@@ -20,6 +20,12 @@ from pathlib import Path
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
 
+# F13(г): the QA suite's usage fixture — it redirects collectors.usage to a
+# throwaway SQLite journal. smoke stays standalone: harness and _bootstrap
+# are stdlib-only, and running this file puts server/tests on sys.path by
+# itself, so the import needs no path surgery.
+from harness import usage_sandbox  # noqa: E402
+
 
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -951,21 +957,12 @@ def check_usage_ledger():
     with the right fields — a regression guard for the bucket tuple once
     shifted by the join key (requests showed the bucket index, costs the
     neighbouring column)."""
-    tmp = tempfile.mkdtemp(prefix="rigweb-smoke-")
-    sys.path.insert(0, str(SERVER_DIR))
-    import config
-    # An env var would be too late: an earlier check already imported config
-    # and DATA_DIR/USAGE_DB bind at import time, so the synthetic requests
-    # below would land in the repository's data/usage.db. usage._connect
-    # reads the attributes dynamically — redirect the attributes themselves,
-    # and STRATA_DIR at a nonexistent path so _parallel_map never scans the
-    # host's ~/Strata either.
-    orig_cfg = (config.DATA_DIR, config.USAGE_DB, config.STRATA_DIR)
-    config.DATA_DIR = Path(tmp)
-    config.USAGE_DB = Path(tmp) / "usage.db"
-    config.STRATA_DIR = Path("/nonexistent-rig-web-smoke")
-    try:
-        from collectors import usage
+    # F13(г): usage_sandbox — the QA suite's fixture, the same redirection
+    # this check used to do by hand: config.DATA_DIR / USAGE_DB / STRATA_DIR
+    # point at a throwaway dir (STRATA_DIR at a nonexistent path so the
+    # starter scan never touches the host's ~/Strata), and the in-memory
+    # dedup/reset state is isolated and restored.
+    with usage_sandbox("/nonexistent-rig-web-smoke") as (usage, _root):
         now = time.time()
         # b and c carry the slots the telemetry showed them on: the journaled
         # slot is the engine's own answer for the execution path, no overlap
@@ -1094,9 +1091,6 @@ def check_usage_ledger():
                d2["totals"]["requests"] == 0 and d2["by_model"] == []
                and not any(x["model"] == "m-test" for x in d2.get("speeds", [])),
                f"totals={d2['totals']['requests']} models={len(d2['by_model'])}")
-    finally:
-        config.DATA_DIR, config.USAGE_DB, config.STRATA_DIR = orig_cfg
-        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def check_progress_mirror():
@@ -1302,78 +1296,76 @@ def check_stage_window():
     aggregate seeds the window with its lifetime average; reset_stage_times
     wipes one model or all, journal included. In-process on a throwaway db,
     the real journal functions."""
-    tmp = tempfile.mkdtemp(prefix="rigweb-smoke-")
-    sys.path.insert(0, str(SERVER_DIR))
-    import config
     import comfy
-    orig_cfg = (config.DATA_DIR, config.USAGE_DB, config.STRATA_DIR)
-    config.DATA_DIR = Path(tmp)
-    config.USAGE_DB = Path(tmp) / "usage.db"
-    config.STRATA_DIR = Path("/nonexistent-rig-web-smoke")
     old_state = (comfy._STAGE_BASE, comfy._STAGE_LOADED, comfy._STAGE_SAVED,
                  comfy._LAST_MODEL, comfy._LAST_MODEL_SAVED)
     comfy._STAGE_BASE, comfy._STAGE_LOADED = {}, False
     comfy._STAGE_SAVED = []
     comfy._STAGE_LOG.clear()
     try:
-        from collectors import usage
-        now = time.time()
-        # 30 runs of one stage: the window keeps the last 25, «runs» 30
-        for i in range(1, 31):
-            comfy._STAGE_LOG.append({"prompt_id": f"w{i}", "model": "m1",
-                                     "stage": "KSampler",
-                                     "start": now + i, "end": now + i,
-                                     "dur": float(i)})
-        comfy._STAGE_LOG.append({"prompt_id": "v1", "model": "m2",
-                                 "stage": "VAEDecode",
-                                 "start": now, "end": now, "dur": 1.0})
-        comfy._STAGE_LOG.append({"prompt_id": "v2", "model": "m2",
-                                 "stage": "VAEDecode",
-                                 "start": now, "end": now, "dur": 3.0})
-        comfy.flush_stages()
-        rows = {(r["model"], r["stage"]): r
-                for r in usage.load_comfy_stage_times()}
-        k = rows.get(("m1", "KSampler"), {})
-        report("stage window caps at 25, runs counts every measurement",
-               k.get("runs") == 30 and len(k.get("samples") or []) == 25,
-               f"runs={k.get('runs')} samples={len(k.get('samples') or [])}")
-        st = {(r["model"], r["stage"]): r for r in comfy.stage_times()}
-        avg1 = st.get(("m1", "KSampler"), {}).get("avg_sec")
-        avg2 = st.get(("m2", "VAEDecode"), {}).get("avg_sec")
-        report("stage estimate averages the window, not the lifetime",
-               avg1 is not None and abs(avg1 - 18.0) < 0.05   # mean of 6..30
-               and avg2 is not None and abs(avg2 - 2.0) < 0.05,
-               f"avg={ {kk: v['avg_sec'] for kk, v in st.items()} }")
-        # a legacy aggregate (no per-run samples) seeds with its average
-        seed = comfy._stage_base_from_rows([
-            {"model": "mL", "stage": "KSampler", "runs": 4,
-             "total_sec": 40.0, "last_sec": 11.0, "first": 5.0,
-             "samples": None}])
-        report("legacy aggregate seeds the window with its average",
-               seed[("mL", "KSampler")]["samples"] == [10.0],
-               f"seed={seed[('mL', 'KSampler')]}")
-        # reset of one model spares the others, journal included
-        comfy._STAGE_BASE, comfy._STAGE_LOADED = {}, False
-        comfy._STAGE_SAVED = []
-        comfy.flush_stages()   # lazy-load the journal the flush above wrote
-        comfy.reset_stage_times("m2")
-        left = {(r["model"], r["stage"]) for r in usage.load_comfy_stage_times()}
-        report("stage reset wipes one model, journal included",
-               ("m1", "KSampler") in left
-               and not any(m == "m2" for m, _ in left)
-               and not any(kk[0] == "m2" for kk in comfy._STAGE_BASE),
-               f"left={sorted(left)}")
-        comfy.reset_stage_times(None)
-        report("stage reset without a model clears everything",
-               not usage.load_comfy_stage_times()
-               and not comfy.stage_times() and not comfy._STAGE_BASE,
-               f"base={comfy._STAGE_BASE}")
+        # F13(г): usage_sandbox — the same throwaway journal redirection
+        # this check used to do by hand: config.DATA_DIR / USAGE_DB /
+        # STRATA_DIR point at a temp dir (STRATA_DIR nonexistent so the
+        # starter scan never touches the host's ~/Strata). comfy.py lazily
+        # imports the real collectors.usage, which reads config.USAGE_DB
+        # dynamically, so the comfy stage calls and the usage reads below
+        # share one database.
+        with usage_sandbox("/nonexistent-rig-web-smoke") as (usage, _root):
+            now = time.time()
+            # 30 runs of one stage: the window keeps the last 25, «runs» 30
+            for i in range(1, 31):
+                comfy._STAGE_LOG.append({"prompt_id": f"w{i}", "model": "m1",
+                                         "stage": "KSampler",
+                                         "start": now + i, "end": now + i,
+                                         "dur": float(i)})
+            comfy._STAGE_LOG.append({"prompt_id": "v1", "model": "m2",
+                                     "stage": "VAEDecode",
+                                     "start": now, "end": now, "dur": 1.0})
+            comfy._STAGE_LOG.append({"prompt_id": "v2", "model": "m2",
+                                     "stage": "VAEDecode",
+                                     "start": now, "end": now, "dur": 3.0})
+            comfy.flush_stages()
+            rows = {(r["model"], r["stage"]): r
+                    for r in usage.load_comfy_stage_times()}
+            k = rows.get(("m1", "KSampler"), {})
+            report("stage window caps at 25, runs counts every measurement",
+                   k.get("runs") == 30 and len(k.get("samples") or []) == 25,
+                   f"runs={k.get('runs')} samples={len(k.get('samples') or [])}")
+            st = {(r["model"], r["stage"]): r for r in comfy.stage_times()}
+            avg1 = st.get(("m1", "KSampler"), {}).get("avg_sec")
+            avg2 = st.get(("m2", "VAEDecode"), {}).get("avg_sec")
+            report("stage estimate averages the window, not the lifetime",
+                   avg1 is not None and abs(avg1 - 18.0) < 0.05   # mean of 6..30
+                   and avg2 is not None and abs(avg2 - 2.0) < 0.05,
+                   f"avg={ {kk: v['avg_sec'] for kk, v in st.items()} }")
+            # a legacy aggregate (no per-run samples) seeds with its average
+            seed = comfy._stage_base_from_rows([
+                {"model": "mL", "stage": "KSampler", "runs": 4,
+                 "total_sec": 40.0, "last_sec": 11.0, "first": 5.0,
+                 "samples": None}])
+            report("legacy aggregate seeds the window with its average",
+                   seed[("mL", "KSampler")]["samples"] == [10.0],
+                   f"seed={seed[('mL', 'KSampler')]}")
+            # reset of one model spares the others, journal included
+            comfy._STAGE_BASE, comfy._STAGE_LOADED = {}, False
+            comfy._STAGE_SAVED = []
+            comfy.flush_stages()   # lazy-load the journal the flush above wrote
+            comfy.reset_stage_times("m2")
+            left = {(r["model"], r["stage"]) for r in usage.load_comfy_stage_times()}
+            report("stage reset wipes one model, journal included",
+                   ("m1", "KSampler") in left
+                   and not any(m == "m2" for m, _ in left)
+                   and not any(kk[0] == "m2" for kk in comfy._STAGE_BASE),
+                   f"left={sorted(left)}")
+            comfy.reset_stage_times(None)
+            report("stage reset without a model clears everything",
+                   not usage.load_comfy_stage_times()
+                   and not comfy.stage_times() and not comfy._STAGE_BASE,
+                   f"base={comfy._STAGE_BASE}")
     finally:
-        config.DATA_DIR, config.USAGE_DB, config.STRATA_DIR = orig_cfg
         (comfy._STAGE_BASE, comfy._STAGE_LOADED, comfy._STAGE_SAVED,
          comfy._LAST_MODEL, comfy._LAST_MODEL_SAVED) = old_state
         comfy._STAGE_LOG.clear()
-        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def check_engine_offtick():
