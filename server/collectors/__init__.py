@@ -112,7 +112,9 @@ _BLOCKS = {
             "parallel": 0,
             "port": config.ENGINE_PORT,
             # the degraded path cannot know the daemon's guards: a null here
-            # is the honest reading, and the live collect() overwrites it
+            # is the honest reading, and the hub stamps the live guard onto
+            # every snapshot it builds (G4 — the collectors no longer see
+            # the control plane)
             "loading": None,
         },
         "monitor": None,

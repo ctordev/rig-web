@@ -30,7 +30,7 @@ import vpn
 from _audit import _client_host
 from collectors import usage
 from collectors._util import BoundedQueue, Throttled
-from events import finite_json, hub, history_points
+from events import _stamp_loading, finite_json, hub, history_points
 # The middleware stack lives in server/middleware.py (a pure move of the
 # self-contained ASGI classes); the names below are re-exported so existing
 # imports and tests (qa3 resolves them from the app namespace) keep working.
@@ -170,6 +170,9 @@ def api_state():
             snap = {"ts": time.time(), **collectors.collect_snapshot()}
         except Exception:  # degrade, never 500 — but keep the contract shape
             snap = _degraded_state()
+        # the cold path builds the snapshot outside the hub, so it would
+        # miss the G4 stamp too — put the live load guard on it as well
+        _stamp_loading(snap)
     else:
         # не мутируем общий объект hub: добавление build не должно менять
         # уже разосланный SSE-кадр

@@ -22,7 +22,6 @@ from pathlib import Path
 
 import config
 import fakes
-import strata as models_ctl
 
 _log = logging.getLogger("rig-web.collectors.strata")
 
@@ -480,13 +479,16 @@ def _conf_for_model(model_id):
     """Config path of the running model, via the parsed starter list (read-only).
 
     The starter text often names the model only inside the config (and the path goes
-    through a shell variable), so the search goes through strata._scan_starters, which
-    resolves model_name/config properly."""
+    through a shell variable), so the search goes through strata_scan.find_model,
+    which resolves model_name/config properly. strata_scan is the data plane — it
+    reads the starter directory and knows nothing about the control plane's
+    guards (G4). The import stays lazy so a broken scan degrades to no
+    parallel hint instead of breaking the collector's import."""
     if not model_id:
         return None
     try:
-        import strata as ctl
-        item = ctl.find_model(model_id)
+        import strata_scan
+        item = strata_scan.find_model(model_id)
         if item and item.get("config"):
             p = Path(config.STRATA_DIR) / item["config"]
             if p.is_file():
@@ -756,10 +758,14 @@ def collect() -> dict:
     # whole hub whenever the engine went silent (model load) — see
     # _engine_snapshot
     engine = _engine_snapshot()
-    # the daemon's own load guard rides along: the UI draws its pending row
-    # from this, so «отменить» (which clears the tab-local wait only) can
-    # never hide a load the backend still guards
-    engine["loading"] = models_ctl.loading_state()
+    # G4: the collector no longer knows the daemon's load guards — the key
+    # stays for shape parity with a null reading, and the hub (events.py)
+    # stamps the live guard onto every snapshot it broadcasts, serves via
+    # /api/state and feeds to history: the hub is the only place that knows
+    # both sides. The UI still draws its pending row from this field, so
+    # «отменить» (which clears the tab-local wait only) can never hide a
+    # load the backend still guards.
+    engine["loading"] = None
     monitor = None
     if engine["up"]:
         if not engine["parallel"]:

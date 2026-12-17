@@ -14,10 +14,18 @@ import collectors
 import config
 import strata as models_ctl
 
+from collectors._util import Throttled
+
 _log = logging.getLogger("rig-web.hub")
-_last_err_log = 0.0
-_last_models_err_log = 0.0
-_last_hist_err_log = 0.0
+# F5: one error gate per failure source — snapshot collection, model-list
+# polling, history projection. The three were separate timestamps with the
+# same 10 s shape; keeping them separate is the point (a shared timer let
+# one source's errors mask another's cadence), and Throttled makes it
+# explicit: a blocked call leaves the stamp alone, so the cadence is
+# measured from the last logged error, exactly as the timestamps did.
+_snap_err_gate = Throttled(10.0)
+_models_err_gate = Throttled(10.0)
+_hist_err_gate = Throttled(10.0)
 
 # Subscriber queue depth. 30 slots at 2 Hz was a ~15 s backlog for a slow
 # client, i.e. a client that never reached the live edge again; snapshots
@@ -188,6 +196,20 @@ def _compact(snap: dict) -> dict:
     return record
 
 
+def _stamp_loading(snap: dict) -> None:
+    """G4: put the daemon's load guard onto the snapshot's engine block.
+
+    The collectors no longer import the control plane — collectors/strata.py
+    carries a null `loading` for shape parity — so the hub, the only place
+    that knows both sides, stamps the live guard state onto every snapshot
+    it builds: the one it broadcasts, stores for history and serves via
+    /api/state. loading_state() takes the control lock only briefly (the
+    engine poll outside it is K4), so the 2 Hz tick pays almost nothing."""
+    engine = (snap.get("strata") or {}).get("engine")
+    if isinstance(engine, dict):
+        engine["loading"] = models_ctl.loading_state()
+
+
 def history_points() -> list:
     """Compact chart history, oldest first."""
     return list(_HISTORY)
@@ -349,13 +371,17 @@ class Hub:
                 t.join(2.0)
 
     def _run(self, stop: threading.Event) -> None:
-        global _last_err_log, _last_hist_err_log
         tick = config.TICK_SEC  # seconds between snapshots (default 2 Hz)
         while not stop.is_set():
             t0 = time.monotonic()
             try:
                 snap = collectors.collect_snapshot()
                 snap = {"ts": time.time(), **snap, "build": config.BUILD}
+                # G4: the hub is the only place that knows both sides — the
+                # collectors (which no longer see the control plane) and the
+                # load guards: it stamps the live guard onto the engine block
+                # before the snapshot is stored, broadcast and served.
+                _stamp_loading(snap)
                 if stop.is_set():
                     break
                 self._last_snap = snap
@@ -366,9 +392,7 @@ class Hub:
                 try:
                     _HISTORY.append(_compact(snap))
                 except Exception:
-                    now = time.monotonic()
-                    if now - _last_hist_err_log > 10.0:
-                        _last_hist_err_log = now
+                    if _hist_err_gate.allow():
                         _log.exception("history projection failed")
                 self._broadcast("snapshot", snap)
             except Exception:
@@ -376,9 +400,7 @@ class Hub:
                 # swallow it silently either: a swallowed failure left the
                 # history empty for minutes after a restart and the charts
                 # opened with empty left halves
-                now = time.monotonic()
-                if now - _last_err_log > 10.0:
-                    _last_err_log = now
+                if _snap_err_gate.allow():
                     _log.exception("snapshot collection failed")
             # keep the tick cadence even if a collector was slow; waiting on
             # the stop event instead of sleeping keeps shutdown immediate
@@ -393,7 +415,6 @@ class Hub:
         showed the gap. The event shape is unchanged — only the cadence lives
         in a thread of its own now.
         """
-        global _last_models_err_log
         poll_every = config.MODELS_POLL_SEC  # seconds between model-list polls
         while not stop.is_set():
             try:
@@ -404,11 +425,9 @@ class Hub:
                     self._last_models = dump
                     self._broadcast("models", dump)
             except Exception:
-                # same throttle as the snapshot errors, but a separate timer:
+                # same throttle as the snapshot errors, but a separate gate:
                 # one shared timer let a snapshot error mask a poll error
-                err_now = time.monotonic()
-                if err_now - _last_models_err_log > 10.0:
-                    _last_models_err_log = err_now
+                if _models_err_gate.allow():
                     _log.exception("model list poll failed")
             stop.wait(poll_every)
 
