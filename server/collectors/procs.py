@@ -91,11 +91,6 @@ def process_snapshot(max_age: float = _WALK_SEC,
         return _PROCESS_SNAPSHOT
 
 
-# readable aliases for callers that only need "the shared process table"
-shared_snapshot = process_snapshot
-snapshot = process_snapshot
-
-
 def _public_row(row: dict) -> dict:
     return {
         "pid": row["pid"],

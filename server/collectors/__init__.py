@@ -9,11 +9,11 @@ fallback instead of killing the whole snapshot: the hub keeps ticking and
 import copy
 import logging
 import threading
-import time
 
 import config
 
 from . import comfyui, cpu, diskio, gpu, mem, net, procs, strata
+from ._util import Throttled
 
 _log = logging.getLogger("rig-web.collectors")
 
@@ -27,17 +27,14 @@ _SNAPSHOT_LOCK = threading.Lock()
 # A failing collector is logged once a minute, not on every tick: one dead
 # hwmon would otherwise write 2 lines/s into the journal forever.
 _ERR_LOG_SEC = 60.0
-_err_logged: dict[str, float] = {}
+_err_throttles: dict[str, Throttled] = {}
 
 
 def _log_failure(name: str) -> None:
-    now = time.monotonic()
-    if now - _err_logged.get(name, float("-inf")) < _ERR_LOG_SEC:
-        return
-    _err_logged[name] = now
     # called from the except handler below: the traceback comes along, so the
     # journal says which collector broke and why, not just "zeros in the UI"
-    _log.exception("collector %s failed; its block is served from the fallback", name)
+    if _err_throttles.setdefault(name, Throttled(_ERR_LOG_SEC)).allow():
+        _log.exception("collector %s failed; its block is served from the fallback", name)
 
 
 def _cpu(d: dict) -> dict:
@@ -167,15 +164,6 @@ def fallbacks() -> dict:
     # degraded shape correct in tests/embedded uses that rebind it
     blocks["strata"]["engine"]["port"] = config.ENGINE_PORT
     return blocks
-
-
-def empty_snapshot() -> dict:
-    """Contract-shaped empty snapshot (the same keys as a real collect).
-
-    ``ts`` is intentionally left to the caller: ``collect_snapshot()`` also
-    returns only the blocks, and the app stamps the final /api/state body.
-    """
-    return fallbacks()
 
 
 def collect_snapshot() -> dict:

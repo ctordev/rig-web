@@ -1,19 +1,24 @@
-"""Small shared helpers for the metric collectors.
+"""Small shared helpers, originally for the metric collectors.
 
 The collectors are imported by the SSE loop, the usage worker and a few
 request-time fallbacks.  They must therefore stay cheap and, above all, must
 never let a missing binary, a sysfs file or one bad sample take down a whole
 snapshot.  This module holds the primitives that used to be re-implemented in
 several collectors: a tiny TTL cache, a non-throwing subprocess wrapper, a
-cached ``which`` and a per-key rate tracker.
+cached ``which`` and a per-key rate tracker — plus the shared components the
+server proper builds on: ``atomic_write`` (durable tmp+replace), ``Throttled``
+(log cadence) and ``BoundedQueue`` (drop-oldest byte budget).
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
@@ -29,6 +34,15 @@ class TTLCache:
     be cached without being confused with an absent entry.  Values are never
     copied: callers that mutate a cached mutable object must store a private
     copy first.
+
+    ``get_or_set`` is single-flight: a wave of concurrent misses on one key
+    runs the factory once — the other callers wait on that key's lock and get
+    the same value back.  The lock is per key, so a slow factory for one key
+    never blocks another key.  A factory that raises caches nothing and
+    propagates to its caller (the next miss retries).  Two caveats: the
+    factory must not re-enter ``get_or_set`` for the same key (the per-key
+    lock is not reentrant), and a concurrent ``invalidate``/``clear`` can let
+    one extra factory run for a key whose load was already in flight.
     """
 
     def __init__(self, ttl: float, *, clock: Callable[[], float] | None = None):
@@ -37,18 +51,25 @@ class TTLCache:
         self._clock = clock if clock is not None else lambda: time.monotonic()
         self._data: dict[Any, tuple[float, Any]] = {}
         self._lock = threading.RLock()
+        # one lock per key, created lazily by get_or_set and guarded by
+        # self._lock; a key's lock lives until the key is invalidated or the
+        # cache is cleared (only get_or_set keys ever get one)
+        self._key_locks: dict[Any, threading.Lock] = {}
 
-    def get(self, key: Any, default: Any = None) -> Any:
-        now = self._clock()
+    def _fresh(self, key: Any) -> tuple[float, Any] | None:
+        """The live ``(expires_at, value)`` entry or None, expiring it."""
         with self._lock:
             item = self._data.get(key, _MISSING)
             if item is _MISSING:
-                return default
-            expires_at, value = item
-            if now >= expires_at:
+                return None
+            if self._clock() >= item[0]:
                 self._data.pop(key, None)
-                return default
-            return value
+                return None
+            return item
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        item = self._fresh(key)
+        return default if item is None else item[1]
 
     def set(self, key: Any, value: Any, ttl: float | None = None) -> Any:
         expires_at = self._clock() + (self.ttl if ttl is None else max(0.0, float(ttl)))
@@ -58,20 +79,43 @@ class TTLCache:
 
     def get_or_set(self, key: Any, factory: Callable[[], Any],
                    ttl: float | None = None) -> Any:
+        """The live value for ``key``, computing it once per miss wave.
+
+        Single-flight: see the class docstring.  The factory runs while holding
+        the key's lock but never the global one, so other keys stay free;
+        waiters re-check under that lock, so a value that landed (or expired)
+        while they waited is handled without a second factory run.
+        """
         hit = self.get(key, _MISSING)
         if hit is not _MISSING:
             return hit
-        # Two callers may build the same value concurrently; that is cheaper
-        # than holding a lock across the factory (which often does I/O).
-        return self.set(key, factory(), ttl)
+        with self._lock:
+            lock = self._key_locks.get(key)
+            if lock is None:
+                lock = self._key_locks[key] = threading.Lock()
+            # the flight we are about to join may have landed meanwhile
+            item = self._fresh(key)
+            if item is not None:
+                return item[1]
+        with lock:
+            # re-check: the flight we waited for may have landed, or its value
+            # may have expired while we waited — then this caller recomputes
+            item = self._fresh(key)
+            if item is not None:
+                return item[1]
+            value = factory()
+            self.set(key, value, ttl)
+            return value
 
     def invalidate(self, key: Any) -> None:
         with self._lock:
             self._data.pop(key, None)
+            self._key_locks.pop(key, None)
 
     def clear(self) -> None:
         with self._lock:
             self._data.clear()
+            self._key_locks.clear()
 
     def __len__(self) -> int:
         now = self._clock()
@@ -81,11 +125,6 @@ class TTLCache:
             for key in expired:
                 self._data.pop(key, None)
             return len(self._data)
-
-    # common spellings used by callers
-    put = set
-    get_or_create = get_or_set
-    delete = invalidate
 
 
 _WHICH_CACHE = TTLCache(60.0)
@@ -156,6 +195,66 @@ def read_int(path: str | os.PathLike[str] | None) -> int | None:
         return int(Path(path).read_text().strip())
     except (OSError, ValueError, TypeError):
         return None
+
+
+def atomic_write(path: str | os.PathLike[str], data: bytes | str,
+                 mode: int | None = None) -> None:
+    """Write ``data`` to ``path`` atomically and durably (tmp + replace).
+
+    Sequence: mkstemp in the TARGET's directory -> write -> flush -> fsync the
+    file -> fchmod (only when ``mode`` is given) -> os.replace -> fsync the
+    directory.  A concurrent reader therefore sees the old file or the new
+    one, never a half-written one: os.replace is atomic within a filesystem,
+    which is why the temporary file must live in the same directory.
+
+    The directory fsync is what makes the RENAME itself durable: without it a
+    sudden power loss can leave the file data on disk while the directory
+    entry still names the old file — or a zero-length one.  It runs after the
+    replace because that is when the new directory entry exists.
+
+    ``str`` data is encoded UTF-8.  mkstemp creates the file 0600 and that
+    mode survives when ``mode=None``; pass the target's current mode
+    (``path.stat().st_mode & 0o7777``) to preserve it, as the model settings
+    writer does.  The parent directory must exist.  On any failure before the
+    replace the temporary file is removed and the target is untouched; a
+    failure of the directory fsync happens AFTER the replace — the new file is
+    already in place, only its durability is unconfirmed — and still raises.
+    """
+    path = os.fspath(path)
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    directory = os.path.dirname(path) or os.curdir
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.",
+                               suffix=".tmp", dir=directory)
+    replaced = False
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1  # the file object owns the descriptor from here on
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+            if mode is not None:
+                os.fchmod(fh.fileno(), mode)
+        os.replace(tmp, path)
+        replaced = True
+        # durability of the rename itself, see the docstring
+        dir_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if not replaced:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise
 
 
 class RateTracker:
@@ -231,11 +330,6 @@ class RateTracker:
             self._prev = next_prev
         return rates
 
-    # readable aliases for callers that think of a poll as a sample
-    sample = update
-    update_many = update
-    rates = update
-
     def reset(self) -> None:
         with self._lock:
             self._prev.clear()
@@ -243,3 +337,112 @@ class RateTracker:
     def snapshot(self) -> dict[Any, tuple[float, tuple[float, ...]]]:
         with self._lock:
             return dict(self._prev)
+
+
+class Throttled:
+    """A gate that opens at most once per ``interval`` seconds.
+
+    ``allow()`` returns True and stamps the clock when at least ``interval``
+    seconds have passed since the last ALLOWED call — the first call always
+    passes.  A blocked call leaves the stamp alone, so the cadence is measured
+    from the last event that got through, not from the suppressed ones.
+    ``log`` is the common shape: log through ``logger`` only when allowed and
+    report whether it did.  Thread-safe; ``clock`` is injectable for tests.
+    """
+
+    def __init__(self, interval: float, *,
+                 clock: Callable[[], float] | None = None):
+        self.interval = max(0.0, float(interval))
+        self._clock = clock if clock is not None else lambda: time.monotonic()
+        self._last: float | None = None
+        self._lock = threading.Lock()
+
+    def allow(self) -> bool:
+        with self._lock:
+            now = self._clock()
+            if self._last is not None and now - self._last < self.interval:
+                return False
+            self._last = now
+            return True
+
+    def log(self, logger: logging.Logger, level: int, msg: str,
+            *args: Any, **kwargs: Any) -> bool:
+        """``logger.log(level, msg, *args, **kwargs)`` when allowed."""
+        if not self.allow():
+            return False
+        logger.log(level, msg, *args, **kwargs)
+        return True
+
+
+class BoundedQueue:
+    """A FIFO whose total element size is hard-capped in bytes, drop-oldest.
+
+    Built for the two output buffers that must never grow without bound behind
+    a slow consumer — term.py's per-client output queue and app.py's /ws/log
+    offer queue — and for both the OLDEST data drops so the fresh edge
+    survives.
+
+    ``push(element, size, pinned=False)`` appends, then evicts from the front
+    while the budget is exceeded; it returns the number of evicted items, so
+    callers can log the first drop.  An item pushed ``pinned=True`` is never
+    evicted (term.py's control frames and close sentinel ride the same queue),
+    and ``keep_last=True`` protects a queue holding a single item (app.py's
+    ``qsize() > 1`` guard).
+
+    Not thread-safe — both current consumers live entirely on one event loop;
+    concurrent users must serialise themselves.  An element larger than
+    ``max_bytes`` must be truncated (or pinned) by the caller: eviction would
+    drop it right away.
+    """
+
+    def __init__(self, max_bytes: int, *, keep_last: bool = False):
+        self.max_bytes = max(0, int(max_bytes))
+        self.keep_last = keep_last
+        self._items: deque[tuple[Any, int, bool]] = deque()
+        self._bytes = 0
+
+    @property
+    def bytes(self) -> int:
+        """Total size of the queued elements."""
+        return self._bytes
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def push(self, element: Any, size: int, *, pinned: bool = False) -> int:
+        """Append ``element``, evicting oldest unpinned items until the budget
+        holds; returns how many items this push evicted."""
+        size = max(0, int(size))
+        self._items.append((element, size, pinned))
+        self._bytes += size
+        evicted = 0
+        while self._bytes > self.max_bytes:
+            victim = None
+            for idx, (_, _, pin) in enumerate(self._items):
+                if not pin and (not self.keep_last or len(self._items) > 1):
+                    victim = idx
+                    break
+            if victim is None:
+                break
+            _, vsize, _ = self._items[victim]
+            del self._items[victim]
+            self._bytes -= vsize
+            evicted += 1
+        return evicted
+
+    def popleft(self) -> Any:
+        """Remove and return the oldest element; IndexError when empty."""
+        element, size, _ = self._items.popleft()
+        self._bytes -= size
+        return element
+
+    def snapshot(self) -> list:
+        """The queued elements, oldest first (a copy; internals stay private)."""
+        return [element for element, _, _ in self._items]
+
+    def __iter__(self):
+        return iter(self.snapshot())
+
+    def clear(self) -> None:
+        self._items.clear()
+        self._bytes = 0
