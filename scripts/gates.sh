@@ -1,14 +1,9 @@
 #!/usr/bin/env bash
-# gates.sh — the single entry point of the backend gates (QA suite + smoke).
-# Three callers, one place for a new gate:
-#   - deploy.sh (deploy mode): a failure cancels the deploy before rsync;
-#   - scripts/check.sh: marks the failure and continues the other checks;
-#   - the Makefile `test` target.
-# The gate list and its order live here only — a gate added in one place
-# reaches all three callers.
-#
-# The gate output is not captured: run_qa.py and smoke print their reports
-# directly.
+# gates.sh — the single entry point of the backend gates (QA suite + smoke);
+# the gate list and its order live here only, so a new gate reaches all three
+# callers: deploy.sh (a failure cancels the deploy before rsync), check.sh
+# (marks the failure and continues) and the Makefile `test` target. The gate
+# output is not captured: run_qa.py and smoke print their reports directly.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 PY="$HERE/server/.venv/bin/python"
@@ -30,9 +25,8 @@ fi
 
 if [ -f "$HERE/server/tests/smoke.py" ]; then
   echo "== backend: smoke (fake-режим, временные каталоги)"
-  # Hermetic like check.sh used to be: the journal and the ComfyUI progress
-  # mirror go to a temp dir — otherwise the smoke fake mode could read the
-  # live /tmp/rigweb-comfy-progress.json, and in-process checks could touch
+  # Hermetic: journal and ComfyUI progress mirror go to a temp dir — otherwise
+  # the smoke fake could read the live /tmp/rigweb-comfy-progress.json or touch
   # the shared data/. The smoke app port is picked by itself (no SMOKE_PORT).
   _tmp=$(mktemp -d)
   trap 'rm -rf "$_tmp"' EXIT

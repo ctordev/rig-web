@@ -1,35 +1,28 @@
 """rig-web progress mirror: a ComfyUI custom node.
 
 ComfyUI addresses execution events (progress, executing, executed,
-execution_start/success/error/interrupted) to the socket of the client that
-submitted the prompt — a passive observer on /ws sees nothing but the
-broadcast `status`. rig-web cannot watch the GUI's socket, so this node wraps
-`PromptServer.send_sync` and mirrors those events to a small JSON file that
-rig-web polls (server/comfy.py: poll_progress_file).
+execution_start/success/error/interrupted) only to the socket of the client
+that submitted the prompt; a passive observer sees nothing but `status`. This
+node wraps `PromptServer.send_sync` and mirrors those events to a JSON file
+that rig-web polls (server/comfy.py: poll_progress_file).
 
-The file carries a RING of the recent events, not just the latest one: a
-single-slot file loses events to the next burst. The ring lets the poll drain
-everything that arrived since the last tick. Each write is a complete
-snapshot ``{"writer", "seq", "events"}`` and is replaced atomically
-(mkstemp in the destination directory + os.replace), mode 0600.
+The file carries a RING of recent events, not just the latest one (a
+single-slot file loses events to the next burst); each poll drains everything
+arrived since the last tick. Each write is a complete snapshot
+``{"writer", "seq", "events"}``, replaced atomically (mkstemp + os.replace),
+mode 0600.
 
 The mirror is write-only and best-effort: a failure here never breaks the
-daemon. The hot path only appends to the in-memory ring; a daemon writer
-thread debounces disk writes, and the original `send_sync` is always called
-with its original arguments.
+daemon. File location: RIGWEB_COMFY_PROGRESS (default
+/tmp/rigweb-comfy-progress.json — rig-web reads the same variable); ring size:
+RIGWEB_COMFY_PROGRESS_RING (default 500).
 
-File location: the RIGWEB_COMFY_PROGRESS environment variable, default
-/tmp/rigweb-comfy-progress.json — both sides must agree (rig-web reads the
-same variable). Ring size: RIGWEB_COMFY_PROGRESS_RING (default 500).
+One writer per mirror file: two ComfyUI instances sharing a path would
+overwrite each other's snapshots and kill each other's progress tracking. Run
+one daemon per mirror path, or give each daemon its own path.
 
-One writer per mirror file: two ComfyUI instances sharing the same
-RIGWEB_COMFY_PROGRESS path would overwrite each other's snapshots, and
-rig-web resets its reader state on every writer change — the two instances
-would keep killing each other's progress and stage tracking. Run one daemon
-per mirror path, or give each daemon its own path.
-
-Installed by deploy/deploy.sh into <ComfyUI>/custom_nodes/rigweb_progress/.
-Restart comfyui.service after (re)installing.
+Installed by deploy/deploy.sh into <ComfyUI>/custom_nodes/rigweb_progress/;
+restart comfyui.service after (re)installing.
 """
 import json
 import math
@@ -43,11 +36,9 @@ from collections import deque
 
 from server import PromptServer
 
-# The loader skips a custom-node module without NODE_CLASS_MAPPINGS or
-# comfy_entrypoint ("Skip … due to the lack of …"), and a skipped module is
-# never imported — the patch below would never run. An empty V1 mapping is
-# accepted (hasattr + not None) and registers no node: this module is a
-# pure side-effect patcher, not a node pack.
+# The loader skips (never imports) a custom-node module without
+# NODE_CLASS_MAPPINGS or comfy_entrypoint — so this pure side-effect patcher
+# declares an empty V1 mapping: it is accepted and registers no node.
 NODE_CLASS_MAPPINGS: dict = {}
 NODE_DISPLAY_NAME_MAPPINGS: dict = {}
 
@@ -61,10 +52,9 @@ def _ring_cap() -> int:
         return 500
 
 
-# the events a run's progress is made of; everything else (binary previews,
-# status frames, …) is left alone — rig-web gets `status` from the /ws
-# broadcast already. Synced with server/comfy_progress.py (_RUN_EVENTS): rig-web folds
-# exactly the types mirrored here — change the two together.
+# the events a run's progress is made of; everything else (previews, status
+# frames) is left alone — rig-web gets `status` from the /ws broadcast.
+# Synced with server/comfy_progress.py (_RUN_EVENTS) — change the two together.
 _TYPES = frozenset({
     "execution_start", "executing", "progress", "progress_state", "executed",
     "execution_success", "execution_error", "execution_interrupted",
@@ -83,11 +73,10 @@ _IMPORTANT = _TERMINAL | frozenset({
 _RING = deque()
 _RING_CAP = _ring_cap()
 
-# writer = "<pid>-<start_epoch>-<token>": one value for this ComfyUI process
-# lifetime. The random token is what makes the id unique: pids are reused, and
-# a restart within the same second would otherwise produce the very same
-# writer — rig-web would read the new process's seq against the old process's
-# high-water and silence every fresh event (progress and stages would die).
+# writer = "<pid>-<start_epoch>-<token>", constant for this process lifetime.
+# The token makes the id unique: pids are reused, and a restart within the
+# same second would otherwise produce the same writer — rig-web would read
+# the new seq against the old high-water and silence every fresh event.
 _STARTED_AT = int(time.time())
 _WRITER = f"{os.getpid()}-{_STARTED_AT}-{uuid.uuid4().hex[:8]}"
 WRITER = _WRITER  # public alias for diagnostics
@@ -189,11 +178,9 @@ def _snapshot_locked() -> dict:
 def _note_write_error() -> None:
     """Count a mirror-write failure; log it at most every _ERROR_LOG_SEC.
 
-    A silently dead mirror (unwritable /tmp, full disk) would freeze the
-    progress tab forever, so the failure must reach the ComfyUI log — but
-    this runs inside _write_snapshot's isolation, whose whole point is that
-    no failure escapes into ComfyUI, so the diagnostics must not raise
-    either.
+    A silently dead mirror would freeze the progress tab forever, so the
+    failure must reach the ComfyUI log; but this runs inside _write_snapshot's
+    isolation, so the diagnostics must not raise either.
     """
     global _write_errors, _last_error_log
     try:
@@ -312,8 +299,8 @@ def _send_sync(self, event, data, *args, **kwargs):
                 _WAKE.notify()
     except Exception:
         pass  # the mirror must never break the daemon
-    # Transparent passthrough: ComfyUI's signature has evolved (sid, …), so
-    # forward every extra positional/keyword argument untouched.
+    # Transparent passthrough: forward every extra argument untouched —
+    # ComfyUI's send_sync signature may carry extras (sid, …).
     return _original_send_sync(self, event, data, *args, **kwargs)
 
 

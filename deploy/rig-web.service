@@ -6,8 +6,7 @@ Wants=network.target
 [Service]
 Type=simple
 # This file is a TEMPLATE: deploy/deploy.sh substitutes @RIG_USER@,
-# @RIG_GROUP@, @RIG_DIR@, @RIG_HOME@ and @RIG_WEB_BUILD@ before `install`
-# (do not install it as-is).
+# @RIG_GROUP@, @RIG_DIR@, @RIG_HOME@ and @RIG_WEB_BUILD@ before `install`.
 User=@RIG_USER@
 Group=@RIG_GROUP@
 WorkingDirectory=@RIG_DIR@
@@ -16,16 +15,15 @@ Environment=HOME=@RIG_HOME@
 # (see deploy/README.md). It is not in git and is usually absent — the leading
 # "-" makes systemd ignore a missing file instead of failing the unit.
 EnvironmentFile=-/etc/rig-web.env
-# Deploy identity (K6). EnvironmentFile may contain a stale RIG_WEB_BUILD, and
-# EnvironmentFile values override Environment=; the /usr/bin/env wrapper in
-# ExecStart repeats the assignment AFTER the env file, so /api/state always
-# reports exactly the build that this deploy shipped. This duplicate
-# Environment= keeps the value visible in `systemctl show` as well.
+# Deploy identity. EnvironmentFile may contain a stale RIG_WEB_BUILD and
+# overrides Environment=; the /usr/bin/env wrapper in ExecStart repeats the
+# assignment AFTER the env file, so /api/state reports exactly this deploy's
+# build. The duplicate Environment= also keeps it visible in `systemctl show`.
 Environment=RIG_WEB_BUILD=@RIG_WEB_BUILD@
-# RIG_WEB_PORT is deliberately NOT set here: the app default is 8090
-# (server/config.py), and pinning it in the unit would ignore deploy-time
-# overrides. To change the port use RIG_WEB_PORT in /etc/rig-web.env above
-# or a systemd drop-in (deploy/README.md).
+# RIG_WEB_PORT is deliberately NOT set here: the app default is 8090 (Strata
+# prod is 8080 — do not touch), and pinning it would ignore deploy-time
+# overrides. To change the port use RIG_WEB_PORT in /etc/rig-web.env or a
+# systemd drop-in (deploy/README.md).
 ExecStart=/usr/bin/env RIG_WEB_BUILD=@RIG_WEB_BUILD@ @RIG_DIR@/.venv/bin/python server/app.py
 # on-failure: a crash or a stray exit must not leave the rig without its UI;
 # deliberate stops (systemctl stop / deploy restart) are not "failures"
@@ -35,10 +33,9 @@ RestartSec=3
 # control-group mode would kill the running engine on every `systemctl restart
 # rig-web` (i.e. every deploy) — only the main process may be killed here.
 KillMode=process
-# engines started from this UI inherit the service's limits. The q4-lite host
-# locks its PLE n-gram table (20+ GiB for Qwen4-Ultra) into RAM with mlock;
-# systemd's default LimitMEMLOCK (64 MiB) makes that lock fail and the table
-# is then read row-by-row from the drive (up to 6% slower decode, #4671).
+# engines started from this UI inherit the service's limits: q4-lite hosts
+# lock their PLE n-gram table (20+ GiB) with mlock; systemd's default
+# LimitMEMLOCK (64 MiB) would make that fail and slow decode.
 LimitMEMLOCK=infinity
 # NOTE: no NoNewPrivileges/ProtectSystem hardening here on purpose — the
 # "Питание" tab runs `sudo -n reboot|shutdown` from this process, and

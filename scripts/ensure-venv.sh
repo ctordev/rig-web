@@ -1,21 +1,15 @@
 #!/usr/bin/env bash
-# ensure-venv.sh — the single local bootstrap of server/.venv.
-# Called from the Makefile (the venv target and the dev/test/check/deploy
-# prerequisite) and from scripts/check.sh — the "when to rebuild the venv"
-# logic lives here once.
+# ensure-venv.sh — the single local bootstrap of server/.venv; called from the
+# Makefile and scripts/check.sh, so the "when to rebuild" logic lives here once.
+# rig-web keeps its OWN venv, never Strata's — the Strata checkout is read-only.
 #
-# The rebuild criterion (the same one the rig side uses): the
+# Rebuild criterion (shared with the rig side, deploy.sh's _sync_venv): the
 # .venv/.rigweb-python stamp holds the interpreter signature (version +
-# implementation); a mismatch, or a venv binary that does not run, means
-# the venv is rebuilt. Dependencies are topped up into the existing venv
-# when requirements.txt is newer than the .venv/.rigweb-stamp.
-#
-# deploy.sh's rig branch (_sync_venv) runs over ssh and cannot call this
-# script, but its rebuild criterion is the same stamp + interpreter
-# signature; the one rig-side difference is sacred (fix E3): the venv is
-# never removed from under a running service — a rebuild is staged in
-# .venv.new and swapped in atomically, the old tree moves aside to
-# .venv.old. The link is documented in the comments of both sides.
+# implementation); a mismatch or a venv binary that does not run means rebuild.
+# Dependencies are topped up into the existing venv when requirements.txt is
+# newer than .venv/.rigweb-stamp. One rig rule differs: never remove the venv
+# from under a running service — it is staged in .venv.new and swapped
+# atomically, the old tree moves to .venv.old.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 VENV_DIR=${VENV_DIR:-$HERE/server/.venv}
@@ -27,9 +21,8 @@ PY_STAMP="$VENV_DIR/.rigweb-python"
 STAMP="$VENV_DIR/.rigweb-stamp"
 
 # Interpreter signature: version + implementation. The executable path is
-# deliberately NOT part of it: a venv created from an activated venv has a
-# different sys.executable but the same version, and comparing paths would
-# loop the rebuild.
+# deliberately NOT part of it: comparing paths would loop the rebuild (a venv
+# created from an activated venv has a different sys.executable, same version).
 _sig_cmd() {
   "$1" -c 'import sys; print("{}.{}.{}|{}".format(sys.version_info[0], sys.version_info[1], sys.version_info[2], sys.implementation.name))'
 }

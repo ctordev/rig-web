@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# check.sh — workstation integration check:
-# backend gates (QA suite + smoke, single point scripts/gates.sh) + backend
-# in fake mode + all endpoints + SSE + frontend build. Plus deploy.sh guard
-# tests, rsync excludes (against deploy/rsync-excludes.txt), bash -n/shellcheck.
+# check.sh — workstation integration check: backend gates (scripts/gates.sh) +
+# backend in fake mode + all endpoints + SSE + frontend build, plus deploy.sh
+# guard tests, rsync excludes (deploy/rsync-excludes.txt), bash -n/shellcheck.
 # SC2317: cleanup вызывается через trap, shellcheck его не видит.
 # shellcheck disable=SC2317
 set -euo pipefail
@@ -14,9 +13,8 @@ bad() { printf "CHECK FAIL %s\n" "$1"; FAIL=1; }
 
 if [ ! -f server/app.py ]; then bad "server/app.py не найден"; exit 1; fi
 
-# venv: the single bootstrap is scripts/ensure-venv.sh (the Makefile calls
-# the same script; the rebuild criterion is the .rigweb-python stamp — see
-# its comments)
+# venv: the single bootstrap is scripts/ensure-venv.sh (the Makefile calls the
+# same script; the rebuild criterion is the .rigweb-python stamp)
 PY=server/.venv/bin/python
 if ! bash scripts/ensure-venv.sh; then
   bad "server/.venv (scripts/ensure-venv.sh)"
@@ -97,13 +95,11 @@ else
 fi
 
 # ------------------------------------------------------- rsync exclude tests
-# F13(е): the exclude patterns have a single source, deploy/rsync-excludes.txt
-# — this test reads the same file deploy.sh hands to rsync
-# --exclude-from, so check and deploy cannot drift apart. We validate the
-# dry-run plan and an actual copy in a temp dir: top-level dirs matching
-# root-anchored patterns must not travel, while same-named nested dirs must
-# survive (else the pattern is not anchored); unanchored patterns exclude
-# matches at any depth.
+# The exclude patterns have a single source, deploy/rsync-excludes.txt — this
+# test reads the same file deploy.sh hands to rsync --exclude-from, so check
+# and deploy cannot drift apart. It validates a dry-run plan and an actual
+# copy: root-anchored patterns must not carry top-level dirs, same-named
+# nested dirs must survive; unanchored patterns exclude at any depth.
 if ! command -v rsync >/dev/null 2>&1; then
   bad "rsync не найден"
 else
@@ -165,12 +161,10 @@ else
     bad "rsync dry-run: $_plan"
   fi
 
-  # The actual copy: the same patterns, no dry-run — it verifies that every
-  # pattern of the excludes file took effect where expected. rsync semantics:
-  # a pattern without a leading / matches the END of ANY path (any depth; an
-  # internal slash takes part in the match — deploy/deploy.conf cuts itself
-  # out of nested deploy/ dirs too), a pattern with a leading / matches only
-  # at the transfer root (/data/ leaves server/data alone).
+  # The actual copy verifies every pattern took effect: a pattern without a
+  # leading / matches the END of ANY path (deploy/deploy.conf cuts itself out
+  # of nested deploy/ dirs too), a pattern with a leading / matches only at
+  # the transfer root (/data/ leaves server/data alone).
   if ! rsync -a --delete "${_rs_excludes[@]}" "$_rs/" "$_rd/"; then
     bad "rsync: фактическая копия не завершилась"
   fi
@@ -198,12 +192,10 @@ else
 fi
 
 # -------------------------------------------- backend gates (QA + smoke)
-# B14: no gate used to call run_qa.py — middleware/websocket/degradation/
-# resume/stats regressions only surfaced in prod. F13(з): the single entry
-# point is scripts/gates.sh (deploy.sh and make test call it too): QA suite +
-# smoke in a hermetic env (temp data dir and ComfyUI progress mirror). A
-# failure must produce bad + FAIL=1, not an instant exit: set -e does not
-# fire inside an if condition.
+# The single entry point is scripts/gates.sh (deploy.sh and make test call it
+# too): QA suite + smoke in a hermetic env (temp data dir and ComfyUI progress
+# mirror). A failure must produce bad + FAIL=1, not an instant exit: set -e
+# does not fire inside an if condition.
 if bash scripts/gates.sh; then
   ok "backend gates (QA + smoke, scripts/gates.sh)"
 else
@@ -211,11 +203,9 @@ else
 fi
 
 # ------------------------------------------------------------- fake backend
-# свободный порт через bind-тест: фиксированные 18099/18100 ломали два
-# параллельных `make check` (EADDRINUSE у второго) и мешали любому, кто занял
-# эти порты. CHECK_PORT переопределяет выбор (нужен для отладки). The smoke
-# port is picked inside scripts/gates.sh (smoke chooses a free one itself;
-# SMOKE_PORT stays unset).
+# свободный порт через bind-тест (CHECK_PORT переопределяет выбор — нужно для
+# отладки). The smoke port is picked inside scripts/gates.sh (SMOKE_PORT stays
+# unset).
 free_port() {
   "$PY" -c 'import socket
 s = socket.socket()
@@ -227,8 +217,8 @@ PORT=${CHECK_PORT:-$(free_port)}
 LOG=$CHECK_DATA/server.log
 
 # RIG_WEB_STRATA_DIR — в несуществующий каталог: иначе на машине с настоящим
-# ~/Strata список моделей/стартеров приходил бы от чужих файлов и проверка
-# перестала бы быть герметичной. RIG_WEB_BUILD=check проверяет K6 identity.
+# ~/Strata список моделей приходил бы от чужих файлов и проверка перестала бы
+# быть герметичной. RIG_WEB_BUILD=check проверяет build identity.
 RIG_WEB_FAKE=1 RIG_WEB_HOST=127.0.0.1 RIG_WEB_PORT=$PORT \
 RIG_WEB_DATA_DIR=$CHECK_DATA RIG_WEB_STRATA_DIR=/nonexistent-rig-web-check \
 RIGWEB_COMFY_PROGRESS=$CHECK_DATA/comfy-progress.json \
@@ -237,9 +227,8 @@ RIG_WEB_BUILD=check \
 BPID=$!
 
 _ready=0
-# K41: бюджет готовности не должен быть жёстче startup_timeout=20 у QA-харнесса
-# (harness.py): на медленной машине 40×0.25 с (~12 с) давали ложный «fake
-# backend не поднялся». 100×0.25 с = 25 с — с запасом над 20 с.
+# Бюджет готовности 100×0.25 с = 25 с — с запасом над startup_timeout=20 у
+# QA-харнесса (harness.py), иначе на медленной машине ложный сбой подъёма.
 for _ in $(seq 1 100); do
   if curl -sf -m 2 "http://127.0.0.1:$PORT/api/state" > /dev/null 2>&1; then
     _ready=1
@@ -385,9 +374,8 @@ fi
 
 # фронтенд
 if [ -d web ]; then
-  # K42: npm ci не только при отсутствии node_modules, но и когда
-  # package-lock.json новее каталога — иначе устаревший node_modules после
-  # изменения lock проходил бы проверку, а сборка могла бы разойтись.
+  # npm ci и когда package-lock.json новее node_modules — иначе устаревший
+  # node_modules проходил бы проверку после изменения lock.
   if (cd web && if [ ! -d node_modules ] || [ package-lock.json -nt node_modules ]; then npm ci; fi && npm run build); then
     ok "web build"
   else
