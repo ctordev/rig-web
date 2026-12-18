@@ -15,8 +15,8 @@ import type {
  *  selected devices → layer stages → the engine's device list; null when the
  *  monitor carries none (the caller then falls back to the whole host). The
  *  PCIe chart sums over this set: a second GPU carries traffic that is not
- *  the model's. */
-export function engineDeviceIndices(
+ *  the model's. Module-internal: only speedHist below reads it. */
+function engineDeviceIndices(
   monitor: MonitorSnapshot | null | undefined,
 ): Set<number> | null {
   // the compact history carries the set per point (events.py _compact):
@@ -92,7 +92,7 @@ export function trailingMean(
   return out;
 }
 
-/** Rate / active-request / PCIe history for the «Скорость» blocks. Chart
+/** Rate / active-request / PCIe history for the speed blocks. Chart
  *  semantics: a point where the engine is verifiably UP zero-fills (`ans0`,
  *  `pre0`, `act0`) — an idle or mid-load engine is genuinely generating
  *  nothing, so the line sits at the bottom rather than tearing. A point where

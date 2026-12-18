@@ -1,11 +1,11 @@
 // WireGuard toggle in the topbar: a slider, not a button. The state is the
 // channel's, not the interface's: up with a fresh handshake reads as on, up
-// with a stale one as amber («поднят, но не несёт»), a failing toggle paints
+// with a stale one as amber (up but not passing traffic), a failing toggle paints
 // the track red. The control exists only where a wg-quick config does.
 // Toggling takes TWO presses (useArmConfirm): `wg-quick down` drops the
 // tunnel routes the access to the rig runs through.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { errorText, fetchVpnStatus, usePoll, vpnAction, type VpnStatus } from "../api";
 import { useArmConfirm } from "./useArmConfirm";
 
@@ -15,15 +15,23 @@ export function VpnToggle() {
   const [vpn, setVpn] = useState<VpnStatus | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // once the backend has answered «не сконфигурировано» the control stays
+  // once the backend has answered "not configured" the control stays
   // hidden for good: stop polling instead of asking every 5 s
   const [unconfigured, setUnconfigured] = useState(false);
+  // a poll answer must not land over a toggle: `genRef` bumps when an action
+  // starts, so a poll that began before it is discarded; `busyRef` covers the
+  // answers of polls that began while the action runs (the poll closure reads
+  // state, the refs are the live truth inside .then)
+  const genRef = useRef(0);
+  const busyRef = useRef(false);
   const arm = useArmConfirm<"vpn">();
   const armed = arm.armed === "vpn";
 
-  usePoll((signal) => {
+  usePoll((signal, isCurrent) => {
+    const gen = genRef.current;
     fetchVpnStatus({ signal })
       .then((s) => {
+        if (!isCurrent() || busyRef.current || gen !== genRef.current) return;
         setVpn(s);
         setErr(null);
         if (!s.configured) setUnconfigured(true);
@@ -53,12 +61,17 @@ export function VpnToggle() {
   ].filter(Boolean).join(" · ");
 
   const toggle = (up: boolean) => {
+    genRef.current += 1; // stale poll answers: see genRef above
+    busyRef.current = true;
     setBusy(true);
     setErr(null);
     vpnAction(up)
       .then((r) => setVpn(r.status))
       .catch((e) => setErr(errorText(e)))
-      .finally(() => setBusy(false));
+      .finally(() => {
+        busyRef.current = false;
+        setBusy(false);
+      });
   };
 
   return (

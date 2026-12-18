@@ -45,17 +45,30 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     let reconnect: number | null = null;
     let metaTimer: number | null = null;
     let firstOpen = true;
+    // a persistent refusal (meta with error, an error frame, close 1013):
+    // reconnecting every 2 s would only spam the server — the channel stops
+    // and the reason stays on screen; a modelId change re-runs this effect
+    let stopped = false;
     // created inside the async IIFE below; the handle lives here so the
     // cleanup can disconnect it — otherwise the observer fits a disposed terminal
     let ro: ResizeObserver | null = null;
 
+    // per-model log file identity ("dev:ino"): echoed back on the next REST
+    // poll so the server detects a replaced file per client (log rotation,
+    // model restart). A plain local of this effect — a modelId change re-runs
+    // the effect and starts with no ident, i.e. the server-side fallback map
+    let logIdent: string | null = null;
+
     // Fallback for stuck sockets (the backend may accept the upgrade and die
     // before any frame, leaving the client OPEN forever): fill the screen from
-    // the REST snapshot and force a reconnect.
+    // the REST snapshot and force a reconnect. The snapshot is always a fresh
+    // tail (offset=-1), so a replaced file simply restarts the tail — there is
+    // no accumulated offset to reset here.
     const snapshot = () => {
-      fetchModelLog(modelId, -1)
+      fetchModelLog(modelId, -1, logIdent ?? undefined)
         .then((chunk) => {
           if (disposed) return;
+          if (chunk.ident) logIdent = chunk.ident;
           setNotFound(false);
           if (chunk.path) setPath(chunk.path);
           if (chunk.text) term?.write(chunk.text);
@@ -119,12 +132,29 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
         if (typeof e.data === "string") {
           try {
             const ctl = JSON.parse(e.data) as { type?: string; path?: string | null; error?: string };
+            if (ctl.type === "error") {
+              // a persistent refusal (the backend limits the number of log
+              // streams and closes with 1013): name the reason, stop the
+              // reconnect loop
+              stopped = true;
+              setStreamError(
+                ctl.error
+                  ? `сервер отклонил подключение к потоку лога: ${ctl.error}`
+                  : "сервер отклонил подключение к потоку лога",
+              );
+              return;
+            }
             if (ctl.type === "meta") {
               gotMeta = true;
               failures = 0;
               setStreamError(null);
               if (metaTimer !== null) window.clearTimeout(metaTimer);
               setNotFound(!!ctl.error);
+              if (ctl.error) {
+                // model not found (deleted starter, stale id): terminal for
+                // this modelId — reconnecting would retry the same miss
+                stopped = true;
+              }
               setPath(ctl.path ?? null);
               if (!ctl.error && !ctl.path) {
                 // no output file yet (model loading) — reconnect a bit later.
@@ -144,9 +174,17 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
           term?.write(new Uint8Array(e.data as ArrayBuffer));
         }
       };
-      sock.onclose = () => {
+      sock.onclose = (ev: CloseEvent) => {
         if (metaTimer !== null) window.clearTimeout(metaTimer);
         if (disposed) return;
+        if (ev.code === 1013) {
+          // Try Again Later (the stream limit): persistent refusal, even if
+          // the error frame never arrived
+          stopped = true;
+          setStreamError((p) => p ?? "сервер отклонил подключение к потоку лога — попробуйте позже");
+          return;
+        }
+        if (stopped) return; // terminal refusal: no reconnect until the model changes
         if (!gotMeta) noteFailure();
         queueReconnect();
       };
@@ -155,7 +193,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     // Chrome throttles timers in background tabs, so a page left open across
     // a restart may sit on a dead socket — reconnect when the user returns
     const onVisible = () => {
-      if (document.visibilityState !== "visible" || disposed) return;
+      if (document.visibilityState !== "visible" || disposed || stopped) return;
       if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
         if (reconnect !== null) window.clearTimeout(reconnect);
         connect();

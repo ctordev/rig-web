@@ -2,12 +2,18 @@
 // network. uPlot charts over a rolling window fed by the SSE snapshot stream.
 
 import { useMemo, useState, type ReactNode } from "react";
-import type { DiskTopProc, HistoryPoint, MonitorRequest, StateSnapshot } from "../api";
-import { effRequestState, fmtCount, fmtNum, lastValue, liveActive, speedHist } from "../api";
+import type { DiskTopProc, HistoryPoint, StateSnapshot } from "../api";
+import { fmtCount, fmtNum, lastValue, speedHist } from "../api";
 import { Chart, type SeriesSpec } from "../components/Chart";
 import { CtxBar } from "../components/CtxBar";
 import { CpuCores } from "../components/CpuCores";
-import { TaskChips, useThinkHold } from "../components/TaskChips";
+import {
+  ANSWER_SPEC,
+  PCIE_AVG_SPEC,
+  PREFILL_SPEC,
+  useEngineActivity,
+} from "../components/engineActivity";
+import { TaskChips } from "../components/TaskChips";
 import { heatGradient, tempColor } from "../components/heat";
 import { Badge, Card, Disclosure, Stats } from "../components/ui";
 import { C, FILL } from "../palette";
@@ -90,7 +96,7 @@ const CPU_TEMP_SPEC: SeriesSpec[] = [
   { label: "темп., °C", color: C.amber, colorAt: tempColor },
 ];
 
-// «Процессы» table columns; the header click sorts, «↓/↑» shows the state
+// Processes-table columns; the header click sorts, the ↓/↑ arrow shows the state
 type ProcSortKey = "pid" | "name" | "cpu_pct" | "mem_pct" | "rss_mib";
 
 const MEM_SPECS: SeriesSpec[] = [
@@ -125,25 +131,13 @@ const DISK_SPECS: SeriesSpec[] = [
   { label: "%io", color: C.amber, scale: "y2", dash: [4, 3] },
 ];
 
-const STRATA_ANSWER_SPEC: SeriesSpec[] = [
-  { label: "answer, tok/s", color: C.green, fill: FILL.green },
-  // the averaged line the bouncing per-request rate is read against: the
-  // trailing 30 s mean of the plotted series, in the same tok/s
-  { label: "среднее, tok/s", color: C.amber },
-];
-const STRATA_PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
-
 // PCIe link traffic as a single aggregate line: the rx+tx sum — the load of
 // the link, like %io on the disk card. A card without NVML counters keeps
-// nulls — a gap, not zero traffic
+// nulls — a gap, not zero traffic. The per-GPU charts stay single-series;
+// the speed block's two-series copy (with the averaged line) is the shared
+// PCIE_AVG_SPEC from engineActivity.ts
 const PCIE_SPECS: SeriesSpec[] = [
   { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
-];
-// the speed block's copy carries the averaged line too (as on the Strata
-// tab); the per-GPU charts stay single-series
-const PCIE_AVG_SPECS: SeriesSpec[] = [
-  { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
-  { label: "среднее, МиБ/с", color: C.amber },
 ];
 
 function avg(arr: readonly (number | null | undefined)[] | undefined): number | null {
@@ -296,7 +290,7 @@ export function Dashboard({
     : null;
   const tokTotals = latest?.strata?.monitor?.totals ?? {};
 
-  // «Процессы» block: the backend publishes the CPU and memory top lists
+  // Processes block: the backend publishes the CPU and memory top lists
   // (union, ~80 rows); filtering and sorting happen here, seven rows shown
   const procs = latest?.procs?.top ?? [];
   const procsTotal = latest?.procs?.total ?? 0;
@@ -339,71 +333,36 @@ export function Dashboard({
   // The speed tiles read the newest live frame only: a buffer-wide lastValue
   // kept the last pre-stop tok/s on screen for up to 20 minutes, so a stopped
   // engine read as a busy one.
-  const engineUp = latest?.strata?.engine?.up ?? false;
-  const liveRates = engineUp ? (latest?.strata?.monitor?.rates ?? null) : null;
+  // engine state chips: the shared useEngineActivity hook — the same
+  // derivation the Strata tab runs — and the shared TaskChips row; a slot-less
+  // (parallel=0) model names its phase in the /metrics `live` block
+  const act = useEngineActivity(latest);
+  const liveRates = act.engineUp ? (act.monitor?.rates ?? null) : null;
   const strataAns = liveRates?.answer_tok_s ?? null;
-
-  // engine state chips: the shared TaskChips row; a slot-less (parallel=0)
-  // model names its phase in the /metrics `live` block
-  const mon = latest?.strata?.monitor ?? null;
-  const dashLive = mon?.work?.requests ?? [];
-  const dashLiveOp = mon?.live ?? null;
-  const dashOp = liveActive(dashLiveOp);
-  /* the same effective state the Strata tab uses — the rules live in
-     effRequestState (api.ts) */
-  const dashNewest =
-    dashLive.length > 0
-      ? dashLive.reduce((best, r) => ((r.admitted_at ?? 0) > (best.admitted_at ?? -1) ? r : best))
-      : null;
-  const dashTrackedId = dashNewest?.id ?? null;
-  const dashEff = (r: MonitorRequest): string => effRequestState(r, dashTrackedId, dashLiveOp);
-  /* the thinking phase can be shorter than the 1 Hz monitor: the shared hold
-     hook keeps the chip lit for two seconds after the last sample */
-  const dashPhaseThinking = (dashLiveOp?.phase ?? "") === "thinking";
-  const dashThinkHold = useThinkHold(dashPhaseThinking);
-  const dashThinkingShown = dashThinkHold.shown;
-  const dashReading = dashLive.filter((r) => dashEff(r) === "reading").length;
-  const dashGenerating = dashLive.filter((r) => {
-    const s = dashEff(r);
-    return s === "decoding" || s === "generating";
-  }).length;
-  const dashQueued = mon?.work?.queued ?? 0;
-  /* requests in flight: a lamp beside the state chips */
-  const dashInflight = mon?.work?.active ?? dashLive.length;
   const prefillRate = liveRates?.prefill_tok_s ?? null;
-  /* a one-slot engine cannot parallelise: the Live lamp would sit at 0/1
-     forever, so it is hidden there */
-  const dashSlotCount =
-    mon?.work?.slots_effective ?? latest?.strata?.engine?.parallel ?? (mon?.work?.slots?.length ?? 0);
-  const dashSolo = dashSlotCount <= 1;
-  const dashErr = (mon?.recent ?? []).filter(
-    (r) => r.finish === "error" && (latest?.ts ?? 0) - (r.time ?? 0) < 120,
-  ).length;
-  // "stopped" is not "idle", and a dead monitor is not "idle" either: with the
-  // engine down the Idle chip stays dark; with the monitor silent every
-  // counter is empty (the Strata tab says «Монитор недоступен»)
-  const dashIdle =
-    engineUp && mon != null && !dashOp && dashLive.length === 0 && dashQueued === 0;
 
-  // speed-card badge: engine down (warn), idle (dim), otherwise ok with the
+  // speed-card badge: engine down (red) or state UNKNOWN (amber — a known=false
+  // poll is not a confirmed stop), idle (dim), otherwise ok with the
   // rate the engine reports right now. latest===null reads neutral — a fresh
   // page must not flash "stopped" while connecting. Tone follows the state:
   // grey at rest, cyan while reading, green while answering, red when down,
-  // amber when the monitor cannot say
+  // amber when the engine cannot say
   const speedBadge: { tone: "ok" | "warn" | "err" | "info" | "dim"; text: string } =
     latest == null
       ? { tone: "dim", text: "Connecting…" }
-      : !engineUp
-        ? { tone: "err", text: "Engine stopped" }
-        : mon == null
-          ? { tone: "warn", text: "Monitor unavailable" }
-          : dashIdle
-            ? { tone: "dim", text: "Engine idle" }
-            : strataAns != null
-              ? { tone: "ok", text: `Answer: ${fmtNum(strataAns, 1)} tok/s` }
-              : prefillRate != null
-                ? { tone: "info", text: `Prefill: ${fmtNum(prefillRate, 0)} tok/s` }
-                : { tone: "ok", text: `${dashInflight} in flight` };
+      : act.known === false
+        ? { tone: "warn", text: "Engine unknown" }
+        : !act.engineUp
+          ? { tone: "err", text: "Engine stopped" }
+          : act.monitor == null
+            ? { tone: "warn", text: "Monitor unavailable" }
+            : act.idle
+              ? { tone: "dim", text: "Engine idle" }
+              : strataAns != null
+                ? { tone: "ok", text: `Answer: ${fmtNum(strataAns, 1)} tok/s` }
+                : prefillRate != null
+                  ? { tone: "info", text: `Prefill: ${fmtNum(prefillRate, 0)} tok/s` }
+                  : { tone: "ok", text: `${act.inflight} in flight` };
 
   return (
     <div className="dash">
@@ -479,13 +438,13 @@ export function Dashboard({
           {/* the in-flight lamp hides on a one-slot engine, where nothing can
               run in parallel (the same rule as the Strata tab's slots grid) */}
           <TaskChips
-            idle={dashIdle}
-            queued={dashQueued}
-            reading={dashReading}
-            generating={dashGenerating}
-            thinking={dashThinkingShown}
-            error={dashErr}
-            live={dashSolo ? undefined : dashInflight}
+            idle={act.idle}
+            queued={act.queued}
+            reading={act.reading}
+            generating={act.generating}
+            thinking={act.thinkHold.shown}
+            error={act.errors120}
+            live={act.solo ? undefined : act.inflight}
           />
           {/* the engine IO ledger: every counter the monitor reports on one
               line; the same numbers plus a plain-language gloss ride in the
@@ -517,10 +476,10 @@ export function Dashboard({
               anchor it back: its charts are fill-mode with a low shrink floor
               in the two-column row, so they stretch into the CPU's height */}
           <div className={`speed-mini-grid${pcieOk ? " speed-mini-grid-3" : " speed-mini-grid-2"}`}>
-            <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
-            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             {pcieOk && (
-              <Chart times={strataHist.times} values={[strataHist.pcieTotal, strataHist.pcieMean]} specs={PCIE_AVG_SPECS} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+              <Chart times={strataHist.times} values={[strataHist.pcieTotal, strataHist.pcieMean]} specs={PCIE_AVG_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             )}
           </div>
         </Card>
@@ -528,9 +487,9 @@ export function Dashboard({
         {gpus.length > 0 && (
           <div
             className="dash-gpus"
-            // до трёх карт — один ряд; больше трёх читаются по две в ряд
-            // (каждой карте нужно место для двух графиков), поэтому узкий
-            // ряд задаётся здесь по фактическому числу карт
+            // up to three cards read as one row; more than three go two per
+            // row (each card needs room for two charts), so the column count
+            // is set here from the actual number of cards
             style={{ gridTemplateColumns: `repeat(${gpus.length <= 3 ? gpus.length : 2}, minmax(0, 1fr))` }}
           >
             {gpus.map((g, i) => {
@@ -573,9 +532,10 @@ export function Dashboard({
                       on the right; exact numbers in the bar's tooltip */}
                   <div className="gpu-card-body">
                     <div className="gpu-charts">
-                      {/* загрузка — цвет линии зависит от значения (зелёный->красный);
-                          у GPU-карточки нет своей строки Stats, так что текущее
-                          значение читается прямо в легенде графика */}
+                      {/* utilization — the line colour follows the value
+                          (green->red); the GPU card has no Stats row of its
+                          own, so the current value is read from the chart
+                          legend */}
                       <Chart
                         times={times}
                         values={[d.gpuUtil[i] ?? []]}
@@ -585,7 +545,7 @@ export function Dashboard({
                         yRange={PCT_RANGE}
                         fmt={(v) => fmtNum(v, 0)}
                       />
-                      {/* row 2: температура | PCI-обмен — the PCIe chart only
+                      {/* row 2: temperature | PCIe I/O — the PCIe chart only
                           where the card has a throughput source */}
                       <div className={`gpu-grid${g.pcie_counters ? "" : " gpu-grid-1"}`}>
                         <Chart
@@ -627,8 +587,8 @@ export function Dashboard({
           </Card>
         )}
 
-        {/* RAM + сеть share one card: the chart legends carry the captions;
-            Диск keeps the third column, «Процессы» the middle one */}
+        {/* RAM and network share one card: the chart legends carry the
+            captions; Disk keeps the third column, Processes the middle one */}
         <div className="dash-row3">
           <Card
             className="ram-card"
@@ -651,7 +611,7 @@ export function Dashboard({
             </div>
           </Card>
 
-          {/* «Процессы»: the backend's CPU+memory top lists, filtered and
+          {/* Processes: the backend's CPU+memory top lists, filtered and
               sorted in the browser; ten rows of the filtered set */}
           <Card
             title="Процессы"
@@ -706,7 +666,7 @@ export function Dashboard({
             </div>
           </Card>
 
-          {/* чтение/запись/%io all have a legend series; the per-process table
+          {/* read/write/%io all have a legend series; the per-process table
               below stays — it shows what no legend can */}
           <Card title="Диск">
             {fss.length > 0 && (

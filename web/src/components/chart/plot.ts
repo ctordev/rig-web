@@ -3,7 +3,9 @@
 // wrapper needs around it. Pure functions — no React, no canvas painting.
 
 import uPlot from "uplot";
-import { fmtNum } from "../../api";
+// direct module import: the ../../api barrel would drag React and the
+// network layer into this pure module
+import { fmtNum } from "../../api/format";
 
 function cssVar(name: string, fallback: string): string {
   if (typeof window === "undefined") return fallback;

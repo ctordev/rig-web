@@ -153,7 +153,25 @@ export function useSSE<T, L = T>(url: string, options: UseSSEOptions = {}): UseS
 
     const push = (data: T) => {
       if (disposed) return;
-      const buf = trim(bufRef.current.concat([data]));
+      const ts = pointTs(data);
+      let buf = bufRef.current;
+      if (ts > 0) {
+        // events.py resends the last snapshot as the first frame of every
+        // subscription: a frame whose ts is already buffered replaces that
+        // point instead of duplicating the x (the same rule merge() applies
+        // to the history). ts-less frames (e.g. the models event) pass
+        // through untouched.
+        const at = buf.findIndex((p) => pointTs(p) === ts);
+        if (at >= 0) {
+          buf = buf.slice();
+          buf[at] = data;
+          bufRef.current = buf;
+          setPoints(buf);
+          setLive(data as unknown as L);
+          return;
+        }
+      }
+      buf = trim(buf.concat([data]));
       bufRef.current = buf;
       setPoints(buf);
       // a live frame is the full snapshot, `L` on the snapshot stream; the

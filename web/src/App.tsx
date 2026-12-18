@@ -186,7 +186,7 @@ export default function App() {
     if (!LOADED_BUNDLE) return;
     try {
       // a hung server would park this task forever (usePoll's in-flight guard
-      // never releases) and the «новая версия» chip would silently die
+      // never releases) and the new-version chip would silently die
       const guard = withTimeout(signal);
       try {
         const res = await fetch(`/index.html?cb=${Date.now()}`, { cache: "no-store", signal: guard.signal });
@@ -228,7 +228,8 @@ export default function App() {
   const engine = latest?.strata?.engine;
   const engineUp = engine?.up ?? false;
   // the pill ellipsises the model name on narrow screens — the same text goes
-  // into the title attribute. up=false with known=false is «не отвечает».
+  // into the title attribute. up=false with known=false means the engine is
+  // not responding.
   const enginePillText =
     latest == null
       ? "подключение…"

@@ -13,6 +13,7 @@ import {
   type ModelSettings,
   type ModelSettingsPatch,
 } from "../api";
+import { useDialog } from "./ui";
 
 const ROLES: ModelGpuRole[] = ["main", "helper", "off"];
 
@@ -34,6 +35,8 @@ export function ModelSettingsPanel({
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
+  // Escape / focus trap / focus restore on the dialog panel
+  const dlgRef = useDialog(onClose);
 
   useEffect(() => {
     let stop = false;
@@ -81,9 +84,10 @@ export function ModelSettingsPanel({
   };
 
   // Only filled-in, valid numbers go into the patch: Number("") is 0, and 0
-  // is a legal value with another meaning («умолчание движка»), so an emptied
-  // field is left out and the server keeps the knob as it is. No client-side
-  // validation: the server's own 400/422 detail is the error UI.
+  // is a legal value with another meaning (the engine default), so an emptied
+  // field is left out and the server keeps the knob as it is. Non-finite
+  // values are refused by save() before the patch; the server's own 400/422
+  // detail is the error UI for everything else.
   const numField = (raw: string): number | undefined => {
     const v = Number(raw);
     return raw.trim() !== "" && Number.isFinite(v) ? v : undefined;
@@ -91,6 +95,21 @@ export function ModelSettingsPanel({
 
   const save = async () => {
     if (data == null) return;
+    // validate before the patch: an emptied field stays out of it by design
+    // (the server keeps the knob), but a NON-FINITE value (1e400 reads as
+    // Infinity) must not be dropped silently — a "saved" confirmation over an
+    // unchanged knob would lie
+    const fields: [string, string][] = [
+      [context, "контекст"],
+      [parallel, "слотов (parallel)"],
+      [prefill, "prefill, токенов"],
+      [vram, "VRAM reserve, МиБ"],
+    ];
+    const bad = fields.find(([raw]) => raw.trim() !== "" && !Number.isFinite(Number(raw)));
+    if (bad) {
+      setErr(`поле «${bad[1]}»: введите конечное число`);
+      return;
+    }
     setBusy(true);
     setErr(null);
     try {
@@ -117,7 +136,14 @@ export function ModelSettingsPanel({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal"
+        ref={dlgRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Настройки модели"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-head">
           <div className="modal-head-text">
             <div className="modal-title">Настройки модели</div>
@@ -184,7 +210,7 @@ export function ModelSettingsPanel({
                 <span>слотов (parallel)</span>
                 <input
                   type="number"
-                  /* 0 is legal: «умолчание движка» (the hint below says so,
+                  /* 0 is legal: the engine default (the hint below says so,
                      and the server validates 0…256) */
                   min={0}
                   max={256}

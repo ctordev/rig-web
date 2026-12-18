@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { lastValue, type HistoryPoint } from "../api";
+import { STEP_MS, stepEdge, subscribeTick } from "./chart/ticker";
 import { heatColor, heatRgba } from "./heat";
 import { getTheme } from "../theme";
 import { gradAlongX, traceThrough } from "./spline";
@@ -44,8 +45,6 @@ const CELL_W = 44;          // minimum cell width: what does not fit wraps
                             // downward into new rows instead of overlapping
 const ROWS = 6;             // design row count at full width (48 cores ->
                             // 8 columns); squeezed cells grow rows downward
-const STEP_MS = 100;        // ticker step, matches Chart.tsx
-const SNAP_AHEAD = 5;       // long data gap (hidden tab): snap, not crawl
 
 // the load-heat ramp (green -> amber -> red) is shared with Chart.tsx's
 // heat line: heat.ts, one definition for line colour and area fill
@@ -323,8 +322,8 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
 
   // draw on data / size changes…
   useEffect(() => {
-    // спрятанная вкладка — не рисуем (см. Chart.tsx): следующие точки
-    // дорисуют сетку, когда вкладка вернётся
+    // hidden tab — skip the draw (see Chart.tsx): the incoming points repaint
+    // the grid when the tab returns
     if (document.hidden) return;
     try {
       draw();
@@ -344,42 +343,27 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hover, hist, width, cols, colStep, cellW, canvasH]);
 
-  // …and on the 100 ms ticker, advancing the edge clock between ticks
+  // …and on the shared 100 ms ticker (chart/ticker.ts), advancing the edge
+  // clock between ticks: the same edge clock the Chart uses (stepEdge), so
+  // the two can never drift apart
   useEffect(() => {
-    let raf = 0;
     let lastStep = 0;
-    const loop = (now: number) => {
-      raf = requestAnimationFrame(loop);
-      // спрятанная вкладка — не перерисовывать (см. Chart.tsx)
+    return subscribeTick((now) => {
+      // hidden tab — skip the repaint (see Chart.tsx)
       if (document.hidden) return;
       if (now - lastStep < STEP_MS) return;
       lastStep = now;
       const h = histRef.current;
-      const s = edgeRef.current;
       if (h.ts.length === 0) return;
-      const target = h.ts[h.ts.length - 1];
-      if (target < s.edge - SNAP_AHEAD) {
-        // clock step backwards (engine restart, replaced buffer): the old
-        // edge would sit ahead of the data forever — re-anchor, as Chart does
-        s.edge = target;
-        s.at = now;
-      } else if (s.edge === 0 || target - s.edge > SNAP_AHEAD) {
-        s.edge = target; // first sync, or long data gap (hidden tab): snap
-        s.at = now;
-      } else {
-        if (s.at === 0) s.at = now;
-        const dt = Math.min((now - s.at) / 1000, 0.5);
-        s.at = now;
-        if (s.edge < target) s.edge = Math.min(s.edge + dt, target);
-      }
+      // re-anchor on a backwards clock step, snap after a long gap, otherwise
+      // wall-clock advance; redrawing every step keeps a theme swap live
+      stepEdge(edgeRef.current, h.ts[h.ts.length - 1], now);
       try {
         drawRef.current?.();
       } catch (e) {
         console.warn("cpu cores draw failed", e);
       }
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    });
   }, []);
 
   const onMove = (e: ReactMouseEvent<HTMLDivElement>) => {

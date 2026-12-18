@@ -28,12 +28,13 @@ import {
   type HistoryPoint,
   type StateSnapshot,
 } from "../api";
-import { Badge, Card, Stats } from "../components/ui";
+import { Badge, Card, Stats, useDialog } from "../components/ui";
 import { Chart } from "../components/Chart";
+import { PCIE_AVG_SPEC } from "../components/engineActivity";
 import { useArmConfirm } from "../components/useArmConfirm";
 import { useGuardedFetch } from "../components/useGuardedFetch";
 import { tempColor } from "../components/heat";
-import { C, FILL } from "../palette";
+import { C } from "../palette";
 
 /** milliseconds as a duration (the shared fmtDuration's units) */
 function fmtMs(ms: number | null | undefined): string {
@@ -46,14 +47,13 @@ function fmtSize(run: ComfyRun): string {
   return w && h ? `${w}×${h}` : "—";
 }
 
-/** one prompt line: «1328×1328 · 25 шагов · euler · cfg 3 · +1 LoRA» */
+/** one prompt line joining size, step count, sampler, cfg and LoRA info */
 function promptLine(run: {
   size?: [number | null, number | null] | null;
   steps?: number | null;
   sampler?: string | null;
   cfg?: number | null;
   loras?: string[];
-  nodes?: number;
 }): string {
   const parts: string[] = [];
   const [w, h] = run.size ?? [null, null];
@@ -173,9 +173,10 @@ export function Comfy({
   const [sel, setSel] = useState<number[]>([]);
   const [def, setDef] = useState<number | null>(null);
   const inited = useRef(false);
+  // Escape / focus trap / focus restore on the GPU dialog panel
+  const gpuDlgRef = useDialog(() => setGpuOpen(false));
   const gpus = latest?.gpus ?? [];
   const cfg = st?.devices_cfg ?? [];
-  const devIdx = cfg[0] ?? null;
   // the armed flags the buttons render
   const armedRestart = restartArm.armed === "restart";
   const armedStagesReset = stagesArm.armed === "stages";
@@ -330,10 +331,10 @@ export function Comfy({
     })),
     [activeIdxs],
   );
-  // Ось VRAM — с фиксированным максимумом: объём памяти карты, а не авто-
-  // диапазон по данным (как на RAM-графике дашборда): высота заливки всегда
-  // читается как доля памяти всей карты. Если у задействованных карт разные
-  // объёмы, ось одна на все, поэтому берём наибольший.
+  // VRAM axis with a fixed maximum: the card's memory capacity, not a
+  // data-driven range (like the dashboard RAM chart): the fill height always
+  // reads as a share of the whole card's memory. When the cards in use have
+  // different capacities one axis serves all of them, so take the largest.
   const vramMaxGiB = useMemo(() => {
     let max: number | null = null;
     for (const idx of activeIdxs) {
@@ -367,7 +368,7 @@ export function Comfy({
     return { ok: true, times, vals };
   }, [points, activeIdxs, gpus]);
   // the 30 s trailing mean of the sum line — the Strata tab's PCIe chart
-  // carries the same second series («среднее, МиБ/с»)
+  // carries the same second series (the trailing mean)
   const pcieMean = useMemo(
     () => trailingMean(pcieHist.times, pcieHist.vals, 30),
     [pcieHist],
@@ -536,9 +537,9 @@ export function Comfy({
           title="Демон, живьём"
           className="comfy-daemon speed-card"
           badge={
-            <Badge tone={devIdx != null ? "info" : "dim"}>
-              {devIdx != null ? `GPU ${devIdx}` : "все карты"}
-            </Badge>
+            // the FULL device list (cardsLabel): a pin of several cards is
+            // not «GPU 0», and an empty list means all cards
+            <Badge tone={cfg.length > 0 ? "info" : "dim"}>{cardsLabel}</Badge>
           }
         >
           {prog && (
@@ -668,10 +669,7 @@ export function Comfy({
                 <Chart
                   times={pcieHist.times}
                   values={[pcieHist.vals, pcieMean]}
-                  specs={[
-                    { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
-                    { label: "среднее, МиБ/с", color: C.amber },
-                  ]}
+                  specs={PCIE_AVG_SPEC}
                   height={110}
                   fill
                   windowSec={60}
@@ -796,7 +794,14 @@ export function Comfy({
 
       {gpuOpen && (
         <div className="modal-backdrop" onClick={() => setGpuOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="modal"
+            ref={gpuDlgRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Видеокарты демона"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="modal-head">
               <div className="modal-head-text">
                 <div className="modal-title">Видеокарты демона</div>

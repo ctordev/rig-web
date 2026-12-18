@@ -16,17 +16,16 @@ export interface GuardedFetchOptions {
 
 /**
  * `load(signal?, isCurrent?)` runs the task with the caller's signal (or the
- * hook's own controller when `abortPrevious` is set) and an `isCurrent` that
- * is false once the run was superseded, aborted, or unmounted — the task
- * checks it before touching state. `isLoading` is a getter, not state: a
- * state flip per tick would re-render the whole view twice a second.
+ * hook's own controller when `abortPrevious` is set — the caller's signal is
+ * relayed into it, never replaced by it) and an `isCurrent` that is false
+ * once the run was superseded, aborted, or unmounted — the task checks it
+ * before touching state.
  */
 export function useGuardedFetch(
   task: (signal: AbortSignal | undefined, isCurrent: () => boolean) => unknown,
   opts: GuardedFetchOptions = {},
 ): {
   load: (signal?: AbortSignal, isCurrent?: () => boolean) => Promise<void>;
-  isLoading: () => boolean;
 } {
   const taskRef = useRef(task);
   taskRef.current = task;
@@ -56,6 +55,22 @@ export function useGuardedFetch(
       if (abortPrevious) {
         ctlRef.current?.abort();
         const ctl = new AbortController();
+        const outer = signal;
+        if (outer?.aborted) {
+          ctl.abort();
+        } else if (outer) {
+          // relay the caller's cancellation into the hook-owned controller:
+          // abortPrevious supersedes the previous run, it must not swallow
+          // the caller's own abort. The relay is dropped once this run's
+          // controller settles for any reason.
+          const relay = () => ctl.abort();
+          outer.addEventListener("abort", relay, { once: true });
+          ctl.signal.addEventListener(
+            "abort",
+            () => outer.removeEventListener("abort", relay),
+            { once: true },
+          );
+        }
         ctlRef.current = ctl;
         signal = ctl.signal;
       }
@@ -79,6 +94,5 @@ export function useGuardedFetch(
     [abortPrevious, skipIfBusy],
   );
 
-  const isLoading = useCallback(() => busyRef.current > 0, []);
-  return { load, isLoading };
+  return { load };
 }

@@ -24,14 +24,16 @@ import type {
 // REST calls
 // ---------------------------------------------------------------------------
 
-export interface RequestOptions {
+// module-internal: no consumer outside this file names these types, so they
+// stay unexported (the views pass options structurally)
+interface RequestOptions {
   /** caller-owned cancellation (unmount, a superseded poll); combined with the deadline */
   signal?: AbortSignal | null;
   /** hard deadline in ms, counted up to the end of the body read (default 8000) */
   timeoutMs?: number;
 }
 
-export interface TimeoutSignal {
+interface TimeoutSignal {
   signal: AbortSignal;
   /** drop the timer and the parent listener; call once the response is parsed */
   cancel: () => void;
@@ -190,15 +192,24 @@ async function request<T>(url: string, init: RequestInit = {}, opts: RequestOpti
  * instead of racing it (the loser would get 409). The shared promise carries
  * NO caller signal — the first caller unmounting must not reject it for the
  * joiners; each caller applies its own deadline on top (withCallerDeadline).
+ * `defaultTimeoutMs` is the ENDPOINT's own deadline: the shared request gets
+ * it (a 90 s stop must not die at 8 s) and it is the joiners' default when
+ * they pass no timeoutMs of their own.
  */
 const inflightMutations = new Map<string, Promise<unknown>>();
 
-function dedupe<T>(key: string, url: string, init: RequestInit, opts?: RequestOptions): Promise<T> {
+function dedupe<T>(
+  key: string,
+  url: string,
+  init: RequestInit,
+  opts?: RequestOptions,
+  defaultTimeoutMs = 8000,
+): Promise<T> {
   let shared = inflightMutations.get(key) as Promise<T> | undefined;
   if (!shared) {
-    // the shared request keeps request()'s own default deadline; it is
-    // caller-independent on purpose (see above)
-    shared = request<T>(url, init);
+    // the shared request carries the endpoint deadline, not the first
+    // caller's (it is caller-independent on purpose, see above)
+    shared = request<T>(url, init, { timeoutMs: defaultTimeoutMs });
     const tracked = shared;
     inflightMutations.set(key, tracked);
     // the cleanup copy must swallow the rejection itself: joiners get the
@@ -209,14 +220,19 @@ function dedupe<T>(key: string, url: string, init: RequestInit, opts?: RequestOp
       })
       .catch(() => undefined);
   }
-  return withCallerDeadline(shared, opts);
+  return withCallerDeadline(shared, opts, defaultTimeoutMs);
 }
 
 /** The caller's own cancellation/deadline on top of a shared promise: an
  *  abort rejects THIS caller's wait (with the same messages request() would
  *  produce) and never touches the shared request the joiners wait on. */
-function withCallerDeadline<T>(p: Promise<T>, opts?: RequestOptions): Promise<T> {
-  const { signal = null, timeoutMs = 8000 } = opts ?? {};
+function withCallerDeadline<T>(
+  p: Promise<T>,
+  opts?: RequestOptions,
+  defaultTimeoutMs = 8000,
+): Promise<T> {
+  const { signal = null } = opts ?? {};
+  const timeoutMs = opts?.timeoutMs ?? defaultTimeoutMs;
   const guard = withTimeout(signal, timeoutMs);
   if (guard.signal.aborted) {
     guard.cancel();
@@ -258,9 +274,15 @@ export function startModel(id: string, opts?: RequestOptions): Promise<StartStop
   return dedupe<StartStopResponse>(`POST ${url}`, url, { method: "POST" }, opts);
 }
 
+// the backend waits for the engine to answer the stop for up to
+// RIG_WEB_STOP_TIMEOUT_SEC (90 s default, server/strata_ctl.py): the client
+// deadline must outlive it, or the client's own timeout error reaches the
+// user while the stop is still running
+const STOP_TIMEOUT_MS = 120_000;
+
 export function stopModel(id: string, opts?: RequestOptions): Promise<StartStopResponse> {
   const url = `/api/models/${encodeURIComponent(id)}/stop`;
-  return dedupe<StartStopResponse>(`POST ${url}`, url, { method: "POST" }, opts);
+  return dedupe<StartStopResponse>(`POST ${url}`, url, { method: "POST" }, opts, STOP_TIMEOUT_MS);
 }
 
 /** POST /api/power — the caller owns the two-click confirmation. */
@@ -279,9 +301,13 @@ export function powerAction(
   );
 }
 
-/** offset=-1 asks for the last chunk; afterwards pass the previous `offset`. */
-export function fetchModelLog(id: string, offset: number, opts?: RequestOptions): Promise<ModelLogChunk> {
-  return request<ModelLogChunk>(`/api/models/${encodeURIComponent(id)}/log?offset=${offset}`, {}, opts);
+/** offset=-1 asks for the last chunk; afterwards pass the previous `offset`.
+ *  `ident` (from a previous answer) is echoed back so the server detects a
+ *  replaced log file per client; omit it to fall back to the server-side
+ *  last-seen map. */
+export function fetchModelLog(id: string, offset: number, ident?: string, opts?: RequestOptions): Promise<ModelLogChunk> {
+  const q = ident ? `&ident=${encodeURIComponent(ident)}` : "";
+  return request<ModelLogChunk>(`/api/models/${encodeURIComponent(id)}/log?offset=${offset}${q}`, {}, opts);
 }
 
 export function fetchTermSessions(opts?: RequestOptions): Promise<{ sessions: TermSessionInfo[] }> {
@@ -336,11 +362,13 @@ export function comfyAction(
   action: "start" | "stop" | "restart",
   opts?: RequestOptions,
 ): Promise<{ ok: boolean; state: string }> {
+  // systemctl runs the unit with a 30 s timeout server-side: the 8 s default
+  // would abort a slow restart before the backend answers
   return request<{ ok: boolean; state: string }>("/api/comfy/action", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action }),
-  }, opts);
+  }, { timeoutMs: 40_000, ...opts });
 }
 
 /** rewrite the unit's --cuda-device list (and the default card) and restart */
@@ -349,11 +377,13 @@ export function comfySetDevices(
   def: number | null,
   opts?: RequestOptions,
 ): Promise<{ ok: boolean; devices: number[]; default: number | null }> {
+  // the backup copy runs up to 10 s and the unit restart up to 30 s
+  // server-side: one deadline must cover both
   return request<{ ok: boolean; devices: number[]; default: number | null }>("/api/comfy/device", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ devices, default: def }),
-  }, opts);
+  }, { timeoutMs: 60_000, ...opts });
 }
 
 /** WireGuard channel state; the backend caches it a few seconds */
@@ -363,11 +393,13 @@ export function fetchVpnStatus(opts?: RequestOptions): Promise<VpnStatus> {
 
 /** wg-quick up/down on the rig; two-click armed in the UI */
 export function vpnAction(up: boolean): Promise<{ ok: boolean; status: VpnStatus }> {
+  // wg-quick runs with a 30 s timeout server-side (server/vpn.py): the 8 s
+  // default would abort a slow toggle before the backend answers
   return request<{ ok: boolean; status: VpnStatus }>("/api/vpn/action", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ up }),
-  });
+  }, { timeoutMs: 35_000 });
 }
 
 /** wipe the per-stage timing windows (one model, or all when omitted) */

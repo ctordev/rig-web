@@ -4,7 +4,9 @@
 // sync for runtime toggles.
 
 import { useSyncExternalStore } from "react";
-import { storageGet, storageSet } from "./api";
+// direct module import: the ./api barrel would drag React and the network
+// layer into this leaf module
+import { storageGet, storageSet } from "./api/storage";
 
 export type Theme = "dark" | "light";
 
@@ -33,7 +35,9 @@ export function getTheme(): Theme {
   return current;
 }
 
-export function setTheme(t: Theme) {
+// module-internal: only toggleTheme below calls it, no view sets the theme
+// through any other door
+function setTheme(t: Theme) {
   if (t === current) return;
   current = t;
   storageSet(KEY, t);

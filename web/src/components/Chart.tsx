@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { useTheme } from "../theme";
-import { SNAP_AHEAD, STEP_MS, VIEW_DELAY, subscribeTick } from "./chart/ticker";
+import { SNAP_AHEAD, STEP_MS, VIEW_DELAY, stepEdge, subscribeTick } from "./chart/ticker";
 import type { ChartProps, SeriesSpec } from "./chart/types";
 import { buildAxes, buildScales, toAligned } from "./chart/plot";
 import { createOverlayPainter } from "./chart/layers";
@@ -167,9 +167,9 @@ export function Chart({
 
   // push new data on every tick
   useEffect(() => {
-    // Спрятанная вкладка браузера: canvas никто не видит, rAF браузер и так
-    // поставил на паузу — не тратим кадры на setData и перекраску overlay.
-    // Вкладка вернулась — ближайший снапшот дорисует актуальное окно.
+    // hidden tab: nobody sees the canvas and the browser has already paused
+    // rAF — skip setData and the overlay repaint; the next snapshot after the
+    // tab returns draws the current window
     if (document.hidden) return;
     const chart = chartRef.current;
     if (!chart) return;
@@ -177,7 +177,7 @@ export function Chart({
     dataRevRef.current++;
     if (empty) {
       // non-empty -> empty: drop the last drawing instead of leaving it under
-      // the "нет данных" hint. setData gets the empty form (an empty x plus
+      // the no-data hint. setData gets the empty form (an empty x plus
       // one empty array per series); safePaint clears the overlay
       const blank: (number | null)[][] = Array.from({ length: chart.series.length - 1 }, () => []);
       chart.setData(toAligned([], blank));
@@ -215,9 +215,9 @@ export function Chart({
     // redraws land in one frame; a random offset spreads them across the step
     let nextFire = -1;
     return subscribeTick((now) => {
-      // спрятанная вкладка: окно не двигать и overlay не перекрашивать.
-      // nextFire сбрасывается, чтобы при возврате график не догонял
-      // пропущенное серией срабатываний.
+      // hidden tab: don't move the window and don't repaint the overlay;
+      // nextFire resets so the chart does not catch up on missed steps
+      // when the tab returns
       if (document.hidden) {
         nextFire = -1;
         return;
@@ -228,16 +228,11 @@ export function Chart({
       const chart = chartRef.current;
       const s = slideRef.current;
       if (!chart || s.edge === 0) return;
-      if (s.at === 0) s.at = now;
-      const dt = Math.min((now - s.at) / 1000, 0.5);
-      s.at = now;
       // wall-clock advance capped at the data frontier (t1 - VIEW_DELAY): the
-      // edge never runs ahead of real data; a stalled stream pauses it
-      const moved = s.edge < s.target;
-      if (moved) s.edge = Math.min(s.edge + dt, s.target);
-      // a stalled stream leaves the edge parked at the target: setScale and
-      // the overlay repaint would be a no-op redraw on every step
-      if (!moved) return;
+      // edge never runs ahead of real data; a stalled stream parks it at the
+      // target and stepEdge reports that — setScale and the overlay repaint
+      // would be a no-op redraw on every step
+      if (!stepEdge(s, s.target, now)) return;
       chart.setScale("x", { min: (s.edge - windowSec) * 1000, max: s.edge * 1000 });
       heatPaintRef.current?.();
     });

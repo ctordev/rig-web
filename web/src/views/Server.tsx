@@ -28,7 +28,7 @@ import {
 
 type ConnState = "connecting" | "open" | "closed" | "exit";
 
-/** Russian plural: 1 сессия / 2 сессии / 5 сессий */
+/** Russian plural of the UI word for sessions: 1 / 2-4 / 5+ endings */
 function pluralSessions(n: number): string {
   const m10 = n % 10;
   const m100 = n % 100;
@@ -46,12 +46,16 @@ function TermPane({
   active,
   onExit,
   onConn,
+  onGone,
 }: {
   sid: number;
   active: boolean;
   /** the shell quit ({"type":"exit"} frame): the session is over */
   onExit: (sid: number) => void;
   onConn: (sid: number, conn: ConnState) => void;
+  /** the session itself is unusable (gone / never made it into the registry):
+   *  the manager refreshes the list right away instead of waiting for the poll */
+  onGone: (sid: number, text: string) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -61,10 +65,16 @@ function TermPane({
   // terminal too, but the closed overlay sits on top of it (~85 % opaque),
   // so without this state the reason a session died is invisible
   const [termError, setTermError] = useState<string | null>(null);
+  // a persistent refusal (code 429 / close 1013 — the per-session or the
+  // per-rig window limit): the overlay names it as the main message, and
+  // retrying stays a manual press, never a silent reconnect loop
+  const [rejected, setRejected] = useState(false);
   // callbacks and the active flag read through refs: the ws handlers below
   // are created once per attempt and must not capture stale values
   const onExitRef = useRef(onExit);
   onExitRef.current = onExit;
+  const onGoneRef = useRef(onGone);
+  onGoneRef.current = onGone;
   const activeRef = useRef(active);
   activeRef.current = active;
 
@@ -83,6 +93,7 @@ function TermPane({
     if (!host) return;
     setConn("connecting");
     setTermError(null);
+    setRejected(false);
     const term = new Terminal({
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
       fontSize: 14,
@@ -113,7 +124,7 @@ function TermPane({
       if (disposed) return;
       if (typeof e.data === "string") {
         try {
-          const ctl = JSON.parse(e.data) as { type?: string; error?: string };
+          const ctl = JSON.parse(e.data) as { type?: string; code?: number; error?: string };
           if (ctl.type === "exit") {
             setConn("exit");
             onExitRef.current(sid);
@@ -122,6 +133,16 @@ function TermPane({
             const text = ctl.error ?? "?";
             setTermError(text);
             term.writeln(`\r\n\x1b[33m[rig-web] ${text}\x1b[0m`);
+            if (ctl.code === 429) {
+              // window/session limit: a persistent refusal — the overlay names
+              // it, the retry stays a manual press
+              setRejected(true);
+            } else {
+              // a session-level failure (gone before the attach, the race of
+              // an instantly-dead creation): let the manager refresh the
+              // registry instead of leaving a phantom tab behind
+              onGoneRef.current(sid, text);
+            }
           }
         } catch {
           /* ignore malformed control frame */
@@ -133,7 +154,10 @@ function TermPane({
     ws.onerror = () => {
       /* onclose follows and sets the state */
     };
-    ws.onclose = () => {
+    ws.onclose = (ev: CloseEvent) => {
+      // Try Again Later (the limit refusals close with 1013): show the
+      // refusal even if the error frame never arrived
+      if (ev.code === 1013) setRejected(true);
       if (!disposed) setConn((c) => (c === "exit" ? c : "closed"));
     };
 
@@ -187,12 +211,20 @@ function TermPane({
       {(conn === "closed" || conn === "exit") && (
         <div className="term-overlay">
           <span>
-            {conn === "exit"
-              ? "shell завершился (exit)"
-              : "соединение с терминалом закрыто"}
-            {termError && (
+            {rejected
+              ? termError ?? "сервер отклонил подключение — попробуйте позже"
+              : conn === "exit"
+                ? "shell завершился (exit)"
+                : "соединение с терминалом закрыто"}
+            {termError && !rejected && (
               <span style={{ display: "block", marginTop: 6, color: "var(--amber)" }}>
                 причина: {termError}
+              </span>
+            )}
+            {rejected && (
+              <span style={{ display: "block", marginTop: 6, fontSize: 12.5 }}>
+                автопереподключения нет: освободите окна терминала (или сессии)
+                и нажмите «переподключить»
               </span>
             )}
             {conn === "exit" && (
@@ -256,10 +288,18 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
   // the poll and the post-action refresh merge the same tab list, so a
   // refresh overlapping an in-flight one is dropped (the shared guard's
   // skipIfBusy), and a stale answer never lands after a supersede/unmount
+  //
+  // `gen` guards the merge itself: every local mutation (create/kill/restart/
+  // dismiss) bumps it, and a refresh that started BEFORE the mutation merges
+  // a stale registry snapshot — its answer would drop the fresh tab or
+  // resurrect the killed one. A bumped generation discards the answer; the
+  // next poll re-reads the registry.
+  const genRef = useRef(0);
   const { load: refresh } = useGuardedFetch(async (signal, isCurrent) => {
+    const gen = genRef.current;
     try {
       const d = await fetchTermSessions({ signal });
-      if (!isCurrent()) return;
+      if (!isCurrent() || genRef.current !== gen) return;
       setDisabled(false);
       setErr(null);
       const reg = d.sessions.map((s) => s.id);
@@ -272,11 +312,19 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
       setTabs(next);
       dropConns(prev.filter((id) => !next.includes(id)));
     } catch (e) {
-      if (!isCurrent()) return;
+      if (!isCurrent() || genRef.current !== gen) return;
       if (e instanceof ApiError && e.status === 403) setDisabled(true);
       else setErr(errorText(e));
     }
   }, { skipIfBusy: true });
+
+  // a session the attach rejected (gone, or dead the instant it was created):
+  // mark the tab dead so the strip keeps ⟳/× for it, refresh the registry at
+  // once instead of waiting up to 5 s, and say what happened
+  const onGone = useCallback((sid: number, text: string) => {
+    setDead((prev) => (prev.includes(sid) ? prev : [...prev, sid]));
+    void refresh().finally(() => setErr(`терминал ${sid}: ${text}`));
+  }, [refresh]);
 
   // first load: attach to whatever the rig already has, or start one
   useEffect(() => {
@@ -330,6 +378,9 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
   }, []);
 
   const removeTab = useCallback((id: number) => {
+    // a local removal: any refresh in flight merges a stale registry and
+    // must not resurrect the tab (see the gen guard in refresh)
+    genRef.current += 1;
     setTabs((prev) => prev.filter((x) => x !== id));
     setDead((prev) => prev.filter((x) => x !== id));
     dropConns([id]);
@@ -343,6 +394,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
     try {
       const r = await createTermSession();
       setErr(null);
+      genRef.current += 1; // a local addition: stale refresh answers must not drop it
       // idempotent by id: the same session is never appended twice
       setTabs((prev) => (prev.includes(r.id) ? prev : [...prev, r.id]));
       setActiveId(r.id);
@@ -371,6 +423,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
     try {
       const r = await restartTermSession(id);
       setErr(null);
+      genRef.current += 1; // the tab id is replaced locally: stale refresh answers must not revert it
       setTabs((prev) => prev.map((x) => (x === id ? r.id : x)));
       dropConns([id]);
       setActiveId(r.id);
@@ -393,6 +446,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
     try {
       const r = await createTermSession();
       setErr(null);
+      genRef.current += 1; // the dead tab is replaced locally: stale refresh answers must not revert it
       setTabs((prev) => {
         const next = prev.map((x) => (x === id ? r.id : x));
         return next.filter((x, i) => next.indexOf(x) === i);
@@ -457,6 +511,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
                     type="button"
                     className="term-tab-btn"
                     data-tip="новый shell на месте этого"
+                    aria-label={`новый shell на месте терминала ${id}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       void restartDeadTab(id);
@@ -468,6 +523,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
                     type="button"
                     className="term-tab-btn"
                     data-tip="закрыть вкладку"
+                    aria-label={`закрыть вкладку терминала ${id}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       dismissDeadTab(id);
@@ -482,6 +538,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
                     type="button"
                     className={`term-tab-btn${armedRestart ? " term-tab-armed" : ""}`}
                     data-tip="перезапуск: убить shell и его процессы, начать новый (два клика)"
+                    aria-label={`перезапуск терминала ${id}: убить shell и его процессы, начать новый (два клика)`}
                     onClick={(e) => {
                       e.stopPropagation();
                       arm(id, "restart");
@@ -493,6 +550,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
                     type="button"
                     className={`term-tab-btn${armedKill ? " term-tab-armed" : ""}`}
                     data-tip="закрыть сессию: убить shell и его процессы (два клика)"
+                    aria-label={`закрыть сессию терминала ${id}: убить shell и его процессы (два клика)`}
                     onClick={(e) => {
                       e.stopPropagation();
                       arm(id, "kill");
@@ -518,7 +576,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
 
       <div className="term-wrap">
         {tabs.map((id) => (
-          <TermPane key={id} sid={id} active={id === activeId} onExit={onExit} onConn={onConn} />
+          <TermPane key={id} sid={id} active={id === activeId} onExit={onExit} onConn={onConn} onGone={onGone} />
         ))}
         {!loaded && !disabled && <div className="term-overlay">подключение к терминалу…</div>}
         {disabled && <div className="term-overlay">терминал отключён (RIG_WEB_TERM_ENABLED=0)</div>}
@@ -543,8 +601,9 @@ export default memo(function Server() {
       const d = await powerAction(action);
       if (d.ok) {
         // the contract carries the delay (delay_s): print the server's own
-        // number instead of a hardcoded «~1 с» that would lie the moment the
-        // backend changes it; an older backend without the field keeps ~1 с
+        // number instead of a hardcoded ~1 s that would lie the moment the
+        // backend changes it; an older backend without the field keeps the
+        // ~1 s fallback
         const delay = typeof d.delay_s === "number" && Number.isFinite(d.delay_s)
           ? `через ~${Math.max(0, Math.round(d.delay_s))} с`
           : "через ~1 с";
@@ -562,7 +621,7 @@ export default memo(function Server() {
       // an ApiError WITH a status means the server answered and explained
       // (403 — power disabled, 502 — no passwordless sudo); status 0 is the
       // request never reaching it (network/timeout), and only then the
-      // «сервер не ответил» wording fits
+      // "server did not answer" wording fits
       const answered = e instanceof ApiError && e.status !== 0;
       setMsg({
         tone: "err",

@@ -72,9 +72,10 @@ export function fromYmd(s: string): number | null {
   return Number.isFinite(t) ? t : null;
 }
 
-/** duration in seconds: "3 д 4 ч", "2 ч 5 мин", "12 мин 30 с", "42 с" — the
- *  seconds stay inside the minute range (stage timings and generation times
- *  are read at that resolution) */
+/** duration in seconds: days+hours, hours+minutes, minutes+seconds or bare
+ *  seconds (the unit suffixes are the Russian abbreviations shown in the UI) —
+ *  the seconds stay inside the minute range (stage timings and generation
+ *  times are read at that resolution) */
 export function fmtDuration(sec: number | null | undefined): string {
   if (sec === null || sec === undefined || !Number.isFinite(sec)) return "—";
   const s = Math.max(0, Math.round(sec));

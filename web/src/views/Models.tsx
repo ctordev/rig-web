@@ -115,8 +115,8 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const pendingRef = useRef<PendingStart | null>(null);
   pendingRef.current = pending;
   /* the daemon's own load guard — the server-side truth about what is
-     loading: it survives «отменить» (which clears only the tab-local wait)
-     and shows in a tab that never saw the start. The id is a separate
+     loading: it survives the cancel button (which clears only the tab-local
+     wait) and shows in a tab that never saw the start. The id is a separate
      primitive so the tick effect does not re-run on every snapshot */
   const serverLoading = snapshot?.strata?.engine?.loading ?? null;
   const serverLoadingId = serverLoading?.model_id ?? null;
@@ -276,9 +276,12 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
 
   // the engine serves a model whose starter is not in the list (deleted from
   // the rig): start/stop over the API would 404 for it, so the UI says so
-  // instead of silently dropping the current id
+  // instead of silently dropping the current id. Suppressed while the list
+  // is degraded (models.error): the directory was NOT read, so «the starter
+  // is missing from it» cannot be claimed
   const orphanCurrent =
-    currentId != null && models != null && !models.items.some((m) => m.id === currentId);
+    currentId != null && models != null && models.error == null
+    && !models.items.some((m) => m.id === currentId);
 
   // usage by journal model id: the journal records what the engine reports as
   // its model_id; the list ids (m.name) match it in practice, with a suffix
@@ -351,7 +354,29 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
           }
         >
           {!models && !listError && <div className="muted">загрузка списка…</div>}
-          {models && models.items.length === 0 && (
+          {/* three distinct states of the list, each with its own text:
+              (a) the request itself never answered (listError), (b) the
+              backend answered 200 but could not read the starter directory
+              (the `error` marker; the reason rides in as-is, english),
+              (c) the directory was read and genuinely holds no starters */}
+          {!models && listError && (
+            <EmptyState
+              title="Список моделей недоступен"
+              hint="запрос /api/models не выполнен — ошибка показана выше; список обновится автоматически"
+            />
+          )}
+          {models?.error != null && (
+            <EmptyState
+              title="Список моделей не прочитан"
+              hint={
+                <>
+                  ошибка backend: <span className="mono">{models.error}</span> —
+                  список обновится автоматически
+                </>
+              }
+            />
+          )}
+          {models && models.error == null && models.items.length === 0 && (
             <EmptyState title="Список моделей пуст" hint="backend не нашёл стартеры run-*.sh" />
           )}
           {models && models.items.length > 0 && (
@@ -366,9 +391,9 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                     const isCurrent = currentId === m.id;
                     const isPending = pending?.id === m.id;
                     /* the row is loading if this tab waits for it (pending)
-                       or the daemon guards it (serverLoading) — after
-                       «отменить» only the latter remains, and the row must
-                       not drop its timer and «Стоп» */
+                       or the daemon guards it (serverLoading) — after the
+                       cancel button only the latter remains, and the row must
+                       not drop its timer and Stop button */
                     const isServerLoading = serverLoading?.model_id === m.id;
                     const isLoading = isPending || isServerLoading;
                     const elapsedMs = isPending
@@ -382,7 +407,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                     const u = usageFor(m);
                     // a model that runs one stream at a time has no path to
                     // speak of: every use is the single-stream path, so the
-                    // GEN pill carries no «путь» label — just the window.
+                    // GEN pill carries no separate path label — just the window.
                     const multiStream = (m.parallel ?? 0) > 1;
                     return (
                       <div
@@ -434,6 +459,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                           type="button"
                           className="btn btn-sm btn-icon"
                           data-tip="настройки модели: GPU и роли, контекст, слоты, prefill, VRAM reserve"
+                          aria-label={`настройки модели ${m.id}: GPU и роли, контекст, слоты, prefill, VRAM reserve`}
                           onClick={() => setSettingsId(m.id)}
                         >
                           {GEAR_ICON}
@@ -465,8 +491,8 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 built-in rigstop stops whatever answers on the
                                 engine port) — the only way to interrupt a
                                 stuck load. Driven by the server-side guard
-                                too, so it survives «отменить» and shows in a
-                                second tab. */}
+                                too, so it survives the cancel button and shows
+                                in a second tab. */}
                             <button
                               type="button"
                               className="btn btn-sm btn-danger"
@@ -505,7 +531,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
           badge={logModelId ? <Badge tone="info">{logModelId}</Badge> : undefined}
           className="log-card"
         >
-          {/* the lamp reads «процесс движка работает» while the starter behind
+          {/* the lamp reads "engine process running" while the starter behind
               the log is alive: this tab's pending start, the daemon's load
               guard (a load started in another tab streams its log here too),
               or the running engine */}

@@ -26,3 +26,41 @@ export function subscribeTick(fn: (now: number) => void): () => void {
     }
   };
 }
+
+/**
+ * Advance a viewport edge toward `frontier` (data time, s) on wall clock:
+ * re-anchor when the frontier steps BACK (engine restart, replaced buffer),
+ * snap on the first sync or a gap longer than SNAP_AHEAD (hidden tab), and
+ * otherwise move at most 0.5 s per call, never past the frontier. `s.at` is
+ * the last advance stamp (ms, same clock as `now`). Returns true when the
+ * edge moved — false when it is parked at the frontier, so a stalled stream
+ * does not repaint every step. Shared by Chart.tsx and CpuCores.tsx (the two
+ * used to carry their own copy of this clock).
+ */
+export function stepEdge(
+  s: { edge: number; at: number },
+  frontier: number,
+  now: number,
+): boolean {
+  if (s.edge === 0) {
+    s.edge = frontier; // first sync
+    s.at = now;
+    return true;
+  }
+  if (frontier < s.edge - SNAP_AHEAD) {
+    s.edge = frontier; // clock step backwards: re-anchor
+    s.at = now;
+    return true;
+  }
+  if (frontier - s.edge > SNAP_AHEAD) {
+    s.edge = frontier; // long data gap (hidden tab): snap, not crawl
+    s.at = now;
+    return true;
+  }
+  if (s.at === 0) s.at = now;
+  const dt = Math.min((now - s.at) / 1000, 0.5);
+  s.at = now;
+  if (s.edge >= frontier) return false; // parked at the frontier
+  s.edge = Math.min(s.edge + dt, frontier);
+  return true;
+}

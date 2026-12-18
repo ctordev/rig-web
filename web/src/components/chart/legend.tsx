@@ -2,7 +2,9 @@
 // current value. Pure DOM, no canvas: Chart.tsx keeps the memo gate (compact
 // mode and the legend prop) and renders this when the chips are wanted.
 
-import { fmtNum } from "../../api";
+// direct module import: the ../../api barrel would drag React and the
+// network layer into this pure module
+import { fmtNum } from "../../api/format";
 import type { SeriesSpec } from "./types";
 
 /** Current legend value: the LAST slot only. A trailing null is the honest

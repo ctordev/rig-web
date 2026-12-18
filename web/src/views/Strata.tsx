@@ -10,41 +10,29 @@ import {
   fmtCount,
   fmtNum,
   fmtUptime,
-  effRequestState,
-  liveActive,
   monitorUrl,
   speedHist,
   type HistoryPoint,
-  type MonitorLive,
-  type MonitorRequest,
   type MonitorSlot,
   type MonitorWork,
   type StateSnapshot,
 } from "../api";
 import { Chart, Sparkline, type SeriesSpec } from "../components/Chart";
 import { CtxBar } from "../components/CtxBar";
-import { TaskChips, useThinkHold } from "../components/TaskChips";
+import {
+  ANSWER_SPEC,
+  PCIE_AVG_SPEC,
+  PREFILL_SPEC,
+  useEngineActivity,
+} from "../components/engineActivity";
+import { TaskChips } from "../components/TaskChips";
 import { Badge, Card, Disclosure, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { C, FILL } from "../palette";
 
 
-const ANSWER_SPEC: SeriesSpec[] = [
-  { label: "answer, tok/s", color: C.green, fill: FILL.green },
-  // the averaged line the bouncing per-request rate is read against: the
-  // trailing 30 s mean of the plotted series, in the same tok/s
-  { label: "среднее, tok/s", color: C.amber },
-];
-const PREFILL_LIVE_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
+// the answer/prefill/PCIe series specs are shared with the Dashboard tab
+// (engineActivity.ts); only the active-request line is Strata's own
 const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
-// host-wide PCIe link traffic (all GPUs summed) as a single aggregate line:
-// the rx+tx sum — the load of the link. A host whose cards do not report the
-// NVML counters keeps nulls — a gap, not zero traffic
-const PCIE_SPEC: SeriesSpec[] = [
-  { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
-  // the averaged line, like the answer chart's: a trailing 30 s mean of the
-  // plotted series, solid amber so it reads as the same quantity averaged
-  { label: "среднее, МиБ/с", color: C.amber },
-];
 
 // the live-requests table caps its rows; the badge above still counts every
 // request, so the cap must say so instead of silently dropping the tail
@@ -96,10 +84,8 @@ function slotStateClass(state: string | null | undefined): string {
   }
 }
 
-function num(v: number | null | undefined, digits = 0): string {
-  return fmtNum(v ?? null, digits);
-}
-
+// bytes → GiB with a fixed decimal count (no format.ts equivalent: the other
+// formatters take the value already scaled)
 function gib(bytes: number | null | undefined, digits = 1): string {
   if (bytes === null || bytes === undefined) return "—";
   return (bytes / 2 ** 30).toFixed(digits);
@@ -140,8 +126,11 @@ export function Strata({
         if (k > maxSlot) maxSlot = k;
       });
     }
+    // a window without a single slot: empty times, so every Sparkline below
+    // gets arrays of the same (zero) length instead of a mismatched pair
+    if (maxSlot < 0) return { times: [] as number[], series: [] as number[][] };
     const n = maxSlot + 1;
-    // zero vs gap, same rule as the «Скорость» charts (api.ts speedHist): a
+    // zero vs gap, same rule as the speed charts (api.ts speedHist): a
     // verifiably UP engine reporting no slot rate is truly not generating →
     // the line sits at the floor; DOWN or unproven state → a gap (an empty
     // stretch beats a fake zero)
@@ -182,22 +171,11 @@ export function Strata({
     return () => ro.disconnect();
   }, [listMounted]);
 
-  /* the engine's reasoning phase can be shorter than the monitor's 1 Hz
-     sampling, so a sample that does catch it renders a flash no human sees.
-     The Thinking chip holds the state for two seconds after the last sample. */
-  const phaseThinking = (snapshot?.strata?.monitor?.live?.phase ?? "") === "thinking";
-  /* the /metrics `live` block carries the phase of the newest admitted request
-     only (server.py metrics()), so the chip can name the one stream it tracks:
-     the live request with the largest admitted_at — its slot goes next to
-     «Thinking». */
-  const reqsNow = snapshot?.strata?.monitor?.work?.requests ?? [];
-  const newestReq =
-    reqsNow.length > 0
-      ? reqsNow.reduce((best, r) => ((r.admitted_at ?? 0) > (best.admitted_at ?? -1) ? r : best))
-      : null;
-  const trackedSlot = newestReq?.slot ?? null;
-  const trackedId = newestReq?.id ?? null;
-  const thinkHold = useThinkHold(phaseThinking, trackedSlot);
+  /* the engine-activity derivation (tracked request, effective states, the
+     counters, the idle flag, the 2 s Thinking hold) is shared with the
+     Dashboard tab — one hook, so a chip can never disagree between the two
+     views */
+  const act = useEngineActivity(snapshot);
 
   if (!snapshot) {
     return (
@@ -252,7 +230,7 @@ export function Strata({
               { label: "model_id", value: engine.model_id ?? "—" },
               { label: "state", value: engine.state },
               { label: "контекст", value: fmtContext(engine.context) },
-              { label: "слоты", value: num(engine.parallel) },
+              { label: "слоты", value: fmtNum(engine.parallel, 0) },
             ]}
           />
         </Card>
@@ -262,23 +240,21 @@ export function Strata({
 
   const inst = monitor.instance ?? {};
   const model = monitor.model ?? {};
-  const work: MonitorWork = monitor.work ?? {};
+  const work: MonitorWork = act.work;
   const rates = monitor.rates ?? {};
   const topo = monitor.topology ?? null;
   const devices = monitor.devices ?? [];
   const recent = monitor.recent ?? [];
   const totals = monitor.totals ?? {};
   const slots: MonitorSlot[] = work.slots ?? [];
-  const liveReqs = work.requests ?? [];
+  const liveReqs = act.reqs;
 
-  // last-resort fallback is the number of slots telemetry actually carries,
-  // never a hardcoded 16
-  const slotCount = work.slots_effective ?? engine.parallel ?? slots.length;
-  // A model that declares no slots runs one request at a time: the «Слоты»
-  // card and «Живые запросы» become duplicates and are dropped. The engine's
-  // own live answer (work.slots_effective) keeps the grid when the declared
-  // parallel is unknown — telemetry names the slots it actually runs
-  const soloEngine = slotCount <= 1;
+  // A model that declares no slots runs one request at a time: the slots
+  // card and the live-requests card become duplicates and are dropped. The
+  // engine's own live answer (work.slots_effective) keeps the grid when the
+  // declared parallel is unknown — telemetry names the slots it actually runs
+  const slotCount = act.slotCount;
+  const soloEngine = act.solo;
   // columns of the speed card's mini grid: answer + prefill always, the
   // active-request line only when the engine can parallelise, PCIe when reported
   const speedCols = 2 + (soloEngine ? 0 : 1) + (pcieOk ? 1 : 0);
@@ -301,29 +277,18 @@ export function Strata({
   // the slot grid stays empty while work.active counts it
   const workActive = work.active ?? activeCount;
   const soloCount = work.outside_slots ?? null;
-  // current-task state for the progress card: live requests by phase, queue
-  // depth, errors of the last two minutes. A slot-less model names its phase
-  // in the /metrics `live` block
-  const liveOp: MonitorLive | null = monitor.live ?? null;
-  const opActive = liveActive(liveOp);
+  // current-task state for the progress card: the shared hook derives the
+  // live requests by phase, the queue depth and the errors of the last two
+  // minutes. A slot-less model names its phase in the /metrics `live` block
+  const liveOp = act.liveOp;
+  const opActive = act.opActive;
+  const trackedId = act.trackedId;
   /* one effective state per live request — the rules live in effRequestState
-     (api.ts), shared with the dashboard */
-  const effState = (r: MonitorRequest): string => effRequestState(r, trackedId, liveOp);
-  const readingReqs = liveReqs.filter((r) => effState(r) === "reading");
-  // reasoning shows up as the engine's phase, not its state: live.state stays
-  // "generating" while live.phase reads "thinking"; a request state of
-  // "thinking" is kept as a fallback
-  const thinkingReqs = liveReqs.filter((r) => r.state === "thinking" || effState(r) === "thinking");
-  const thinkingNow = thinkingReqs.length > 0 || (liveOp?.phase ?? "") === "thinking";
-  // the 2 s hold from the hook above: without it a ~1 s phase caught by one
+     (api.ts), through the shared hook */
+  const effState = act.eff;
+  // the 2 s hold from the hook: without it a ~1 s phase caught by one
   // 1 Hz sample lights the chip for a single invisible render
-  const thinkingShown = thinkingNow || thinkHold.shown;
-  const decodingReqs = liveReqs.filter((r) => {
-    const s = effState(r);
-    return s === "decoding" || s === "generating";
-  });
-  const errRecent = recent.filter((r) => r.finish === "error" && snapshot.ts - (r.time ?? 0) < 120).length;
-  const idleNow = !opActive && liveReqs.length === 0 && (work.queued ?? 0) === 0;
+  const thinkingShown = act.thinkingNow || act.thinkHold.shown;
   const uptime = fmtUptime(inst.boot_time ?? null, snapshot.ts);
   const heldKnown = slots
     .map((c) => c.held_tokens)
@@ -380,8 +345,8 @@ export function Strata({
             items={[
               { label: "id модели", value: model.id ?? engine.model_id ?? "—" },
               { label: "контекст", value: fmtContext(model.context ?? engine.context) },
-              { label: "слоты", value: `${num(work.slots_effective ?? engine.parallel)} / ${num(work.slots_requested ?? engine.parallel)}` },
-              { label: "групп", value: num(work.groups) },
+              { label: "слоты", value: `${fmtNum(work.slots_effective ?? engine.parallel, 0)} / ${fmtNum(work.slots_requested ?? engine.parallel, 0)}` },
+              { label: "групп", value: fmtNum(work.groups, 0) },
               { label: "аптайм", value: uptime },
             ]}
           />
@@ -396,18 +361,18 @@ export function Strata({
           />
         </Card>
 
-        <Card title="Очередь" badge={<Badge tone={(work.queued ?? 0) > 0 ? "warn" : "dim"}>{num(work.queued ?? 0)} в очереди</Badge>}>
+        <Card title="Очередь" badge={<Badge tone={(work.queued ?? 0) > 0 ? "warn" : "dim"}>{fmtNum(work.queued ?? 0, 0)} в очереди</Badge>}>
           <Stats
             items={[
-              { label: "queued", value: num(work.queued) },
-              { label: "waiting", value: num(work.waiting) },
-              { label: "active", value: num(workActive) },
-              { label: "занятых слотов", value: num(work.occupied_slots ?? activeCount) },
-              { label: "вне слотов", value: num(work.outside_slots) },
-              { label: "старейшее в очереди", value: work.oldest_queue_s != null ? `${num(work.oldest_queue_s, 1)} с` : "—" },
-              { label: "admission rejected", value: num(work.admission_rejected) },
-              { label: "queue timeouts", value: num(work.queue_timeouts) },
-              { label: "client disconnect cancels", value: num(work.client_disconnect_cancels) },
+              { label: "queued", value: fmtNum(work.queued, 0) },
+              { label: "waiting", value: fmtNum(work.waiting, 0) },
+              { label: "active", value: fmtNum(workActive, 0) },
+              { label: "занятых слотов", value: fmtNum(work.occupied_slots ?? activeCount, 0) },
+              { label: "вне слотов", value: fmtNum(work.outside_slots, 0) },
+              { label: "старейшее в очереди", value: work.oldest_queue_s != null ? `${fmtNum(work.oldest_queue_s, 1)} с` : "—" },
+              { label: "admission rejected", value: fmtNum(work.admission_rejected, 0) },
+              { label: "queue timeouts", value: fmtNum(work.queue_timeouts, 0) },
+              { label: "client disconnect cancels", value: fmtNum(work.client_disconnect_cancels, 0) },
             ]}
           />
         </Card>
@@ -437,9 +402,9 @@ export function Strata({
                   <tr key={`${d.index ?? "dev"}-${i}`}>
                     <td className="mono">#{d.index} · {d.name}</td>
                     <td className="mono">{gib(d.mem_used)} / {gib(d.mem_total, 0)} ГиБ</td>
-                    <td className="num">{num(d.util)} %</td>
-                    <td className="num">{num(d.temp)} °C</td>
-                    <td className="num">{num(d.power, 0)} / {num(d.power_limit, 0)} Вт</td>
+                    <td className="num">{fmtNum(d.util, 0)} %</td>
+                    <td className="num">{fmtNum(d.temp, 0)} °C</td>
+                    <td className="num">{fmtNum(d.power, 0)} / {fmtNum(d.power_limit, 0)} Вт</td>
                     <td className="mono">
                       gen{d.pcie_gen ?? "?"}×{d.pcie_width ?? "?"}
                       {d.pcie_gen_max != null && (d.pcie_gen_max !== d.pcie_gen || d.pcie_width_max !== d.pcie_width)
@@ -473,12 +438,12 @@ export function Strata({
           }
         >
           {/* an idle engine reports null rates (no measurement window between
-              requests): that is «нет данных», not a measured 0 tok/s */}
+              requests): that is "no data", not a measured 0 tok/s */}
           <Stats
             items={[
-              { label: "answer, tok/s", value: num(rates.answer_tok_s, 1) },
-              { label: "prefill, tok/s", value: num(rates.prefill_tok_s, 1) },
-              { label: "окно замера", value: rates.answer_window_s != null ? `${num(rates.answer_window_s, 1)} с` : "—" },
+              { label: "answer, tok/s", value: fmtNum(rates.answer_tok_s, 1) },
+              { label: "prefill, tok/s", value: fmtNum(rates.prefill_tok_s, 1) },
+              { label: "окно замера", value: rates.answer_window_s != null ? `${fmtNum(rates.answer_window_s, 1)} с` : "—" },
             ]}
           />
           {/* how full the context window is: the busiest slot in multi mode,
@@ -490,19 +455,19 @@ export function Strata({
             className={`speed-mini-grid${speedCols === 4 ? "" : speedCols === 3 ? " speed-mini-grid-3" : " speed-mini-grid-2"}`}
           >
             <div className="speed-mini">
-              <Chart times={hist.times} values={[hist.ans0, hist.ansMean]} specs={ANSWER_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 1)} yMinFixed={0} />
+              <Chart times={hist.times} values={[hist.ans0, hist.ansMean]} specs={ANSWER_SPEC} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
             </div>
             <div className="speed-mini">
-              <Chart times={hist.times} values={[hist.pre0]} specs={PREFILL_LIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
+              <Chart times={hist.times} values={[hist.pre0]} specs={PREFILL_SPEC} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             </div>
             {!soloEngine && (
               <div className="speed-mini">
-                <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
+                <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
               </div>
             )}
             {pcieOk && (
               <div className="speed-mini">
-                <Chart times={hist.times} values={[hist.pcieTotal, hist.pcieMean]} specs={PCIE_SPEC} height={80} fill windowSec={60} fmt={(v) => num(v, 0)} yMinFixed={0} />
+                <Chart times={hist.times} values={[hist.pcieTotal, hist.pcieMean]} specs={PCIE_AVG_SPEC} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
               </div>
             )}
           </div>
@@ -515,13 +480,13 @@ export function Strata({
           badge={<Badge tone={liveReqs.length > 0 ? "ok" : "dim"}>{liveReqs.length > 0 ? `${liveReqs.length} в работе` : "простой"}</Badge>}
         >
           <TaskChips
-            idle={idleNow}
+            idle={act.idle}
             queued={work.queued ?? 0}
-            reading={readingReqs.length}
-            generating={decodingReqs.length}
+            reading={act.reading}
+            generating={act.generating}
             thinking={thinkingShown}
-            thinkSlot={thinkHold.slot}
-            error={errRecent}
+            thinkSlot={act.thinkHold.slot}
+            error={act.errors120}
           />
           {/* live requests wrap into lines of at most four; a trailing partial
               line keeps its natural column width (flex-grow: 0 from tailFrom) */}
@@ -580,9 +545,9 @@ export function Strata({
                   state === "reading" && total != null && total > 0 && read != null && readPct != null
                     ? `${fmtCount(read)} / ${fmtCount(total)} токенов · ${readPct} %`
                     : gen != null && gen > 0
-                      ? `${fmtCount(gen)} токенов${max ? ` / ${fmtCount(max)}` : ""}${rate != null ? ` · ${num(rate, 1)} t/s` : ""}`
+                      ? `${fmtCount(gen)} токенов${max ? ` / ${fmtCount(max)}` : ""}${rate != null ? ` · ${fmtNum(rate, 1)} t/s` : ""}`
                       : (total != null && total > 0) || waited != null
-                        ? `${total != null && total > 0 ? `${fmtCount(total)} prompt${waited != null ? " · " : ""}` : ""}${waited != null ? `${num(waited, 1)} с` : ""}`
+                        ? `${total != null && total > 0 ? `${fmtCount(total)} prompt${waited != null ? " · " : ""}` : ""}${waited != null ? `${fmtNum(waited, 1)} с` : ""}`
                         : null;
                 const bar =
                   state === "reading" && readPct != null
@@ -626,7 +591,7 @@ export function Strata({
           badge={
             <>
               {soloCount != null && soloCount > 0 && (
-                <Badge tone="info">solo: {num(soloCount)} вне слотов</Badge>
+                <Badge tone="info">solo: {fmtNum(soloCount, 0)} вне слотов</Badge>
               )}
               <span className="legend-chip">
                 <i style={{ background: "var(--dim)" }} />Idle
@@ -649,6 +614,12 @@ export function Strata({
               const active = state !== "idle";
               const held = c.held_tokens ?? null;
               const slotNum = typeof c.slot === "number" ? c.slot : i;
+              // the grid can span slot numbers the history never saw
+              // (slots_effective beyond the arrived slots, sparse numbering):
+              // a missing column becomes a null line of the SAME length —
+              // uPlot aligns series by index, a short array shifts samples
+              const spark = slotHist.series[slotNum]
+                ?? new Array<number | null>(slotHist.times.length).fill(null);
               return (
                 <div key={`${slotNum}-${i}`} className={`slot-cell ${slotStateClass(state)}`}>
                   <div className="slot-head">
@@ -664,7 +635,7 @@ export function Strata({
                       </div>
                       <div className="slot-line">
                         <span className="slot-k">tok/s</span>
-                        <span className="slot-v mono">{c.tok_s != null ? num(c.tok_s, 1) : "—"}</span>
+                        <span className="slot-v mono">{c.tok_s != null ? fmtNum(c.tok_s, 1) : "—"}</span>
                       </div>
                       {c.prompt_tokens != null && (
                         <div className="slot-line">
@@ -681,7 +652,7 @@ export function Strata({
                       {c.elapsed_s != null && (
                         <div className="slot-line">
                           <span className="slot-k">время</span>
-                          <span className="slot-v mono">{num(c.elapsed_s, 1)} с</span>
+                          <span className="slot-v mono">{fmtNum(c.elapsed_s, 1)} с</span>
                         </div>
                       )}
                       {c.request_id && (
@@ -700,7 +671,7 @@ export function Strata({
                   <div className="slot-spark">
                     <Sparkline
                       times={slotHist.times}
-                      values={[slotHist.series[slotNum] ?? []]}
+                      values={[spark]}
                       color={C.green}
                       fill={FILL.green}
                       height={26}
@@ -765,7 +736,7 @@ export function Strata({
                   const eff = effState(r);
                   const promptLabel =
                     eff === "reading" && (r.prompt_read ?? lv?.prompt_read) != null
-                      ? `${num(r.prompt_read ?? lv?.prompt_read)}/${num(r.prompt_tokens ?? lv?.prompt_total)}`
+                      ? `${fmtNum(r.prompt_read ?? lv?.prompt_read, 0)}/${fmtNum(r.prompt_tokens ?? lv?.prompt_total, 0)}`
                       : fmtCount(r.prompt_tokens ?? lv?.prompt_total);
                   return (
                     <tr key={`${r.id ?? "req"}-${i}`}>
@@ -781,8 +752,8 @@ export function Strata({
                       <td className="num" data-tip={lv && opActive ? "счётчик из /metrics live (у соло-пути своих полей в телеметрии нет)" : undefined}>
                         {fmtCount(out)}
                       </td>
-                      <td className="num">{rate != null ? num(rate, 1) : "—"}</td>
-                      <td className="num">{r.first_engine_token_s != null ? `${num(r.first_engine_token_s, 2)} с` : "—"}</td>
+                      <td className="num">{rate != null ? fmtNum(rate, 1) : "—"}</td>
+                      <td className="num">{r.first_engine_token_s != null ? `${fmtNum(r.first_engine_token_s, 2)} с` : "—"}</td>
                     </tr>
                   );
                 })}
@@ -848,17 +819,17 @@ export function Strata({
                           {fin ? <Badge tone={fin.tone}>{fin.label}</Badge>
                                : <Badge tone="dim">{r.finish ?? "—"}</Badge>}
                         </td>
-                        <td className="num">{r.duration_s != null ? `${num(r.duration_s, 1)} с` : "—"}</td>
+                        <td className="num">{r.duration_s != null ? `${fmtNum(r.duration_s, 1)} с` : "—"}</td>
                         <td className="num">{fmtCount(r.prompt_tokens)}</td>
-                        <td className="num">{reuse != null ? `${num(reuse, 0)} %` : "—"}</td>
+                        <td className="num">{reuse != null ? `${fmtNum(reuse, 0)} %` : "—"}</td>
                         <td className="num">{fmtCount(r.output_tokens)}</td>
-                        <td className="num" data-tip={r.prompt_ms != null ? `${num(r.prompt_ms, 0)} мс` : undefined}>
-                          {prefillRate != null ? num(prefillRate, 0) : "—"}
+                        <td className="num" data-tip={r.prompt_ms != null ? `${fmtNum(r.prompt_ms, 0)} мс` : undefined}>
+                          {prefillRate != null ? fmtNum(prefillRate, 0) : "—"}
                         </td>
-                        <td className="num" data-tip={r.decode_ms != null ? `${num(r.decode_ms, 0)} мс` : undefined}>
-                          {decodeRate != null ? num(decodeRate, 1) : "—"}
+                        <td className="num" data-tip={r.decode_ms != null ? `${fmtNum(r.decode_ms, 0)} мс` : undefined}>
+                          {decodeRate != null ? fmtNum(decodeRate, 1) : "—"}
                         </td>
-                        <td className="num">{r.first_engine_token_s != null ? `${num(r.first_engine_token_s, 2)} с` : "—"}</td>
+                        <td className="num">{r.first_engine_token_s != null ? `${fmtNum(r.first_engine_token_s, 2)} с` : "—"}</td>
                       </tr>
                     );
                   })}

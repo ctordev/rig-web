@@ -1,6 +1,6 @@
 // Small shared presentational components: cards, stats, badges.
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 export function Card({
   title,
@@ -58,14 +58,33 @@ export function Badge({ tone = "dim", children, title }: { tone?: BadgeTone; chi
  *  follows the breakpoint until the user toggles it by hand. */
 export function Disclosure({ summary, children }: { summary: ReactNode; children: ReactNode }) {
   const [open, setOpen] = useState(() => !window.matchMedia("(max-width: 700px)").matches);
+  // a manual choice freezes the breakpoint following for good; `progRef`
+  // remembers the last programmatic value so the toggle event it causes is
+  // not mistaken for a hand toggle
+  const manualRef = useRef(false);
+  const progRef = useRef(open);
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 700px)");
-    const onChange = () => setOpen(!mq.matches);
+    const onChange = () => {
+      if (manualRef.current) return;
+      const next = !mq.matches;
+      progRef.current = next;
+      setOpen(next);
+    };
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
   return (
-    <details className="disclosure" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details
+      className="disclosure"
+      open={open}
+      onToggle={(e) => {
+        const next = e.currentTarget.open;
+        if (next === progRef.current) return; // the breakpoint just set it
+        manualRef.current = true;
+        setOpen(next);
+      }}
+    >
       <summary className="disclosure-summary">{summary}</summary>
       {children}
     </details>
@@ -80,6 +99,64 @@ export function EmptyState({ icon, title, hint }: { icon?: ReactNode; title: str
       {hint && <div className="empty-hint">{hint}</div>}
     </div>
   );
+}
+
+/**
+ * Accessibility wiring for the modal dialogs: Escape closes, Tab cycles
+ * within the panel, the first focusable element takes the focus on open and
+ * the opener gets it back on close. Put the returned ref on the `.modal`
+ * element and give it `role="dialog" aria-modal="true"` + an accessible name
+ * (aria-label/labelledby) — the hook covers the keyboard behaviour only.
+ * The wiring follows the element's presence, so a conditionally rendered
+ * modal (gpuOpen && …) is handled too.
+ */
+export function useDialog(onClose: () => void) {
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const ref = useCallback((node: HTMLDivElement | null) => setEl(node), []);
+  useEffect(() => {
+    if (!el) return;
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusables = (): HTMLElement[] =>
+      Array.from(
+        el.querySelectorAll<HTMLElement>(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((n) => !n.hasAttribute("disabled"));
+    (focusables()[0] ?? el).focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const list = focusables();
+      if (list.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = list[0];
+      const last = list[list.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || !el.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !el.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      prev?.focus();
+    };
+  }, [el]);
+  return ref;
 }
 
 /* Global hover-hint layer: the native title bubble's behaviour (a delay

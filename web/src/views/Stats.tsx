@@ -116,7 +116,7 @@ export const Stats = memo(function Stats() {
   // the <input type="date"> pair — kept in sync with the applied range
   const [draftFrom, setDraftFrom] = useState(() => (range ? ymd(range.from) : ymd(Date.now() / 1000 - 6 * 86400)));
   const [draftTo, setDraftTo] = useState(() => (range ? ymd(range.to - 60) : ymd(Date.now() / 1000)));
-  // where «Назад» returns after a day drill-down
+  // where the Back button returns after a day drill-down
   const [backTo, setBackTo] = useState<{ win: StatsWindow; range: StatsRange | null } | null>(null);
 
   const [data, setData] = useState<StatsResponse | null>(null);
@@ -251,7 +251,13 @@ export const Stats = memo(function Stats() {
       const raw = form[f.key].trim();
       if (raw === "") continue;
       const v = Number(raw);
-      if (Number.isFinite(v)) patch[f.key] = v;
+      if (!Number.isFinite(v)) {
+        // a non-finite value (1e400 reads as Infinity) must not be dropped
+        // silently: a "saved" confirmation over an unchanged price would lie
+        showMsg(`поле «${f.label}»: введите конечное число`, 10_000);
+        return;
+      }
+      patch[f.key] = v;
     }
     setSaving(true);
     try {
@@ -315,7 +321,7 @@ export const Stats = memo(function Stats() {
   const canDrill = bucketSec >= 86400;
   const onDayClick = canDrill ? (i: number) => drillDay(buckets!.buckets[i].t) : undefined;
   const today = ymd(nowSec);
-  // «Накопительно»: running totals instead of per-bucket values
+  // cumulative mode: running totals instead of per-bucket values
   const maybeCum = (a: number[]): number[] => {
     if (!cum) return a;
     let acc = 0;

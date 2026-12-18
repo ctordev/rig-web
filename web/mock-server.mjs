@@ -80,7 +80,7 @@ const sim = {
   netTx: 0.4,
   // the model the rig serves right now (via /v1/models)
   engine: engineUp(MODELS.find((m) => m.id === "qwen4-35b-a3b-ud-q5_k_xl-p8-512k")),
-  pendingStart: null, // { id, readyAt }
+  pendingStart: null, // { id, readyAt, startedAt }
 };
 
 function walk(v, min, max, step) {
@@ -151,12 +151,21 @@ function tickLive(dt) {
 
 // ------------------------------------------------------------- engine logs --
 // per-model log buffer: offset/size/truncate semantics of /api/models/{id}/log
-const logs = new Map(); // id -> { path, text }
+const logs = new Map(); // id -> { path, text, ident }
+
+// ident mirrors the backend's "dev:ino" file identity: a fresh buffer means a
+// new file, hence a new ident (the client echoes it back on the next poll);
+// truncation keeps the same file, so the ident stays
+let logIdentSeq = 0;
+function newLogEntry(id) {
+  const path = `/tmp/rig-web-${id}.log`;
+  return { path, text: "", ident: `${path}#${++logIdentSeq}` };
+}
 
 function logEntry(id) {
   let e = logs.get(id);
   if (!e) {
-    e = { path: `/tmp/rig-web-${id}.log`, text: "" };
+    e = newLogEntry(id);
     logs.set(id, e);
   }
   return e;
@@ -605,7 +614,16 @@ function buildState() {
     net: { rx_mib_s: r2(sim.netRx), tx_mib_s: r2(sim.netTx) },
     procs: buildProcs(),
     strata: {
-      engine: { ...sim.engine },
+      engine: {
+        ...sim.engine,
+        // the load in flight (backend: the hub stamps engine.loading onto
+        // every snapshot while a start is pending): the Models tab draws its
+        // pending row and Stop button from it. Cleared with pendingStart on
+        // completion (tick) and on stop-during-load (abort)
+        loading: sim.pendingStart
+          ? { model_id: sim.pendingStart.id, since: sim.pendingStart.startedAt }
+          : null,
+      },
       monitor: sim.engine.up ? buildMonitor() : null,
     },
     comfy: { progress: { ...comfy.progress } },
@@ -949,6 +967,9 @@ function modelSettings(id) {
     id,
     starter: m.starter,
     config: m.config,
+    // the type requires family (the settings dialog switches its ling mode
+    // on family === "ling"); same derivation as the model list
+    family: m.id.split("-")[0],
     context,
     parallel,
     prefill: over.prefill ?? Math.min(8192, context),
@@ -1019,10 +1040,10 @@ function readJsonBody(req) {
       try {
         resolve({ ok: true, value: JSON.parse(data) });
       } catch {
-        resolve({ ok: false, error: "тело не JSON" });
+        resolve({ ok: false, error: "body is not JSON" });
       }
     });
-    req.on("error", () => resolve({ ok: false, error: "ошибка чтения тела" }));
+    req.on("error", () => resolve({ ok: false, error: "body read failed" }));
   });
 }
 
@@ -1236,7 +1257,7 @@ function attachWs(req, socket, head, kind, url) {
     const rawSid = url.searchParams.get("sid");
     let sid = rawSid == null ? null : Number(rawSid);
     if (rawSid != null && (!Number.isInteger(sid) || !termSessions.has(sid))) {
-      wsSend(socket, JSON.stringify({ type: "error", error: `сессия ${rawSid} не найдена` }));
+      wsSend(socket, JSON.stringify({ type: "error", error: `session ${rawSid} not found` }));
       close();
       return;
     }
@@ -1312,6 +1333,7 @@ function handleModelLog(res, id, url) {
     offset: start + data.length,
     text: data.toString("utf8"),
     running,
+    ident: entry.ident,
   });
 }
 
@@ -1338,7 +1360,15 @@ async function handleRequest(req, res) {
   }
 
   if (p === "/api/state" && method === "GET") return sendJson(res, 200, buildState());
-  if (p === "/api/models" && method === "GET") return sendJson(res, 200, buildModels());
+  if (p === "/api/models" && method === "GET") {
+    // MOCK_MODELS_FAIL=1 emulates the backend's degradation marker: 200 +
+    // empty items + english reason (server/app.py api_models); the SSE
+    // `models` event keeps the successful shape either way
+    if ((process.env.MOCK_MODELS_FAIL ?? "0") === "1") {
+      return sendJson(res, 200, { current: "", items: [], speeds: [], error: "starter dir gone (mock)" });
+    }
+    return sendJson(res, 200, buildModels());
+  }
   if (p === "/api/history" && method === "GET") return sendJson(res, 200, buildHistory());
   if (p === "/api/events" && method === "GET") return handleSse(req, res);
 
@@ -1347,20 +1377,20 @@ async function handleRequest(req, res) {
   if (p === "/api/stats/prices" && method === "PUT") {
     const body = await readJsonBody(req);
     if (!body.ok || body.value === null || typeof body.value !== "object" || Array.isArray(body.value)) {
-      return sendJson(res, 400, { ok: false, error: body.ok ? "ожидался объект {...}" : body.error });
+      return sendJson(res, 400, { ok: false, error: body.ok ? "expected an object {...}" : body.error });
     }
     for (const [key, [lo, hi]] of Object.entries(PRICE_LIMITS)) {
       const v = body.value[key];
       if (v == null) continue;
       if (typeof v !== "number" || !Number.isFinite(v)) {
-        return sendJson(res, 400, { ok: false, error: `${key}: ожидалось число` });
+        return sendJson(res, 400, { ok: false, error: `${key}: expected a number` });
       }
       prices[key] = clamp(v, lo, hi);
     }
     if (body.value.cached_factor != null) {
       const f = body.value.cached_factor;
       if (typeof f !== "number" || !Number.isFinite(f)) {
-        return sendJson(res, 400, { ok: false, error: "cached_factor: ожидалось число" });
+        return sendJson(res, 400, { ok: false, error: "cached_factor: expected a number" });
       }
       prices.price_cached_usd = Math.round(prices.price_in_usd * clamp(f, 0, 1) * 1e6) / 1e6;
     }
@@ -1370,15 +1400,15 @@ async function handleRequest(req, res) {
   if (p === "/api/stats/reset" && method === "POST") {
     const ctype = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
     if (ctype !== "application/json") {
-      return sendJson(res, 415, { ok: false, error: "нужен Content-Type: application/json" });
+      return sendJson(res, 415, { ok: false, error: "Content-Type: application/json required" });
     }
     const body = await readJsonBody(req);
     if (!body.ok || body.value === null || typeof body.value !== "object" || Array.isArray(body.value)) {
-      return sendJson(res, 400, { ok: false, error: body.ok ? "ожидался объект {...}" : body.error });
+      return sendJson(res, 400, { ok: false, error: body.ok ? "expected an object {...}" : body.error });
     }
     const model = body.value.model;
     if (model != null && typeof model !== "string") {
-      return sendJson(res, 400, { ok: false, error: "model должен быть строкой" });
+      return sendJson(res, 400, { ok: false, error: "model must be a string" });
     }
     if (model == null) {
       resetAll = true;
@@ -1395,17 +1425,17 @@ async function handleRequest(req, res) {
 
   if (p === "/api/power" && method === "POST") {
     if ((process.env.MOCK_POWER_ENABLED ?? "1") !== "1") {
-      return sendJson(res, 403, { ok: false, error: "действия питания отключены (RIG_WEB_POWER_ENABLED=0)" });
+      return sendJson(res, 403, { ok: false, error: "power actions disabled (RIG_WEB_POWER_ENABLED=0)" });
     }
     const body = await readJsonBody(req);
     if (!body.ok || body.value === null || typeof body.value !== "object") {
-      return sendJson(res, 400, { ok: false, error: "тело не JSON" });
+      return sendJson(res, 400, { ok: false, error: "body is not JSON" });
     }
     const action = body.value.action;
     if (action !== "reboot" && action !== "shutdown") {
-      return sendJson(res, 400, { ok: false, error: `неизвестное действие: ${action}` });
+      return sendJson(res, 400, { ok: false, error: `unknown action: ${action}` });
     }
-    return sendJson(res, 200, { ok: true, fake: true, action });
+    return sendJson(res, 200, { ok: true, fake: true, action, delay_s: 1 });
   }
 
   if (p === "/api/comfy/status" && method === "GET") {
@@ -1417,7 +1447,7 @@ async function handleRequest(req, res) {
     if (!["start", "stop", "restart"].includes(action)) {
       return sendJson(res, 400, { ok: false, error: "start|stop|restart" });
     }
-    if (!comfy.installed) return sendJson(res, 404, { ok: false, error: "ComfyUI не установлен" });
+    if (!comfy.installed) return sendJson(res, 404, { ok: false, error: "ComfyUI not installed" });
     if (action === "start") {
       comfy.active = true;
       comfy.state = "active";
@@ -1440,12 +1470,12 @@ async function handleRequest(req, res) {
     if (!Array.isArray(devices) || devices.length === 0 ||
         devices.some((d) => !Number.isInteger(d) || d < 0 || d > 15) ||
         new Set(devices).size !== devices.length) {
-      return sendJson(res, 400, { ok: false, error: "карты: хотя бы одна, индексы 0 … 15 без повторов" });
+      return sendJson(res, 400, { ok: false, error: "gpus: at least one, indexes 0 … 15 without repeats" });
     }
     if (def != null && !devices.includes(def)) {
-      return sendJson(res, 400, { ok: false, error: "карта по умолчанию должна быть среди выбранных" });
+      return sendJson(res, 400, { ok: false, error: "the default card must be among the selected ones" });
     }
-    if (!comfy.installed) return sendJson(res, 404, { ok: false, error: "ComfyUI не установлен" });
+    if (!comfy.installed) return sendJson(res, 404, { ok: false, error: "ComfyUI not installed" });
     comfy.devices_cfg = [...devices];
     comfy.default_device = def;
     comfy.active = true;
@@ -1477,24 +1507,24 @@ async function handleRequest(req, res) {
 
   if (p === "/api/term/sessions" && method === "GET") {
     if ((process.env.MOCK_TERM_ENABLED ?? "1") !== "1") {
-      return sendJson(res, 403, { ok: false, error: "терминал отключён (RIG_WEB_TERM_ENABLED=0)" });
+      return sendJson(res, 403, { ok: false, error: "terminal disabled (RIG_WEB_TERM_ENABLED=0)" });
     }
     return sendJson(res, 200, { sessions: [...termSessions.values()].map((s) => ({ id: s.id, alive: s.alive })) });
   }
   if (p === "/api/term/sessions" && method === "POST") {
     if ((process.env.MOCK_TERM_ENABLED ?? "1") !== "1") {
-      return sendJson(res, 403, { ok: false, error: "терминал отключён (RIG_WEB_TERM_ENABLED=0)" });
+      return sendJson(res, 403, { ok: false, error: "terminal disabled (RIG_WEB_TERM_ENABLED=0)" });
     }
     return sendJson(res, 200, { ok: true, id: createTermSession() });
   }
   const termAct = p.match(/^\/api\/term\/sessions\/(\d+)\/(kill|restart)$/);
   if (termAct && method === "POST") {
     if ((process.env.MOCK_TERM_ENABLED ?? "1") !== "1") {
-      return sendJson(res, 403, { ok: false, error: "терминал отключён (RIG_WEB_TERM_ENABLED=0)" });
+      return sendJson(res, 403, { ok: false, error: "terminal disabled (RIG_WEB_TERM_ENABLED=0)" });
     }
     const sid = Number(termAct[1]);
     if (!termSessions.has(sid)) {
-      return sendJson(res, 404, { ok: false, error: `сессия ${sid} не найдена` });
+      return sendJson(res, 404, { ok: false, error: `session ${sid} not found` });
     }
     termSessions.delete(sid);
     if (termAct[2] === "kill") return sendJson(res, 200, { ok: true });
@@ -1511,30 +1541,43 @@ async function handleRequest(req, res) {
     if (method === "PUT") {
       const body = await readJsonBody(req);
       if (!body.ok || body.value === null || typeof body.value !== "object" || Array.isArray(body.value)) {
-        return sendJson(res, 400, { ok: false, error: body.ok ? "ожидался объект {...}" : body.error });
+        return sendJson(res, 400, { ok: false, error: body.ok ? "expected an object {...}" : body.error });
       }
       const v = body.value;
-      const context = Number(v.context);
-      const parallel = Number(v.parallel);
-      const prefill = Number(v.prefill);
-      const reserve = Number(v.vram_reserve_mib);
-      if (!Number.isInteger(context) || context < 1 || context > 4 * 1024 * 1024) {
-        return sendJson(res, 400, { ok: false, error: "context: 1 … 4 Ми" });
+      /* Partial patch: every knob is optional (the backend's ModelSettingsBody
+         treats them the same way) — an absent field keeps its stored value, a
+         present one is validated the backend way, where 0 means the engine
+         default and must not be rejected as an empty field */
+      const pick = (x) => (x === undefined || x === null ? undefined : Number(x));
+      const context = pick(v.context);
+      const parallel = pick(v.parallel);
+      const prefill = pick(v.prefill);
+      const reserve = pick(v.vram_reserve_mib);
+      if (context !== undefined && (!Number.isInteger(context) || context < 0 || context > 4 * 1024 * 1024)) {
+        return sendJson(res, 400, { ok: false, error: "context: 0 … 4 Mi (0 = engine default)" });
       }
-      if (!Number.isInteger(parallel) || parallel < 0 || parallel > 256) {
+      if (parallel !== undefined && (!Number.isInteger(parallel) || parallel < 0 || parallel > 256)) {
         return sendJson(res, 400, { ok: false, error: "parallel: 0 … 256" });
       }
-      if (!Number.isInteger(prefill) || prefill < 0 || prefill > context) {
+      // the prefill-vs-context bound needs both fields: an omitted context is
+      // bounded by the stored one, or a partial PUT could write prefill > context
+      const effContext = context ?? current.context;
+      if (prefill !== undefined && (!Number.isInteger(prefill) || prefill < 0 || prefill > effContext)) {
         return sendJson(res, 400, { ok: false, error: "prefill: 0 … context" });
       }
-      if (!Number.isInteger(reserve) || reserve < 0 || reserve > 64 * 1024) {
-        return sendJson(res, 400, { ok: false, error: "vram_reserve_mib: 0 … 64 ГиБ" });
+      if (reserve !== undefined && (!Number.isInteger(reserve) || reserve < 0 || reserve > 64 * 1024)) {
+        return sendJson(res, 400, { ok: false, error: "vram_reserve_mib: 0 … 64 GiB" });
       }
-      settingsOverrides.set(id, { context, parallel, prefill, vram_reserve_mib: reserve });
+      const over = { ...(settingsOverrides.get(id) ?? {}) };
+      if (context !== undefined) over.context = context;
+      if (parallel !== undefined) over.parallel = parallel;
+      if (prefill !== undefined) over.prefill = prefill;
+      if (reserve !== undefined) over.vram_reserve_mib = reserve;
+      settingsOverrides.set(id, over);
       const m = MODELS.find((x) => x.id === id);
       if (m) {
-        m.context = context;
-        m.parallel = parallel;
+        if (context !== undefined) m.context = context;
+        if (parallel !== undefined) m.parallel = parallel;
       }
       broadcastModels();
       return sendJson(res, 200, { ok: true, id, config: current.config });
@@ -1561,9 +1604,10 @@ async function handleRequest(req, res) {
         return sendJson(res, 409, { ok: false, error: "already running" });
       }
       if (sim.engine.up) console.log(`[mock] ${sim.engine.model_id} stopped (the starter stops the old engine)`);
-      logs.set(id, { path: `/tmp/rig-web-${id}.log`, text: "" });
+      logs.set(id, newLogEntry(id)); // a fresh log file: a new ident
       appendLog(id, `[mock] starting ${id}`);
-      sim.pendingStart = { id, readyAt: Date.now() / 1000 + LOAD_SEC };
+      const startedAt = Date.now() / 1000;
+      sim.pendingStart = { id, readyAt: startedAt + LOAD_SEC, startedAt };
       sim.engine = engineDown("loading");
       broadcastModels();
       console.log(`[mock] start ${id} (ready in ${LOAD_SEC}s)`);

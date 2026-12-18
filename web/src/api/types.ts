@@ -98,7 +98,8 @@ export interface EngineState {
    *  default); the engine's own web app is served there too */
   port?: number | null;
   /** the load in flight: model + start time (epoch s), null when none.
-   *  Server-side truth for the pending row — survives a tab's «отменить». */
+   *  Server-side truth for the pending row — it survives the tab's cancel
+   *  button. */
   loading?: { model_id: string; since: number } | null;
 }
 
@@ -316,12 +317,16 @@ export interface ProcInfo {
 export interface StateSnapshot {
   /** epoch seconds */
   ts: number;
+  /** build identifier (RIG_WEB_BUILD: «dev», a short git SHA on deploys —
+   *  TASK.md). The UI does not read it yet; declared for contract
+   *  completeness so a consumer can start without a type change */
+  build?: string;
   cpu: CpuState;
   gpus: GpuState[];
   mem: MemState;
   disk: DiskState;
   net: NetState;
-  /** top processes by CPU and memory (the «Процессы» block sorts/filters);
+  /** top processes by CPU and memory (the processes block sorts/filters);
    *  always present — the backend shapes fallbacks server-side */
   procs: { top: ProcInfo[]; total: number };
   strata: StrataState;
@@ -392,6 +397,12 @@ export interface ModelsResponse {
    *  /api/stats speeds. Optional: an older backend omits it and the speed
    *  chips stay empty */
   speeds?: StatsSpeed[];
+  /** degradation marker: present ONLY when the backend could not read the
+   *  starter directory (200 + empty items + the reason string, english);
+   *  a successful body carries no such field — its presence is what tells
+   *  «the list could not be read» from «the catalog is empty». The SSE
+   *  `models` event always carries the successful shape */
+  error?: string;
 }
 
 export interface StartStopResponse {
@@ -408,6 +419,11 @@ export interface ModelLogChunk {
   offset: number;
   text: string;
   running: boolean;
+  /** log file identity ("dev:ino"); echo it back on the next poll — the
+   *  server compares it with the current file and serves the tail when the
+   *  file was replaced (log rotation, model restart). Absent when no log
+   *  file exists */
+  ident?: string;
 }
 
 export type PowerAction = "reboot" | "shutdown";
@@ -416,7 +432,7 @@ export interface PowerResponse {
   ok: boolean;
   action?: string;
   /** seconds until the command fires: the answer leaves before the network
-   *  goes down, so the client can say «через ~N с» */
+   *  goes down, so the client can count the delay down for the user */
   delay_s?: number;
   error?: string;
 }
@@ -452,7 +468,8 @@ export type ModelSettings = {
 export type ModelSettingsPatch = {
   /** an emptied form field is left out of the patch (the server keeps the
    *  knob it has): Number("") is 0, and 0 is a legal value with another
-   *  meaning («умолчание движка»), so it must never stand in for «пусто» */
+   *  meaning (the engine default), so it must never stand in for an empty
+   *  field */
   context?: number;
   parallel?: number;
   prefill?: number;

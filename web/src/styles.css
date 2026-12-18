@@ -413,7 +413,8 @@ span.hint {
   width: 7px;
   height: 7px;
   /* neutral until the first live frame decides the state — the pill shows
-     "подключение…" while latest is still null and neither on nor off applies */
+     its connecting label while latest is still null and neither on nor off
+     applies */
   background: var(--text-dim);
 }
 
@@ -518,7 +519,8 @@ span.hint {
 }
 
 /* VPN switch states on the shared .switch look: amber when up without a
-   fresh handshake («поднят, но не несёт»), red when the last toggle failed */
+   fresh handshake (up but not passing traffic), red when the last toggle
+   failed */
 .switch[data-state="stale"] input:checked + .switch-track {
   background: var(--warn-solid);
 }
@@ -542,8 +544,9 @@ span.hint {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  /* paired cards stretch to the row height, so e.g. ЦП and Strata · скорость
-     always end at the same line regardless of their inner content */
+  /* paired cards stretch to the row height, so e.g. the CPU card and the
+     Strata speed card always end at the same line regardless of their inner
+     content */
   align-items: stretch;
 }
 
@@ -559,7 +562,7 @@ span.hint {
   grid-column: 1 / -1;
 }
 
-/* RAM·сеть | Процессы | Диск: three cards on one full-width row */
+/* RAM+network | processes | disk: three cards on one full-width row */
 .dash-row3 {
   grid-column: 1 / -1;
   display: grid;
@@ -567,7 +570,8 @@ span.hint {
   gap: 10px;
 }
 
-/* RAM·сеть: the memory chart and the network chart, one under the other */
+/* the RAM+network card body: the memory chart and the network chart, one
+   under the other */
 .duo-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -602,7 +606,7 @@ span.hint {
   }
 }
 
-/* «Процессы»: filter box + a sortable table (header click toggles «↓/↑») */
+/* processes card: filter box + a sortable table (header click toggles ↓/↑) */
 .procs-toolbar {
   display: flex;
   align-items: center;
@@ -890,8 +894,8 @@ span.hint {
 .table .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
-  /* «12,3 млн» must not break at the space before the unit — the row
-     would double in height instead of the table-wrap scrolling */
+  /* a value with a unit after a space must not break at that space — the
+     row would double in height instead of the table-wrap scrolling */
   white-space: nowrap;
 }
 
@@ -1325,7 +1329,7 @@ span.hint {
   color: var(--text);
 }
 
-/* an anchor dressed as a button (the «Монитор ↗» links): no underline,
+/* an anchor dressed as a button (the monitor links): no underline,
    same box as the button it sits next to */
 a.btn {
   display: inline-block;
@@ -1450,16 +1454,16 @@ a.btn {
 
 .strata-grid {
   display: grid;
-  /* the left column holds short fact cards (Инстанс · модель, Очередь,
-     Устройства движка); the charts and the task rows own the wider 2/3 */
+  /* the left column holds short fact cards (instance · model, queue,
+     engine devices); the charts and the task rows own the wider 2/3 */
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   gap: 10px;
   align-items: stretch;
 }
 
-/* Left column: Инстанс → Модель → Очередь → Устройства движка; right column:
-   Скорость (stretched) above Прогресс текущей задачи; full-width cards
-   follow below the pair */
+/* Left column: instance → model → queue → engine devices; right column:
+   the speed card (stretched) above the current-task progress; full-width
+   cards follow below the pair */
 .strata-col {
   display: flex;
   flex-direction: column;
@@ -1985,7 +1989,7 @@ a.btn {
 /* from 1600 up the base four columns return: by then the core grid has folded
    to two rows and the card stops stretching past its natural height */
 
-/* The «Скорость» card stretches to fill whatever the progress block leaves:
+/* The speed card stretches to fill whatever the progress block leaves:
    card = flex column, chart grid = flex:1, each cell a flex column with the
    wrap taking the rest (floored by the height prop) */
 .speed-card {
@@ -2212,7 +2216,7 @@ a.btn {
   }
 }
 
-/* filesystems on the «Диск» card: mount, busy bar, free/total, percent */
+/* filesystems on the disk card: mount, busy bar, free/total, percent */
 .fs-list {
   display: flex;
   flex-direction: column;
@@ -2422,7 +2426,7 @@ a.btn {
   color: var(--text-dim);
 }
 
-/* a section head with an action on the right (the cards' «настроить…») */
+/* a section head with an action on the right (the cards' configure buttons) */
 .comfy-sec-row {
   display: flex;
   align-items: center;
@@ -2929,8 +2933,8 @@ a.btn {
   margin-top: 6px;
 }
 
-/* the context-fill bar (components/CtxBar.tsx): «Скорость» in the Strata tab,
-   «Strata · скорость» on the dashboard. Red above FULL (90 %): no room left
+/* the context-fill bar (components/CtxBar.tsx): the Strata tab's speed card
+   and the dashboard's Strata speed card. Red above FULL (90 %): no room left
    for the next turn */
 /* the block sits flush under what precedes it and keeps a breath before the
    chips or charts below */
