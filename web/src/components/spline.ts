@@ -1,8 +1,6 @@
 // Smooth polylines: every sample becomes the CONTROL point of a quadratic
-// curve whose ends are the midpoints of the neighbouring segments, so the
-// result is C1-continuous — no visible corners where straight segments used
-// to meet. At the 500 ms sampling the old polylines looked stepped /
-// column-like; splines render the same samples as a flowing curve.
+// curve whose ends are the midpoints of the neighbouring segments — C1-
+// continuous, no visible corners where straight segments would meet.
 
 export interface PathLike {
   moveTo(x: number, y: number): void;
@@ -31,20 +29,13 @@ export function traceSmooth(p: PathLike, pts: Array<[number, number]>): void {
 
 /**
  * A faithful smooth curve: a Catmull-Rom spline converted to cubic Béziers.
- * Unlike traceSmooth — which runs through segment MIDPOINTS and keeps the
- * samples only as control points, so a one-sample spike renders at about half
- * its height — this curve passes through EVERY sample: 500 ms load spikes
- * keep their height and only the transitions between samples are rounded.
+ * Unlike traceSmooth (samples as control points only — a one-sample spike
+ * renders at about half its height), this passes through EVERY sample.
  *
  * The parameterisation is CENTRIPETAL (knots t[k+1] = t[k] + |ΔP|^0.5), not
- * uniform. The x step here is not even: the monitor stream jitters, NaN gaps
- * are skipped and the slice is decimated, so a uniform spline gives a far-away
- * sample the same tangent magnitude as a near one and the control points
- * overshoot into visible loops. Centripetal knots keep every segment between
- * its two endpoints. For evenly spaced points the knots are evenly spaced too
- * and the curve is IDENTICAL to the uniform one (tangents reduce to
- * (P2-P0)/2, i.e. the previous 1/6 Bézier handle), so even sampling — the
- * normal case — renders exactly as before.
+ * uniform: the x step is uneven (jitter, NaN gaps, decimation) and a uniform
+ * spline overshoots into visible loops. For evenly spaced points it renders
+ * identically to the uniform spline.
  */
 export function traceThrough(p: PathLike, pts: Array<[number, number]>): void {
   const n = pts.length;
@@ -64,8 +55,9 @@ export function traceThrough(p: PathLike, pts: Array<[number, number]>): void {
   for (let i = 0; i < n - 1; i++) {
     const t1 = t[i];
     const t2 = t[i + 1];
-    // the missing outer neighbour is clamped AND its knot is mirrored: that
-    // pair reproduces the old "duplicate the end point" tangent exactly
+    // the missing outer neighbour is clamped AND its knot is mirrored: the
+    // end tangents come out equal to the classic "duplicate the end point"
+    // tangent
     const t0 = i > 0 ? t[i - 1] : t1 - (t2 - t1);
     const t3 = i + 2 < n ? t[i + 2] : t2 + (t2 - t1);
     const [x0, y0] = clamped(i - 1);
@@ -87,9 +79,8 @@ export function traceThrough(p: PathLike, pts: Array<[number, number]>): void {
     const m2x = d2 * ((x2 - x1) / d2 - (x3 - x1) / (d2 + d3) + (x3 - x2) / d3);
     const m2y = d2 * ((y2 - y1) / d2 - (y3 - y1) / (d2 + d3) + (y3 - y2) / d3);
     // the time axis must not fold: keep both handles inside the segment's own
-    // x span, so the Bézier x interpolates monotonically between x1 and x2
-    // (with sane spacing this is a sub-pixel nudge; it only bites where the
-    // old uniform spline produced a visible backwards hook)
+    // x span, so the Bézier x interpolates monotonically (prevents a backwards
+    // hook where the spacing is uneven)
     const xa = Math.min(x1, x2);
     const xb = Math.max(x1, x2);
     const c1x = Math.min(xb, Math.max(xa, x1 + m1x / 3));
@@ -99,18 +90,13 @@ export function traceThrough(p: PathLike, pts: Array<[number, number]>): void {
 }
 
 /**
- * Linear gradient along x with a colour stop per point — used by the heat
- * lines: the smooth curve is stroked once, the colour still follows the load
- * (a blend between samples instead of per-segment flat steps).
+ * Linear gradient along x with a colour stop per point — the smooth curve is
+ * stroked once, the colour still follows the load.
  *
- * Runs of EQUAL colours are collapsed to their first and last position: a
- * 240-point slice used to add 240 stops, while the heat ramp spends whole
- * stretches on the same clamped colour (0 % / 100 %) and the temperature ramp
- * quantises to the same rgb. Dropping the stops in between changes nothing —
- * a gradient interpolates linearly between consecutive stops, so A…A…B is
- * A at the run's end then A→B, exactly what the first&last pair gives. A
- * colour that changes at every sample (the live case) still gets one stop per
- * point, so the curve looks the same.
+ * Runs of EQUAL colours collapse to their first and last position: the ramp
+ * spends whole stretches on the same clamped colour, and a gradient
+ * interpolates linearly between consecutive stops, so dropping the middle
+ * stops changes nothing.
  */
 export function gradAlongX(
   ctx: CanvasRenderingContext2D,

@@ -1,11 +1,8 @@
 // localStorage accessors. Leaf module: no imports.
 
-// ---------------------------------------------------------------------------
-// storage
-// localStorage is not always usable: private windows and blocked site data
-// throw from the getter, an exhausted quota throws from setItem. An unguarded
-// throw inside a useState initialiser unmounts the whole tree, so every
-// access goes through these three.
+// localStorage is not always usable (private windows, blocked site data,
+// exhausted quota all throw). An unguarded throw inside a useState
+// initialiser unmounts the whole tree — every access goes through these.
 export function storageGet(key: string): string | null {
   try {
     return window.localStorage.getItem(key);

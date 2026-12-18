@@ -1,6 +1,5 @@
 // Shared types of the chart layers: the series spec and the component props.
-// Kept in their own module so every layer (plot construction, overlay
-// painter, legend) can import them without a cycle through Chart.tsx.
+// Own module so every layer can import them without a cycle through Chart.tsx.
 
 export interface SeriesSpec {
   label: string;
@@ -27,14 +26,9 @@ export interface ChartProps {
   /** canvas height in px (default 150) */
   height?: number;
   /** stretch to the flex container instead of a fixed pixel height: the wrap
-   *  takes flex:1 (floored at `height` px) and the uPlot canvas plus overlay
-   *  follow the measured wrap height. For cards the grid stretches, where the
-   *  charts should eat the free height instead of leaving a gap below them.
-   *  The floor is exposed to the stylesheet as the --fill-min custom property
-   *  (value: `height`), so a layout can lower it per context: the dashboard
-   *  speed block shrinks its floor in the two-column row (the CPU card must
-   *  anchor the row height) and keeps the design height in the stack. There
-   *  is no separate prop: no caller ever passed one */
+   *  takes flex:1 (floored at `height` px, exposed to the stylesheet as
+   *  --fill-min so a layout can lower it per context) and the canvases follow
+   *  the measured wrap height */
   fill?: boolean;
   /** rolling window in seconds; null = show everything passed in */
   windowSec?: number | null;
@@ -46,14 +40,11 @@ export interface ChartProps {
   /** pin the bottom edge at this value; the axis only grows below it if the
    *  data does — the temperature chart pins the floor at 20 °C */
   yLowerAt?: number | null;
-  /** hard-pin the axis bottom at this value regardless of the data or the
-   *  auto-range padding: uPlot pads a zero-based counter into negative
-   *  territory, so the active-requests chart pins the bottom at exactly 0
-   *  while the top keeps auto-ranging */
+  /** hard-pin the axis bottom at this value: uPlot pads a zero-based counter
+   *  into negative territory, so the active-requests chart pins it at exactly 0 */
   yMinFixed?: number | null;
-  /** hard-pin the axis top at this value regardless of the data or the
-   *  auto-range padding: the RAM chart caps the axis at the system's total
-   *  memory, so the fill heights always read against the whole machine */
+  /** hard-pin the axis top: the RAM chart caps it at total memory, so fill
+   *  heights always read against the whole machine */
   yMaxFixed?: number | null;
   /** fixed right-axis range */
   y2Range?: [number, number] | null;

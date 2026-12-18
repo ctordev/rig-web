@@ -22,12 +22,9 @@ import { Comfy } from "./views/Comfy";
 // xterm is heavy; keep it out of the main bundle until the tab is opened
 const Server = lazy(() => import("./views/Server"));
 
-// A stale tab after a redeploy clicks into a lazy chunk that no longer
-// exists (rsync wipes the old hashed assets): the rejected dynamic import
-// would unmount the whole React tree (white screen). Contain it here and
-// offer a reload. The boundary is keyed by the active tab (see the render
-// below), so switching tabs resets a failed state without keying the whole
-// view wrapper.
+// A stale tab after a redeploy clicks into a lazy chunk that no longer exists
+// (rsync wipes old hashed assets): contain the rejected import here and offer
+// a reload. Keyed by the active tab, so switching tabs resets a failed state.
 class ChunkErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state: { failed: boolean } = { failed: false };
 
@@ -154,11 +151,9 @@ function saveTab(tab: TabId): void {
   storageSet(TAB_KEY, tab);
 }
 
-// the hash of the bundle this page loaded: a deploy replaces the file on
-// the server silently and an open tab keeps rendering yesterday's UI from
-// memory — that is how an already-fixed table kept reading «crooked» and a
-// restored tab kept staying hidden. Poll the served index once a minute and,
-// when its hash differs from the loaded one, offer the reload.
+// the hash of the bundle this page loaded: a deploy replaces the file
+// silently and an open tab keeps rendering yesterday's UI from memory. Poll
+// the served index once a minute; on a hash mismatch, offer the reload.
 const LOADED_BUNDLE: string | null = (() => {
   const src = document.querySelector("script[src*='assets/index-']")?.getAttribute("src") ?? "";
   const m = src.match(/index-([A-Za-z0-9_-]+)\.js/);
@@ -172,10 +167,8 @@ export default function App() {
     saveTab(tab);
   }, [tab]);
 
-  // The Models tab stretches its panels to the full viewport height minus
-  // the topbar. The topbar's height depends on the font/zoom, so expose it
-  // as --topbar-h (measured with a ResizeObserver) instead of hardcoding a
-  // pixel value that drifts when the user zooms the UI.
+  // expose the topbar height as --topbar-h (measured, not hardcoded): the
+  // Models tab sizes its panels against it; a fixed px drifts with zoom
   const topbarRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const el = topbarRef.current;
@@ -192,10 +185,8 @@ export default function App() {
   usePoll(async (signal, isCurrent) => {
     if (!LOADED_BUNDLE) return;
     try {
-      // the same deadline every REST call gets: a server that accepted the
-      // connection and then hung would park this task forever (usePoll's
-      // in-flight guard never releases) and the «новая версия» chip would
-      // silently die with it
+      // a hung server would park this task forever (usePoll's in-flight guard
+      // never releases) and the «новая версия» chip would silently die
       const guard = withTimeout(signal);
       try {
         const res = await fetch(`/index.html?cb=${Date.now()}`, { cache: "no-store", signal: guard.signal });
@@ -211,10 +202,9 @@ export default function App() {
     }
   }, 60000, { enabled: LOADED_BUNDLE != null });
 
-  // the ComfyUI tab appears only where the image daemon is installed (the
-  // backend answers «not installed» elsewhere); polled slowly — the install
-  // state changes with the hardware, not with the traffic. `null` is the
-  // tri-state «still checking»: it must not read as «not installed».
+  // the ComfyUI tab appears only where the daemon is installed; polled slowly
+  // (the install state changes with hardware). `null` is «still checking» —
+  // it must not read as «not installed».
   const [comfyOn, setComfyOn] = useState<boolean | null>(null);
   usePoll(async (signal, isCurrent) => {
     try {
@@ -231,16 +221,14 @@ export default function App() {
     if (tab === "comfy" && comfyOn === false) setTab("dashboard");
   }, [tab, comfyOn]);
 
-  // no explicit type arguments: the snapshot overload types the ring buffer
-  // as HistoryPoint[] (it mixes the compact /api/history projection with the
-  // live frames) and `latest` as the full StateSnapshot
+  // no explicit type arguments: the snapshot overload types the ring buffer as
+  // HistoryPoint[] and `latest` as the full StateSnapshot
   const sse = useSSE("/api/events", { event: "snapshot", bufferSize: 2400, historyUrl: "/api/history" });
   const latest = sse.latest;
   const engine = latest?.strata?.engine;
   const engineUp = engine?.up ?? false;
-  // the pill ellipsises the model name on narrow screens where touch has
-  // no hover to reveal it — the same text goes into the title attribute.
-  // K1: up=false with known=false is «не отвечает», not «остановлен».
+  // the pill ellipsises the model name on narrow screens — the same text goes
+  // into the title attribute. up=false with known=false is «не отвечает».
   const enginePillText =
     latest == null
       ? "подключение…"
@@ -296,10 +284,8 @@ export default function App() {
               <span className="conn-text">{sse.lastError ?? "подключение…"}</span>
             )}
           </span>
-          {/* while no live frame has arrived yet (the hub seeds `models` at
-              subscribe and sends the first snapshot on its next tick, up to
-              ~500 ms later) the pill must stay neutral instead of flashing
-              the red "stopped" state on every load */}
+          {/* while no live frame has arrived yet the pill must stay neutral
+              instead of flashing the red "stopped" state on every load */}
           <span
             className={`engine-pill${latest == null ? "" : engineUp ? " engine-on" : " engine-off"}`}
             data-tip={enginePillText}
@@ -343,9 +329,8 @@ export default function App() {
       </header>
 
       <main className="main">
-        {/* the view wrapper itself carries no key: keying it remounted the
-            whole tab on every switch. The boundary is keyed instead, so a
-            failed boundary resets when the tab changes */}
+        {/* the view wrapper carries no key (keying it remounted the whole tab
+            on every switch); the boundary is keyed instead */}
         <div className="view">
           <ChunkErrorBoundary key={tab}>
             {tab === "dashboard" && <Dashboard points={sse.points} latest={sse.latest} />}

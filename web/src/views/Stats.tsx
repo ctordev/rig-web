@@ -1,9 +1,7 @@
 // Stats: usage and cost from the persistent journal (server/collectors/usage.py).
 // Period chips + a manual date range; stacked bar charts per bucket (tokens,
-// ₽, energy) — clicking a day column drills into that day hour by hour («Назад»
-// returns); fresh and reused (cache-hit) tokens are separate numbers everywhere;
-// a per-model table, an editable price list with a dedicated cached-token price
-// (cost is recomputed retroactively on read) and a journal reset.
+// ₽, energy) with a day drill-down; fresh and reused (cache-hit) tokens are
+// separate numbers everywhere; per-model table, editable price list, reset.
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -44,8 +42,7 @@ const WINDOWS: { id: StatsWindow; label: string }[] = [
 ];
 
 // approximate public API prices ($ per 1M tokens: fresh prompt / cached prompt
-// / output) — a starting point, every field stays editable and is applied to
-// the whole history retroactively
+// / output) — a starting point, every field stays editable
 const PRESETS: Prices[] = [
   { label: "deepseek-v3", price_in_usd: 0.27, price_cached_usd: 0.07, price_out_usd: 1.1, usd_rub: 90, tariff_rub_kwh: 6 },
   { label: "gpt-4o-mini", price_in_usd: 0.15, price_cached_usd: 0.0375, price_out_usd: 0.6, usd_rub: 90, tariff_rub_kwh: 6 },
@@ -82,9 +79,8 @@ function toForm(p: Prices): PriceForm {
 
 // --------------------------------------------------------------------- view
 
-// memo: App re-renders at 2 Hz off the SSE stream; this tab takes no props
-// and reads no stream itself, so without memo every tick re-rendered the
-// whole per-model table (hundreds of SVG nodes) for nothing
+// memo: App re-renders at 2 Hz off the SSE stream; this tab takes no props,
+// so without memo every tick re-rendered the whole table for nothing
 export const Stats = memo(function Stats() {
   // the period: a preset chip or a manual/drilled custom range; the custom
   // range survives a reload (localStorage)
@@ -111,8 +107,7 @@ export const Stats = memo(function Stats() {
     storageSet("rigweb.statsCum", cum ? "1" : "0");
   }, [cum]);
   // when off, reused (cache-hit) tokens drop out of the charts, the cost and
-  // the table: fresh + output only. Display mode — the journal and the price
-  // list stay untouched.
+  // the table: fresh + output only. Display mode — the journal stays untouched.
   const [reusedOn, setReusedOn] = useState(() => storageGet("rigweb.statsReused") !== "0");
   useEffect(() => {
     storageSet("rigweb.statsReused", reusedOn ? "1" : "0");
@@ -132,15 +127,12 @@ export const Stats = memo(function Stats() {
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   // full-journal reset: the same two-press arming as every other destructive
-  // control, with the shared 5 s window — an armed wipe button must not sit
-  // armed indefinitely (the 2026-12-11 incident: a manual reset wiped the
-  // whole journal with no backup)
+  // control — an armed wipe button must not sit armed indefinitely
   const resetArm = useArmConfirm<"reset">();
   const armedReset = resetArm.armed === "reset";
 
-  // one timer for the save/reset message: a newer message replaces the
-  // pending clear instead of stacking timers; successes clear in 2.5 s,
-  // errors hold 10 s — an error nobody can read flashes by unnoticed
+  // one timer for the save/reset message: successes clear in 2.5 s, errors
+  // hold 10 s — an error nobody can read flashes by unnoticed
   const msgTimer = useRef(0);
   useEffect(() => () => window.clearTimeout(msgTimer.current), []);
   const showMsg = useCallback((text: string, ms: number) => {
@@ -150,9 +142,7 @@ export const Stats = memo(function Stats() {
   }, []);
 
   // a fast period switch can resolve an older fetch last: only the newest
-  // request may touch the state, or a stale answer overwrites the fresh
-  // one for up to the whole poll interval (the shared guard: sequence +
-  // unmount; the task checks isCurrent before setState, as before)
+  // request may touch the state (the shared guard: sequence + unmount)
   const { load } = useGuardedFetch((signal, isCurrent) => {
     const r = win === "custom" ? range : null;
     if (win === "custom" && !r) return;
@@ -190,8 +180,7 @@ export const Stats = memo(function Stats() {
       t = s;
     }
     // the «to» day is inclusive: the range ends at the start of the next day;
-    // clamped to now, not past it — an open day's range must not carry the
-    // upcoming hour's empty bucket onto the axis
+    // clamped to now — an open day must not carry an empty bucket onto the axis
     const r = { from: f, to: Math.min(t + 86400, nowS) };
     setRange(r);
     setWin("custom");
@@ -244,10 +233,8 @@ export const Stats = memo(function Stats() {
     dirty.current = true;
     const next = toForm(p);
     // usd_rub/tariff are the rig's own rates, not the preset's: whatever the
-    // form holds carries over verbatim — an emptied field stays emptied. The
-    // old Number(form?.x ?? p.x) turned an emptied field into 0, and that
-    // zero passed onSave's empty-string filter, silently repricing the whole
-    // history at 0 ₽/$
+    // form holds carries over verbatim — an emptied field stays emptied (a 0
+    // here would silently reprice the whole history)
     if (form) {
       next.usd_rub = form.usd_rub;
       next.tariff_rub_kwh = form.tariff_rub_kwh;
@@ -259,9 +246,8 @@ export const Stats = memo(function Stats() {
     if (!form) return;
     const patch: Partial<Prices> = { label: form.label };
     for (const f of FIELDS) {
-      // an emptied field means "keep the saved value", not 0: Number("") is
-      // 0, and a zero sent in the patch would silently null the price with
-      // a retroactive recount of the whole history
+      // an emptied field means "keep the saved value", not 0: a zero sent in
+      // the patch would silently reprice the whole history
       const raw = form[f.key].trim();
       if (raw === "") continue;
       const v = Number(raw);
@@ -294,7 +280,7 @@ export const Stats = memo(function Stats() {
   };
 
   // per-model reset: only that model's requests; energy is whole-rig and stays.
-  // K3: key by model_raw (the display name is "—" for unnamed rows)
+  // key by model_raw (the display name is "—" for unnamed rows)
   const [confirmRow, setConfirmRow] = useState<string | null>(null);
   const onResetModel = async (modelRaw: string, label: string) => {
     if (typeof modelRaw !== "string") {
@@ -320,9 +306,8 @@ export const Stats = memo(function Stats() {
   const cachePct = totals && totals.prompt_tokens > 0 ? Math.round((totals.reused / totals.prompt_tokens) * 100) : 0;
   const prices = data?.prices;
   const nowSec = Date.now() / 1000;
-  // average power over the time the collectors actually measured (measured_sec
-  // from the ledger): the journal starts somewhere inside the window, so the
-  // wall-clock width of the window would understate the power
+  // average power over the time the collectors actually measured (measured_sec):
+  // the wall-clock width of the window would understate the power
   const measuredH = (totals?.measured_sec ?? 0) / 3600;
   const avgW = totals && measuredH > 0 ? (totals.energy_wh.gpu + totals.energy_wh.cpu) / measuredH : 0;
   const noData = data !== null && data.first_ts === null;
@@ -338,9 +323,8 @@ export const Stats = memo(function Stats() {
   };
   // speed comes from the rolling last-1000-uses window, not the selected one
   const speedBy = new Map((data?.speeds ?? []).map((s) => [s.model_raw ?? s.model, s]));
-  // cost recomputed client-side so the «reused» toggle can drop cached
-  // tokens: mirrors _usd_for on the server (fresh·in + reused·cached +
-  // output·out), so with the toggle on the numbers match the API's
+  // cost recomputed client-side so the «reused» toggle can drop cached tokens:
+  // mirrors _usd_for on the server, so with the toggle on the numbers match
   const costUsd = (fresh: number, reused: number, out: number) =>
     (fresh * (prices?.price_in_usd ?? 0) +
       (reusedOn ? reused * (prices?.price_cached_usd ?? 0) : 0) +
@@ -449,9 +433,8 @@ export const Stats = memo(function Stats() {
                 return [`запросы: ${plain.format(b.requests)}`];
               }}
               // series colors are palette constants, not the CSS accents:
-              // after the Strata restyle --accent and --green are the same
-              // emerald, and fresh+output stacked in one color read as a
-              // single series (the dark cache gray disappeared the same way)
+              // --accent and --green are the same emerald, and fresh+output
+              // stacked in one color read as a single series
               series={[
                 ...(reusedOn
                   ? [{ label: "reused (кэш)", color: C.dim, values: maybeCum(buckets?.buckets.map((b) => b.reused) ?? []) }]
@@ -553,9 +536,8 @@ export const Stats = memo(function Stats() {
                 </thead>
                 <tbody>
                   {data.by_model.map((m, mi) => {
-                    // An old/partially upgraded backend may omit model_raw.
-                    // Never let that fall through to resetStats(undefined),
-                    // which means a FULL journal wipe — disable the row reset.
+                    // An old backend may omit model_raw. Never let that fall
+                    // through to resetStats(undefined) — a FULL journal wipe.
                     const raw = typeof m.model_raw === "string" ? m.model_raw : null;
                     const sp = speedBy.get(raw ?? "");
                     // the config's starter is gone from the rig: the journal

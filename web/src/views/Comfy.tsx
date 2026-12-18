@@ -1,15 +1,10 @@
-// ComfyUI tab: the image daemon's status, statistics and controls — the same
-// role the Strata tab plays for the engine. ComfyUI 0.48 takes a comma-
-// separated --cuda-device list: one instance then sees several cards and its
-// nodes can place parts of a pipeline on gpu:0 / gpu:1 (--default-device picks
-// the default). PARALLEL generations still need several instances — one queue
-// per instance — so this panel is about one daemon and the cards it sees.
-//
-// The numbers are the official HTTP surface of ComfyUI (docs.comfy.org):
-// /system_stats, /queue, /history, /models, /object_info, /extensions and
-// /embeddings, plus the systemd unit's own counters. The full workflows never
-// reach the browser: the backend reduces every prompt to model files, sampler
-// knobs and sizes.
+// ComfyUI tab: the image daemon's status, statistics and controls. ComfyUI
+// 0.48 takes a comma-separated --cuda-device list (one instance sees several
+// cards); PARALLEL generations still need several instances, one queue per
+// instance. Numbers are ComfyUI's official HTTP surface (/system_stats,
+// /queue, /history, /models, /object_info, /extensions, /embeddings) plus the
+// systemd unit's counters; full workflows never reach the browser — the
+// backend reduces every prompt to model files, sampler knobs and sizes.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -120,9 +115,7 @@ function runTone(status: string): "ok" | "err" | "warn" | "info" | "dim" {
   return "dim";
 }
 
-/** one series per involved card for a single GPU field: the per-card
- *  histories (temperature, utilisation, VRAM) were byte-identical apart
- *  from the field they read, so they share one builder. `field` returns
+/** one series per involved card for a single GPU field; `field` returns
  *  null for a card that did not report the value — a gap, not zero. */
 function histByField(
   points: HistoryPoint[],
@@ -183,8 +176,7 @@ export function Comfy({
   const gpus = latest?.gpus ?? [];
   const cfg = st?.devices_cfg ?? [];
   const devIdx = cfg[0] ?? null;
-  // the armed flags the buttons render (the hook keeps one timer per action,
-  // so arming one never cancels the other's window)
+  // the armed flags the buttons render
   const armedRestart = restartArm.armed === "restart";
   const armedStagesReset = stagesArm.armed === "stages";
 
@@ -246,8 +238,8 @@ export function Comfy({
   };
 
   const resetStagesClicked = (model: string) => {
-    // one fixed key: any second press while armed fires, exactly like the
-    // old boolean arming (the model argument is read at fire time)
+    // one fixed key: any second press while armed fires (the model argument
+    // is read at fire time)
     if (stagesArm.press("stages")) void doResetStages(model);
   };
 
@@ -314,8 +306,7 @@ export function Comfy({
     })),
     [activeIdxs],
   );
-  // utilisation, one series per involved card — the temperature chart's
-  // shape: the load chart used to follow only the first pinned card
+  // utilisation, one series per involved card — the temperature chart's shape
   const utilHist = useMemo(
     () => histByField(points, activeIdxs, (g) => g.util_pct ?? null),
     [points, activeIdxs],
@@ -384,11 +375,9 @@ export function Comfy({
   // the progress bar follows the SSE snapshot; the 2 s status poll's copy is
   // only a fallback for the moment before the first frame arrives
   const prog = latest?.comfy?.progress ?? st?.progress ?? null;
-  // the stage estimates are keyed per model (a different model loads and
-  // samples differently): the window shows the model the daemon runs on now
-  // — the run in flight, else the most recently finished one (ComfyUI keeps
-  // its model loaded, so the next run measures against it). Another model's
-  // numbers are never shown in its place.
+  // the stage estimates are keyed per model: the window shows the model the
+  // daemon runs on now — the run in flight, else the most recently finished
+  // one. Another model's numbers are never shown in its place.
   const stageGroups = useMemo(() => {
     const map = new Map<string, ComfyStageTime[]>();
     for (const t of st?.stage_times ?? []) {
@@ -437,8 +426,7 @@ export function Comfy({
   return (
     <div className="comfy-view">
       {/* the GPU modal carries the error itself while it is open (applyDevices
-          failures happen there): showing it in both places printed the same
-          text twice, so the top alert yields to the modal */}
+          failures happen there); the top alert yields to the modal */}
       {err && !gpuOpen && <div className="alert alert-err">{err}</div>}
       <div className="dash-grid comfy-grid">
         <Card
@@ -563,9 +551,8 @@ export function Comfy({
                   ? prog.pct != null
                     ? `генерация: ${prog.pct} % · шаг ${prog.value}/${prog.max}`
                     : // before the sampler reports steps (model load,
-                      // pre-processing) the bar would sit at «…» forever —
-                      // the stage and the run's elapsed time are the honest
-                      // feedback there
+                      // pre-processing) the bar would sit at «…» forever; the
+                      // stage and elapsed time are the honest feedback
                       `генерация: ${stageLabel(prog.node_class) ?? "…"}${
                         st?.running?.[0]?.elapsed_sec != null
                           ? ` · ${fmtDuration(st.running[0].elapsed_sec)}`
@@ -629,11 +616,10 @@ export function Comfy({
             )}
           </div>
           <div className={`speed-mini-grid${pcieHist.ok ? "" : " speed-mini-grid-3"}`}>
-            {/* per-card legends list only «GPU N», so each plot gets a
-                one-line caption above it naming the metric; the PCIe plot
-                carries a trailing-mean second series, like the Strata tab.
-                fill stretches the plots into whatever free height the
-                stretched card leaves (like the Strata tab) */}
+            {/* per-card legends list only «GPU N», so each plot gets a one-line
+                caption naming the metric; the PCIe plot carries a trailing-mean
+                second series, like the Strata tab. fill stretches the plots
+                into the free height the stretched card leaves */}
             <div className="speed-mini">
               <div className="mini-cap">загрузка, %</div>
               <Chart

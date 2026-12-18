@@ -1,8 +1,6 @@
 // The two-press confirmation every destructive button uses (power, terminal
 // kill/restart, daemon restart, stage reset): the first press arms the given
-// key, a second press of the SAME key within the window fires. It lived as
-// five hand-copied state+timer pairs that could only drift; the timings and
-// resets below are the ones each copy had.
+// key, a second press of the SAME key within the window fires.
 
 import { useEffect, useRef, useState } from "react";
 
@@ -10,9 +8,7 @@ import { useEffect, useRef, useState } from "react";
  * `press(key)` returns true when the call FIRES (the key was armed and the
  * timer is dropped) and false when it only ARMS the key. Pressing another
  * key re-arms without firing the previous one; the timeout disarms silently.
- * `disarm()` drops the armed key at once (a «Отмена» control next to the
- * armed button). The timer dies with the component, like the hand-rolled
- * copies did.
+ * `disarm()` drops the armed key at once. The timer dies with the component.
  */
 export function useArmConfirm<K extends string>(timeoutMs = 5000): {
   armed: K | null;

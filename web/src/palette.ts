@@ -1,13 +1,7 @@
-// Chart/series colour palette.
-//
-// These are CSS variable REFERENCES, not literal hex, so a theme swap
-// re-colours every chart from one source of truth (styles.css: `:root` is the
-// dark palette, `[data-theme="light"]` the light one). Consumers that paint
-// through CSS — legend swatches, GpuBar, inline `style=` — resolve var()
-// natively. The canvas consumers (Chart.tsx, CpuCores.tsx) cannot: they run
-// each value through resolveColor()/getComputedStyle first, because a canvas
-// stroke/fill rejects a var(). Keep the two lists in sync with the --series /
-// --*-soft variables in styles.css.
+// Chart/series colour palette: CSS variable REFERENCES, not literal hex, so
+// a theme swap re-colours every chart from styles.css. Canvas consumers
+// (Chart.tsx, CpuCores.tsx) must resolve var() themselves (resolveColor()) —
+// a canvas stroke/fill rejects a var(). Keep in sync with styles.css tokens.
 
 export const C = {
   blue: "var(--blue)",

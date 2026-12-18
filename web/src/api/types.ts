@@ -1,6 +1,5 @@
 // Contract types of the rig-web backend API: pure types, no imports, no React.
-// Split out of api.ts unchanged; the barrel api.ts re-exports everything.
-// Contract source of truth: TASK.md («Контракт API»).
+// The barrel api.ts re-exports everything.
 
 // ---------------------------------------------------------------------------
 // /api/state  (same body arrives in SSE event "snapshot", 2 Hz / 500 ms)
@@ -86,23 +85,20 @@ export interface NetState {
 
 export interface EngineState {
   up: boolean;
-  /** false when a timeout/bad response makes up/down unknowable (K1) */
+  /** false when a timeout/bad response makes up/down unknowable */
   known?: boolean;
-  /** "ok" | "down" | "timeout" | "bad_response" | "stale" | "error" (K1) */
+  /** "ok" | "down" | "timeout" | "bad_response" | "stale" | "error" */
   reason?: string;
   /** model id currently served by the engine, "" when nothing is loaded */
   model_id: string;
   state: string;
   context: number | null;
   parallel: number | null;
-  /** engine HTTP port: the port rig-web polls the engine on — its built-in
-   *  web app (chat + the standard Monitor tab) is served there too
-   *  (RIG_WEB_ENGINE_PORT, 8080 by default) */
+  /** engine HTTP port rig-web polls on (RIG_WEB_ENGINE_PORT, 8080 by
+   *  default); the engine's own web app is served there too */
   port?: number | null;
-  /** the load in flight (the daemon's start guard): which model is loading
-   *  and when (epoch seconds), null when none. Server-side truth for the
-   *  pending row: «отменить» clears only the tab-local wait, so the row —
-   *  and its «Стоп» — stays visible from here, in every tab */
+  /** the load in flight: model + start time (epoch s), null when none.
+   *  Server-side truth for the pending row — survives a tab's «отменить». */
   loading?: { model_id: string; since: number } | null;
 }
 
@@ -252,11 +248,9 @@ export interface MonitorActivity {
 }
 
 /**
- * The engine's `/metrics` → `live` block, published by the backend as
- * `monitor.live`: the current operation's phase and counters. This is what
- * Strata's own monitor reads, and the only per-request progress a slot-less
- * (parallel=0) model reports — its `/v1/telemetry` request sits in state
- * «admitted» with no counters at all.
+ * The engine's `/metrics` → `live` block, published as `monitor.live`. The
+ * only per-request progress a slot-less (parallel=0) model reports — its
+ * `/v1/telemetry` request sits in «admitted» with no counters.
  */
 export interface MonitorLive {
   /** "idle" | "reading" | "generating" (defensively: any string) */
@@ -328,24 +322,19 @@ export interface StateSnapshot {
   disk: DiskState;
   net: NetState;
   /** top processes by CPU and memory (the «Процессы» block sorts/filters);
-   *  always present after CORE-5/COL-5 fallback shaping */
+   *  always present — the backend shapes fallbacks server-side */
   procs: { top: ProcInfo[]; total: number };
   strata: StrataState;
-  /** ComfyUI run progress riding the snapshot (WS-fed, comfy.py): the
-   *  ComfyUI tab's progress bar and chart update at the same 0.5 s as the
-   *  rest of the dashboard instead of a slow status poll. Always present as
-   *  a block; `progress` may be absent from older backends. */
+  /** ComfyUI run progress riding the snapshot (WS-fed), so the tab updates
+   *  at the same 0.5 s as the rest; the block is always present, `progress`
+   *  may be absent from older backends. */
   comfy: { progress?: ComfyProgress };
 }
 
 /** The monitor as the compact server history carries it (events.py
- *  _compact): the chart fields only — the two rates, the active count and
- *  slot rows reduced to slot/state/tok_s, plus the engine-device set the
- *  pcie series needs to keep its meaning across the history/live boundary.
- *  No instance/model/requests/recent/totals/devices/topology/live: those
- *  read from `latest` (a full StateSnapshot), never from a history point.
- *  Structurally assignable to MonitorSnapshot, so the shared readers
- *  (engineDeviceIndices) accept both shapes. */
+ *  _compact): chart fields only — rates, active count, slot rows reduced to
+ *  slot/state/tok_s, plus the engine-device set for the pcie series. The
+ *  rest reads from `latest`; structurally assignable to MonitorSnapshot. */
 export interface HistoryMonitor {
   sampled_at?: number | null;
   engine_devs?: number[] | null;
@@ -356,13 +345,10 @@ export interface HistoryMonitor {
   } | null;
 }
 
-/** One point of the server-side chart history (`GET /api/history`): the
- *  compact projection _compact() makes of a snapshot. The useSSE ring
- *  buffer mixes these with the full live frames, so it is typed by this
- *  narrower shape — reading a field the projection does not carry (disk
- *  top procs, monitor tables, engine port) through it is a type error
- *  instead of a silent undefined at runtime. `latest` stays a full
- *  StateSnapshot: history records never become the live readout. */
+/** One point of the chart history (`GET /api/history`): the compact
+ *  projection of a snapshot. Typed narrowly so reading a field the
+ *  projection lacks is a type error, not a silent undefined; history records
+ *  never become the live readout (`latest` is a full StateSnapshot). */
 export interface HistoryPoint {
   /** epoch seconds */
   ts: number;
@@ -403,10 +389,8 @@ export interface ModelsResponse {
   current: string;
   items: ModelItem[];
   /** rolling speed windows (last 1000 uses per model), same shape as the
-   *  /api/stats speeds — the Models tab renders its speed chips from the
-   *  list alone instead of a separate stats scan. Optional: an older
-   *  backend (or an error fallback) omits the field and the chips stay
-   *  empty */
+   *  /api/stats speeds. Optional: an older backend omits it and the speed
+   *  chips stay empty */
   speeds?: StatsSpeed[];
 }
 
@@ -431,8 +415,8 @@ export type PowerAction = "reboot" | "shutdown";
 export interface PowerResponse {
   ok: boolean;
   action?: string;
-  /** seconds until the command fires (TASK.md contract): the answer leaves
-   *  before the network goes down, so the client can say «через ~N с» */
+  /** seconds until the command fires: the answer leaves before the network
+   *  goes down, so the client can say «через ~N с» */
   delay_s?: number;
   error?: string;
 }
@@ -513,10 +497,8 @@ export type ComfyPromptSummary = {
   elapsed_sec?: number | null;
 };
 
-/** The run's status word as ComfyUI's history reports it: the known ones are
- *  success / error / interrupted / running / pending, but the daemon may grow
- *  new ones — a union closed with `string` collapses to `string` anyway, and
- *  the UI prints an unknown word as-is (RUN_LABEL falls through to it) */
+/** The run's status word (success / error / interrupted / running / pending),
+ *  but the daemon may grow new ones — the UI prints an unknown word as-is. */
 export type ComfyRunStatus = string;
 
 /** one run from /history (or the queue) for the tab's table */
@@ -552,9 +534,8 @@ export type ComfyProgress = {
   node_class?: string | null;
   /** mirror link state: "up" | "down" (older servers omit it) */
   link?: string | null;
-  /** epoch seconds of the last /ws status frame behind the progress; the
-   *  current backend always sends it (typed optional like `link`: older
-   *  servers may omit it). The UI does not read it yet */
+  /** epoch seconds of the last /ws status frame; optional like `link`
+   *  (older servers may omit it). The UI does not read it yet */
   status_updated?: number;
 };
 

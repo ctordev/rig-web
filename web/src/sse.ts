@@ -17,18 +17,15 @@ export interface SseSubscriber {
 }
 
 export const MAX_BACKOFF_MS = 10_000;
-/** The server ticks at 2 Hz: a socket that delivers nothing for this long is
- *  dead even though EventSource still calls it open (half-open TCP, wedged
- *  loop). MIN_LIVE_MS is the connection age after which a drop counts as a
- *  failure worth resetting the backoff for. */
+/** The server ticks at 2 Hz: a socket silent this long is dead even though
+ *  EventSource still calls it open. MIN_LIVE_MS: after this much uptime a
+ *  drop counts as a failure worth resetting the backoff for. */
 export const SILENCE_MS = 15_000;
 export const MIN_LIVE_MS = 5_000;
 
-/** Exponential reconnect delay with jitter, shared by the SSE channel and the
- *  log WebSocket (LogView): a socket that keeps dying (a backend restart, a
- *  dead rig) must not be retried at a fixed pace forever, and the jitter
- *  keeps every open tab from reconnecting in the same millisecond. `attempt`
- *  is zero-based; the cap defaults to the shared MAX_BACKOFF_MS. */
+/** Exponential reconnect delay with jitter, shared by SSE and the log
+ *  WebSocket: jitter keeps every open tab from reconnecting in the same
+ *  millisecond. `attempt` is zero-based. */
 export function backoffDelay(baseMs: number, attempt: number, capMs = MAX_BACKOFF_MS): number {
   return Math.min(
     baseMs * 2 ** Math.max(0, attempt) * (1 + Math.random() * 0.2),
@@ -39,9 +36,8 @@ export function backoffDelay(baseMs: number, attempt: number, capMs = MAX_BACKOF
 /** every live socket, keyed by URL; App and Models share one `/api/events` */
 const channels = new Map<string, SseChannel>();
 
-// Browsers expose timers on window; node tests do not have one. Resolve at
-// call time so a test can install a fake window (or simply run on node's
-// global timers) without changing the module.
+// Browsers expose timers on window; node tests do not. Resolve at call time
+// so a test can install a fake window.
 type TimerHost = {
   setTimeout: (fn: () => void, ms: number) => number;
   clearTimeout: (id: number) => void;
@@ -53,18 +49,17 @@ function timers(): TimerHost {
 }
 
 /**
- * One `EventSource` per URL with a subscriber registry per named event.
- * Reconnects once (a single timer) with exponential backoff; the socket is
- * closed as soon as the last subscriber leaves, so a remount cannot leave a
- * second live connection behind (duplicate frames → duplicated chart points).
+ * One `EventSource` per URL, fan-out by named event. Closes the socket as
+ * soon as the last subscriber leaves — a remount must not leave a second
+ * connection behind (duplicate frames → duplicated chart points).
  */
 export class SseChannel {
   private es: EventSource | null = null;
   private timer: number | undefined;
   private retry = 0;
   /** when the current socket opened: the backoff resets only after a
-   *  connection that LIVED (a crash-loop socket must not keep resetting it).
-   *  0 means "not opened yet" and must never qualify for a reset. */
+   *  connection that LIVED (a crash-loop must not keep resetting it).
+   *  0 means "not opened yet" — never qualifies for a reset. */
   private openedAt = 0;
   private lastFrameAt = 0;
   private watchdog: number | undefined;
@@ -106,17 +101,15 @@ export class SseChannel {
     if (this.subs.size === 0) return;
     if (this.es !== null || this.timer !== undefined) return; // exactly one socket / timer
     const gen = ++this.generation;
-    // A fresh socket has not lived at all yet. Without this reset a failure
-    // before onopen would measure the age of the PREVIOUS socket and wrongly
-    // reset the backoff.
+    // Reset before opening: without it a failure before onopen would measure
+    // the age of the PREVIOUS socket and wrongly reset the backoff.
     this.openedAt = 0;
     let es: EventSource;
     try {
       es = new EventSource(this.url);
     } catch {
-      // invalid URL / EventSource unavailable: treat it as a failed attempt
-      // so the normal backoff can retry instead of throwing out of a React
-      // effect (which would unmount the tree)
+      // invalid URL: treat as a failed attempt so the backoff retries
+      // instead of throwing out of a React effect
       this.fail("не удалось открыть поток");
       return;
     }
@@ -143,13 +136,10 @@ export class SseChannel {
     this.syncListeners();
   }
 
-  /** One place drops the socket and schedules the next attempt: the network
-   *  error path and the silence watchdog share it, so the backoff
-   *  bookkeeping (generation guard, single timer, retry counter) cannot
-   *  drift between them. A socket that died right after opening (crash-loop:
-   *  a proxy that accepts and hangs up, a half-dead backend) must not keep
-   *  resetting the backoff — only a connection that lived a while counts as
-   *  a success. */
+  /** The single place that drops the socket and schedules the next attempt
+   *  (network error and silence watchdog share it). Only a connection that
+   *  lived a while counts as a success — a crash-loop socket must not keep
+   *  resetting the backoff. */
   private fail(reason: string): void {
     this.generation += 1;
     this.closeSocket();
@@ -167,10 +157,9 @@ export class SseChannel {
     }, delay);
   }
 
-  /** A half-open TCP (laptop sleep, a drop without FIN) or a wedged server
-   *  loop leaves EventSource «open» with nothing flowing: the green
-   *  «поток данных» chip would sit over frozen charts. Silence past
-   *  SILENCE_MS is a dead stream — drop it and reconnect via the backoff. */
+  /** A half-open TCP or a wedged server leaves EventSource «open» with
+   *  nothing flowing (the green chip would sit over frozen charts): silence
+   *  past SILENCE_MS is a dead stream — drop and reconnect. */
   private checkSilence(): void {
     if (!this.connected || this.es === null) return;
     if (Date.now() - this.lastFrameAt <= SILENCE_MS) return;
@@ -200,10 +189,9 @@ export class SseChannel {
     es.onopen = null;
     es.onerror = null;
     es.onmessage = null;
-    // Named listeners belong to this socket. Leaving them attached (and in
-    // the map) let a queued callback from the dead EventSource fire after a
-    // reconnect, refreshing lastFrameAt and injecting a stale frame into the
-    // current subscriptions.
+    // Named listeners belong to this socket: leaving them attached lets a
+    // queued callback from the dead EventSource inject a stale frame after a
+    // reconnect.
     for (const [name, fn] of this.listeners) {
       if (name !== "") es.removeEventListener(name, fn);
     }

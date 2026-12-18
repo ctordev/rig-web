@@ -1,10 +1,7 @@
 // Strata: a read-only mirror of the engine's /v1/telemetry snapshot — instance, model,
 // queue, rates (with live history), slot grid with conversation-cache
 // occupancy, engine-side GPUs, layer topology and recent requests. Every
-// number refreshes with the SSE stream; the monitor snapshot itself is
-// refreshed by a background thread at 1 Hz. The engine's activity event log
-// used to render here and was removed: a table of seq/outcome rows told the
-// operator nothing the progress card does not, and it ate a full-width card.
+// number refreshes with the SSE stream; the monitor snapshot refreshes at 1 Hz.
 
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -39,11 +36,9 @@ const ANSWER_SPEC: SeriesSpec[] = [
 ];
 const PREFILL_LIVE_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
-// host-wide PCIe link traffic (all GPUs summed) as a single aggregate
-// line: the rx+tx sum — the load of the link, the way %io on the disk card
-// is the load of the disk. The separate rx/tx numbers are deliberately not
-// shown; a host whose cards do not report the NVML counters keeps nulls — a
-// gap, not zero traffic
+// host-wide PCIe link traffic (all GPUs summed) as a single aggregate line:
+// the rx+tx sum — the load of the link. A host whose cards do not report the
+// NVML counters keeps nulls — a gap, not zero traffic
 const PCIE_SPEC: SeriesSpec[] = [
   { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
   // the averaged line, like the answer chart's: a trailing 30 s mean of the
@@ -56,9 +51,8 @@ const PCIE_SPEC: SeriesSpec[] = [
 const LIVE_REQ_ROWS = 8;
 
 /**
- * Seconds a live request has been running, from the engine's own admission stamp
- * (epoch seconds) against the snapshot clock — the timing of a request the
- * engine has not started counting tokens for yet.
+ * Seconds a live request has been running, from the engine's own admission
+ * stamp (epoch seconds) against the snapshot clock.
  */
 function elapsedSince(stamp: number | null | undefined, now: number): number | null {
   if (stamp == null || !Number.isFinite(stamp)) return null;
@@ -77,9 +71,8 @@ const FINISH: Record<string, { label: string; tone: BadgeTone }> = {
 };
 
 // the engine's own state words arrive lowercase; the UI's status labels are
-// capitalised («Done», «Thinking», «Stopped»), so every state word the view
-// prints takes the same shape — otherwise the same word shows up in two
-// cases side by side (the «Thinking» chip above a «thinking» badge)
+// capitalised, so every state word takes the same shape — otherwise the same
+// word shows up in two cases side by side
 const cap = (s?: string | null): string => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
 
 // one tone per effective request state, shared by the progress rows and the
@@ -119,11 +112,9 @@ export function Strata({
   snapshot: StateSnapshot | null;
   points: HistoryPoint[];
 }) {
-  // live history of rates / active slots for the chart (500 ms ticks),
-  // shared with the dashboard's copy (speedHist in api.ts): the zero-filled
-  // series — engine state known (loaded or stopped) means nothing generates,
-  // so idle and model-load stretches read a flat zero; only an unproven
-  // engine state stays a gap.
+  // live history of rates / active slots for the chart (500 ms ticks) via
+  // speedHist (api.ts): a known engine state means nothing generates, so idle
+  // stretches read a flat zero; only an unproven state stays a gap
   const hist = useMemo(() => speedHist(points), [points]);
   // the PCIe charts exist only where a card has a throughput source (NVML
   // on NVIDIA, RSMI on AMD); elsewhere they are hidden, not drawn empty
@@ -139,10 +130,9 @@ export function Strata({
     const win = points.slice(i + 1);
     const times = win.map((p) => p.ts);
     // columns are keyed by the slot's own number, not its list position: a
-    // sparse numbering (1-based, gaps) must keep its column instead of
-    // silently vanishing past the dense count — the grid reads the same
-    // number, and the window max (not the last frame's length) keeps a
-    // column alive after its slot drops out of the current snapshot
+    // sparse numbering (1-based, gaps) must keep its column, and the window
+    // max (not the last frame's length) keeps a column alive after its slot
+    // drops out of the current snapshot
     let maxSlot = -1;
     for (const p of win) {
       (p.strata?.monitor?.work?.slots ?? []).forEach((s, idx) => {
@@ -152,11 +142,9 @@ export function Strata({
     }
     const n = maxSlot + 1;
     // zero vs gap, same rule as the «Скорость» charts (api.ts speedHist): a
-    // verifiably UP engine that reports no slot rate this tick (idle, or a
-    // telemetry poll gone stale mid-load) is truly not generating, so the
-    // line sits at the floor through the load instead of tearing. When the
-    // engine is DOWN or its state is unproven (poll timed out, may be
-    // mid-generation) the tick is a gap — an empty stretch beats a fake zero
+    // verifiably UP engine reporting no slot rate is truly not generating →
+    // the line sits at the floor; DOWN or unproven state → a gap (an empty
+    // stretch beats a fake zero)
     const series: (number | null)[][] = Array.from({ length: n }, () => []);
     for (const p of win) {
       const zeroFill = p.strata?.engine?.up === true;
@@ -175,10 +163,8 @@ export function Strata({
 
   /* live-task wrapping state: the progress card lists every live request in
      lines of at most four; a full line stretches to the card width, a trailing
-     partial line keeps its natural column width instead (the tail items get an
-     inline flex-grow: 0 — pure CSS cannot say "do not stretch when the line
-     above is full"). The hooks stay above the early returns below so the hook
-     order never changes with the snapshot state. */
+     partial line keeps its natural width. The hooks stay above the early
+     returns so the hook order never changes. */
   const listRef = useRef<HTMLDivElement | null>(null);
   const [listW, setListW] = useState(0);
   // the list element exists only while the engine is up, the monitor answered
@@ -197,19 +183,13 @@ export function Strata({
   }, [listMounted]);
 
   /* the engine's reasoning phase can be shorter than the monitor's 1 Hz
-     sampling (measured on the rig: thinking lasted ~1.1 s between reading and
-     answering), so a sample that does catch it renders a flash no human sees.
-     The Thinking chip holds the state for two seconds after the last thinking
-     sample — the shared hold hook sits here, above the early returns, reading
-     the raw snapshot so the hook order never changes. */
+     sampling, so a sample that does catch it renders a flash no human sees.
+     The Thinking chip holds the state for two seconds after the last sample. */
   const phaseThinking = (snapshot?.strata?.monitor?.live?.phase ?? "") === "thinking";
   /* the /metrics `live` block carries the phase of the newest admitted request
-     only — the engine merges live_reqs[-1] into it (server.py metrics()), and
-     no endpoint exposes the phase of the other streams (slots and telemetry
-     carry the coarse reading/decoding state). So the chip can name the one
-     stream it actually tracks: the
-     live request with the largest admitted_at is the one the live block
-     describes, and its slot is what the chip shows next to «Thinking». */
+     only (server.py metrics()), so the chip can name the one stream it tracks:
+     the live request with the largest admitted_at — its slot goes next to
+     «Thinking». */
   const reqsNow = snapshot?.strata?.monitor?.work?.requests ?? [];
   const newestReq =
     reqsNow.length > 0
@@ -294,17 +274,13 @@ export function Strata({
   // last-resort fallback is the number of slots telemetry actually carries,
   // never a hardcoded 16
   const slotCount = work.slots_effective ?? engine.parallel ?? slots.length;
-  // A model that declares no slots runs one request at a time and holds no slot
-  // grid, so the «Слоты» card is an empty frame and «Живые запросы» repeats the
-  // progress card line for line; both are dropped there. The engine's own live
-  // answer (work.slots_effective) keeps the grid when the declared parallel is
-  // unknown (0) while the engine did start slots: some engines report no
-  // parallel in /v1/models, and the config fallback can miss a starter form it
-  // does not parse — telemetry names the slots it actually runs.
+  // A model that declares no slots runs one request at a time: the «Слоты»
+  // card and «Живые запросы» become duplicates and are dropped. The engine's
+  // own live answer (work.slots_effective) keeps the grid when the declared
+  // parallel is unknown — telemetry names the slots it actually runs
   const soloEngine = slotCount <= 1;
   // columns of the speed card's mini grid: answer + prefill always, the
-  // active-request line only when the engine can parallelise, PCIe when the
-  // cards report throughput
+  // active-request line only when the engine can parallelise, PCIe when reported
   const speedCols = 2 + (soloEngine ? 0 : 1) + (pcieOk ? 1 : 0);
   const byIndex = new Map<number, MonitorSlot>();
   slots.forEach((s, i) => {
@@ -312,11 +288,9 @@ export function Strata({
     byIndex.set(key, s);
   });
   const cells: MonitorSlot[] = [];
-  // the grid spans the slots' own numbering, not 0..slotCount-1: slotHist
-  // keys its columns by the slot number and its comment allows sparse
-  // 1-based numbering with gaps — building from zero would show a phantom
-  // slot #0 and hide the real last one. An empty snapshot keeps the dense
-  // 0-based fallback (there is nothing to key by)
+  // the grid spans the slots' own numbering, not 0..slotCount-1: slotHist keys
+  // its columns by the slot number and allows sparse 1-based numbering —
+  // building from zero would show a phantom slot #0
   const keys = [...byIndex.keys()];
   const lo = keys.length > 0 ? Math.min(...keys) : 0;
   const hi = keys.length > 0 ? Math.max(...keys, lo + slotCount - 1) : slotCount - 1;
@@ -327,28 +301,22 @@ export function Strata({
   // the slot grid stays empty while work.active counts it
   const workActive = work.active ?? activeCount;
   const soloCount = work.outside_slots ?? null;
-  // current-task state for the progress card: live requests by phase, the queue
-  // depth, and an error in the last two minutes of finished requests. A
-  // slot-less (parallel=0) model names its phase once for the whole engine, in
-  // the /metrics `live` block, so requests with no slot read it from there
+  // current-task state for the progress card: live requests by phase, queue
+  // depth, errors of the last two minutes. A slot-less model names its phase
+  // in the /metrics `live` block
   const liveOp: MonitorLive | null = monitor.live ?? null;
   const opActive = liveActive(liveOp);
-  /* one effective state per live request, read by the chips and the rows
-     alike — the rules live in effRequestState (api.ts) and are shared with
-     the dashboard's speed block, whose hand-copied version had drifted
-     from this one (no queued guard, live state lent to every slot-less row) */
+  /* one effective state per live request — the rules live in effRequestState
+     (api.ts), shared with the dashboard */
   const effState = (r: MonitorRequest): string => effRequestState(r, trackedId, liveOp);
   const readingReqs = liveReqs.filter((r) => effState(r) === "reading");
   // reasoning shows up as the engine's phase, not its state: live.state stays
-  // "generating" while live.phase reads "thinking" (measured on the rig with a
-  // step-by-step prompt; the reply also carried reasoning_content). A request
-  // state of "thinking" is kept as a fallback in case a path ever reports it.
+  // "generating" while live.phase reads "thinking"; a request state of
+  // "thinking" is kept as a fallback
   const thinkingReqs = liveReqs.filter((r) => r.state === "thinking" || effState(r) === "thinking");
   const thinkingNow = thinkingReqs.length > 0 || (liveOp?.phase ?? "") === "thinking";
   // the 2 s hold from the hook above: without it a ~1 s phase caught by one
-  // 1 Hz sample lights the chip for a single render no human can see
-  // (thinkingNow already contains the raw phase, so the hold's own
-  // phase-OR is a subset — the disjunction stays identical to the old one)
+  // 1 Hz sample lights the chip for a single invisible render
   const thinkingShown = thinkingNow || thinkHold.shown;
   const decodingReqs = liveReqs.filter((r) => {
     const s = effState(r);
@@ -373,8 +341,7 @@ export function Strata({
     listW > 0
       ? Math.max(1, Math.min(4, Math.floor((listW + LIST_GAP) / (Math.max(330, listW / 4 - 13.5) + LIST_GAP))))
       : 1;
-  // the width one item takes in a full line (the row stretches to the card, so
-  // this is what the rows above actually show); the trailing partial line gets
+  // the width one item takes in a full line; the trailing partial line gets
   // exactly this width, not its narrower natural basis — otherwise its items
   // read as a different size than the columns above
   const colW = perLine > 0 ? (listW - (perLine - 1) * LIST_GAP) / perLine : 0;
@@ -390,7 +357,7 @@ export function Strata({
       <div className="strata-grid">
         <div className="strata-col">
         {/* one card of general facts: what is running (the model) and the
-            instance that runs it — the two were the same block of information */}
+            instance that runs it */}
         <Card
           title="Инстанс · модель"
           badge={
@@ -408,8 +375,7 @@ export function Strata({
             </>
           }
         >
-          {/* two rows: what runs, and what it has done — one row of 13 fields
-              read as a wall of numbers */}
+          {/* two rows: what runs, and what it has done */}
           <Stats
             items={[
               { label: "id модели", value: model.id ?? engine.model_id ?? "—" },
@@ -515,14 +481,11 @@ export function Strata({
               { label: "окно замера", value: rates.answer_window_s != null ? `${num(rates.answer_window_s, 1)} с` : "—" },
             ]}
           />
-          {/* how full the model's context window is: the busiest slot in
-              multi mode, the engine's live operation when nothing sits in a
-              slot (a solo request or a slot-less model) */}
+          {/* how full the context window is: the busiest slot in multi mode,
+              the live operation when nothing sits in a slot */}
           <CtxBar snapshot={snapshot} />
-          {/* no titles above the charts: the legends carry the same text
-              plus the live value, a title would only repeat it. A one-slot
-              engine cannot parallelise, so its active-request line would
-              sit at 0/1 forever — the chart is hidden there */}
+          {/* no titles above the charts: the legends carry the same text plus
+              the live value. The active-request chart hides on a one-slot engine */}
           <div
             className={`speed-mini-grid${speedCols === 4 ? "" : speedCols === 3 ? " speed-mini-grid-3" : " speed-mini-grid-2"}`}
           >
@@ -561,8 +524,7 @@ export function Strata({
             error={errRecent}
           />
           {/* live requests wrap into lines of at most four; a trailing partial
-              line keeps its natural column width instead of stretching across
-              the card (flex-grow: 0 from the tailFrom computation above) */}
+              line keeps its natural column width (flex-grow: 0 from tailFrom) */}
           {liveReqs.length === 0 ? (
             /* the idle state is drawn as a row of the same shape as a live one,
                so the card does not change height when a request starts */
@@ -570,9 +532,7 @@ export function Strata({
               <div className="task-row task-row-idle">
                 <Badge tone="dim">Idle</Badge>
                 <div className="task-body">
-                  {/* no text: the dim badge and the Idle chip already carry the
-                      state, and Russian words next to the English badges were
-                      the language mix the user saw */}
+                  {/* no text: the dim badge and the Idle chip carry the state */}
                   <div className="task-line" />
                   <div className="progress task-progress">
                     <i style={{ width: "0%" }} />
@@ -582,25 +542,18 @@ export function Strata({
             </div>
           ) : (
             <div className="task-list" ref={listRef}>
-              {/* every live request gets a row — the badge counts them all, so
-                  the list must too (a cap once showed 8 of 17) */}
+              {/* every live request gets a row — the badge counts them all */}
               {liveReqs.map((r, i) => {
                 // a request on a slot carries its own counters; a slot-less
-                // (parallel=0) request has none in telemetry, and the engine
-                // reports its progress in the /metrics `live` block instead —
-                // but that block follows the tracked request only, so it is
-                // not lent to other slot-less (queued) rows
+                // request's progress is in the /metrics `live` block — but that
+                // block follows the tracked request only
                 const isTracked = trackedId != null && r.id === trackedId;
                 // queued never borrows the live block's counters either: when
-                // every visible request waits, the tracked row is a queued
-                // one, and the live block still describes an older request
+                // every visible request waits, the live block is stale
                 const lv = isTracked && r.slot == null && r.state !== "queued" ? liveOp : null;
                 /* the tracked row says «thinking» while the Thinking chip is
-                   lit — the chip holds the phase for 2 s after the last
-                   sample (the phase is shorter than the 1 Hz monitor), and a
-                   badge reverting to «generating» while the chip still reads
-                   Thinking is the contradiction the user saw; a queued row
-                   never takes it — it waits, no matter what the chip holds */
+                   lit (the chip holds the phase for 2 s); a queued row never
+                   takes it — it waits, no matter what the chip holds */
                 const state = isTracked && thinkingShown && effState(r) !== "queued" ? "thinking" : effState(r);
                 const total = r.prompt_tokens ?? lv?.prompt_total ?? lv?.prompt_tokens ?? null;
                 const read = r.prompt_read ?? lv?.prompt_read ?? null;
@@ -646,14 +599,11 @@ export function Strata({
                     <Badge tone={taskTone(state)}>{cap(state)}</Badge>
                     <div className="task-body">
                       <div className="task-line">
-                        {/* the coloured badge is the status; a Russian phrase
-                            next to it was the same information in a second
-                            language and flickered between the two */}
+                        {/* the coloured badge is the status — no extra text */}
                         {nums !== null && <span className="mono task-nums">{nums}</span>}
                       </div>
                       {/* the track is always there: a row whose bar appears
-                          mid-flight would otherwise grow the card. The fill
-                          appears only when a real percentage is known. */}
+                          mid-flight would grow the card */}
                       <div className="progress task-progress">
                         {bar != null && <i style={{ width: `${bar}%` }} />}
                       </div>
@@ -802,9 +752,8 @@ export function Strata({
                     ? `${r.replica != null ? `R${r.replica}/` : ""}S${r.slot ?? "--"}`
                     : "solo";
                   // the slot path reports its own counters; the slot-less path
-                  // reports them in the /metrics `live` block — which follows
-                  // the tracked request only, never other slot-less rows nor
-                  // a queued one that happens to be tracked
+                  // reports them in the /metrics `live` block — tracked request
+                  // only, never other slot-less rows nor a queued one
                   const lv = trackedId != null && r.id === trackedId && r.slot == null && r.state !== "queued" ? liveOp : null;
                   const rate =
                     r.slot != null
@@ -812,8 +761,7 @@ export function Strata({
                       : lv?.tok_s ?? null;
                   const out = r.generated ?? lv?.generated ?? null;
                   // the badge text and tone both come from the same effective
-                  // state (queued guard + tracked live phase), not from two
-                  // different sources
+                  // state, not from two different sources
                   const eff = effState(r);
                   const promptLabel =
                     eff === "reading" && (r.prompt_read ?? lv?.prompt_read) != null
@@ -883,10 +831,9 @@ export function Strata({
                   const reuse = r.prompt_tokens != null && r.prompt_tokens > 0 && r.reused != null
                     ? Math.max(0, Math.min(100, (r.reused / r.prompt_tokens) * 100))
                     : null;
-                    // the engine web app's numbers: fresh tokens over the prefill
-                    // window; decode over the decode window (the engine's own
-                    // decode_tok_s is output_tokens/(decode_ms/1000) too). An
-                    // unknown reused count makes fresh unknown, not full.
+                    // the engine web app's numbers: fresh tokens over the
+                    // prefill window; decode over the decode window. An unknown
+                    // reused count makes fresh unknown, not full.
                     const fresh = r.prompt_tokens != null && r.reused != null
                     ? Math.max(0, r.prompt_tokens - r.reused)
                     : null;

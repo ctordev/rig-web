@@ -13,8 +13,7 @@ function cssVar(name: string, fallback: string): string {
 
 // Series colours arrive as CSS variable references ("var(--green)") so a theme
 // swap re-colours them; the canvas cannot paint a var(), so resolve it to the
-// concrete colour the computed style reports before any stroke/fill/alpha math.
-// Plain hex / rgb / gradient strings pass through untouched.
+// concrete colour before any stroke/fill/alpha math. Plain colours pass through.
 export function resolveColor(c: string): string {
   if (typeof c !== "string") return c;
   const m = /^var\(\s*(--[\w-]+)\s*\)$/.exec(c.trim());
@@ -53,9 +52,8 @@ export function buildAxes({ compact, narrowAxis, hasY2 }: AxesOptions): uPlot.Ax
           size: narrowAxis ? 34 : 46,
           grid: { show: true, stroke: gridColor, width: 1 },
           // adaptive decimals: an axis spanning a tiny range (idle after a
-          // burst: ~0.05 tok/s) rounded every tick to the same «0», and a
-          // chart whose whole axis reads «0 0 0 0 0» looks like it lies
-          // about where its lines are; scale the decimals to the tick step
+          // burst) rounded every tick to the same «0» — scale the decimals
+          // to the tick step
           values: (u: uPlot, vs: number[]) => {
             const r = u.scales.y;
             const span = (r?.max ?? 0) - (r?.min ?? 0);
@@ -63,9 +61,8 @@ export function buildAxes({ compact, narrowAxis, hasY2 }: AxesOptions): uPlot.Ax
             return vs.map((v) => fmtNum(v, dec));
           },
         },
-        // uPlot's default side for the third axis is LEFT (side: 3), which
-        // drew a second column of ticks next to the y axis; only create it
-        // when a series actually uses the y2 scale, and pin it to the right
+        // uPlot's default side for the third axis is LEFT; only create it when
+        // a series actually uses y2, and pin it to the right
         ...(hasY2
           ? [
               {
@@ -100,27 +97,18 @@ export function buildScales({
   y2Range,
 }: ScalesOptions): Record<string, uPlot.Scale> {
   const scales: Record<string, uPlot.Scale> = { x: { time: true } };
-  // fixed ranges keep a small absolute margin so 0 % / 100 % lines do not
-  // sit exactly on the plot border; dynamic scales use uPlot's native
-  // auto-range (which pads by 10 % itself) — a custom range FUNCTION here
-  // compounds: uPlot re-invokes it with the already-ranged min/max, so the
-  // span grew every draw and squeezed the line into a sliver
+  // fixed ranges keep a small absolute margin so 0 % / 100 % lines do not sit
+  // on the plot border; dynamic scales use uPlot's native auto-range — a
+  // custom range FUNCTION compounds: uPlot re-invokes it with the
+  // already-ranged min/max, so the span grew every draw
   if (yRange) scales.y = { range: [yRange[0] - 2, yRange[1] + 2] };
   else if (yMinFixed != null)
-    // hard bottom: uPlot's default snapNumY pads a zero-based counter
-    // into negative territory, so pin the bottom exactly and let the
-    // top auto-range. A custom range REPLACES snapNumY, headroom and all:
-    // uPlot hands raw (unpadded) data min/max to the function, so the ~10 %
-    // top headroom has to be added here — without it a plateau at the data
-    // max sits exactly on the plot border and the stroke reads as "cut off
-    // at the top". Guards: uPlot hands null maxes while the series is
-    // empty and 0 for an all-zero one — [yMinFixed, null] or a zero span
-    // would NaN every position and kill the axis, so both fall back to a
-    // 1-unit top (uPlot's own default maps an all-zero counter to
-    // [0, 100]; 1 unit keeps the tick labels sane).
-    // With yMaxFixed too, the scale is fully fixed: bottom and top both
-    // pinned, the fill height reads against the pinned top (VRAM chart:
-    // max = the card's memory).
+    // hard bottom: uPlot's default snapNumY pads a zero-based counter into
+    // negative territory, so pin the bottom exactly and let the top auto-range.
+    // A custom range REPLACES snapNumY: the ~10 % top headroom has to be added
+    // here, or a plateau at the data max sits on the plot border. Guards: null
+    // max (empty series) and 0 (all-zero) would NaN the axis — both fall back
+    // to a 1-unit top. With yMaxFixed the scale is fully fixed.
     scales.y = {
       range: (
         _self: uPlot,
@@ -135,10 +123,8 @@ export function buildScales({
       },
     };
   else if (yMaxFixed != null)
-    // hard top: the axis never climbs past this value (the RAM chart caps
-    // it at the system's total memory, so the fills read against the whole
-    // machine); the bottom keeps auto-ranging with the usual ~10 % padding.
-    // Clamped and idempotent, like the clamps below.
+    // hard top: the axis never climbs past this value (the RAM chart caps it
+    // at total memory); the bottom keeps auto-ranging with ~10 % padding
     scales.y = {
       range: (_self: uPlot, initMin: number | null, initMax: number | null) => {
         const lo = Number.isFinite(initMin as number) ? (initMin as number) : 0;
@@ -147,12 +133,9 @@ export function buildScales({
       },
     };
   else if (yMaxAtLeast != null || yLowerAt != null)
-    // clamps, idempotent on purpose: uPlot may re-invoke a range function
-    // with the already-ranged min/max, and clamps settle instead of growing
-    // or shrinking on every call. The caps alone leave no headroom when
-    // the data crosses them (a 80 °C series in a 75 °C-capped axis would
-    // touch the border), so the data side gets the same ~10 % headroom
-    // snapNumY would have padded.
+    // clamps, idempotent on purpose: uPlot may re-invoke a range function with
+    // the already-ranged min/max, and clamps settle instead of growing. The
+    // data side gets the same ~10 % headroom snapNumY would have padded.
     scales.y = {
       range: (_self: uPlot, initMin: number | null, initMax: number | null) => {
         const lo = Number.isFinite(initMin as number) ? (initMin as number) : null;

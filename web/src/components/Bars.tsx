@@ -1,7 +1,6 @@
 // The stacked column chart of the Stats tab: bucket columns with a real Y
 // scale, a hover tooltip and an optional per-column click (day drill-down).
-// Self-contained presentational component — it owns its hover state and the
-// label-density breakpoint; the view supplies the series and the formatters.
+// The view supplies the series and the formatters.
 
 import { useEffect, useState } from "react";
 
@@ -36,12 +35,10 @@ function niceScale(max: number): { top: number; step: number } {
 }
 
 /**
- * Column chart with a real Y scale: round gridlines with labels, a dashed
- * average line over buckets that have data, value labels above the columns
- * when there are few of them, a hover crosshair + tooltip listing every
- * series (the native <title> could not compete), and an optional click
- * action per column (day drill-down). Small series stay visible thanks to a
- * minimum bar height — the exact value is in the tooltip.
+ * Column chart with a real Y scale: round gridlines, a dashed average line
+ * over buckets with data, value labels when columns are few, a hover
+ * crosshair + tooltip, an optional click per column, and a minimum bar
+ * height so small series stay visible (exact value in the tooltip).
  */
 export function Bars({
   series,

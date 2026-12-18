@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// mock-server for rig-web — synthetic backend following the TASK.md API contract.
-// Used for visual checks of the frontend while the real backend is developed.
+// mock-server for rig-web — a synthetic backend mirroring the real backend's
+// API contract and the engine's behaviour, for visual checks of the frontend
+// without the rig.
 //
 //   node web/mock-server.mjs            # http://127.0.0.1:18091
 //   MOCK_PORT=18092 node web/mock-server.mjs
@@ -12,8 +13,7 @@
 //   /api/comfy/status|action|device|stages/reset, /api/vpn/status,
 //   /api/term/sessions[...].
 // WebSockets: /ws/log and /ws/term are emulated with small RFC 6455 stubs
-//   (meta/log tail and an echo shell), so the terminal views work without the
-//   real rig. They are deliberately not production transports.
+//   (meta/log tail and an echo shell); deliberately not production transports.
 //
 // Security mirrors the backend defaults: no CORS headers (cross-origin reads
 // are blocked by the browser), LocalNetOnly peer check, SameOriginWrites for
@@ -33,8 +33,8 @@ const LOG_MAX_BYTES = 262_144;
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 // ---------------------------------------------------------------- catalog --
-// mirrors the run-*.sh starters on the rig, synced 2026-12-10 from the rig
-// itself (ls run-*.sh + the config parsing of server/strata.py).
+// mirrors the run-*.sh starters on the rig (the config parsing of
+// server/strata.py)
 const MODELS = [
   { id: "qwen3.8-flash-next-unsloth-ud-q4_k_xl", name: "qwen3.8-flash-next-unsloth-ud-q4_k_xl", starter: "run-unsloth-ud-q4_k_xl.sh", config: "strata-unsloth-ud-q4_k_xl.json", context: 262144, parallel: 0 },
   { id: "swift-1.5-iq3_s", name: "swift-1.5-iq3_s", starter: "run-swift-iq3_s.sh", config: "strata-swift-iq3_s.json", context: 262144, parallel: 0 },
@@ -50,15 +50,15 @@ const MEM_TOTAL_GIB = 125;
 const BOOT_TIME = Date.now() / 1000 - 3 * 86400 - 5 * 3600;
 const FIRST_STATS_TS = Date.now() / 1000 - 14 * 86400;
 
-// Engine states mirror server/collectors/strata.py, including K1's additive
+// Engine states mirror server/collectors/strata.py, including the additive
 // known/reason fields.
 const engineUp = (m) => ({
   up: true, known: true, reason: "ok", model_id: m.id, state: "loaded",
   context: m.context, parallel: m.parallel, port: ENGINE_PORT,
 });
 const engineDown = (state) => ({
-  // the port is not serving a model (down or still loading): a fresh poll
-  // would see ECONNREFUSED, which is known=true/reason="down" (K1)
+  // the port is not serving a model (down or loading): a fresh poll would see
+  // ECONNREFUSED — known=true/reason="down"
   up: false, known: true, reason: "down",
   model_id: "", state, context: 0, parallel: 0, port: ENGINE_PORT,
 });
@@ -78,7 +78,7 @@ const sim = {
   diskIo: 3,
   netRx: 1.1,
   netTx: 0.4,
-  // the model the rig serves right now (checked on 2026-12-10 via /v1/models)
+  // the model the rig serves right now (via /v1/models)
   engine: engineUp(MODELS.find((m) => m.id === "qwen4-35b-a3b-ud-q5_k_xl-p8-512k")),
   pendingStart: null, // { id, readyAt }
 };
@@ -619,7 +619,7 @@ function buildModels() {
     current,
     items: MODELS.map((m) => ({
       ...m,
-      family: m.id.split("-")[0], // family = first token of the id (TASK.md)
+      family: m.id.split("-")[0], // family = first token of the id
       running: current === m.id,
     })).sort((a, b) =>
       a.parallel - b.parallel ||
@@ -630,9 +630,8 @@ function buildModels() {
 }
 
 // The rolling speed windows ride on BOTH /api/stats and /api/models: the
-// Models tab renders its speed chips from the list response alone, so the
-// two answers must carry the same numbers (reset-aware: a per-model or
-// full reset drops the rows, exactly like the stats endpoint does)
+// Models tab renders its speed chips from the list response alone, so the two
+// answers must carry the same numbers (reset-aware, like the stats endpoint)
 function buildSpeeds() {
   return MODELS.slice(0, 3)
     .filter((m) => !resetAll && !resetModels.has(m.id))
@@ -761,8 +760,8 @@ function statsWindow(url) {
     if (!Number.isFinite(f) || !Number.isFinite(t) || !(f > 0) || !(f < t)) {
       win = "week";
     } else {
-      // K3/STAT-6: clamp both ends to now, cap the span at 366 days, then
-      // verify the clamped range is still non-empty.
+      // clamp both ends to now, cap the span at 366 days, then verify the
+      // clamped range is still non-empty
       const fc = Math.min(f, now);
       const tc = Math.min(t, now);
       const frm = Math.max(fc, tc - 366 * 86400);

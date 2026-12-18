@@ -1,11 +1,5 @@
 // Formatting helpers shared by the views. Leaf module: no imports.
 
-// ---------------------------------------------------------------------------
-// formatting helpers shared by the views
-// ---------------------------------------------------------------------------
-
-// shared number formatting: the Stats period view is the heaviest consumer,
-// but every view may use them
 export const compact = new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 1 });
 export const plain = new Intl.NumberFormat("ru-RU");
 
@@ -16,10 +10,8 @@ export function fmtNum(v: number | null | undefined, digits = 1): string {
 }
 
 /** integer counters and token counts: rounded to whole units with digit
- *  separators («1 234 567»). Counters are whole numbers on the wire, so a
- *  stray fraction is a rounding artefact, not data — the per-view copies
- *  this replaces disagreed on it (one rounded, one left up to three
- *  decimals), and the same number read differently from tab to tab */
+ *  separators («1 234 567»); counters are whole on the wire, a stray
+ *  fraction is a rounding artefact, not data */
 export function fmtCount(v: number | null | undefined): string {
   return v == null || !Number.isFinite(v) ? "—" : plain.format(Math.round(v));
 }
@@ -27,8 +19,7 @@ export function fmtCount(v: number | null | undefined): string {
 export function fmtContext(ctx: number | null | undefined): string {
   if (!ctx) return "—";
   // binary units: a «256k» model means 256×1024 tokens, so the divisor is
-  // 1024 — the decimal one printed 262144 as «262K» and contradicted the
-  // model's own name
+  // 1024, not 1000
   if (ctx >= 1_048_576) return `${(ctx / 1_048_576).toFixed(ctx % 1_048_576 === 0 ? 0 : 1)}M`;
   if (ctx >= 1024) return `${Math.round(ctx / 1024)}K`;
   return String(ctx);
@@ -83,8 +74,7 @@ export function fromYmd(s: string): number | null {
 
 /** duration in seconds: "3 д 4 ч", "2 ч 5 мин", "12 мин 30 с", "42 с" — the
  *  seconds stay inside the minute range (stage timings and generation times
- *  are read at that resolution); the per-view copies this replaces disagreed
- *  on it, one printing «12 мин» where the other printed «12 мин 30 с» */
+ *  are read at that resolution) */
 export function fmtDuration(sec: number | null | undefined): string {
   if (sec === null || sec === undefined || !Number.isFinite(sec)) return "—";
   const s = Math.max(0, Math.round(sec));

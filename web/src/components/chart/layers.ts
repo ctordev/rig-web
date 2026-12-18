@@ -18,11 +18,9 @@ type Segment = { pts: Array<[number, number]>; vals: number[] };
 // heat.ts, shared with the per-core grid
 
 /** "rgb(...)" / "rgba(...)" / "#rrggbb" / "#rgb" -> "rgba(...,a)": the area
- *  fills reuse the line colours at 22 % alpha, same rule as the core cells.
- *  rgba() is REWRITTEN (the channel is replaced): the old version returned it
- *  untouched, so an already-translucent colour kept its own alpha instead of
- *  getting the fill's 22 %. Both the legacy comma form and the modern
- *  space/slash form are parsed; the alpha component is always replaced. */
+ *  fills reuse the line colours at 22 % alpha. rgba() is REWRITTEN (the
+ *  alpha channel is always replaced, never kept); both comma and space/slash
+ *  forms parse. */
 function withAlpha(color: string, a: number): string {
   const c = color.trim();
   const fn = /^rgba?\(([^)]*)\)$/i.exec(c);
@@ -57,8 +55,7 @@ function fnId(f: unknown): number {
 }
 
 /** first index i with xs[i] >= target — xs is time-ordered, so the sample
- *  window is a contiguous slice and can be located in log(n) instead of
- *  walking the whole buffer (see collect) */
+ *  window is a contiguous slice found in log(n) (see collect) */
 function lowerBound(xs: ArrayLike<number>, target: number): number {
   let lo = 0;
   let hi = xs.length;
@@ -100,8 +97,7 @@ export function createOverlayPainter({
   dataRevRef,
 }: OverlayPainterDeps) {
   // overlay canvas above uPlot: every line and area is hand-painted here as
-  // a smooth spline (the GPU-util look). uPlot keeps scales/data/cursor but
-  // strokes and fills nothing of its own.
+  // a smooth spline; uPlot keeps scales/data/cursor but paints nothing
   const overlay = document.createElement("canvas");
   overlay.className = "chart-heat-overlay";
   el.appendChild(overlay);
@@ -118,14 +114,10 @@ export function createOverlayPainter({
     const m = span * 0.05;
     const scale = (chart.series[si].scale ?? "y") as string;
     // Off-window samples are dropped to keep the slice small, but the
-    // nearest samples on both sides survive as anchors. Crucially the
-    // scan keeps NULL SLOTS: compacting them away would join the finite
-    // samples on either side into a line through a real outage.
-    // lowerBound is trusted as-is: xs is time-ordered by contract (the
-    // buffer merges the server history by ts, the live stream only
-    // appends), and for any start it returns the invariant
-    // xs[start - 1] < xMin - m holds — the old «timestamps jumped
-    // backwards» fallback for an unsorted buffer was unreachable.
+    // nearest samples on both sides survive as anchors. The scan keeps NULL
+    // SLOTS: compacting them away would join the finite samples on either
+    // side into a line through a real outage. lowerBound is trusted as-is:
+    // xs is time-ordered by contract (history merged by ts, live appends).
     let start = lowerBound(xs, xMin - m);
     const indices: number[] = [];
     let anchorL = -1;
@@ -240,16 +232,11 @@ export function createOverlayPainter({
     return out;
   };
 
-  // One cached layer per series: the traced Path2D outline (stroke) and
-  // area (fill) plus the paint styles. Building these costs the whole
-  // collect()/smoothing/decimation pass plus, for heat series, a gradient
-  // with one stop per point — several hundred stops. Nothing in them
-  // depends on the wall clock, only on the data revision, the y scales, the
-  // plot box and the styles; a sliding x-window of constant span is a pure
-  // translation of the same pixels, so between data ticks (data ~2 Hz,
-  // ticker 10 Hz) the ticker just shifts the cached paths. That is the
-  // whole point: 19 charts x 4 series were re-tessellated 10 times a
-  // second for data that changes twice a second.
+  // One cached layer per series: the traced Path2D outline (stroke) and area
+  // (fill) plus paint styles. Nothing depends on the wall clock — only the
+  // data revision, y scales, plot box and styles. A sliding x-window of
+  // constant span is a pure translation, so between data ticks (data ~2 Hz,
+  // ticker 10 Hz) the ticker just shifts the cached paths.
   type PaintedSegment = {
     stroke: Path2D;
     fill: Path2D | null;
@@ -269,8 +256,7 @@ export function createOverlayPainter({
   let layerSpan = 0;
 
   /** styles are read through specsRef on every paint, so hash them into the
-   *  cache signature: a colour/width/dash/fill change repaints the cached
-   *  paths instead of being ignored until the next data tick */
+   *  cache signature: a style change repaints instead of waiting for data */
   const styleKey = (): string =>
     specsRef.current
       .map((s) =>
@@ -300,7 +286,7 @@ export function createOverlayPainter({
       for (const { pts, vals } of collected[k]) {
         if (pts.length < 2) continue;
         // area fill under the spline — an explicit fill wins; heat/colorAt
-        // series use a gradient in their own colour. Each segment is closed
+        // series use a gradient in their own colour. Segments close
         // separately, so the fill cannot bridge a gap either.
         let fillPath: Path2D | null = null;
         let fillStyle: string | CanvasGradient | null = null;
@@ -308,8 +294,7 @@ export function createOverlayPainter({
         if (wants) {
           const plain = spec.fill && !spec.heat && !spec.colorAt;
           // on a white card the dark theme's 22 % wash reads as a dirty
-          // olive; thin the fill in the light theme so the load colour
-          // stays a hint instead of a stain
+          // olive; thin the fill in the light theme
           const fillA = getTheme() === "light" ? 0.1 : 0.22;
           const colorAt = (i: number): string => {
             if (spec.heat) return withAlpha(heatColor(vals[i]), fillA);
@@ -369,11 +354,9 @@ export function createOverlayPainter({
     const xMin = chart.scales.x.min ?? 0;
     const xMax = chart.scales.x.max ?? 0;
     const span = xMax - xMin;
-    // Everything a cached path depends on EXCEPT the x-window offset: the
-    // y scales (uPlot re-ranges them with the data), the plot box (axis
-    // labels change the left/top inset), the canvas size and dpr (a window
-    // move to another screen), the styles, and the data revision (bumped by
-    // setData and by the ResizeObserver). Any of them => rebuild.
+    // Everything a cached path depends on EXCEPT the x-window offset: y
+    // scales, plot box, canvas size/dpr, styles, data revision. Any of them
+    // changing => rebuild.
     const sig = [
       w,
       h,
@@ -396,9 +379,8 @@ export function createOverlayPainter({
       layerXMin = xMin;
       layerSpan = span;
     }
-    // the window slid by d(edge) at a constant span: the same pixels move
-    // dx to the left, so the cached paths (and their gradients, which are
-    // painted in user space) are only translated
+    // the window slid by d(edge) at a constant span: the cached paths (and
+    // their gradients, painted in user space) are only translated
     const dx = span > 0 && layerSpan > 0 ? -((xMin - layerXMin) / layerSpan) * plotW : 0;
     ctx.save();
     // clip() leaves the rect subpath in the current path — beginPath()

@@ -39,12 +39,9 @@ export interface TimeoutSignal {
 
 /**
  * `AbortController` + `setTimeout` instead of `AbortSignal.timeout` (not in
- * every browser we target), merged with an optional caller signal.
- *
- * A polling view can keep its own controller and pass `signal` to any of the
- * `fetch*` helpers below: cancelling it aborts the request, the deadline still
- * bounds it either way. Every REST call in this module is wrapped this way, so
- * a hung backend cannot accumulate requests forever.
+ * every browser we target), merged with an optional caller signal. Every
+ * REST call here is wrapped this way: a hung backend cannot accumulate
+ * requests, and a caller-owned `signal` still aborts them.
  */
 export function withTimeout(signal?: AbortSignal | null, timeoutMs = 8000): TimeoutSignal {
   const ctl = new AbortController();
@@ -161,9 +158,8 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
   const text = await res.text();
   const body = text.trim();
   if (res.status === 204 || body === "") {
-    // every endpoint of this API answers with a body; a silent empty one is
-    // a proxy or gateway failure, and handing `null` to a caller typed as T
-    // turns it into a TypeError far from the cause
+    // every endpoint answers with a body; a silent empty one is a proxy or
+    // gateway failure — null would become a TypeError far from the cause
     throw new ApiError(res.status, `пустой ответ сервера (${res.status})`);
   }
   try {
@@ -190,16 +186,10 @@ async function request<T>(url: string, init: RequestInit = {}, opts: RequestOpti
 }
 
 /**
- * One in-flight request per key: a second click on Start/Stop joins the first
- * promise instead of racing it (the loser would get 409 even though the action
- * succeeded). The key includes the method and the body where it matters.
- *
- * The shared promise carries NO caller signal: the first caller unmounting or
- * aborting must not reject it for the joiners waiting on the same promise —
- * the server-side action runs to completion regardless, and aborting only
- * stops this one client from waiting. Every caller applies its own
- * signal/deadline on top (withCallerDeadline), so cancelling one consumer
- * leaves the others alone.
+ * One in-flight request per key: a second click joins the first promise
+ * instead of racing it (the loser would get 409). The shared promise carries
+ * NO caller signal — the first caller unmounting must not reject it for the
+ * joiners; each caller applies its own deadline on top (withCallerDeadline).
  */
 const inflightMutations = new Map<string, Promise<unknown>>();
 
@@ -253,10 +243,8 @@ export function fetchModels(opts?: RequestOptions): Promise<ModelsResponse> {
   return request<ModelsResponse>("/api/models", {}, opts);
 }
 
-/** URL of the engine's built-in web app with the Monitor tab open: the
- *  engine serves its chat+monitor app on its own HTTP port (per starter),
- *  and the #monitor hash opens the standard Monitor tab directly. The app
- *  lives on the same host as rig-web (the rig), so the browser's own
+/** URL of the engine's built-in web app with the Monitor tab open (#monitor
+ *  hash). The app lives on the same host as rig-web, so the browser's own
  *  hostname is the host. */
 export function monitorUrl(port: number | null | undefined): string {
   const p = port && port > 0 ? port : 8080;
@@ -406,9 +394,8 @@ export function fetchStats(
     Number.isFinite(range.from) &&
     Number.isFinite(range.to) &&
     range.to > range.from;
-  // the backend silently falls back to `week` for custom without from/to,
-  // while the UI would keep showing «custom» over week data — ask for `week`
-  // explicitly instead
+  // the backend silently falls back to `week` for custom without from/to —
+  // ask for `week` explicitly instead of showing «custom» over week data
   params.set("window", custom ? "custom" : window === "custom" ? "week" : window);
   if (custom && range) {
     params.set("from", String(Math.round(range.from)));
@@ -436,11 +423,9 @@ export function resetStats(
   deleted: { requests: number; energy_rows: number };
 }> {
   const url = "/api/stats/reset";
-  // K3: undefined = full reset; "" = reset only the unnamed model. Passing
-  // StatsModel.model_raw preserves that distinction (the display name is
-  // "—" for the same row and must not be used as the key). A non-string
-  // (an old backend without model_raw) must never fall through to the
-  // full-reset body: refuse it here.
+  // undefined = full reset; "" = reset only the unnamed model (the display
+  // name is "—" for the same row — never use it as the key). A non-string
+  // must never fall through to the full-reset body: refuse it here.
   if (modelRaw !== undefined && typeof modelRaw !== "string") {
     return Promise.reject(
       new ApiError(0, "сервер не отдал ключ модели; обновите страницу"));

@@ -1,8 +1,6 @@
 // The context-fill bar: how much of the model's context window the busiest
-// request holds. Two cards use it — «Скорость» in the Strata tab and
-// «Strata · скорость» on the dashboard — and both read the same numbers
-// (ctxFill in api.ts): the fullest slot in multi mode, the engine's live
-// operation when no request sits in a slot.
+// request holds (ctxFill in api.ts): the fullest slot in multi mode, the
+// engine's live operation when no request sits in a slot.
 
 import { ctxFill, fmtCount, type StateSnapshot } from "../api";
 

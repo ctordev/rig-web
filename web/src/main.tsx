@@ -7,11 +7,9 @@ interface BoundaryState {
   error: Error | null;
 }
 
-// Last line of defence: an unexpected throw during render unmounts the whole
-// React tree, which on a dark full-page app looks like a white/blank screen
-// with no way out. Catch it once at the root, say what happened and offer a
-// reload. The tab-level ChunkErrorBoundary in App.tsx stays for stale-chunk
-// errors inside a tab.
+// Last line of defence: an unexpected render throw would blank the whole
+// page. Catch at the root, show what happened and offer a reload.
+// (ChunkErrorBoundary in App.tsx handles stale-chunk errors per tab.)
 class ErrorBoundary extends Component<{ children: ReactNode }, BoundaryState> {
   state: BoundaryState = { error: null };
 

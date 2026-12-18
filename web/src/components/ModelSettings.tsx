@@ -1,9 +1,7 @@
-// Model settings modal: a FORM over the starter knobs — the GPUs and their
-// roles, the context, the slot count, the prefill and the VRAM reserve. The
-// server rewrites only those keys of the run config (everything else — paths,
-// vision, kv, mtp — stays as the engine's setup wrote it) and keeps the
-// previous config as <name>.bak. Nothing restarts: the engine reads the
-// config at start.
+// Model settings modal: a FORM over the starter knobs — GPUs and roles,
+// context, slot count, prefill, VRAM reserve. The server rewrites only those
+// keys of the run config and keeps the previous config as <name>.bak.
+// Nothing restarts: the engine reads the config at start.
 
 import { useEffect, useState } from "react";
 import {
@@ -59,15 +57,13 @@ export function ModelSettingsPanel({
   }, [modelId]);
 
   const mains = gpus.filter((g) => g.role === "main").length;
-  // The ling32 engine is single-device and plans its expert pool itself:
-  // it knows --ctx but none of the qwen4 knob flags (a written --parallel
-  // makes it refuse to start), and a helper card beside the Main would only
-  // shift the whole engine onto itself (it is first in the visibility list).
+  // ling32 is single-device and plans its expert pool itself: a written
+  // --parallel makes it refuse to start, and a helper card would only shift
+  // the whole engine onto itself
   const isLing = (data?.family ?? "") === "ling";
   const rolesLocked = isLing && gpus.filter((g) => g.role !== "off").length > 1;
-  // the server accepts prefill ≤ context (when context > 0): the spinner's
-  // bound follows the context field; an emptied/zero context leaves no bound
-  // but the server's 4 Mi one
+  // the server accepts prefill ≤ context: the spinner's bound follows the
+  // context field; an emptied/zero context leaves no bound
   const ctxNum = Number(context);
   const prefillMax = Number.isFinite(ctxNum) && ctxNum > 0 ? ctxNum : undefined;
 
@@ -85,11 +81,9 @@ export function ModelSettingsPanel({
   };
 
   // Only filled-in, valid numbers go into the patch: Number("") is 0, and 0
-  // is a legal value with another meaning («умолчание движка» — the flag is
-  // dropped from the config), so an emptied field must not stand in for it.
-  // An emptied field is left out of the body and the server keeps the knob
-  // as it is. No client-side validation messages (a deliberate deferral):
-  // the server's own 400/422 detail is the error UI.
+  // is a legal value with another meaning («умолчание движка»), so an emptied
+  // field is left out and the server keeps the knob as it is. No client-side
+  // validation: the server's own 400/422 detail is the error UI.
   const numField = (raw: string): number | undefined => {
     const v = Number(raw);
     return raw.trim() !== "" && Number.isFinite(v) ? v : undefined;

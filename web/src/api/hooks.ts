@@ -13,17 +13,12 @@ export interface UsePollOptions {
 }
 
 /**
- * Polling loop with the three guards every view needs:
- *
- * - in-flight guard: the next tick is scheduled only after the previous task
- *   settled, so a slow backend cannot pile up requests;
- * - AbortController: aborted on unmount, option change, or a superseding run;
- * - sequence: `isCurrent()` is false after that same supersede/unmount, so a
- *   late response can be dropped instead of overwriting fresh state.
- *
- * The task receives `(signal, isCurrent)`; pass `signal` to the fetch helper
- * and check `isCurrent()` after every await before touching React state.
- * Errors are deliberately swallowed here — the task owns its error UI.
+ * Polling loop with three guards: in-flight (the next tick is scheduled only
+ * after the previous task settled, so a slow backend cannot pile up
+ * requests), AbortController (aborted on unmount, option change or a
+ * superseding run) and a sequence counter (`isCurrent()` false after a
+ * supersede/unmount, so a late response cannot overwrite fresh state).
+ * Errors are swallowed — the task owns its error UI.
  */
 export function usePoll(
   task: (signal: AbortSignal, isCurrent: () => boolean) => void | Promise<unknown>,
@@ -92,9 +87,8 @@ export interface UseSSEOptions {
   /** base reconnect delay in ms, exponential backoff up to 10 s (default 1000) */
   reconnectMs?: number;
   /** one-shot URL returning {points: T[]}: server-side chart history that
-   *  pre-fills the buffer, so a freshly opened page starts with full graphs.
-   *  Re-fetched on every (re)connect: a backend/proxy restart leaves a hole in
-   *  the ring buffer that only the server-side history can fill. */
+   *  pre-fills the buffer. Re-fetched on every (re)connect: a backend/proxy
+   *  restart leaves a hole only the server-side history can fill. */
   historyUrl?: string;
 }
 
@@ -118,9 +112,9 @@ function pointTs(point: unknown): number {
 }
 
 /**
- * EventSource with manual reconnect (exponential backoff) and a ring buffer of
- * the most recent parsed points. The socket is shared: all hooks pointed at the
- * same URL subscribe to a single connection and filter by event name.
+ * EventSource with manual reconnect (exponential backoff) and a ring buffer
+ * of recent points. The socket is shared: hooks on the same URL subscribe to
+ * a single connection and filter by event name.
  */
 /** snapshot stream: `points` carry the compact history shape, `latest` the
  *  full StateSnapshot (live frames only) */
@@ -168,18 +162,13 @@ export function useSSE<T, L = T>(url: string, options: UseSSEOptions = {}): UseS
     };
 
     // seed the buffer from the server-side history; merged by ts so points
-    // that already arrived over SSE are not duplicated. `latest` stays driven
-    // by live frames only — history records are a chart-only projection and
-    // may lack full-state fields.
+    // that already arrived over SSE are not duplicated. `latest` stays
+    // driven by live frames only.
     const merge = (history: T[]) => {
       // Chronological merge, not a concatenation: after a reconnect the
-      // server ring is FRESHER than the buffer (which only holds what
-      // arrived before the disconnect), and windowed() scans from the
-      // newest point backwards — a mis-ordered buffer would hide the
-      // freshly fetched history until live frames refilled the window.
-      // The buffer wins ts ties: live frames carry the full state, history
-      // records are a compact projection. Records without a ts (none
-      // should exist) stay at the head as the anomaly they are.
+      // server ring is FRESHER than the buffer, and windowed() scans from the
+      // newest point backwards — a mis-ordered buffer would hide the freshly
+      // fetched history. Buffer wins ts ties (full state over compact).
       const byTs = new Map<number, T>();
       const loose: T[] = [];
       for (const p of bufRef.current) {
@@ -225,8 +214,7 @@ export function useSSE<T, L = T>(url: string, options: UseSSEOptions = {}): UseS
       reconnectMs,
       onFrame: (data) => push(data as T),
       // Seed on every (re)connect: a backend/proxy restart leaves a hole only
-      // the server-side history can fill. merge() dedupes by ts, so this is
-      // safe even when an already-connected channel also seeds below.
+      // the server-side history can fill. merge() dedupes by ts.
       onOpen: () => seed(),
       onStatus: (status) => {
         if (disposed) return;
@@ -235,10 +223,8 @@ export function useSSE<T, L = T>(url: string, options: UseSSEOptions = {}): UseS
       },
     });
 
-    // The onOpen callback only fires for a socket that opens AFTER this
-    // subscriber joined. If the shared channel was already live, seed now —
-    // and do not also seed unconditionally, which fetched /api/history twice
-    // on the first mount.
+    // onOpen only fires for sockets opening AFTER this subscriber joined; if
+    // the shared channel was already live, seed now (and not a second time).
     if (alreadyConnected) seed();
 
     return () => {

@@ -12,9 +12,8 @@
       html[data-theme="light"] { background: #f9fafb; }
     </style>
     <script>
-      // the theme before the first paint: the saved choice, else dark (the
-      // default). Mirrors theme.ts / the "rig-web.theme" key so the page never
-      // flashes the wrong palette; the bundle re-applies it on load anyway.
+      // theme before the first paint: the saved choice, else dark. Mirrors
+      // theme.ts / the "rig-web.theme" key so the palette never flashes.
       try {
         var t = localStorage.getItem("rig-web.theme");
         if (t !== "light" && t !== "dark") t = "dark";

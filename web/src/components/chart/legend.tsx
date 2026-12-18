@@ -7,7 +7,7 @@ import type { SeriesSpec } from "./types";
 
 /** Current legend value: the LAST slot only. A trailing null is the honest
  *  "no reading now" state; scanning backwards would present an old sample as
- *  current (the bug this helper replaces). */
+ *  current. */
 function lastShownValue(arr: (number | null)[] | undefined): number | null {
   if (!arr || arr.length === 0) return null;
   const v = arr[arr.length - 1];

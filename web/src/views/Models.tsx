@@ -44,10 +44,8 @@ const PENDING_KEY = "rigweb.pendingStart";
 // load without a word (the soft timeout below reports instead)
 const PENDING_MAX_AGE_MS = 30 * 60 * 1000;
 // how long the readiness poll waits for engine.model_id to name the started
-// model before giving up: a real load takes 40–120 s, so 5 min covers the
-// slowest rig while never locking the buttons for half an hour when the
-// engine never reports the model (fake mode does exactly this for any
-// model but the p16 one it reports)
+// model: a real load takes 40–120 s, so 5 min covers the slowest rig while
+// never locking the buttons when the engine never reports the model
 const PENDING_TIMEOUT_MS = 5 * 60 * 1000;
 
 function loadPending(): PendingStart | null {
@@ -117,11 +115,9 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const pendingRef = useRef<PendingStart | null>(null);
   pendingRef.current = pending;
   /* the daemon's own load guard — the server-side truth about what is
-     loading. «отменить» clears only the tab-local wait, so the loading row
-     (timer, «Стоп», disabled «Пуск» elsewhere) is derived from this: it
-     survives the cancel and shows up in a tab that never saw the start.
-     The id is a separate primitive so the tick effect below does not re-run
-     on every snapshot (a fresh object each tick would starve its interval) */
+     loading: it survives «отменить» (which clears only the tab-local wait)
+     and shows in a tab that never saw the start. The id is a separate
+     primitive so the tick effect does not re-run on every snapshot */
   const serverLoading = snapshot?.strata?.engine?.loading ?? null;
   const serverLoadingId = serverLoading?.model_id ?? null;
   // delayed /api/models refresh past the backend's ~3 s list cache
@@ -147,10 +143,8 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
 
   // rough journal-derived figures per model: the rolling speed window (last
   // 1000 uses) with its size; the cost lives in the Stats tab. The backend
-  // rides the same speeds on /api/models itself (the old separate
-  // fetchStats("all") scan of the whole journal was the heaviest periodic
-  // request of the app); a backend without the field leaves the map empty
-  // and the chips silent — degradation without an error
+  // rides the same speeds on /api/models itself; a backend without the field
+  // leaves the map empty and the chips silent — degradation without an error
   const usage = useMemo(() => {
     const next: Record<string, { tps: number; tps_stream: number; requests: number; solo: number; multi: number }> = {};
     for (const sp of models?.speeds ?? []) {
@@ -274,9 +268,8 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   };
 
   // the SSE engine snapshot is the live truth; /api/models.current is always
-  // a string and reads "" (not null) when the engine is down or in fake
-  // mode, so the old `models?.current ?? …` never fell through to the
-  // snapshot — an empty string means "no current model" here
+  // a string and reads "" (not null) when the engine is down or in fake mode
+  // — an empty string means "no current model" here
   const engineUp = snapshot?.strata?.engine?.up ?? false;
   const engineKnown = snapshot?.strata?.engine?.known;
   const currentId = (engineUp && snapshot?.strata?.engine?.model_id) || models?.current || null;
@@ -288,11 +281,10 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
     currentId != null && models != null && !models.items.some((m) => m.id === currentId);
 
   // usage by journal model id: the journal records what the engine reports as
-  // its model_id; the list ids (m.name) match it in practice, fall back to
-  // the family-less suffix so a renamed starter still hits
-  // the suffix fallback only on a UNIQUE match: «qwen4-35b» and
-  // «big-qwen4-35b» both end with the first name, and the first key found
-  // would attribute one model's ledger to the other
+  // its model_id; the list ids (m.name) match it in practice, with a suffix
+  // fallback for renamed starters. The fallback only on a UNIQUE match:
+  // «qwen4-35b» and «big-qwen4-35b» both end with the first name, and the
+  // first key found would attribute one model's ledger to the other
   const usageFor = (m: ModelItem) => {
     const direct = usage[m.name] ?? usage[m.id];
     if (direct !== undefined) return direct;
@@ -347,8 +339,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
               <Badge tone="dim">подключение…</Badge>
             ) : serverLoading && !engineUp ? (
               /* the engine is down and the daemon is booting a model: the
-                 badge that used to read «движок остановлен» during a load
-                 now names what is loading */
+                 badge names what is loading */
               <Badge tone="warn">загрузка: {serverLoading.model_id}</Badge>
             ) : engineKnown === false ? (
               <Badge tone="warn">движок не отвечает</Badge>
@@ -473,12 +464,9 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                             {/* the backend allows stop while loading (the
                                 built-in rigstop stops whatever answers on the
                                 engine port) — the only way to interrupt a
-                                stuck load. Without this button the UI had no
-                                way out after «отменить» cleared the tab's
-                                wait: every «Пуск» got a 409 «another model is
-                                loading» until the 5-min TTL. Driven by the
-                                server-side guard too, so it survives
-                                «отменить» and shows in a second tab. */}
+                                stuck load. Driven by the server-side guard
+                                too, so it survives «отменить» and shows in a
+                                second tab. */}
                             <button
                               type="button"
                               className="btn btn-sm btn-danger"
@@ -518,10 +506,9 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
           className="log-card"
         >
           {/* the lamp reads «процесс движка работает» while the starter behind
-              the log is alive: this tab's pending start, the daemon's own load
-              guard (a load started in another tab streams its log here too —
-              without serverLoadingId the lamp said «процесс остановлен» over
-              a live stream), or the running engine */}
+              the log is alive: this tab's pending start, the daemon's load
+              guard (a load started in another tab streams its log here too),
+              or the running engine */}
           <LogView modelId={logModelId} running={pending !== null || serverLoadingId != null || engineUp} />
         </Card>
       </div>

@@ -44,9 +44,8 @@ export function Stats({ items }: { items: { label: string; value: ReactNode; ton
 export type BadgeTone = "ok" | "warn" | "err" | "info" | "dim" | "accent";
 
 export function Badge({ tone = "dim", children, title }: { tone?: BadgeTone; children: ReactNode; title?: string }) {
-  // the text sits in its own span: the badge itself caps at max-width: 100 %
-  // so a long model id cannot push the card head wider, and text-overflow
-  // ellipsis only works on the block that actually holds the text
+  // the text sits in its own span: the badge caps at max-width: 100 % so a
+  // long model id cannot widen the card head; ellipsis works on the text block
   return (
     <span className={`badge badge-${tone}`} data-tip={title}>
       <span className="badge-text">{children}</span>
@@ -54,11 +53,9 @@ export function Badge({ tone = "dim", children, title }: { tone?: BadgeTone; chi
   );
 }
 
-/** A <details> for the wide tables: collapsed on phones, where the ten-
- *  column request tables eat the page's vertical space, open on wide ones
- *  (where the summary hides itself, CSS, so desktop looks as before). The
- *  content stays in the DOM either way; the open state follows the
- *  breakpoint until the user toggles it by hand. */
+/** A <details> for the wide tables: collapsed on phones (the ten-column
+ *  request tables eat the vertical space), open on wide ones. The open state
+ *  follows the breakpoint until the user toggles it by hand. */
 export function Disclosure({ summary, children }: { summary: ReactNode; children: ReactNode }) {
   const [open, setOpen] = useState(() => !window.matchMedia("(max-width: 700px)").matches);
   useEffect(() => {
@@ -85,14 +82,10 @@ export function EmptyState({ icon, title, hint }: { icon?: ReactNode; title: str
   );
 }
 
-/* Global hover-hint layer: the native title bubble's behaviour — a delay
-   while the cursor rests over the element, then the bubble next to the
-   cursor — with the app's own skin. CSS ::after cannot read the cursor
-   position or delay, so one fixed bubble follows the mouse over any
-   [data-tip] element: shown after TIP_DELAY ms of stillness (any move
-   restarts the clock), follows while inside, hidden on leave, on scroll
-   and on window blur. It flips past the cursor near the viewport edges
-   and never takes the pointer */
+/* Global hover-hint layer: the native title bubble's behaviour (a delay
+   while the cursor rests, then the bubble next to it) with the app's own
+   skin. CSS ::after cannot read the cursor position or delay, so one fixed
+   bubble follows the mouse over any [data-tip] element; flips near edges */
 const TIP_DELAY = 600;
 
 export function TipLayer() {
@@ -133,8 +126,7 @@ export function TipLayer() {
       if (!curRef.current) return;
       posRef.current = { x: e.clientX, y: e.clientY };
       // a moving cursor must not raise the bubble: the stillness clock
-      // restarts while the hint is pending, and once shown the bubble
-      // simply keeps following the cursor
+      // restarts while the hint is pending
       if (timerRef.current !== null) arm(curRef.current);
       else setTip((p) => (p ? { ...p, x: e.clientX, y: e.clientY } : p));
     };

@@ -1,14 +1,7 @@
-// Shared load-heat ramp: 0 % green -> 55 % amber -> 100 % red. One
-// definition for the chart heat line (Chart.tsx) and the per-core grid
-// plus its area fills (CpuCores.tsx) — the same stops used to be
-// duplicated in both files.
-//
-// The ramp is theme-aware. The dark stops are pale pastels that pop on a
-// dark cell but wash out on white, so the light theme swaps in deeper stops
-// of the same hue family. Consumers read the theme per call via getTheme()
-// (a plain variable read, cheap enough to run per sample); canvases repaint
-// at 10 Hz and charts rebuild on a theme swap, so both pick the new ramp up
-// immediately.
+// Shared load-heat ramp: 0 % green -> 55 % amber -> 100 % red, one definition
+// for the chart heat line (Chart.tsx) and the per-core grid (CpuCores.tsx).
+// Theme-aware: dark stops are pale pastels, light swaps in deeper stops of
+// the same hue family. Consumers read the theme per call via getTheme().
 
 import { getTheme } from "../theme";
 
@@ -65,18 +58,16 @@ export function heatRgba(pct: number, alpha: number): string {
 }
 
 /** CSS gradient matching the ramp — for legend chips (Dashboard). Derived
- *  from the stops with their percent positions, so the chip cannot drift from
- *  the colours the heat line actually plots. Call it at render time (not at
- *  module scope) so a theme swap re-derives it. */
+ *  from the stops so the chip cannot drift from the plotted colours. Call at
+ *  render time (not module scope) so a theme swap re-derives it. */
 export function heatGradient(): string {
   const parts = loadStops().map(([p, rgb]) => `rgb(${rgb.join(",")}) ${p}%`);
   return `linear-gradient(90deg,${parts.join(",")})`;
 }
 
 /** °C -> "rgb(...)" temperature line colour: green below 40 °C, amber
- *  around 60, red at 80+. One ramp for the dashboard's temperature charts
- *  and the ComfyUI tab's process-card temperatures — the same stops the
- *  files used to duplicate. Theme-aware like the load ramp. */
+ *  around 60, red at 80+. One ramp for the dashboard and ComfyUI temps;
+ *  theme-aware like the load ramp. */
 const DARK_TEMP_STOPS: Stop[] = [
   [40, [74, 222, 128]], // #4ade80 — cool
   [60, [251, 191, 36]], // #fbbf24 — warm

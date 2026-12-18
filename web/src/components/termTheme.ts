@@ -1,9 +1,6 @@
-// The xterm colour palette shared by every terminal view: the Server tab's
-// session panes and the engine log (LogView). One object, so a re-colour
-// cannot leave one terminal behind — the two views used to carry hand-copied
-// palettes that had already drifted (different background/foreground).
-// Literal hex, not CSS vars: xterm writes the colours to the canvas itself
-// and cannot resolve var().
+// The xterm colour palette shared by every terminal view (Server tab,
+// LogView): one object so a re-colour cannot leave one terminal behind.
+// Literal hex, not CSS vars: xterm paints the canvas itself, cannot resolve var().
 
 import type { ITheme } from "@xterm/xterm";
 

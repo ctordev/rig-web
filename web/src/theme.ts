@@ -1,11 +1,7 @@
-// Theme (dark / light) state for the whole app.
-//
-// Dark is the default and stays the `:root` palette; light is an opt-in set of
-// overrides under `[data-theme="light"]` in styles.css. The choice persists in
-// localStorage and is applied to <html> before the first paint (index.html runs
-// a matching inline script so there is no flash of the wrong theme), so the
-// attribute is already correct when this module loads — `apply` here just keeps
-// it in sync for toggles done at runtime.
+// Theme (dark / light) state. Dark is the default (`:root`), light is an
+// override set under `[data-theme="light"]` in styles.css. Persists in
+// localStorage; index.html applies it before first paint, `apply` keeps it in
+// sync for runtime toggles.
 
 import { useSyncExternalStore } from "react";
 import { storageGet, storageSet } from "./api";

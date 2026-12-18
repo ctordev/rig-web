@@ -1,12 +1,7 @@
-// Live engine terminal output rendered in xterm (read-only).
-//
-// Output is streamed over /ws/log?model=<id>: the backend tails the model's
-// output file and pushes every new chunk (backlog first, so the screen
-// fills instantly). This is the process' terminal output, not a file viewer:
-// colours and \r redraws render live. The UI never owns the engine process,
-// so a rig-web restart can never stop a running model.
-//
-// xterm is imported dynamically to stay out of the main bundle.
+// Live engine terminal output rendered in xterm (read-only), streamed over
+// /ws/log?model=<id>: the backend tails the model's output file and pushes
+// every new chunk (backlog first). This is the process' terminal output, not
+// a file viewer. xterm is imported dynamically to stay out of the main bundle.
 
 import { useEffect, useRef, useState } from "react";
 import type { Terminal as XTerm } from "@xterm/xterm";
@@ -20,9 +15,8 @@ const RETRY_NOFILE_MS = 3000; // output file missing: poke again soon
 const META_WAIT_MS = 5000;    // connected but silent: treat the socket as stuck
 const FAILURES_BEFORE_ERROR = 3; // consecutive WS failures = persistent outage
 
-/** The server writes UI-started model logs as <LOG_DIR>/rig-web-<id>.log.
- *  LOG_DIR is configurable, so the old `/tmp/rig-web-` prefix check
- *  mislabeled every custom-dir log as externally started. */
+/** The server writes UI-started model logs as <LOG_DIR>/rig-web-<id>.log;
+ *  match by name — LOG_DIR is configurable. */
 function isUiLogPath(path: string): boolean {
   const name = path.split(/[\\/]/).pop() ?? "";
   return /^rig-web-.+\.log$/i.test(name);
@@ -51,15 +45,13 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     let reconnect: number | null = null;
     let metaTimer: number | null = null;
     let firstOpen = true;
-    // created inside the async IIFE below (after the xterm import resolves);
-    // the handle lives here so the cleanup can disconnect it — otherwise the
-    // observer survives the effect and keeps fitting a disposed terminal
+    // created inside the async IIFE below; the handle lives here so the
+    // cleanup can disconnect it — otherwise the observer fits a disposed terminal
     let ro: ResizeObserver | null = null;
 
-    // Fallback for stuck sockets/silent servers (the backend may accept the
-    // upgrade and die before sending any frame, leaving the client OPEN
-    // forever with no onclose and therefore no reconnect): fill the screen
-    // from the REST snapshot and force a reconnect.
+    // Fallback for stuck sockets (the backend may accept the upgrade and die
+    // before any frame, leaving the client OPEN forever): fill the screen from
+    // the REST snapshot and force a reconnect.
     const snapshot = () => {
       fetchModelLog(modelId, -1)
         .then((chunk) => {
@@ -78,10 +70,8 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     const queueReconnect = () => {
       if (disposed) return;
       if (reconnect !== null) window.clearTimeout(reconnect);
-      // exponential backoff with jitter, the shared helper (sse.ts): a socket
-      // that keeps dying (a backend restart, a dead rig) must not be retried
-      // every 2 s forever; the banner below still appears after
-      // FAILURES_BEFORE_ERROR, exactly as before
+      // exponential backoff with jitter (shared helper, sse.ts): a socket that
+      // keeps dying must not be retried every 2 s forever
       const attempts = Math.max(0, failures - 1);
       const delay = backoffDelay(RECONNECT_MS, attempts, MAX_RECONNECT_MS);
       reconnect = window.setTimeout(() => {
@@ -162,9 +152,8 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
       };
     };
 
-    // Chrome throttles/freezes timers in background tabs, so a page left open
-    // across a restart may sit on a dead socket for minutes — reconnect the
-    // moment the user looks at it again
+    // Chrome throttles timers in background tabs, so a page left open across
+    // a restart may sit on a dead socket — reconnect when the user returns
     const onVisible = () => {
       if (document.visibilityState !== "visible" || disposed) return;
       if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {

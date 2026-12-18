@@ -1,10 +1,7 @@
 // btop-style per-core CPU grid: one canvas, every logical core is a cell with
-// a scrolling history LINE (newest at the right, WINDOW_SEC across the cell)
-// coloured by load. The line's x-position comes from a wall-clock edge clock
-// (same mechanism as Chart.tsx), so it scrolls smoothly between the 500 ms
-// data ticks instead of stepping one sample at a time. Redraws on every tick,
-// on resize and on the 100 ms ticker; the hover highlight lives on a separate
-// overlay canvas, so moving the pointer never repaints the grid behind it.
+// a scrolling history LINE coloured by load, x-positioned by a wall-clock
+// edge clock (same mechanism as Chart.tsx) so it scrolls smoothly between the
+// 500 ms data ticks. The hover highlight lives on a separate overlay canvas.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
@@ -13,11 +10,9 @@ import { heatColor, heatRgba } from "./heat";
 import { getTheme } from "../theme";
 import { gradAlongX, traceThrough } from "./spline";
 
-// The per-core grid is an instrument panel painted on a canvas, which cannot
-// use CSS var(); it carries its own cell palette per theme. The heat ramp in
-// heat.ts is theme-aware too, so a light cell gets a deep load line and the
-// two never clash. The grid redraws at 10 Hz, so a theme swap repaints it
-// live without subscribing to the theme store here.
+// The canvas cannot use CSS var(): the grid carries its own cell palette per
+// theme. The heat ramp in heat.ts is theme-aware too, so a light cell gets a
+// deep load line. A theme swap repaints at the 10 Hz redraw, no subscription.
 const CELL_DARK = {
   bg: "#0d131f",
   idle: "#1f2735",
@@ -37,10 +32,8 @@ function cellPalette() {
 }
 
 const WINDOW_SEC = 10;      // history depth of one cell
-// extra history kept LEFT of the window: the slice boundary steps with each
-// 500 ms sample, and when the oldest sample drops out the leftmost segment
-// changes abruptly — the line's left end jumped. A lead keeps samples older
-// than the window (clipped by the cell) so the curve stays continuous
+// extra history kept LEFT of the window: when the oldest sample drops out the
+// leftmost segment would jump — the lead keeps the curve continuous
 const LEAD_SEC = 3;
 const CELL_H = 36;          // cell height incl. padding, css px
 const GAP = 6;              // gap between cells
@@ -48,12 +41,9 @@ const PAD = 4;              // inner padding
 const LABEL_H = 10;         // top row inside a cell (index / current value)
 const TOP_PAD = 6;          // gap between the label row and the history strip
 const CELL_W = 44;          // minimum cell width: what does not fit wraps
-                            // downward into new rows (the way the Strata
-                            // task chips wrap) instead of squeezing into
-                            // overlapping cells
+                            // downward into new rows instead of overlapping
 const ROWS = 6;             // design row count at full width (48 cores ->
-                            // 8 columns); when the cells would squeeze under
-                            // CELL_W the grid keeps the width and grows rows
+                            // 8 columns); squeezed cells grow rows downward
 const STEP_MS = 100;        // ticker step, matches Chart.tsx
 const SNAP_AHEAD = 5;       // long data gap (hidden tab): snap, not crawl
 
@@ -133,8 +123,7 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
   }, [points]);
 
   // viewport clock in data-time seconds: advances with wall clock only,
-  // capped at the newest sample (never runs ahead of real data, never steps
-  // backward) — the line scrolls smoothly between ticks
+  // capped at the newest sample — the line scrolls smoothly between ticks
   const edgeRef = useRef({ edge: 0, at: 0 });
   const histRef = useRef(hist);
   histRef.current = hist;
@@ -149,10 +138,8 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
     return () => ro.disconnect();
   }, []);
 
-  // design grid: ROWS rows (48 cores -> 8 columns), cells fill the width.
-  // When the cells would squeeze under CELL_W the column count steps down
-  // and the grid grows rows downward instead — chips-wrap style, cells keep
-  // their minimum size and never overlap
+  // design grid: ROWS rows (48 cores -> 8 columns), cells fill the width;
+  // cells that would squeeze under CELL_W grow rows downward instead
   const maxCols = width > 0
     ? Math.max(1, Math.floor((width + GAP) / (CELL_W + GAP)))
     : 1;
@@ -203,9 +190,7 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
       const lastV = lastValue(arr);
 
       // cell background + border; the border glows in the core's load colour
-      // averaged over the last 4 samples (~2 s at the 2 Hz tick, longer when
-      // the feed stalls — a sample count, not a clock), so busy cores stand
-      // out at a glance.
+      // averaged over the last 4 samples (~2 s), so busy cores stand out.
       // The hover highlight is painted by the overlay canvas (drawHover)
       cellPath(ctx, cx + 0.5, cy + 0.5, cellW - 1, CELL_H - 1);
       ctx.fillStyle = pal.bg;
@@ -228,22 +213,18 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
       }
       ctx.shadowBlur = 0;
 
-      // history: a load-coloured Catmull-Rom curve through every FINITE sample
-      // (spikes keep their height), newest at the right. NaN/null samples keep
-      // their slot and split the curve into separate segments — no line is
-      // drawn through a probe outage. x comes from the edge clock, so the line
-      // glides between ticks; points older than the window fall outside the
-      // clip and are cut at the cell edge
+      // history: a load-coloured Catmull-Rom curve through every FINITE
+      // sample, newest at the right. NaN/null samples keep their slot and
+      // split the curve — no line through a probe outage. x comes from the
+      // edge clock; points older than the window are cut at the cell edge
       const right = cx + PAD + gw;
       const pxSec = gw / WINDOW_SEC;
-      // lazy init: if the rAF ticker never ran (hidden/throttled tab), start
-      // from the newest sample instead of 0 — otherwise every x lands ~1e10
-      // px away and the clip hides the whole line
+      // lazy init: if the rAF ticker never ran (hidden tab), start from the
+      // newest sample instead of 0 — otherwise every x lands ~1e10 px away
       let edge = edgeRef.current.edge;
       if (edge === 0) edge = edgeRef.current.edge = hist.ts[hist.ts.length - 1];
       // One segment per contiguous finite run: a NaN/null sample breaks the
-      // curve instead of being dropped (which would slide later samples left
-      // and draw a line through the outage).
+      // curve instead of being dropped (which would slide samples left)
       type CoreSegment = { pts: Array<[number, number]>; vals: number[] };
       const segments: CoreSegment[] = [];
       let pts: Array<[number, number]> = [];
@@ -271,10 +252,9 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
       flush();
       if (segments.some((seg) => seg.pts.length > 1)) {
         ctx.save();
-        // clip to the STRIP rect, not the whole cell: the newest samples run
-        // slightly past the strip's right end (the edge clock caps at the
-        // newest sample), and clipping at the cell border made the line stick
-        // to it; clipping at the strip keeps a padding from every border
+        // clip to the STRIP rect, not the whole cell: clipping at the cell
+        // border made the line stick to it; the strip keeps padding from all
+        // borders
         ctx.beginPath();
         ctx.rect(cx + PAD, cy + stripTop - 2, gw, gh + 4);
         ctx.clip();
@@ -293,8 +273,7 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
           ctx.fill(fillPath);
         }
         // clip() leaves the rect subpath in the current path — without a
-        // fresh beginPath() the stroke would paint the clip rect as a
-        // coloured "frame" around the line
+        // fresh beginPath() the stroke would paint the clip rect as a frame
         for (const seg of segments) {
           if (seg.pts.length < 2) continue;
           ctx.beginPath();
@@ -309,11 +288,9 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
   };
   drawRef.current = draw;
 
-  // The hover highlight sits on its own canvas: setHover fires whenever the
-  // pointer crosses a cell, and repainting all 48 cells (two Path2D and a
-  // gradient each) per pointer event is wasted work — here only one border
-  // is stroked. The slow ticker keeps redrawing the grid underneath, the
-  // overlay is untouched by it.
+  // The hover highlight sits on its own canvas: repainting all 48 cells per
+  // pointer event is wasted work — here only one border is stroked. The slow
+  // ticker keeps redrawing the grid underneath; the overlay is untouched.
   const drawHover = () => {
     const canvas = overlayRef.current;
     if (!canvas) return; // no cores -> the overlay is not rendered at all
@@ -383,9 +360,7 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
       const target = h.ts[h.ts.length - 1];
       if (target < s.edge - SNAP_AHEAD) {
         // clock step backwards (engine restart, replaced buffer): the old
-        // edge would sit ahead of the data forever and the line would
-        // freeze with an empty strip on the right — re-anchor, as Chart
-        // does in its own data effect
+        // edge would sit ahead of the data forever — re-anchor, as Chart does
         s.edge = target;
         s.at = now;
       } else if (s.edge === 0 || target - s.edge > SNAP_AHEAD) {
@@ -420,9 +395,8 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
     if (next !== hover) setHover(next);
   };
 
-  // The CPU collector falls back to `cores_pct: []` when its probe fails: the
-  // core list can shrink under a resting pointer, and a stale index would read
-  // past the end. Drop the hover instead of keeping a broken cell.
+  // The CPU collector falls back to `cores_pct: []` when its probe fails: a
+  // stale hover index would read past the end — drop the hover instead.
   useEffect(() => {
     if (hover === null) return;
     if (hist.nCores === 0 || hover >= hist.nCores) setHover(null);
@@ -432,8 +406,7 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
   const hoverAvg = hover !== null ? avgTail(hist.cores[hover], 4) : null;
 
   // the wrapper (and its ResizeObserver) must exist from the first render —
-  // before the first SSE point arrives — otherwise width stays 0 and the
-  // canvas is never sized
+  // otherwise width stays 0 and the canvas is never sized
   return (
     <div className="cpu-cores" ref={wrapRef}>
       {hist.nCores === 0 ? (

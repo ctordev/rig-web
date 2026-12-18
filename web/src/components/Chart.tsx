@@ -1,13 +1,8 @@
 // Thin React wrapper around uPlot: one component for full charts and
 // compact sparklines. Data flows in as aligned arrays; the chart instance
 // is created once and updated with setData() on every tick.
-//
-// The heavy layers live in ./chart/: ticker.ts (the shared rAF clock and its
-// constants), types.ts (SeriesSpec/ChartProps), plot.ts (uPlot construction:
-// axes, scales and the custom range functions), layers.ts (sample collection,
-// smoothing, decimation and the cached overlay painter) and legend.tsx (the
-// legend chips). This file keeps the React wiring: refs, the three effects
-// and the rendered DOM.
+// The heavy layers live in ./chart/ (ticker, types, plot, layers, legend);
+// this file keeps the React wiring: refs, the three effects and the DOM.
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import uPlot from "uplot";
@@ -41,9 +36,8 @@ export function Chart({
 }: ChartProps) {
   const theme = useTheme();
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  // the y axis is a fixed 46 px column — a third of a 146 px mini chart.
-  // Narrow containers rebuild the chart with a slimmer axis (the uPlot
-  // axis size is a construction option, so it cannot be swapped in place)
+  // the y axis is a fixed 46 px column; narrow containers rebuild the chart
+  // with a slimmer axis (axis size is a construction option, no in-place swap)
   const [narrowAxis, setNarrowAxis] = useState(false);
   const chartRef = useRef<uPlot | null>(null);
   const heatPaintRef = useRef<(() => void) | null>(null);
@@ -51,21 +45,17 @@ export function Chart({
   // corrected FORWARD and gradually (never snaps to a sample timestamp)
   const slideRef = useRef({ edge: 0, target: 0, at: 0 });
   // revision of the data/host geometry: the overlay caches its paths and
-  // gradients per revision (see paintOverlay), so the 10 Hz ticker reuses
-  // them and only rebuilds when a new buffer arrives (~2 Hz) or the layout
-  // changes (resize)
+  // gradients per revision, so the 10 Hz ticker only rebuilds on new data
+  // or layout changes
   const dataRevRef = useRef(0);
   const dataRef = useRef({ times, values });
   dataRef.current = { times, values };
   // collect() runs inside the chart-creation effect, which does not re-run
-  // on window changes; read windowSec through a ref so the smoothing
-  // follows the toolbar instead of freezing at the mount-time value
+  // on window changes: read windowSec through a ref
   const windowSecRef = useRef(windowSec);
   windowSecRef.current = windowSec;
-  // same rule for the series styling: it is captured by the chart-creation
-  // effect, whose key below is structural — a style-only change (color,
-  // width, dash, fill) must repaint without a rebuild, so the overlay reads
-  // the specs through this ref instead of the creation-time snapshot
+  // same rule for the series styling: a style-only change must repaint
+  // without a rebuild, so the overlay reads the specs through this ref
   const specsRef = useRef(specs);
   specsRef.current = specs;
 
@@ -73,8 +63,7 @@ export function Chart({
   const y2Key = y2Range ? y2Range.join(":") : "";
   const hasY2 = specs.some((s) => s.scale === "y2");
   // structural fingerprint of the series list: identity of a rebuild.
-  // Style fields are deliberately NOT part of it — they flow through
-  // specsRef on every paint
+  // Style fields are deliberately NOT part of it — they flow through specsRef
   const specsKey = specs.map((s) => `${s.label}|${s.scale ?? "y"}|${s.heat ? 1 : 0}`).join(",");
   const empty = times.length === 0;
 
@@ -107,10 +96,8 @@ export function Chart({
           spanGaps: false,
           pxAlign: 0,
           // uPlot's built-in rule shows a white marker at every sample once
-          // their x-gap passes ~7 px — which the hub's stalled ticks during
-          // a model load produce (snapshots every few seconds), leaving a
-          // row of dots over the smoothed spline the overlay paints. The
-          // overlay draws every visible pixel; raw markers are never wanted
+          // their x-gap passes ~7 px — which stalled ticks during a model load
+          // produce. The overlay paints every pixel; raw markers are never wanted
           points: { show: false },
         })),
       ],
@@ -144,13 +131,9 @@ export function Chart({
       const w = wrapRef.current?.clientWidth ?? 0;
       // only a threshold crossing re-renders; React bails on the same value
       setNarrowAxis(w > 0 && w < 260);
-      // height cap: a chart is never taller than 9/16 of its width (16:9) —
-      // narrow cards get short charts instead of tall thin columns. The cap
-      // pins both flex bounds: max-height stops the stretch into leftover row
-      // space (a wrapped legend's extra line would grow the wrap past it),
-      // and min-height only when the cap bites — otherwise the stylesheet's
-      // floor (var(--fill-min), or the low 120 px one in the dashboard's
-      // two-column row) keeps its say and wide screens stay as designed
+      // height cap: a chart is never taller than 9/16 of its width (16:9).
+      // max-height stops the stretch into leftover row space; min-height
+      // only when the cap bites — otherwise the stylesheet's floor keeps its say
       const cap = Math.round(w * (9 / 16));
       const wrap = wrapRef.current;
       if (wrap && fill) {
@@ -184,23 +167,18 @@ export function Chart({
 
   // push new data on every tick
   useEffect(() => {
-    // Спрятанная вкладка браузера: canvas никто не видит, rAF-тикер браузер
-    // и так поставил на паузу — не тратим кадры на setData и перекраску
-    // overlay. Вкладка вернулась — ближайший снапшот (≤TICK_SEC) дорисует
-    // актуальное окно, а SNAP_AHEAD ниже щёлкнет к фронту данных вместо
-    // прокрутки пропущенного интервала.
+    // Спрятанная вкладка браузера: canvas никто не видит, rAF браузер и так
+    // поставил на паузу — не тратим кадры на setData и перекраску overlay.
+    // Вкладка вернулась — ближайший снапшот дорисует актуальное окно.
     if (document.hidden) return;
     const chart = chartRef.current;
     if (!chart) return;
     // new buffers: the overlay layer cache must rebuild (paths, gradients)
     dataRevRef.current++;
     if (empty) {
-      // non-empty -> empty: drop the last drawing instead of leaving it on
-      // screen under the transparent "нет данных" hint. setData gets the
-      // empty form — an empty x plus one empty array per series, a bare
-      // [[]] would leave uPlot iterating undefined series data — and
-      // safePaint clears the overlay (collect() returns no points for
-      // empty data, but its clearRect still runs)
+      // non-empty -> empty: drop the last drawing instead of leaving it under
+      // the "нет данных" hint. setData gets the empty form (an empty x plus
+      // one empty array per series); safePaint clears the overlay
       const blank: (number | null)[][] = Array.from({ length: chart.series.length - 1 }, () => []);
       chart.setData(toAligned([], blank));
       heatPaintRef.current?.();
@@ -212,9 +190,7 @@ export function Chart({
       const target = times[times.length - 1] - VIEW_DELAY;
       if (target < s.edge - SNAP_AHEAD) {
         // the sample time went BACKWARDS (engine restart, a replaced buffer,
-        // a clock step): target used to be monotone, so a single such event
-        // parked the window ahead of the data for good and the chart froze.
-        // Re-anchor the whole clock on the new frontier.
+        // a clock step): re-anchor the whole clock on the new frontier
         s.edge = target;
         s.target = target;
       } else {
@@ -225,10 +201,8 @@ export function Chart({
       }
       chart.setScale("x", { min: (s.edge - windowSec) * 1000, max: s.edge * 1000 });
     } else {
-      // windowSec went from a number to null: nothing re-pins the x scale,
-      // and setData's resetScales path (default on) auto-ranges it again on
-      // the next tick — dropping the slide clock is all the release there is
-      // (the prop docs null as «show everything passed in»)
+      // windowSec went to null: setData's resetScales path auto-ranges the x
+      // scale again on the next tick — dropping the slide clock is enough
       slideRef.current = { edge: 0, target: 0, at: 0 };
     }
     heatPaintRef.current?.();
@@ -242,9 +216,8 @@ export function Chart({
     let nextFire = -1;
     return subscribeTick((now) => {
       // спрятанная вкладка: окно не двигать и overlay не перекрашивать.
-      // Браузер обычно сам ставит rAF на паузу — это страховка для сред,
-      // где он этого не делает; nextFire сбрасывается, чтобы при возврате
-      // график не догонял пропущенное серией срабатываний.
+      // nextFire сбрасывается, чтобы при возврате график не догонял
+      // пропущенное серией срабатываний.
       if (document.hidden) {
         nextFire = -1;
         return;
@@ -258,10 +231,8 @@ export function Chart({
       if (s.at === 0) s.at = now;
       const dt = Math.min((now - s.at) / 1000, 0.5);
       s.at = now;
-      // wall-clock advance capped at the data frontier (t1 - VIEW_DELAY):
-      // the edge never runs ahead of real data (no point is ever cut off at
-      // the right edge), and a stalled stream simply pauses it (invisible,
-      // one step is 0.4 px)
+      // wall-clock advance capped at the data frontier (t1 - VIEW_DELAY): the
+      // edge never runs ahead of real data; a stalled stream pauses it
       const moved = s.edge < s.target;
       if (moved) s.edge = Math.min(s.edge + dt, s.target);
       // a stalled stream leaves the edge parked at the target: setScale and

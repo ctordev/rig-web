@@ -12,9 +12,7 @@
   --border: #2a3036;
   --border-soft: #22272c;
 
-  /* text — faint must read fainter than dim: the values used to sit the
-     other way around, and every "faint" label glowed brighter than the
-     "dim" body text beside it */
+  /* text — faint must read fainter than dim */
   --text: #eef1f3;
   --text-dim: #c7cdd3;
   --text-faint: #8e979f;
@@ -49,19 +47,16 @@
   --chart-grid: #22272c;
   --chart-axis: #7c8698;
   --chart-cursor: #39424a;
-  /* halo behind values that sit on top of a chart (the CPU temperature): a
-     dark glow keeps them legible over the dark plot, a light one over the
-     light plot — a dark glow on a white card reads as a dirty smudge */
+  /* halo behind values on top of a chart (the CPU temperature): a dark glow
+     keeps them legible on the dark plot, a light one on the light plot */
   --chart-val-halo: 0 0 4px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.9);
 
-  /* series & chip identity colours that had no token (palette.ts points at
-     these as var(--…)); the rgb triplets feed the translucent tints (badges,
-     glows, borders) so a theme swap follows the hue, not a frozen literal */
+  /* series & chip colours without a token (palette.ts uses them); the rgb
+     triplets feed the translucent tints, so a theme swap follows the hue */
   --blue: #3aa9ff;
   --pink: #f472b6;
   --dim: #7c8698;
-  /* the slot legend's solid "Reading" dot — a periwinkle that matches no other
-     token; kept as its own variable so the dark theme stays byte-identical */
+  /* the slot legend's "Reading" dot — a periwinkle matching no other token */
   --slot-read: #5b9dff;
   --green-rgb: 52, 211, 153;
   --amber-rgb: 245, 181, 61;
@@ -90,11 +85,9 @@
   --err-text: #ff8a98;
 }
 
-/* Light theme — Strata's own light tokens (serve/web/tokens.css) mapped onto
-   the same variable names, deepened just enough for 4.5:1 on white. Dark stays
-   the default (:root); this applies only under [data-theme="light"]. The
-   terminal keeps its dark palette in both themes — a terminal is a terminal,
-   and Strata keeps code blocks dark too. */
+/* Light theme — Strata's light tokens (serve/web/tokens.css) on the same
+   variable names, deepened for 4.5:1 on white; dark stays the default. The
+   terminal keeps its dark palette in both themes. */
 [data-theme="light"] {
   color-scheme: light;
 
@@ -116,8 +109,8 @@
   --accent-rgb: 16, 185, 129;
   --accent-hover: #0c8a60;
   --accent-ink: #ffffff;
-  /* the logo badge is a mid-emerald gradient here: white lines read on it
-     (the token exists so a future ink change cannot sink the logo again) */
+  /* the logo badge is a mid-emerald gradient: white lines read on it, even
+     when --accent-ink darkens for buttons */
   --logo-ink: #ffffff;
   /* the active tab's emerald text is too light on white; deep emerald,
      and both control states (tabs, window chips) a step darker still */
@@ -205,9 +198,8 @@ body {
   line-height: 1.5;
 }
 
-/* block hints read as soft notes: a raised surface with rounded corners,
-   no border — the card's own background does the framing; --card-2 carries
-   its own value per theme, so the lift works in both */
+/* block hints: a raised --card-2 surface per theme, framed by its own
+   background — no border */
 div.hint {
   padding: 4px 9px;
   border-radius: 6px;
@@ -257,8 +249,8 @@ span.hint {
   display: grid;
   place-items: center;
   border-radius: 9px;
-  /* its own token: the light theme darkens --accent-ink for buttons but
-     the logo sits on a mid-emerald gradient and needs white lines there */
+  /* its own token: the logo sits on a mid-emerald gradient and needs white
+     lines there even when --accent-ink darkens for buttons */
   color: var(--logo-ink, var(--accent-ink));
   background: linear-gradient(135deg, var(--accent), var(--accent-deep));
   box-shadow: 0 3px 10px rgba(var(--accent-rgb), 0.35);
@@ -338,9 +330,8 @@ span.hint {
   align-items: center;
   gap: 8px;
   flex: none;
-  /* a disconnect error like «WebSocket connection to 'ws://…' failed»
-     must not stretch the header off the screen: the text span ellipsises
-     inside this cap */
+  /* a long disconnect error must not stretch the header off the screen:
+     the text span ellipsises inside this cap */
   max-width: 45vw;
   color: var(--text-faint);
   font-size: 13.5px;
@@ -370,9 +361,9 @@ span.hint {
   background: var(--amber);
 }
 
-/* gentle breathing of the connection dot; the model row's stronger blink
-   is a separate @keyframes pulse below — the shared name used to shadow
-   this one (only the last definition wins), leaving it dead */
+/* gentle breathing of the connection dot; the model row's stronger blink is
+   a separate @keyframes pulse — a shared name would shadow this one (only
+   the last definition wins) */
 @keyframes pulse-soft {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }
@@ -396,8 +387,7 @@ span.hint {
 }
 
 /* the deploy-replace nudge: shown only while the served bundle differs from
-   the one this page loaded, so an open tab never keeps selling yesterday's
-   UI as today's */
+   the one this page loaded */
 .ver-chip {
   border-color: rgba(var(--amber-rgb), 0.45);
   color: var(--amber);
@@ -527,9 +517,8 @@ span.hint {
   color: var(--ctl-active-ink, var(--accent));
 }
 
-/* VPN switch state colours on top of the shared .switch look: amber when up
-   without a fresh handshake («поднят, но не несёт»), red when the last
-   toggle failed — the reused switch in the stats tab keeps its own look */
+/* VPN switch states on the shared .switch look: amber when up without a
+   fresh handshake («поднят, но не несёт»), red when the last toggle failed */
 .switch[data-state="stale"] input:checked + .switch-track {
   background: var(--warn-solid);
 }
@@ -542,10 +531,8 @@ span.hint {
   background: var(--danger-solid);
 }
 
-/* the VPN toggle armed by the first click: the track keeps its up/off/stale
-   colour and an outline marks «the next click within 5 s fires wg-quick» —
-   down drops the tunnel routes, so the toggle is two-press like every
-   destructive control */
+/* the VPN toggle armed by the first click: the outline marks «the next click
+   fires wg-quick»; down drops the tunnel routes, so it is two-press */
 .switch[data-state="armed"] .switch-track {
   outline: 2px solid var(--warn-solid);
   outline-offset: 2px;
@@ -587,11 +574,10 @@ span.hint {
   gap: 10px;
 }
 
-/* the card stretches with the row (the process table anchors its height),
-   so the two charts split the free space between them instead of leaving
-   an empty band under them — the same fill chain as the Strata tab: card
-   is a flex column, the grid takes the leftover, the rows share it 1:1 and
-   each chart's canvas grows from its --fill-min floor */
+/* the two charts split the free space of the stretched card (the process
+   table anchors its height): the same fill chain as the Strata tab — flex
+   column, grid takes the leftover, rows share it 1:1, canvas grows from
+   --fill-min */
 .ram-card {
   display: flex;
   flex-direction: column;
@@ -650,10 +636,9 @@ span.hint {
   color: var(--text);
 }
 
-/* The numbers change width as they change value (5.5 % → 100.0 %) and the
-   table used to jitter with them: a fixed layout pins every column except
-   the process name, and the cells never wrap — a long name ellipsizes
-   instead. The widths leave room for the widest value AND the «↓/↑» mark. */
+/* The numbers change width as they change value: a fixed layout pins every
+   column except the process name so the table does not jitter, and the
+   widths leave room for the widest value AND the «↓/↑» mark */
 .procs-table {
   table-layout: fixed;
 }
@@ -685,11 +670,9 @@ span.hint {
   width: 92px;
 }
 
-/* GPU cards own a full-width row: up to three sit side by side (a rig with
-   three cards reads them all at once); beyond three the view's inline
-   repeat() wraps them two per row, and the stylesheet default below is that
-   two-card fallback. On narrow viewports they stack like every other card —
-   !important because the column count is an inline style on the wrapper. */
+/* GPU cards own a full-width row: up to three side by side, beyond that the
+   view's inline repeat() wraps them two per row. !important because the
+   column count is an inline style on the wrapper */
 .dash-gpus {
   grid-column: 1 / -1;
   display: grid;
@@ -746,9 +729,8 @@ span.hint {
      the badge caps at its container and the text span ellipsises */
   max-width: 100%;
   min-width: 0;
-  /* a tight line box (the font's own "normal" is ~1.45 and puts the ink ~1 px
-     below the pill's centre, visible as a lopsided badge) and padding shifted
-     down, which lifts the ink back to the middle */
+  /* a tight line box + padding shifted down lift the ink to the pill's
+     centre (the font's "normal" line box puts it ~1 px low, lopsided) */
   line-height: 1;
   padding: 4px 12px 6px;
   border-radius: 999px;
@@ -763,9 +745,8 @@ span.hint {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  /* the pill's own line box is tight (line-height: 1), so the descenders of
-     g/y/p fell outside it and overflow: hidden cut them at the bottom; the
-     span carries its own room and stays centred in the pill */
+  /* the pill's line box is tight (line-height: 1): the span carries its own
+     line-height so descenders are not cut by overflow: hidden */
   line-height: 1.35;
 }
 
@@ -837,8 +818,8 @@ span.hint {
 /* ---- collapsible tables (phones) ---- */
 
 /* the wide request/process tables eat the phone's vertical space: under
-   700 px they collapse into <details> (Disclosure in ui.tsx); above it
-   they start open and the summary hides, so desktop looks as before */
+   700 px they collapse into <details> (Disclosure in ui.tsx); above it the
+   summary hides */
 .disclosure-summary {
   cursor: pointer;
   color: var(--text-dim);
@@ -857,11 +838,10 @@ span.hint {
   }
 }
 
-/* phones: the wide tables scroll sideways — the first column (id, time,
-   command) pins to the scroller's left edge so swiped rows stay
-   identifiable, and a right-edge fade hints at more content. The fade is
-   the wrap's own background (attachment scroll by default), so it stays
-   at the visible edge instead of sliding with the content */
+/* phones: the wide tables scroll sideways — the first column pins to the
+   scroller's left edge so rows stay identifiable, and a right-edge fade
+   (the wrap's own background, so it stays at the visible edge) hints at
+   more content */
 @media (max-width: 700px) {
   .table th:first-child,
   .table td:first-child {
@@ -978,9 +958,7 @@ span.hint {
 .models-split {
   display: grid;
   /* the model list grows with its content: a long model id must not be
-     truncated (the id keeps its ellipsis only as a last-resort fallback for
-     an absurd name). The log takes the rest and never drops below 320 px;
-     below 1100 px the split stacks as before. */
+     truncated; the log takes the rest, never below 320 px */
   grid-template-columns: minmax(300px, max-content) minmax(320px, 1fr);
   gap: 10px;
   align-items: stretch;
@@ -998,9 +976,8 @@ span.hint {
   gap: 10px;
   max-height: 62vh;
   overflow: auto;
-  /* the list scrolls whenever the starters outgrow it (both the stacked
-     62vh cap and the full-height panel); a visible thin scrollbar makes
-     that obvious instead of an invisible overlay */
+  /* a visible thin scrollbar makes the list's overflow obvious instead of
+     an invisible overlay */
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
@@ -1065,8 +1042,7 @@ span.hint {
   white-space: nowrap;
 }
 
-/* name on the first line, meta + usage chip below — one line crammed the
-   truncated name against the chip and the button */
+/* name on the first line, meta + usage chip below */
 .model-main {
   flex: 1 1 auto;
   min-width: 0;
@@ -1187,9 +1163,8 @@ span.hint {
   line-height: 0;
 }
 
-/* the compact value («23/24») under the icon: hidden on wide screens where
-   the bar's tooltip carries the exact numbers, printed on narrow ones
-   where touch has no hover (≤880 px, below) */
+/* the compact value («23/24»): hidden on wide screens (the bar's tooltip
+   carries the numbers), printed on narrow ones where touch has no hover */
 .gpu-bar-val {
   display: none;
 }
@@ -1421,24 +1396,19 @@ a.btn {
   margin-bottom: 4px;
 }
 
-/* The Strata speed charts (the speed cards on the dashboard and the Strata
-   tab - everything except Comfy's own speed card) stack their legend one
-   chip per line instead: the two-series cards (answer, pcie) get an
-   explicit two-line legend that never reflows with the digits' width.
-   Everywhere else the legend stays the shared flex row above. */
+/* The Strata speed charts (except Comfy's own speed card) stack their legend
+   one chip per line instead of the shared flex row; the two-series cards get
+   an explicit two-line legend that never reflows with the digits' width */
 .speed-card:not(.comfy-daemon) .chart-legend {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
 }
 
-/* One line, ellipsised at the chart width: in the four-column grids a column
-   is ~150-220 px wide and a chip carrying a long legend label («память, % …
-   (занято … / свободно … ГиБ)») is wider than that — nowrap with no max-width
-   let it spill over the neighbouring chart. block + overflow + text-overflow
-   also keep every legend on one line, so the chart tops in a row stay
-   aligned. The chips double as the slot-card badge's key: inside a flex
-   container display:block changes nothing about their flow. */
+/* One line, ellipsised at the chart width: a narrow column cannot fit a long
+   legend label, and nowrap alone would spill over the neighbouring chart;
+   block + overflow + text-overflow also keep every legend on one line, so
+   the chart tops in a row stay aligned */
 .legend-chip {
   display: block;
   max-width: 100%;
@@ -1459,9 +1429,8 @@ a.btn {
 }
 
 .legend-chip b {
-  /* the chip used to be an inline-flex with gap: 6px, which spaced the
-     label from the value; as a block (for the ellipsis) the gap is gone,
-     so the margin carries it — without it the legend read «чтение, МиБ/с0.0» */
+  /* the chip is a block (for the ellipsis), so there is no flex gap between
+     label and value — the margin carries it */
   margin-left: 6px;
   color: var(--text);
   font-weight: 620;
@@ -1488,10 +1457,9 @@ a.btn {
   align-items: stretch;
 }
 
-/* Two-column layout: the left column stacks Инстанс → Модель → Очередь →
-   Устройства движка; the right column holds Скорость (stretched to fill
-   whatever the progress block leaves) above Прогресс текущей задачи. Full-width
-   cards follow below the pair. */
+/* Left column: Инстанс → Модель → Очередь → Устройства движка; right column:
+   Скорость (stretched) above Прогресс текущей задачи; full-width cards
+   follow below the pair */
 .strata-col {
   display: flex;
   flex-direction: column;
@@ -1505,13 +1473,10 @@ a.btn {
   min-height: 320px;
 }
 
-/* live-task rows: a wrapping flex line, not a grid. The basis (25% − a share
-   of the gap) fits at most four rows across — five would always overflow —
-   and flex-grow stretches a line to the full card width. The component pins
-   a trailing partial line to the width of one column of a full line (inline
-   flex: 0 0 <w>px): its items match the rows above instead of stretching into
-   a full-width band. The 330 px floor keeps the texts from squeezing together
-   when the card narrows; below it the line simply holds three, two or one row. */
+/* live-task rows: a wrapping flex line, not a grid — the basis fits at most
+   four rows across and flex-grow stretches a line to the card width (the
+   component pins a trailing partial line to one column's width). The 330 px
+   floor keeps the texts readable when the card narrows */
 .task-list {
   display: flex;
   flex-wrap: wrap;
@@ -1670,8 +1635,8 @@ a.btn {
 /* ----------------------------------------------------------- responsive -- */
 
 /* the ComfyUI tab keeps its first row side by side (merged card | charts)
-   where the shared dash-grid already stacks: at ~1000 px the two columns
-   still fit without squeezing, and the tab is read as one dashboard */
+   where the shared dash-grid already stacks: the two columns still fit
+   without squeezing */
 @media (max-width: 1200px) {
   .dash-grid.comfy-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1720,10 +1685,9 @@ a.btn {
     font-size: 16px;
   }
 
-  /* the GPU side bars print their compact values: memory/power numbers
-     live only in the bar tooltip, and a tablet has no hover. The bar takes
-     the value's width («221/300» is wider than «17/32») instead of a fixed
-     column, so nothing overflows the strip */
+  /* the GPU side bars print their compact values: the numbers live only in
+     the tooltip and a tablet has no hover; the bar takes the value's width
+     so nothing overflows the strip */
   .gpu-bar {
     width: auto;
     min-width: 36px;
@@ -1740,9 +1704,9 @@ a.btn {
   }
 }
 
-/* two-row header up to tablet width: the status block (connection dot,
-   engine pill, clock) takes ~200-300 px and squeezes the five tabs into a
-   scrollless strip; from here down the tabs get a full-width second row */
+/* the status block (connection dot, engine pill, clock) squeezes the five
+   tabs into a scrollless strip; from here down the tabs get a full-width
+   second row */
 @media (max-width: 1100px) {
   .topbar {
     flex-wrap: wrap;
@@ -1769,9 +1733,8 @@ a.btn {
   }
 }
 
-/* phones: five labelled tabs (~530 px) do not fit even the full-width
-   second row; icons alone do. The label stays available as the button's
-   title (App.tsx) */
+/* phones: five labelled tabs do not fit even the full-width second row;
+   icons alone do. The label stays available as the button's title (App.tsx) */
 @media (max-width: 480px) {
   .nav-label {
     display: none;
@@ -1782,8 +1745,7 @@ a.btn {
   }
 }
 
-/* finger-sized targets on tablets and phones: tabs, period chips, row
-   buttons and the power bar were all below the ~44 px touch minimum */
+/* finger-sized targets on tablets and phones (~44 px touch minimum) */
 @media (pointer: coarse) {
   .nav-item {
     min-height: 44px;
@@ -1830,11 +1792,10 @@ a.btn {
 }
 
 /* ---- dashboard: CPU card split (everything else | per-core grid) ---- */
-/* two columns: left = the load stats + the small package-temperature graph
-   (one row) and the aggregate chart below; right = the per-core grid. Equal
-   widths keep the cores column wide enough for its 8×6 design grid (8 cells
-   need ~400 px) while the left fits the stats and the small temperature
-   graph; on a narrow window the cores wrap (CpuCores) before squeezing */
+/* left: load stats + the small package-temperature graph (one row) and the
+   aggregate chart below; right: the per-core grid. Equal widths keep the
+   cores column wide enough for its 8×6 design grid; on a narrow window the
+   cores wrap (CpuCores) before squeezing */
 .cpu-split {
   display: grid;
   grid-template-columns: minmax(340px, 1fr) minmax(0, 1fr);
@@ -1863,9 +1824,8 @@ a.btn {
   margin-bottom: 10px;
 }
 
-/* the temperature widget: a small bordered frame around a squeezed sparkline,
-   the current value overlaid on the graph; there is no caption text — the
-   name is the frame's tooltip */
+/* the temperature widget: a bordered frame around a sparkline with the
+   current value overlaid; no caption text — the name is the frame's tooltip */
 .cpu-temp {
   flex: 0 0 auto;
 }
@@ -1897,9 +1857,8 @@ a.btn {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* sixteen slot plates in one column would be ~1600 px of card; two
-     across halve it — the 176 px floor was designed for the full line
-     «prompt 262 144 tok», at ~146 px it wraps, which is fine */
+  /* sixteen slot plates in one column would be ~1600 px of card; two across
+     halve it (the 176 px floor wraps at ~146 px, which is fine) */
   .slots-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2001,8 +1960,7 @@ a.btn {
 /* ---- strata view: per-slot speed cells ---- */
 .speed-mini-grid {
   display: grid;
-  /* four equal columns stretched to the card width (auto-fit wrapped 2+2 /
-     2+1 on narrower cards, leaving the block misaligned); two columns below
+  /* four equal columns stretched to the card width; two columns below
      900 px — see the media query under this rule */
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
@@ -2015,29 +1973,21 @@ a.btn {
   }
 }
 
-/* two columns in the 1201-1599 band: the card sits beside the CPU card
-   and stretches to its height (the core grid is still three rows of
-   cells there), and four narrow cells would leave a quarter of the card
-   empty under their height-capped charts — a 2×2 grid of ~300 px cells
-   fills the row the way it always did */
+/* two columns in the 1201-1599 band: the card stretches to the CPU card's
+   height there, and four narrow cells would leave a quarter of it empty —
+   a 2×2 grid of ~300 px cells fills the row */
 @media (min-width: 1201px) and (max-width: 1599px) {
   .speed-mini-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-/* from 1600 up the base four columns return: the core grid has folded to
-   two rows by then, the card no longer stretches past its natural height
-   and the capped charts fill a single row of four (measured: 26 px slack
-   at 1600, none from 1920 up — four 926 px columns at 4K were two rows
-   of strips, which is what the user saw on a 4K screen) */
+/* from 1600 up the base four columns return: by then the core grid has folded
+   to two rows and the card stops stretching past its natural height */
 
-/* The «Скорость» card stretches to fill whatever the progress block leaves
-   in the right column (flex:1 with a min-height floor), so its charts eat
-   the free height instead of leaving a gap under them: card = flex column,
-   chart grid = flex:1, each cell and its chart a flex column with the wrap
-   taking the rest (floored by the height prop, so narrow layouts keep the
-   fixed 80 px). */
+/* The «Скорость» card stretches to fill whatever the progress block leaves:
+   card = flex column, chart grid = flex:1, each cell a flex column with the
+   wrap taking the rest (floored by the height prop) */
 .speed-card {
   display: flex;
   flex-direction: column;
@@ -2077,22 +2027,17 @@ a.btn {
   min-height: var(--fill-min, 20px);
 }
 
-/* Dashboard speed block: in the two-column row the CPU card must anchor the
-   row height, so the charts get a low shrink floor and stretch into whatever
-   the row leaves; the single-column stack keeps the design height (the
-   --fill-min var, i.e. the height prop) untouched */
+/* Dashboard speed block: the CPU card anchors the row height, so the charts
+   get a low shrink floor and stretch into whatever the row leaves; the
+   single-column stack keeps the design height untouched */
 @media (min-width: 1201px) {
   .dash-speed .chart-fill .chart-canvas-wrap {
     min-height: 120px;
   }
 }
 
-/* the charts of both «Скорость» blocks anchor to the cell bottom: the row
-   grows to the tallest cell (a legend wrapped to two lines), and with the
-   height cap binding the extra space stayed UNDER the capped chart — the
-   one-line-legend charts (2nd and 3rd) floated up while the two-line ones
-   touched the bottom. The free space now sits above the legend, so every
-   chart ends on the same line whatever its legend height */
+/* the charts anchor to the cell bottom: the free space sits above the
+   legend, so every chart ends on the same line whatever its legend height */
 .speed-card .chart-fill {
   justify-content: flex-end;
 }
@@ -2406,8 +2351,8 @@ a.btn {
   font-size: 12.5px;
 }
 
-/* the head carries the title and the toggle side by side: space-between
-   threw the button to the far edge of a wide card, away from «стадии» */
+/* the head carries the title and the toggle side by side (space-between
+   would throw the button to the far edge of a wide card) */
 .comfy-stages-head {
   display: flex;
   align-items: center;
@@ -2416,12 +2361,10 @@ a.btn {
 }
 
 /* one grid for the whole table instead of one per row: each column sizes to
-   the widest cell in it, so a long class name never ellipsises and every
-   row's columns still line up — per-row fixed tracks (11em / 14ch) truncated
-   names in browsers whose mono font measures «ch» narrower than its letters */
+   its widest cell, so a long class name never ellipsises and every row's
+   columns still line up */
 /* max-content, not auto: auto tracks absorb the leftover card width and
-   stretch the columns apart again — the table must stay as wide as its
-   content, whatever the card is */
+   stretch the columns apart — the table must stay as wide as its content */
 .comfy-stages-body {
   display: grid;
   grid-template-columns: max-content max-content max-content max-content;
@@ -2488,7 +2431,7 @@ a.btn {
 }
 
 /* the daemon's devices as compact chips: idx · name · VRAM + bar · util ·
-   temp · power — one line each, replacing the eight-column table */
+   temp · power — one line each */
 .comfy-devs {
   display: flex;
   flex-direction: column;
@@ -2628,9 +2571,8 @@ a.btn {
   /* header (~45 px) + view padding-top (14) + main bottom padding (24)
      + a little slack */
   height: calc(100vh - 86px);
-  /* mobile browsers: 100vh is the "large" viewport and the terminal's
-     bottom hides under the browser chrome — dvh tracks the visible one;
-     the vh line above stays as the fallback */
+  /* mobile browsers: 100vh is the "large" viewport and the terminal's bottom
+     hides under the browser chrome — dvh tracks the visible one */
   height: calc(100dvh - 86px);
   min-height: 420px;
 }
@@ -2815,13 +2757,10 @@ a.btn {
   margin-bottom: 10px;
 }
 
-/* the ledger is two-tone in both themes: metric words in amber (the theme
-   carries its own amber), numbers in --text (near-white on dark, near-black
-   on light) — digits in the same amber as the words merge into one smear,
-   and faint grey digits read as «no numbers here» */
-/* the engine's IO line sits between the state chips and the rate charts:
-   it keeps the raised surface but trims its own margins, and the dashboard
-   card trims the chips' and the charts' margins beside it, so the three
+/* the ledger is two-tone in both themes: metric words in amber, numbers in
+   --text — digits in the same amber as the words merge into one smear */
+/* the engine's IO line keeps the raised surface but trims its own margins
+   (the dashboard card trims the neighbouring blocks' too), so the three
    blocks read as one stack instead of three floating rows */
 .hint.tok-hints {
   color: var(--text);
@@ -2847,10 +2786,9 @@ a.btn {
 
 /* ------------------------------------------------------- hover hints -- */
 /* the hover-hint bubble (TipLayer in ui.tsx): the native title bubble's
-   behaviour — it sits next to the cursor — with the app's own skin. The
-   text lives in data-tip (the title attribute is gone, so only one bubble
-   can ever show). Fixed positioning: no scroll container clips it, unlike
-   a bubble anchored to the element. The bubble never takes the pointer */
+   behaviour with the app's own skin; the text lives in data-tip, so only one
+   bubble can show. Fixed positioning keeps it out of scroll containers'
+   clipping; the bubble never takes the pointer */
 .tip-float {
   position: fixed;
   z-index: 80;
@@ -2914,9 +2852,8 @@ a.btn {
 }
 .state-chip.reading.on i { background: var(--accent); }
 
-/* thinking gets its own cyan marker: the engine's reasoning phase has no
-   tokens or bar yet, so the chip is the only thing that says the request is
-   alive; cyan matches the badge tone the row uses for it */
+/* thinking gets its own cyan marker: during the reasoning phase the chip is
+   the only sign the request is alive; cyan matches the row's badge tone */
 .state-chip.thinking.on {
   color: var(--cyan);
   border-color: rgba(var(--cyan-rgb), 0.5);
@@ -2945,9 +2882,8 @@ a.btn {
 }
 .state-chip.error.on i { background: var(--red); }
 
-/* the in-flight count: a count, not a state — the pill keeps its shape but
-   sits a gap away from the state lamps; amber while something runs, the
-   base grey of an unlit lamp at rest */
+/* the in-flight count: a count, not a state — a gap separates it from the
+   state lamps; amber while something runs, grey at rest */
 .state-chip.live {
   margin-left: 14px;
 }
@@ -2993,14 +2929,11 @@ a.btn {
   margin-top: 6px;
 }
 
-/* the context-fill bar (components/CtxBar.tsx): «Скорость» in the Strata tab
-   and «Strata · скорость» on the dashboard — one label, the numbers and a
-   track. Red above FULL (90 %): a context that close leaves no room for the
-   next turn */
-/* the block sits flush under what precedes it (the stats row in the Strata
-   tab, the card head on the dashboard) and keeps a breath before the chips
-   or charts below: 10 px above read as a hole, 2 px below glued the bar to
-   the state chips */
+/* the context-fill bar (components/CtxBar.tsx): «Скорость» in the Strata tab,
+   «Strata · скорость» on the dashboard. Red above FULL (90 %): no room left
+   for the next turn */
+/* the block sits flush under what precedes it and keeps a breath before the
+   chips or charts below */
 .ctx-fill {
   margin: 0 0 8px;
 }
@@ -3377,13 +3310,10 @@ select.field {
 
 /* ---- Models: full-height panels where the split keeps two columns -------
    At the end of the file on purpose: the overrides must win the cascade
-   against the base .model-list / .log-body rules regardless of source
-   order. The section fills the viewport under the sticky top bar (its
-   height rides in --topbar-h, measured in App so a zoomed font cannot
-   miscount it) minus main's bottom padding — both panels stretch to the
-   full screen height and scroll inside their own bodies. Where the panels
-   stack (max-width: 1100 px) the query is off and both keep their natural
-   62vh sizes. */
+   against the base .model-list / .log-body rules. The section fills the
+   viewport under the sticky top bar (--topbar-h, measured in App) minus
+   main's bottom padding; where the panels stack (max-width: 1100 px) the
+   query is off and both keep their natural 62vh sizes. */
 @media (min-width: 1101px) {
   .models {
     /* fill exactly: viewport minus the sticky topbar, the view wrapper's
@@ -3425,10 +3355,9 @@ select.field {
 }
 
 /* ---- phones: the ComfyUI tab's wide blocks scroll inside their card ----
-   The daemon's device chips (idx · name · VRAM · bar · util · temp · power)
-   and the stage table (max-content grid columns) are wider than a phone
-   viewport; stretching the page sideways is worse than the request tables'
-   own horizontal scroll, so both blocks scroll inside the card here. */
+   The device chips and the stage table (max-content grid columns) are wider
+   than a phone viewport; they scroll inside the card instead of stretching
+   the page sideways. */
 @media (max-width: 640px) {
   .comfy-devs {
     overflow-x: auto;

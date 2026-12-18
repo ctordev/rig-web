@@ -20,14 +20,13 @@ const WINDOWS: { sec: number; label: string }[] = [
 
 const PCT_RANGE: [number, number] = [0, 100];
 
-// the util line is coloured by load (heat); the legend chip gradient is
-// derived from the same stops (heat.ts) so the two cannot drift apart. It is
-// derived at render time, not module scope, so a theme swap re-colours it.
+// The util line is coloured by load (heat); the legend chip gradient comes
+// from the same stops (heat.ts), derived at render time so a theme swap
+// re-colours it.
 
 // ------------------------------------------------------------- gpu side bars
-// Memory and power as vertical bars on the card's right edge, full height:
-// an icon instead of a text label, the exact numbers in the bar's tooltip.
-// The fill rises from the bottom like a level gauge; a missing sensor reads
+// Memory and power as vertical bars on the card's right edge: an icon
+// instead of a label, exact numbers in the tooltip. A missing sensor reads
 // as an empty track, never as a zero fill pretending to be data.
 const CHIP_ICON = (
   <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
@@ -105,9 +104,8 @@ const NET_SPECS: SeriesSpec[] = [
   { label: "tx, МиБ/с", color: C.blue, fill: FILL.blue },
 ];
 
-// the two rig daemons light up their row in both process tables: the
-// command line tells them apart (the image daemon runs under a venv python
-// whose name says nothing, but its path carries «comfyui»)
+// the two rig daemons light up their row in both process tables: the command
+// line tells them apart (the image daemon's path carries «comfyui»)
 function isHotProc(p: { name?: string; cmd: string }): boolean {
   const hay = `${p.name ?? ""} ${p.cmd}`.toLowerCase();
   return hay.includes("strata") || hay.includes("comfyui");
@@ -135,10 +133,9 @@ const STRATA_ANSWER_SPEC: SeriesSpec[] = [
 ];
 const STRATA_PREFILL_SPEC: SeriesSpec[] = [{ label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan }];
 
-// PCIe link traffic as a single aggregate line: the rx+tx sum — the load
-// of the link, the way %io on the disk card is the load of the disk. The
-// separate rx/tx numbers are deliberately not shown; a card without NVML
-// counters keeps nulls — a gap, not zero traffic
+// PCIe link traffic as a single aggregate line: the rx+tx sum — the load of
+// the link, like %io on the disk card. A card without NVML counters keeps
+// nulls — a gap, not zero traffic
 const PCIE_SPECS: SeriesSpec[] = [
   { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
 ];
@@ -165,10 +162,8 @@ function avg(arr: readonly (number | null | undefined)[] | undefined): number | 
 }
 
 // extra history kept to the LEFT of the window: the scrolling viewport edge
-// runs ahead of the newest sample (it is capped at t1 - VIEW_DELAY), so a
-// slice cut exactly at windowSec leaves a bare strip at the left edge whose
-// width stutters as the slice boundary steps with each sample — the line
-// looked torn off on the left
+// runs ahead of the newest sample, so a slice cut exactly at windowSec would
+// leave a stuttering bare strip at the left edge
 const LEAD_SEC = 6;
 
 function windowed(points: HistoryPoint[], windowSec: number): HistoryPoint[] {
@@ -185,10 +180,8 @@ export function Dashboard({
 }: {
   points: HistoryPoint[];
   /** newest LIVE SSE frame (the useSSE hook keeps it separate from the
-   *  history-seeded buffer): TASK.md requires `latest` to be formed from
-   *  live frames only — the /api/history projection is compact (no
-   *  disk.top, no work.queued/live), so reading it as "current state" lied
-   *  for the first second after page open */
+   *  history-seeded buffer): `latest` must be formed from live frames only —
+   *  the /api/history projection is compact, it would lie as "current state" */
   latest: StateSnapshot | null;
 }) {
   const [windowSec, setWindowSec] = useState(60); // default window: 1 min
@@ -196,9 +189,8 @@ export function Dashboard({
   const win = useMemo(() => windowed(points, windowSec), [points, windowSec]);
   const times = useMemo(() => win.map((p) => p.ts), [win]);
 
-  // A transient collector failure publishes `gpus: []`; the cards must not
-  // vanish (and the per-GPU columns must not collapse) for one bad tick. Keep
-  // the topology from the newest non-empty snapshot.
+  // A transient collector failure publishes `gpus: []`; keep the topology from
+  // the newest non-empty snapshot so the cards do not vanish for one bad tick.
   const gpus = useMemo(() => {
     if (latest?.gpus && latest.gpus.length > 0) return latest.gpus;
     for (let i = points.length - 1; i >= 0; i--) {
@@ -223,18 +215,13 @@ export function Dashboard({
     const netRx: (number | null)[] = [];
     const netTx: (number | null)[] = [];
     // per-GPU series are pre-sized to the window's max GPU count and kept
-    // index-aligned with `times` (same rule as the per-core NaN padding in
-    // CpuCores): a snapshot whose collector failed (nvidia-smi error ->
-    // honest []) reports fewer GPUs, and uPlot aligns series by index —
-    // a short array shifts every later sample one slot left and silently
-    // drops the newest one; pre-sizing also covers the recovery direction,
-    // where the series would otherwise start only at the first snapshot
-    // that lists GPUs again
-    // columns are keyed by the card's host idx, not by its position in the
-    // snapshot: a driver re-init reorders p.gpus between ticks and
-    // position-keyed history would slide between cards. The column order is
-    // the order of the cards drawn (the newest non-empty GPU list); a card
-    // reads column i at that same position
+    // index-aligned with `times`: a snapshot whose collector failed reports
+    // fewer GPUs, and uPlot aligns series by index — a short array shifts
+    // every later sample one slot left and drops the newest one; pre-sizing
+    // also covers the recovery direction
+    // columns are keyed by the card's host idx, not position: a driver re-init
+    // reorders p.gpus between ticks and position-keyed history would slide
+    // between cards
     const cols = gpus.map((g) => g.idx);
     const gpuUtil: (number | null)[][] = Array.from({ length: cols.length }, () => []);
     const gpuTemp: (number | null)[][] = Array.from({ length: cols.length }, () => []);
@@ -282,9 +269,8 @@ export function Dashboard({
 
   const topProcs = useMemo(() => {
     const top = [...(latest?.disk?.top ?? [])];
-    // the contract types read/write as numbers, but a null would poison the
-    // comparator with NaN and shuffle the top arbitrarily: rows missing a
-    // rate sink to the bottom instead
+    // a null rate would poison the comparator with NaN: rows missing a rate
+    // sink to the bottom instead
     const ioSum = (p: DiskTopProc): number => (p.read_mib_s ?? 0) + (p.write_mib_s ?? 0);
     top.sort((a, b) => {
       const aGap = a.read_mib_s == null || a.write_mib_s == null;
@@ -296,14 +282,11 @@ export function Dashboard({
   }, [latest]);
   const fss = latest?.disk?.fs ?? [];
   // the PCIe charts exist only where a card has a throughput source (NVML
-  // on NVIDIA, RSMI on AMD); a host without one hides them instead of
-  // drawing empty charts
+  // on NVIDIA, RSMI on AMD); a host without one hides them
   const pcieOk = gpus.some((g) => g.pcie_counters === true);
 
-  // engine IO ledger for the speed-card hint: the request count, the prompt
-  // total and the prompt-cache hold; cache is summed only when every slot
-  // reports it (same rule as the Strata tab — a partial sum must not read
-  // as the whole)
+  // engine IO ledger for the speed-card hint: cache is summed only when every
+  // slot reports it — a partial sum must not read as the whole
   const tokSlots = latest?.strata?.monitor?.work?.slots ?? [];
   const tokHeld = tokSlots
     .map((c) => c.held_tokens)
@@ -346,36 +329,28 @@ export function Dashboard({
   const cores = latest?.cpu?.cores_pct?.length ?? 0;
   const cpuNow = avg(latest?.cpu?.cores_pct);
 
-  // rates/active/PCIe history, shared with the Strata tab's copy (speedHist
-  // in api.ts): the zero-filled rate series — an engine whose state is KNOWN
-  // (loaded or stopped) is verifiably not generating, so idle stretches and
-  // model loads draw a flat zero instead of tearing the chart apart; only an
-  // unproven engine state (timed out) keeps the gap. The mean follows the
-  // plotted series; PCIe stays raw (link traffic without a monitor is
-  // unknowable, not zero).
+  // rates/active/PCIe history via speedHist (api.ts): the zero-filled rate
+  // series — a KNOWN engine state is verifiably not generating, so idle
+  // stretches draw a flat zero; only an unproven state (timed out) keeps the
+  // gap. The mean follows the plotted series; PCIe stays raw.
   const strataHist = useMemo(() => speedHist(points), [points]);
   const cpuTempNow = lastValue(d.cpuTemp);
 
-  // The speed tiles read the newest live frame only. Once the engine stops,
-  // every new snapshot carries monitor=null (rates=null), but the old
-  // buffer-wide lastValue kept the last pre-stop tok/s on screen for up to
-  // 20 minutes of ring buffer, so a stopped engine read as a busy one.
-  // Down -> "движок остановлен"; up + null rates -> "простаивает".
+  // The speed tiles read the newest live frame only: a buffer-wide lastValue
+  // kept the last pre-stop tok/s on screen for up to 20 minutes, so a stopped
+  // engine read as a busy one.
   const engineUp = latest?.strata?.engine?.up ?? false;
   const liveRates = engineUp ? (latest?.strata?.monitor?.rates ?? null) : null;
   const strataAns = liveRates?.answer_tok_s ?? null;
 
-  // engine state chips: the shared TaskChips row (the Strata tab's progress
-  // card renders the same component); a slot-less (parallel=0) model names
-  // its phase in the /metrics `live` block
+  // engine state chips: the shared TaskChips row; a slot-less (parallel=0)
+  // model names its phase in the /metrics `live` block
   const mon = latest?.strata?.monitor ?? null;
   const dashLive = mon?.work?.requests ?? [];
   const dashLiveOp = mon?.live ?? null;
   const dashOp = liveActive(dashLiveOp);
-  /* the same effective state the Strata tab's chips and rows use — the rules
-     live in effRequestState (api.ts); the hand-copied version this replaced
-     lacked the queued guard and lent the live block's state to every
-     slot-less row, so the two blocks' chips disagreed on the same snapshot */
+  /* the same effective state the Strata tab uses — the rules live in
+     effRequestState (api.ts) */
   const dashNewest =
     dashLive.length > 0
       ? dashLive.reduce((best, r) => ((r.admitted_at ?? 0) > (best.admitted_at ?? -1) ? r : best))
@@ -383,8 +358,7 @@ export function Dashboard({
   const dashTrackedId = dashNewest?.id ?? null;
   const dashEff = (r: MonitorRequest): string => effRequestState(r, dashTrackedId, dashLiveOp);
   /* the thinking phase can be shorter than the 1 Hz monitor: the shared hold
-     hook keeps the chip lit for two seconds after the last thinking sample,
-     as on the Strata tab */
+     hook keeps the chip lit for two seconds after the last sample */
   const dashPhaseThinking = (dashLiveOp?.phase ?? "") === "thinking";
   const dashThinkHold = useThinkHold(dashPhaseThinking);
   const dashThinkingShown = dashThinkHold.shown;
@@ -394,35 +368,27 @@ export function Dashboard({
     return s === "decoding" || s === "generating";
   }).length;
   const dashQueued = mon?.work?.queued ?? 0;
-  /* requests in flight: the count the old «активных запросов» chart drew as a
-     line, now a lamp beside the state chips */
+  /* requests in flight: a lamp beside the state chips */
   const dashInflight = mon?.work?.active ?? dashLive.length;
   const prefillRate = liveRates?.prefill_tok_s ?? null;
   /* a one-slot engine cannot parallelise: the Live lamp would sit at 0/1
-     forever, so it is hidden there (same rule as the Strata tab hiding its
-     slots grid and the active-request chart) */
+     forever, so it is hidden there */
   const dashSlotCount =
     mon?.work?.slots_effective ?? latest?.strata?.engine?.parallel ?? (mon?.work?.slots?.length ?? 0);
   const dashSolo = dashSlotCount <= 1;
   const dashErr = (mon?.recent ?? []).filter(
     (r) => r.finish === "error" && (latest?.ts ?? 0) - (r.time ?? 0) < 120,
   ).length;
-  // "stopped" is not "idle", and a dead monitor is not "idle" either: with
-  // the engine down the Idle chip must stay dark, and with the monitor
-  // silent every counter is empty while the Strata tab honestly says
-  // «Монитор недоступен» — the Idle lamp would lie over it
+  // "stopped" is not "idle", and a dead monitor is not "idle" either: with the
+  // engine down the Idle chip stays dark; with the monitor silent every
+  // counter is empty (the Strata tab says «Монитор недоступен»)
   const dashIdle =
     engineUp && mon != null && !dashOp && dashLive.length === 0 && dashQueued === 0;
 
   // speed-card badge: engine down (warn), idle (dim), otherwise ok with the
-  // rate the engine reports right now. The old form read the answer rate
-  // alone, so a pure prefill — reading, no tokens answered yet — showed
-  // «движок простаивает» under lit Reading/Generating chips. latest===null
-  // (the first ~500 ms after page open, before the first live frame) reads
-  // neutral — a fresh page must not flash "stopped" while connecting.
-  // The badge text is English, like the state lamps it summarises, and the
-  // tone follows the state: grey at rest, cyan while reading (the prefill
-  // chart's colour), green while answering, red when the engine is down,
+  // rate the engine reports right now. latest===null reads neutral — a fresh
+  // page must not flash "stopped" while connecting. Tone follows the state:
+  // grey at rest, cyan while reading, green while answering, red when down,
   // amber when the monitor cannot say
   const speedBadge: { tone: "ok" | "warn" | "err" | "info" | "dim"; text: string } =
     latest == null
@@ -457,10 +423,9 @@ export function Dashboard({
 
       <div className="dash-grid">
         <Card title="ЦП" badge={<Badge tone={cores ? "info" : "dim"}>{cores} ядер</Badge>}>
-          {/* two columns: left = everything else (load stats + the small
-              package-temperature graph on one row, then the aggregate chart),
-              right = the per-core grid. The temperature graph never sits over
-              the cores */}
+          {/* two columns: left = load stats + package temperature + aggregate
+              chart, right = the per-core grid; the temperature graph never
+              sits over the cores */}
           <div className="cpu-split">
             <div className="cpu-col cpu-col-fill">
               <div className="cpu-toprow">
@@ -472,9 +437,8 @@ export function Dashboard({
                     { label: "load 15", value: fmtNum(latest?.cpu?.load15, 2) },
                   ]}
                 />
-                {/* temperature: no caption text (the label is a tooltip), the
-                    value sits on the graph, the graph is squeezed into a small
-                    frame; same y-bounds as the GPU temperature charts */}
+                {/* temperature: no caption (the label is a tooltip), the value
+                    sits on the graph; same y-bounds as the GPU temp charts */}
                 <div className="cpu-temp" data-tip="температура процессора (пакет)">
                   <div className="cpu-temp-frame">
                     <span
@@ -523,10 +487,9 @@ export function Dashboard({
             error={dashErr}
             live={dashSolo ? undefined : dashInflight}
           />
-          {/* the engine IO ledger: every counter the monitor reports —
-              output total, input, cache hold, request count — on one
-              two-tone line; the same numbers, one per line plus the
-              plain-language gloss, ride in the hover bubble (data-tip) */}
+          {/* the engine IO ledger: every counter the monitor reports on one
+              line; the same numbers plus a plain-language gloss ride in the
+              hover bubble (data-tip) */}
           <div
             className="hint tok-hints"
             data-tip={[
@@ -550,13 +513,9 @@ export function Dashboard({
             <span className="tok">запросов</span>{" "}
             {fmtCount(tokTotals.requests ?? null)}
           </div>
-          {/* The CPU card anchors the row height. The speed block no longer
-              anchors it back: its charts are fill-mode with a low shrink
-              floor in the two-column row (.dash-speed), so the row stays at
-              the CPU's natural height and the charts stretch into it instead
-              of stretching the CPU */}
-          {/* the active-request line is gone: its count lives in the Workers
-              lamp beside the state chips now, so three charts fill the row */}
+          {/* The CPU card anchors the row height; the speed block does not
+              anchor it back: its charts are fill-mode with a low shrink floor
+              in the two-column row, so they stretch into the CPU's height */}
           <div className={`speed-mini-grid${pcieOk ? " speed-mini-grid-3" : " speed-mini-grid-2"}`}>
             <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={STRATA_ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
             <Chart times={strataHist.times} values={[strataHist.pre0]} specs={STRATA_PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
@@ -569,10 +528,9 @@ export function Dashboard({
         {gpus.length > 0 && (
           <div
             className="dash-gpus"
-            // до трёх карт — один ряд во всю ширину дашборда; больше трёх
-            // читаются по две в ряд (каждой карте нужно место для двух
-            // графиков), поэтому CSS-дефолт — две колонки, а узкий ряд
-            // задаётся здесь по фактическому числу карт
+            // до трёх карт — один ряд; больше трёх читаются по две в ряд
+            // (каждой карте нужно место для двух графиков), поэтому узкий
+            // ряд задаётся здесь по фактическому числу карт
             style={{ gridTemplateColumns: `repeat(${gpus.length <= 3 ? gpus.length : 2}, minmax(0, 1fr))` }}
           >
             {gpus.map((g, i) => {
@@ -611,9 +569,8 @@ export function Dashboard({
                     </Badge>
                   )}
                 >
-                  {/* charts on the left, memory/power as full-height side bars on
-                      the right edge: bars instead of charts, icons instead of
-                      text labels, exact numbers in the bar's tooltip */}
+                  {/* charts on the left, memory/power as full-height side bars
+                      on the right; exact numbers in the bar's tooltip */}
                   <div className="gpu-card-body">
                     <div className="gpu-charts">
                       {/* загрузка — цвет линии зависит от значения (зелёный->красный);
@@ -628,9 +585,8 @@ export function Dashboard({
                         yRange={PCT_RANGE}
                         fmt={(v) => fmtNum(v, 0)}
                       />
-                      {/* row 2: температура | PCI-обмен — the PCIe chart
-                          only where the card has a throughput source;
-                          otherwise the temperature chart takes the row */}
+                      {/* row 2: температура | PCI-обмен — the PCIe chart only
+                          where the card has a throughput source */}
                       <div className={`gpu-grid${g.pcie_counters ? "" : " gpu-grid-1"}`}>
                         <Chart
                           times={times}
@@ -671,10 +627,8 @@ export function Dashboard({
           </Card>
         )}
 
-        {/* RAM + сеть share one card, network and memory charts inside it;
-            the captions above them («память, ГиБ», «сеть, МиБ/с») are gone —
-            the chart legends carry the same text; Диск keeps the third
-            column; «Процессы» the middle one */}
+        {/* RAM + сеть share one card: the chart legends carry the captions;
+            Диск keeps the third column, «Процессы» the middle one */}
         <div className="dash-row3">
           <Card
             className="ram-card"
@@ -752,9 +706,8 @@ export function Dashboard({
             </div>
           </Card>
 
-          {/* same story: чтение/запись/%io all have a legend series, so the
-              Stats row and the rates badge were duplicates; the per-process
-              table below stays — it shows what no legend can */}
+          {/* чтение/запись/%io all have a legend series; the per-process table
+              below stays — it shows what no legend can */}
           <Card title="Диск">
             {fss.length > 0 && (
               <div className="fs-list">
@@ -806,9 +759,6 @@ export function Dashboard({
                 </table>
               </div>
             </Disclosure>
-            {/* the hint about read/write ordering and the highlighted rows
-                was removed: the table header and the row colours already
-                say it, and the line only cost height */}
           </Card>
         </div>
 

@@ -140,11 +140,11 @@ function TermPane({
     const onData = term.onData((d) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(d));
     });
-    // xterm only receives keys while its hidden textarea has focus; a click
-    // anywhere non-interactive (card title, hint, chart) used to strand the
-    // keystrokes, so reclaim focus for the terminal on every such click —
-    // but only for the ACTIVE pane: with several terminals mounted, every
-    // pane re-focusing would hand the keyboard to the last-mounted one
+    // xterm only receives keys while its hidden textarea has focus; reclaim
+    // focus for the terminal on every click on a non-interactive element
+    // (card title, hint, chart) — but only for the ACTIVE pane: with several
+    // terminals mounted, every pane re-focusing would hand the keyboard to
+    // the last-mounted one
     const refocus = (ev: PointerEvent) => {
       const t = ev.target as HTMLElement | null;
       if (t && t.closest("button, a, input, select, textarea:not(.xterm-helper-textarea)")) return;

@@ -1,9 +1,7 @@
 // The state-lamp row of the engine's live work: shared by the dashboard's
-// speed card and the Strata tab's progress card, so a lamp can never
-// disagree between the two views (the JSX was hand-copied and drifted).
-// The chip words stay the engine's own (Idle/Queued/Reading/Thinking/
-// Generating/Error) — they name the engine's states, like the cap(state)
-// badges in the request rows do.
+// speed card and the Strata tab's progress card, so a lamp can never disagree
+// between the two views. The chip words stay the engine's own (Idle/Queued/
+// Reading/Thinking/Generating/Error).
 
 import { useEffect, useState } from "react";
 
@@ -23,10 +21,9 @@ export function TaskChips({
   reading: number;
   generating: number;
   thinking: boolean;
-  /** the tracked request's slot, printed next to Thinking when known —
-   *  the live block follows the newest admitted request only, so the chip
-   *  can name the one stream it actually tracks (the dashboard has no slot
-   *  concept and passes nothing) */
+  /** the tracked request's slot, printed next to Thinking when known — the
+   *  live block follows the newest admitted request only (the dashboard has
+   *  no slot concept and passes nothing) */
   thinkSlot?: number | null;
   /** finished-with-error requests of the last two minutes */
   error: number;
@@ -51,8 +48,7 @@ export function TaskChips({
       </span>
       <span className={`state-chip error${error > 0 ? " on" : ""}`}><i />Error</span>
       {/* the in-flight count, apart from the state lamps: a count, not a
-          state, so it keeps the pill but a gap before it; amber while
-          something runs, grey at rest */}
+          state; amber while something runs, grey at rest */}
       {live != null && (
         <span
           className={`state-chip live${live > 0 ? " on" : ""}`}
@@ -66,12 +62,10 @@ export function TaskChips({
 }
 
 /**
- * The thinking phase can be shorter than the monitor's 1 Hz sampling
- * (measured on the rig: thinking lasted ~1.1 s between reading and
- * answering), so a sample that does catch it renders a flash no human sees.
- * The hook holds the lamp for two seconds after the last thinking sample —
- * the hold both views' chips use. `slot` (when given) is held alongside, so
- * the «· S N» suffix names the stream the phase was last seen on.
+ * The thinking phase can be shorter than the monitor's 1 Hz sampling, so a
+ * sample that does catch it renders a flash no human sees. The hook holds the
+ * lamp for two seconds after the last thinking sample. `slot` (when given) is
+ * held alongside, so the «· S N» suffix names the stream it was seen on.
  */
 export function useThinkHold(
   phaseThinking: boolean,
@@ -86,8 +80,7 @@ export function useThinkHold(
     }
   }, [phaseThinking, slot]);
   // Date.now() at render: the hold expires without a timer (the SSE tick
-  // re-renders twice a second anyway) — the hand-rolled copies read it the
-  // same way
+  // re-renders twice a second anyway)
   const shown = phaseThinking || Date.now() - seenAt < 2000;
   return { shown, slot: heldSlot };
 }
