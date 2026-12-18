@@ -32,6 +32,14 @@ Source lives here; the rig only receives deploys.
 - No `git push` to remotes; deploys go over ssh/rsync (see `deploy/README.md`).
 - The backend must degrade gracefully when the engine is down:
   `strata.engine.up=false`, UI shows "engine stopped", never a 500.
+- Code language (rule for this project): comments, docstrings, `argparse`
+  help, exception/error texts, API error bodies and log messages are written
+  in **English** — backend, frontend, shell scripts, tests, new code included.
+  Russian stays only where a human reads it as UI or as a document:
+  user-facing strings in `web/src/**`, and the markdown docs (`TASK.md`,
+  `README.md`, `deploy/README.md`, this file). Existing Russian code texts are
+  migrated to English, not kept as exceptions; a comment states the rule, not
+  the history of the change.
 - `server/collectors/usage.py` is a facade (G5) over `usage_store` /
   `usage_speeds` / `usage_ingest` / `usage_stats`: production code keeps
   importing `from collectors import usage` — do not rewrite those imports to
