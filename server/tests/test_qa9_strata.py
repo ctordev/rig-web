@@ -10,8 +10,10 @@ Throttled gates.
 Stdlib unittest only, no network; thread boundaries are synchronised with
 Barrier/Event and an injected clock, never with sleep races.
 """
+import json
 import logging
 import re
+import tempfile
 import threading
 import time
 import unittest
@@ -282,6 +284,70 @@ class ListScanSingleFlightTests(unittest.TestCase):
                          [fakes._FAKE_CURRENT])
 
 
+# ------------------------------------------------------- starter config paths
+class ScanConfigPathTests(unittest.TestCase):
+    """A starter's relative --config path resolves against the starters
+    directory as a whole: a subdirectory is kept; by name the config is
+    looked up only when the given path does not resolve ("$D/strata-x.json"
+    from a shell variable is not a path at all)."""
+
+    def setUp(self):
+        self._old_dir = config.STRATA_DIR
+        self._old_cache = dict(strata._LIST_CACHE)
+        self.addCleanup(self._restore)
+        self.tmp = tempfile.TemporaryDirectory(prefix="rig-web-qa-cfgpath-")
+        self.root = Path(self.tmp.name)
+        config.STRATA_DIR = self.root
+
+    def _restore(self):
+        config.STRATA_DIR = self._old_dir
+        strata._LIST_CACHE.update(**self._old_cache)
+
+    def _starter(self, body: str, config_rel: str, cfg: dict):
+        cfg_file = self.root / config_rel
+        cfg_file.parent.mkdir(parents=True, exist_ok=True)
+        cfg_file.write_text(json.dumps(cfg), encoding="utf-8")
+        (self.root / "run-x.sh").write_text(
+            "#!/bin/sh\nexec serve/server.py " + body + "\n",
+            encoding="utf-8")
+
+    def _scan(self):
+        strata._LIST_CACHE.update(ts=0.0, data=None)
+        return strata.list_models()["items"]
+
+    def test_relative_config_with_subdirectory_is_found(self):
+        self._starter('--config ./configs/strata-sub.json',
+                      "configs/strata-sub.json",
+                      {"model_name": "sub-model",
+                       "args": ["--max-ctx", "4096"]})
+        items = self._scan()
+        self.assertEqual([it["id"] for it in items], ["sub-model"])
+        self.assertEqual(items[0]["context"], 4096)
+        # the config field is the file name (API contract), not a path
+        self.assertEqual(items[0]["config"], "strata-sub.json")
+
+    def test_unresolvable_path_falls_back_to_name(self):
+        # a path through a shell variable does not resolve: the config sits
+        # next to the starter, resolve by name (behavior unchanged)
+        self._starter('--config "$D/strata-sub.json"',
+                      "strata-sub.json",
+                      {"model_name": "flat-model"})
+        items = self._scan()
+        self.assertEqual([it["id"] for it in items], ["flat-model"])
+
+    def test_absolute_config_path_still_wins(self):
+        sub = self.root / "configs"
+        sub.mkdir()
+        cfg_file = sub / "strata-abs.json"
+        cfg_file.write_text(json.dumps({"model_name": "abs-model"}),
+                            encoding="utf-8")
+        (self.root / "run-x.sh").write_text(
+            "#!/bin/sh\nexec serve/server.py --config "
+            + str(cfg_file) + "\n", encoding="utf-8")
+        items = self._scan()
+        self.assertEqual([it["id"] for it in items], ["abs-model"])
+
+
 # ---------------------------------------------------------------- collector side
 class CollectorSeparationTests(unittest.TestCase):
     """The collector plugin knows nothing of the control plane."""
@@ -327,6 +393,114 @@ class CollectorSeparationTests(unittest.TestCase):
                                lambda: _engine_down()):
             snap = sc.collect()
         self.assertIsNone(snap["strata"]["engine"]["loading"])
+
+
+# ---------------------------------------------------------- stop poll vs lock
+class StopPollOutsideLockTests(unittest.TestCase):
+    """The fresh engine poll in stop_model must not hold _ctl_lock — the same
+    rule as start_model (K4): the 2 Hz SSE tick (loading_state every 500 ms)
+    must not hang for the duration of the poll (up to ~1 s urlopen timeout)."""
+
+    def setUp(self):
+        self._old = {k: getattr(config, k)
+                     for k in ("FAKE", "STRATA_DIR", "STOP_SCRIPT")}
+        self.tmp = tempfile.TemporaryDirectory(prefix="rig-web-qa-stoplock-")
+        self.root = Path(self.tmp.name)
+        _bootstrap.write_marker_stop(self.root)  # the stop script is in place
+        config.FAKE = False
+        config.STRATA_DIR = self.root
+        config.STOP_SCRIPT = "rig-stop.sh"
+        with strata._ctl_lock:
+            strata._starting.clear()
+            strata._stopping.clear()
+            strata._start_procs.clear()
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        for k, v in self._old.items():
+            setattr(config, k, v)
+        with strata._ctl_lock:
+            strata._starting.clear()
+            strata._stopping.clear()
+            strata._start_procs.clear()
+        self.tmp.cleanup()
+
+    def test_poll_runs_outside_the_control_lock(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_poll():
+            entered.set()
+            release.wait(timeout=10)
+            return {"known": True, "up": True, "reason": "ok",
+                    "model_id": "B", "state": "loading", "context": 1,
+                    "parallel": 1, "port": config.ENGINE_PORT}
+
+        results: list = []
+        # a stop during a load: the _starting["B"] guard does not give a 409
+        # but performs the stop (TASK.md contract)
+        with strata._ctl_lock:
+            strata._starting["B"] = time.monotonic()
+        patches = [
+            mock.patch.object(strata, "find_model",
+                              lambda mid: {"id": mid, "starter": "run-b.sh"}),
+            mock.patch.object(strata, "_engine_state_fresh", slow_poll),
+            mock.patch.object(strata, "_run_capped",
+                              lambda cmd, **kw: (0, b"")),
+            mock.patch.object(strata.lastmodel, "mark_stopped",
+                              lambda mid: None),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        t = threading.Thread(
+            target=lambda: results.append(strata.stop_model("B")))
+        t.start()
+        try:
+            self.assertTrue(entered.wait(timeout=5),
+                            "the engine poll never started")
+            # while the poll is in flight the lock must be free:
+            # loading_state() (the SSE tick) takes it
+            acquired = strata._ctl_lock.acquire(timeout=1.0)
+            if acquired:
+                strata._ctl_lock.release()
+            self.assertTrue(acquired,
+                            "_ctl_lock is held during the engine poll "
+                            "in stop_model")
+        finally:
+            release.set()
+            t.join(timeout=10)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].get("ok"), results[0])
+        with strata._ctl_lock:
+            self.assertNotIn("B", strata._starting)
+            self.assertEqual(strata._stopping, {})
+
+    def test_unknown_engine_still_refuses_the_stop(self):
+        # TASK.md contract: known=false — 503 and the stop is NOT performed
+        # (the poll now runs outside the lock, but that does not cancel the
+        # refusal to decide)
+        calls: list = []
+        with strata._ctl_lock:
+            strata._starting["B"] = time.monotonic()
+        patches = [
+            mock.patch.object(strata, "find_model",
+                              lambda mid: {"id": mid, "starter": "run-b.sh"}),
+            mock.patch.object(strata, "_engine_state_fresh",
+                              lambda: {"up": False, "known": False,
+                                       "reason": "timeout", "model_id": ""}),
+            mock.patch.object(strata, "_run_capped",
+                              lambda cmd, **kw: calls.append(cmd)),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        res = strata.stop_model("B")
+        self.assertEqual(res.get("code"), 503, res)
+        self.assertEqual(calls, [])  # neither the script nor the native stop
+        with strata._ctl_lock:
+            self.assertEqual(strata._stopping, {})
+            self.assertIn("B", strata._starting)  # the load guard is intact
 
 
 # ----------------------------------------------------------------- hub side

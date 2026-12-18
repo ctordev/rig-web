@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The shared util components: TTLCache, atomic_write, Throttled, BoundedQueue.
+"""The shared util components: TTLCache, atomic_write, Throttled, BoundedQueue,
+starter_args.parse_config.
 
 Stdlib unittest only, no network; thread boundary cases are synchronised
 with Barrier/Event, never with sleep races.
@@ -17,6 +18,7 @@ import _bootstrap
 _bootstrap.ensure_test_env()
 
 import collectors  # noqa: E402
+import starter_args  # noqa: E402
 from collectors._util import (  # noqa: E402
     BoundedQueue,
     TTLCache,
@@ -512,6 +514,73 @@ class BoundedQueueTest(unittest.TestCase):
         self.assertEqual(q.snapshot(), [])
         self.assertEqual(len(q), 0)
         self.assertEqual(q.bytes, 0)
+
+
+# --------------------------------------------------- starter_args.parse_config
+class ParseConfigTests(unittest.TestCase):
+    """The single parse of the run knobs from the JSON config: the model
+    list and the settings form read them from one place and cannot drift."""
+
+    def test_flags_win_over_top_level_fields(self):
+        # args is what really goes to the command line and what the PUT
+        # edits: an explicit flag beats the legacy top-level field
+        got = starter_args.parse_config({
+            "model_name": "m", "parallel": 16,
+            "args": ["--parallel", "4", "--max-context", "262144"]})
+        self.assertEqual(got["parallel"], 4)
+        self.assertEqual(got["context"], 262144)
+        self.assertEqual(got["model_name"], "m")
+
+    def test_top_level_fallback(self):
+        got = starter_args.parse_config({
+            "model_name": "m", "max_context_length": 8192,
+            "n_parallel": 2})
+        self.assertEqual(got["context"], 8192)
+        self.assertEqual(got["parallel"], 2)
+        got = starter_args.parse_config({"context_length": 1234})
+        self.assertEqual(got["context"], 1234)
+
+    def test_all_context_spellings(self):
+        for flag in ("--max-context", "--max-ctx", "--ctx"):
+            with self.subTest(flag=flag):
+                got = starter_args.parse_config({"args": [flag, "4096"]})
+                self.assertEqual(got["context"], 4096)
+
+    def test_zero_flag_does_not_fall_through(self):
+        # a 0 in the flag is a value (the engine default), not "no flag":
+        # the top-level field must not resurrect the old number
+        got = starter_args.parse_config({
+            "max_context_length": 8192,
+            "args": ["--max-context", "0"]})
+        self.assertEqual(got["context"], 0)
+
+    def test_garbage_values_never_raise(self):
+        # "auto"/null/broken value — 0, not an exception: one bad entry must
+        # not empty the whole model list
+        got = starter_args.parse_config({"args": ["--parallel", "auto"]})
+        self.assertEqual(got["parallel"], 0)
+        got = starter_args.parse_config({"parallel": None,
+                                         "max_context_length": "x"})
+        self.assertEqual((got["parallel"], got["context"]), (0, 0))
+
+    def test_non_dict_config_is_zeros(self):
+        for raw in (None, "[1, 2]", 42):
+            with self.subTest(raw=raw):
+                self.assertEqual(
+                    starter_args.parse_config(raw),
+                    {"model_name": "", "parallel": 0, "context": 0,
+                     "prefill": 0})
+
+    def test_model_name_shapes(self):
+        self.assertEqual(
+            starter_args.parse_config({"name": "x"})["model_name"], "x")
+        self.assertEqual(
+            starter_args.parse_config({"model": {"name": "y"}})["model_name"],
+            "y")
+
+    def test_prefill_from_args(self):
+        got = starter_args.parse_config({"args": ["--prefill", "150"]})
+        self.assertEqual(got["prefill"], 150)
 
 
 if __name__ == "__main__":

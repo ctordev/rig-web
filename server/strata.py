@@ -82,9 +82,12 @@ from strata_ctl import (  # noqa: E402,F401 - the facade re-export contract
 # ---- resume plane: auto-start of the last model ---------------------------
 from strata_resume import (  # noqa: E402,F401 - the facade re-export contract
     _RESUME_POLL_SEC,
+    _RESUME_THREAD_NAME,
     _RESUME_WAIT_SEC,
     _resume_engine,
+    _resume_stop,
     _resume_worker,
     resume_once,
     start_resume_thread,
+    stop_resume_thread,
 )

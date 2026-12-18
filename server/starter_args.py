@@ -1,10 +1,15 @@
-"""Единый разбор ``args`` стартера Strata.
+"""Single parse of a Strata starter's ``args``.
 
-Конфиги встречаются в двух формах: нормальный JSON-список аргументов и строка,
-которую надо разобрать shell-подобно.  Setup иногда дополнительно заключает
-каждый токен списка в кавычки (``["\"--parallel\"", "\"4\""]``).  Здесь эти
-формы приводятся к одному виду, а флаги читаются/меняются одинаково и для
-``--flag value``, и для ``--flag=value``.
+Configs come in two shapes: a normal JSON list of arguments and a string that
+must be parsed shell-style. Setup sometimes additionally wraps every token of
+the list in quotes (``["\\"--parallel\\"", "\\"4\\""]``). Here both shapes are
+brought to one form, and flags are read/replaced the same way for
+``--flag value`` and ``--flag=value``.
+
+Besides args the module keeps the shared parse of the run knobs from the
+model JSON config (:func:`parse_config`): the model list (strata_scan) and
+the settings form (model_settings) read them from one source and cannot
+drift apart.
 """
 from __future__ import annotations
 
@@ -13,10 +18,10 @@ from collections.abc import Iterable
 
 
 def _strip_outer_quotes(token: str) -> str:
-    """Снять парные внешние кавычки, оставшиеся от setup-генератора.
+    """Strip the matching outer quotes left by the setup generator.
 
-    Внутри токена кавычки не трогаем: в списке аргументов они уже часть
-    значения, а не синтаксис shell.
+    Quotes inside the token are left alone: in an argument list they are part
+    of the value, not shell syntax.
     """
     value = token.strip()
     while len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
@@ -25,12 +30,12 @@ def _strip_outer_quotes(token: str) -> str:
 
 
 def normalize_args(raw) -> list[str]:
-    """Привести ``raw`` к списку строковых аргументов.
+    """Bring ``raw`` to a list of string arguments.
 
-    Строка разбирается через :func:`shlex.split`; при битом quoting остаётся
-    консервативный fallback на ``.split()`` (лучше показать аргументы, чем
-    уронить весь список моделей).  Для list/tuple снимаются только парные
-    внешние кавычки каждого токена.
+    A string is parsed with :func:`shlex.split`; on broken quoting a
+    conservative ``.split()`` fallback stays (better to show the arguments
+    than to crash the whole model list). For list/tuple only the matching
+    outer quotes of each token are stripped.
     """
     if isinstance(raw, str):
         try:
@@ -50,11 +55,11 @@ def _flags(flags: str | Iterable[str]) -> tuple[str, ...]:
 
 
 def _parse_value(text: str) -> int | None:
-    """Числовое значение флага; отрицательное — как нечисловое.
+    """Numeric flag value; a negative one counts as non-numeric.
 
-    Отрицательные context/parallel/prefill движок не понимает: прочитать
-    их как значение — значит показать в форме настроек бессмыслицу и при
-    сохранении записать её обратно в конфиг."""
+    The engine does not understand negative context/parallel/prefill: reading
+    one as a value would mean showing nonsense in the settings form and
+    writing it back into the config on save."""
     try:
         value = int(float(text))
     except (TypeError, ValueError, OverflowError):
@@ -63,11 +68,11 @@ def _parse_value(text: str) -> int | None:
 
 
 def arg_get(args: list[str], flags: str | Iterable[str]) -> int | None:
-    """Значение флага (``--flag value`` или ``--flag=value``).
+    """The flag's value (``--flag value`` or ``--flag=value``).
 
-    Возвращается последнее вхождение: именно оно выигрывает при запуске, если
-    в старом конфиге уже накопились дубли.  Нечисловое, отрицательное или
-    отсутствующее значение даёт ``None``.
+    The last occurrence wins: that is the one the launch honours when an old
+    config has accumulated duplicates. A non-numeric, negative or missing
+    value yields ``None``.
     """
     names = _flags(flags)
     found: int | None = None
@@ -91,16 +96,16 @@ def arg_get(args: list[str], flags: str | Iterable[str]) -> int | None:
 
 
 def arg_drop(args: list[str], flags: str | Iterable[str]) -> list[str]:
-    """Убрать все вхождения флагов вместе с их значениями."""
+    """Remove every occurrence of the flags together with their values."""
     names = _flags(flags)
     out: list[str] = []
     i = 0
     while i < len(args):
         arg = args[i]
         if arg in names:
-            # Отдельное значение может отсутствовать (битый хвост конфига)
-            # или на его месте может стоять следующий флаг — тогда убираем
-            # только сам флаг, не съедая соседа.
+            # The separate value may be missing (a broken config tail) or the
+            # next flag may stand in its place — then remove only the flag
+            # itself, never eating the neighbour.
             has_value = i + 1 < len(args) and not args[i + 1].startswith("--")
             i += 2 if has_value else 1
             continue
@@ -114,10 +119,11 @@ def arg_drop(args: list[str], flags: str | Iterable[str]) -> list[str]:
 
 def arg_set(args: list[str], flags: str | Iterable[str],
             value: int) -> list[str]:
-    """Заменить флаг одним вхождением; ``value <= 0`` удаляет его.
+    """Replace the flag with a single occurrence; ``value <= 0`` removes it.
 
-    Позиция первого вхождения сохраняется, остальные дубли удаляются.  Если
-    флага не было, каноническая форма ``--flag value`` добавляется в конец.
+    The position of the first occurrence is kept, the other duplicates are
+    removed. If the flag was not there, the canonical ``--flag value`` form
+    is appended at the end.
     """
     names = _flags(flags)
     if not names:
@@ -150,4 +156,65 @@ def arg_set(args: list[str], flags: str | Iterable[str],
         i += 1
     if not inserted:
         out += [canonical, str(value)]
+    return out
+
+
+# ------------------------------------------------------------------ run config
+# The same knob under different build spellings: --max-context (GGUF builds),
+# --max-ctx (.strata builds), --ctx (ling32). The spelling table exists once
+# for the whole server: the settings form (model_settings._ARG_FLAGS) and the
+# model list (strata_scan) read the knobs only through it.
+CONTEXT_FLAGS = ("--max-context", "--max-ctx", "--ctx")
+PARALLEL_FLAGS = ("--parallel",)
+PREFILL_FLAGS = ("--prefill",)
+
+# Top-level JSON-config fields where setup sometimes wrote the knobs instead
+# of args flags (qwen4: "parallel"/"n_parallel"; older builds:
+# max_context_length/context_length).
+_PARALLEL_TOP_KEYS = ("parallel", "n_parallel")
+_CONTEXT_TOP_KEYS = ("max_context_length", "context_length")
+
+
+def _top_level_int(raw: dict, keys) -> int | None:
+    """The first integer from the config's top-level fields; None if there is
+    none.
+
+    bool/"auto"/null values do not count — the next key is tried."""
+    for key in keys:
+        value = raw.get(key)
+        if isinstance(value, bool) or value is None:
+            continue
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def parse_config(raw) -> dict:
+    """The run knobs from a model JSON config: model_name, parallel, context,
+    prefill.
+
+    One parse shared by the model list (strata_scan._parse_config) and the
+    settings form, so the list and the form cannot drift apart. Every knob
+    follows the same rule: an explicit flag in args beats the legacy
+    top-level field (a 0 in the flag is also a value — the engine's default —
+    and does not fall through to the top-level field); a knob found nowhere
+    is 0. A non-dict config (None, list) yields zeros."""
+    out = {"model_name": "", "parallel": 0, "context": 0, "prefill": 0}
+    if not isinstance(raw, dict):
+        return out
+    name = raw.get("model_name") or raw.get("name")
+    if not name and isinstance(raw.get("model"), dict):
+        name = raw["model"].get("name")
+    out["model_name"] = str(name or "")
+    args = normalize_args(raw.get("args") or [])
+    for key, flags, top_keys in (
+            ("parallel", PARALLEL_FLAGS, _PARALLEL_TOP_KEYS),
+            ("context", CONTEXT_FLAGS, _CONTEXT_TOP_KEYS),
+            ("prefill", PREFILL_FLAGS, ())):
+        found = arg_get(args, flags)
+        if found is None and top_keys:
+            found = _top_level_int(raw, top_keys)
+        out[key] = found or 0
     return out

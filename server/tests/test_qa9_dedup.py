@@ -4,6 +4,7 @@ edit cannot silently re-introduce a second copy of the logic it replaced.
 
 Stdlib unittest only; no network, no prod, no git writes.
 """
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -204,7 +205,7 @@ class SettingsContractK13Tests(unittest.TestCase):
         self.assertEqual(resp.get("code"), 400)
         # the legacy HTTP face for direct callers
         self.assertEqual(getattr(resp, "status_code", 200), 400)
-        self.assertIn("роль", resp.body.decode("utf-8"))
+        self.assertIn("unknown GPU role", resp.body.decode("utf-8"))
 
     def test_missing_model_is_a_404_dict_on_both_paths(self):
         for resp in (model_settings.write_settings("nope", self._body()),
@@ -213,6 +214,74 @@ class SettingsContractK13Tests(unittest.TestCase):
             self.assertFalse(resp.get("ok"))
             self.assertEqual(resp.get("code"), 404)
             self.assertEqual(getattr(resp, "status_code", 200), 404)
+
+    def test_read_settings_falls_back_to_top_level_context(self):
+        # a config with a top-level context (setup wrote it there, not into
+        # an args flag): the form must show the real value, not 0 —
+        # otherwise saving would overwrite the top-level field with zero
+        (self.ts.root / "strata-alpha.json").write_text(json.dumps({
+            "model_name": "alpha",
+            "gpu": [0],
+            "max_context_length": 8192,
+            "args": [],
+        }), encoding="utf-8")
+        strata._LIST_CACHE.update(ts=0.0, data=None)
+        resp = model_settings.read_settings("alpha")
+        self.assertTrue(resp.get("ok"), resp)
+        self.assertEqual(resp.get("context"), 8192,
+                         "the form did not see the top-level context")
+        self.assertEqual(resp.get("parallel"), 0)
+        self.assertEqual(resp.get("prefill"), 0)
+
+    def test_read_settings_agrees_with_the_models_list(self):
+        # the model list and the form read the knobs from one parse: the
+        # top-level config context is the same in GET /api/models and in the
+        # form
+        (self.ts.root / "strata-alpha.json").write_text(json.dumps({
+            "model_name": "alpha",
+            "gpu": [0],
+            "context_length": 2048,
+            "args": ["--parallel", "3"],
+        }), encoding="utf-8")
+        strata._LIST_CACHE.update(ts=0.0, data=None)
+        row = next(it for it in strata.list_models()["items"]
+                   if it["id"] == "alpha")
+        resp = model_settings.read_settings("alpha")
+        self.assertTrue(resp.get("ok"), resp)
+        self.assertEqual(resp.get("context"), row["context"])
+        self.assertEqual(resp.get("parallel"), row["parallel"])
+        self.assertEqual((resp.get("context"), resp.get("parallel")),
+                         (2048, 3))
+
+
+# ------------------------------------------- shared run-knob parse
+class SharedConfigParseSingleSourceTests(unittest.TestCase):
+    """One parse of the run knobs (starter_args.parse_config) — both the
+    model list and the settings form use it; per-side parsing of the config
+    JSON does not come back."""
+
+    def test_parse_config_lives_in_starter_args(self):
+        src = _read(SERVER_DIR / "starter_args.py")
+        self.assertIn("def parse_config(", src)
+        # the context-flag spelling table lives once too, here
+        self.assertIn('"--max-context", "--max-ctx", "--ctx"', src)
+
+    def test_scan_and_settings_use_the_shared_parse(self):
+        for name in ("strata_scan.py", "model_settings.py"):
+            src = _read(SERVER_DIR / name)
+            self.assertIn("starter_args.parse_config", src,
+                          f"{name} parsed the run knobs on its own again")
+
+    def test_no_second_copy_of_the_top_level_fallback(self):
+        # the top-level fallback fields (max_context_length/context_length)
+        # are mentioned only in starter_args — a second module reading them
+        # means the parse spread out again
+        for name in ("strata_scan.py", "model_settings.py"):
+            src = _read(SERVER_DIR / name)
+            self.assertNotIn("max_context_length", src,
+                             f"{name}: duplicate top-level fallback")
+            self.assertNotIn("context_length", src,
+                             f"{name}: duplicate top-level fallback")
 
 
 if __name__ == "__main__":

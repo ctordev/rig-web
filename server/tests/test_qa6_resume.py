@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Автозапуск последней модели при старте демона.
+"""Auto-start of the last model at daemon start.
 
-Журнал lastmodel (DATA_DIR/last_model.json) пишут start/stop; поток
-автозапуска сверяет журнал с движком: модель на порту принимается и НЕ
-запускается, запомненная running-модель запускается, остановленная — нет.
-Движок и стартеры — заглушки.
+The lastmodel journal (DATA_DIR/last_model.json) is written by start/stop;
+the auto-start thread compares the journal with the engine: a model on the
+port is adopted and NOT started, a remembered running model is started, a
+stopped one is not. Engine and starters are stubs.
 """
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -22,14 +24,14 @@ import strata  # noqa: E402
 
 
 def _engine(model_id="", up=True):
-    """Нормализованный ответ движка (как _engine_state_fresh)."""
+    """A normalized engine answer (as _engine_state_fresh returns)."""
     return {"up": up, "known": True, "reason": "ok" if up else "down",
             "model_id": model_id, "state": "loaded" if up else "down",
             "context": 1, "parallel": 1, "port": 8080}
 
 
 class JournalTests(unittest.TestCase):
-    """Сам журнал: запись атомарна, чтение не бросает на мусоре."""
+    """The journal itself: writing is atomic, reading does not raise on junk."""
 
     def setUp(self):
         self._path = lastmodel.path()
@@ -51,7 +53,7 @@ class JournalTests(unittest.TestCase):
         self.assertIsNone(lastmodel.read())
 
     def test_read_garbage_is_none(self):
-        self._path.write_text("{не json")
+        self._path.write_text("{not json")
         self.assertIsNone(lastmodel.read())
 
     def test_write_leaves_no_tmp(self):
@@ -66,7 +68,7 @@ class JournalTests(unittest.TestCase):
 
 
 class ResumeDecisionTests(unittest.TestCase):
-    """resume_once: решение по журналу и состоянию движка."""
+    """resume_once: the decision from the journal and the engine state."""
 
     def setUp(self):
         self._path = lastmodel.path()
@@ -85,8 +87,8 @@ class ResumeDecisionTests(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def test_foreign_model_on_port_is_adopted_not_started(self):
-        # На порту модель B, журнал помнил A: не запускаем, принимаем B —
-        # именно он будет запущен при следующей перезагрузке.
+        # Model B is on the port, the journal remembered A: do not launch,
+        # adopt B — that is the one that starts on the next reboot.
         lastmodel.mark_started("A")
         self._engine_is(_engine("B"))
         outcome = strata.resume_once()
@@ -144,10 +146,10 @@ class ResumeDecisionTests(unittest.TestCase):
                 mock.patch.object(strata, "_RESUME_POLL_SEC", 0.01):
             outcome = strata.resume_once()
         self.assertEqual(self.starts, [])
-        self.assertIn("пропущен", outcome)
+        self.assertIn("skipped", outcome)
 
     def test_fake_mode_never_starts_resume_thread(self):
-        # fake-режим: ни потока, ни обращений к движку
+        # fake mode: no thread, no engine calls
         with mock.patch.object(config, "FAKE", True), \
                 mock.patch.object(strata.threading, "Thread") as thread_cls:
             strata.start_resume_thread()
@@ -155,13 +157,13 @@ class ResumeDecisionTests(unittest.TestCase):
 
 
 class StartStopJournalTests(unittest.TestCase):
-    """start/stop пишут журнал: Popen/run заглушены."""
+    """start/stop write the journal: Popen/run are stubbed."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="rig-web-qa-journal-")
         self.root = Path(self.tmp.name)
         (self.root / "rig-stop.sh").write_text("#!/bin/sh\nexit 0\n")
-        # start_model проверяет наличие стартера на диске (Popen заглушён)
+        # start_model checks the starter exists on disk (Popen is stubbed)
         (self.root / "run-x.sh").write_text("#!/bin/sh\nexit 0\n")
         self._path = lastmodel.path()
         self._path.unlink(missing_ok=True)
@@ -214,13 +216,76 @@ class StartStopJournalTests(unittest.TestCase):
         self.assertEqual(lastmodel.read(), {"model": "A", "running": False})
 
     def test_refused_stop_keeps_journal(self):
-        # Отказ (движок неизвестен) журнал не трогает.
+        # A refusal (engine unknown) leaves the journal untouched.
         with mock.patch.object(strata, "_engine_state_fresh",
                                lambda: {"up": False, "known": False,
                                         "reason": "error"}):
             result = strata.stop_model("A")
         self.assertFalse(result.get("ok"))
         self.assertIsNone(lastmodel.read())
+
+
+class ResumeStopTests(unittest.TestCase):
+    """stop_resume_thread: a shutdown ends the wait instead of burning the
+    engine budget in a detached thread, and never launches a starter then."""
+
+    def setUp(self):
+        self.addCleanup(strata._resume_stop.clear)
+        self._path = lastmodel.path()
+        self._path.unlink(missing_ok=True)
+        self.addCleanup(self._path.unlink, True)
+        self.starts = []
+        patch = mock.patch.object(
+            strata, "start_model",
+            lambda mid: (self.starts.append(mid), {"ok": True})[1])
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _unknown_engine(self):
+        return mock.patch.object(strata, "_engine_state_fresh",
+                                 lambda: {"up": False, "known": False,
+                                          "reason": "error", "model_id": ""})
+
+    def test_stop_event_skips_the_start(self):
+        lastmodel.mark_started("A")
+        strata._resume_stop.set()
+        # a known engine and a remembered model: the only thing that stops the
+        # start now is the shutdown event
+        with mock.patch.object(strata, "_engine_state_fresh",
+                               lambda: _engine("", up=False)):
+            outcome = strata.resume_once()
+        self.assertEqual(self.starts, [])
+        self.assertIn("shutdown", outcome)
+
+    def test_the_wait_returns_at_once_on_stop(self):
+        # an unreadable engine would burn _RESUME_WAIT_SEC; the event ends it
+        with self._unknown_engine(), \
+                mock.patch.object(strata, "_RESUME_WAIT_SEC", 30.0), \
+                mock.patch.object(strata, "_RESUME_POLL_SEC", 0.01):
+            strata._resume_stop.set()
+            started = time.monotonic()
+            strata._resume_engine()
+            self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_stop_resume_thread_joins_the_worker(self):
+        lastmodel.mark_started("A")
+        with mock.patch.object(config, "FAKE", False), \
+                self._unknown_engine(), \
+                mock.patch.object(strata, "_RESUME_WAIT_SEC", 30.0), \
+                mock.patch.object(strata, "_RESUME_POLL_SEC", 0.01):
+            strata.start_resume_thread()
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not self._workers():
+                time.sleep(0.01)
+            self.assertTrue(self._workers(), "the auto-start thread never appeared")
+            strata.stop_resume_thread(timeout=2.0)
+            self.assertFalse(self._workers(), "the auto-start thread outlived the join")
+        self.assertEqual(self.starts, [])
+
+    @staticmethod
+    def _workers():
+        return [t for t in threading.enumerate()
+                if t.name == strata._RESUME_THREAD_NAME and t.is_alive()]
 
 
 if __name__ == "__main__":

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Встроенная остановка движка (rigstop) — rig-stop.sh, перенесённый в сервис.
+"""Native engine stop (rigstop) — rig-stop.sh moved into the service.
 
-Ни один тест здесь не имеет права посигналить настоящий процесс движка:
-юнит-тесты патчат psutil/os.kill на швах rigstop; единственный сквозной
-случай сигналит только dummy-listener на эфемерном порту с застабленным
-паттерн-сканом — QA-гейт на риге работает при запрод-движке.
+No test here may ever signal the real engine process: the unit tests patch
+psutil/os.kill at rigstop's seams; the single end-to-end case signals only a
+dummy listener on an ephemeral port with the pattern scan stubbed — the QA
+gate on the rig runs with the prod engine stopped.
 """
 import os
 import signal
@@ -46,8 +46,8 @@ class _FakeProc:
 
 
 class _FakeConn:
-    # у настоящего psutil laddr — адрес с .ip/.port; SimpleNamespace
-    # даёт ровно эти атрибуты
+    # real psutil laddr is an address with .ip/.port; SimpleNamespace gives
+    # exactly those attributes
     def __init__(self, port, status, pid):
         self.laddr = (types.SimpleNamespace(ip="127.0.0.1", port=port)
                       if port is not None else None)
@@ -71,8 +71,8 @@ class MatchingPidsTests(unittest.TestCase):
         self.assertEqual(got, [111])
 
     def test_unverifiable_owner_is_skipped(self):
-        # pkill без root сигналит только процессы вызывающего; pid с
-        # непроверяемым владельцем целью быть не может
+        # pkill without root signals only the caller's processes; a pid with
+        # an unverifiable owner cannot be a target
         procs = [_FakeProc(555, ["x", "strata", "--serve"], 0, raise_uids=True)]
         with mock.patch.object(rigstop.psutil, "process_iter",
                                lambda attrs: iter(procs)):
@@ -115,8 +115,9 @@ class PortHoldersTests(unittest.TestCase):
             raise RuntimeError("no permissions")
         port = free_port()
         with mock.patch.object(rigstop.psutil, "net_connections", boom):
-            # отказ net_connections не роняет остановку: порты считаются
-            # свободными (как и в паттерн-скане — шаг просто пропускается)
+            # a net_connections failure does not crash the stop: the ports
+            # count as free (as in the pattern scan — the step is just
+            # skipped)
             self.assertEqual(rigstop._port_holders((port,)), {port: []})
 
 
@@ -168,19 +169,20 @@ class StopEngineTests(unittest.TestCase):
 
         self.assertTrue(res["ok"], res)
         self.assertFalse(res["timeout"])
-        # шаг 1: supervisor, если бинарь на месте
+        # step 1: the supervisor, if the binary is in place
         self.assertEqual(sup_calls[0][0],
                          [str(self.dir / "bin" / "strata"), "launch", "--stop"])
         self.assertEqual(sup_calls[0][1], str(self.dir))
-        # шаг 2: ранний TERM сервящего паттерна; шаг 4: два раунда по всем
+        # step 2: the early TERM of the serving pattern; step 4: two rounds
+        # over all patterns
         self.assertEqual(pat_calls, [rigstop.ENGINE_PATTERNS[:1],
                                      rigstop.ENGINE_PATTERNS,
                                      rigstop.ENGINE_PATTERNS])
-        # TERM+KILL сироты и TERM держателя порта
+        # TERM+KILL of the orphans and TERM of the port holder
         self.assertIn((8001, signal.SIGTERM), sigs)
         self.assertIn((8001, signal.SIGKILL), sigs)
         self.assertIn((7001, signal.SIGTERM), sigs)
-        self.assertNotIn((7001, signal.SIGKILL), sigs)  # успел уйти по TERM
+        self.assertNotIn((7001, signal.SIGKILL), sigs)  # it left on TERM in time
         self.assertEqual(sorted(set(res["killed"])), [7001, 8001])
 
     def test_deadline_gives_timeout(self):
@@ -201,23 +203,48 @@ class StopEngineTests(unittest.TestCase):
         def stuck(ports):
             return {int(p): [9001] for p in ports}
 
+        # the port-free wait budget (step 5) is shrunk by the patch while the
+        # deadline stays ahead: the wait ends by budget, not by deadline —
+        # this is a refusal (ok=False, timeout=False), not a timeout
         with mock.patch.object(rigstop, "_matching_pids", lambda p: []), \
                 mock.patch.object(rigstop, "_port_holders", stuck), \
                 mock.patch.object(rigstop.os, "kill",
-                                  lambda pid, sig: sigs.append((pid, sig))):
+                                  lambda pid, sig: sigs.append((pid, sig))), \
+                mock.patch.object(rigstop, "_PORT_FREE_WAIT_SEC", 0.05):
             res = rigstop.stop_engine((port,), self.dir,
-                                      deadline=time.monotonic() + 0.5,
+                                      deadline=time.monotonic() + 30,
                                       _sleep=lambda s: None)
         self.assertFalse(res["ok"])
         self.assertFalse(res["timeout"])
         self.assertIn("still held", res["detail"])
-        # держатель порта пережил раунды TERM — его добил KILL
+        # the port holder survived the TERM rounds — KILL finished it
         self.assertIn((9001, signal.SIGTERM), sigs)
         self.assertIn((9001, signal.SIGKILL), sigs)
 
+    def test_step5_deadline_gives_timeout(self):
+        # the deadline passed at step 5 (the port-free wait): per the
+        # docstring this is a timeout (timeout=True), not a refusal — the
+        # caller (_timed_out in strata_ctl) re-checks the engine and answers
+        # per contract, not a bare 500 from the refusal branch
+        port = free_port()
+
+        def stuck(ports):
+            return {int(p): [9001] for p in ports}
+
+        with mock.patch.object(rigstop, "_matching_pids", lambda p: []), \
+                mock.patch.object(rigstop, "_port_holders", stuck), \
+                mock.patch.object(rigstop.os, "kill", lambda pid, sig: None):
+            res = rigstop.stop_engine((port,), self.dir,
+                                      deadline=time.monotonic() + 0.5,
+                                      _sleep=lambda s: None)
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["timeout"])
+        self.assertIn("port-free", res["detail"])
+
     def test_dummy_listener_is_really_killed(self):
-        # единственный сквозной случай: свой процесс, свой эфемерный порт,
-        # паттерн-скан застаблен в пустой — на риге живой прод-движок
+        # the single end-to-end case: our own process, our own ephemeral
+        # port, the pattern scan stubbed to empty — a live prod engine on
+        # the rig cannot be touched
         port = free_port()
         dummy = subprocess.Popen(
             [sys.executable, "-c",
@@ -244,7 +271,7 @@ class StopEngineTests(unittest.TestCase):
             self.assertTrue(res["ok"], res)
             self.assertIn(dummy.pid, res["killed"])
             dummy.wait(timeout=5)
-            self.assertNotEqual(dummy.returncode, 0)  # умер от сигнала
+            self.assertNotEqual(dummy.returncode, 0)  # died from the signal
         finally:
             if dummy.poll() is None:
                 dummy.kill()
@@ -252,8 +279,8 @@ class StopEngineTests(unittest.TestCase):
 
 
 class NativeStopWiringTests(unittest.TestCase):
-    """stop_model по встроенному пути — _run_capped/Popen и зонд движка
-    полностью застаблены."""
+    """stop_model on the native path — _run_capped/Popen and the engine
+    probe are fully stubbed."""
 
     def setUp(self):
         self.old = {"FAKE": config.FAKE, "STRATA_DIR": config.STRATA_DIR,
@@ -338,7 +365,7 @@ class NativeStopWiringTests(unittest.TestCase):
         self.assertEqual(res.get("code"), 500, res)
         self.assertIn("port still held", res.get("error", ""))
         with strata._ctl_lock:
-            # движок достоверно живёт (A отвечает) — guard загрузки держим
+            # the engine is provably alive (A answers) — keep the load guard
             self.assertIn("B", strata._starting)
 
     def test_native_timeout_with_confirmed_down_is_ok(self):

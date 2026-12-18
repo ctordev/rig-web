@@ -68,34 +68,17 @@ def _parse_config(path: Path) -> dict:
     The context flag is spelled --max-context on the GGUF builds (qwen4exp),
     --max-ctx on the .strata builds (strata-q4-lite: Compact/Balanced/
     Ultra) and --ctx on the Ling-3.2-Air builds (strata-ling32), so all
-    three spellings are accepted."""
-    out = {"model_name": "", "parallel": 0, "context": 0}
+    three spellings are accepted.
+
+    The parse itself is starter_args.parse_config: the same source the
+    settings form (model_settings) uses, so the model list and the form
+    cannot drift apart. A broken/unreadable config yields zero values, not
+    an exception: one bad entry must not empty the whole model list."""
     try:
         data = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
-        return out
-    if isinstance(data, dict):
-        name = data.get("model_name") or data.get("name")
-        if not name and isinstance(data.get("model"), dict):
-            name = data["model"].get("name")
-        out["model_name"] = str(name or "")
-        args = starter_args.normalize_args(data.get("args") or [])
-        # args — то, что реально уйдёт в командную строку; settings API тоже
-        # правит его.  Поэтому явный флаг args важнее legacy-полей верхнего
-        # уровня, иначе после PUT список моделей продолжал бы показывать
-        # старое значение.
-        par_arg = starter_args.arg_get(args, ("--parallel",))
-        par = par_arg if par_arg is not None else (
-            data.get("parallel") or data.get("n_parallel") or 0)
-        # _to_int, never int(): "auto"/null values must not raise inside
-        # _scan_starters and empty the whole model list
-        out["parallel"] = _to_int(par)
-        ctx_arg = starter_args.arg_get(args, ("--max-context", "--max-ctx", "--ctx"))
-        ctx = ctx_arg if ctx_arg is not None else 0
-        if not ctx:
-            ctx = _to_int(data.get("max_context_length") or data.get("context_length") or 0)
-        out["context"] = ctx
-    return out
+        data = None
+    return starter_args.parse_config(data)
 
 
 def _to_int(x):
@@ -133,9 +116,15 @@ def _scan_starters() -> list[dict]:
         if m:
             raw = m.group(1)
             candidate = Path(raw)
-            if not (candidate.is_absolute() and candidate.is_file()):
+            if not candidate.is_absolute():
+                # A relative path resolves against the starters directory
+                # WHOLE: a subdirectory (./configs/strata-x.json) is kept,
+                # otherwise such a config would not be found at all.
+                candidate = directory / candidate
+            if not candidate.is_file():
                 # The starter paths usually go through a shell variable ("$D/strata-x.json"):
-                # the config sits next to the starter, so resolve by basename.
+                # such a «path» is not a path at all — the config sits next to
+                # the starter, so resolve by basename.
                 candidate = directory / candidate.name
             cfg_path = candidate
         cfg_name = cfg_path.name if cfg_path else ""
@@ -163,12 +152,12 @@ def _scan_starters() -> list[dict]:
 
 
 def _known_flag(eng: dict) -> bool:
-    """``up`` без ``known`` — старый формат коллектора.
+    """``up`` without ``known`` — the old collector format.
 
-    Успешный ответ старого коллектора достоверно означает ``up`` (иначе он
-    не смог бы разобрать модель), а вот его ``up=False`` может быть как
-    ECONNREFUSED, так и таймаутом.  Для разрушительных решений такой ответ
-    считаем неизвестным.
+    A successful answer of the old collector means ``up`` for sure (otherwise
+    it could not have parsed the model), but its ``up=False`` may be either an
+    ECONNREFUSED or a timeout. For destructive decisions such an answer counts
+    as unknown.
     """
     known = eng.get("known")
     if known is None:

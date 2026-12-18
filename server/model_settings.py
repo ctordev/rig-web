@@ -1,15 +1,16 @@
-"""GET/PUT /api/models/{id}/settings: форма настроек запуска моделей.
+"""GET/PUT /api/models/{id}/settings: the model run-settings form.
 
-Хелперы (_model_row, _editable_config, _config_args, _arg_get/_arg_set/
-_arg_drop, _gpus и т.п.), запись под _SETTINGS_WRITE_LOCK, .bak, валидация
-и pydantic-модели.  В app.py — тонкие хендлеры api_model_settings /
-api_model_settings_write (include_router не используется намеренно:
-FastAPI 0.165 кладёт в app.routes ленивую заглушку _IncludedRouter вместо
-конкретных маршрутов).  Модуль не импортирует app (циклических импортов нет).
+Helpers (_model_row, _editable_config, _config_args, _arg_get/_arg_set/
+_arg_drop, _gpus and friends), writes under _SETTINGS_WRITE_LOCK, .bak,
+validation and the pydantic models. In app.py live the thin handlers
+api_model_settings / api_model_settings_write (include_router is deliberately
+unused: FastAPI 0.165 puts a lazy _IncludedRouter stub into app.routes
+instead of the concrete routes). The module does not import app (no circular
+imports).
 
-read/write_settings отвечают dict'ами: ошибка несёт HTTP-код под "code"
-(convention strata_ctl), тонкие хендлеры app.py превращают её в ответ
-через _action_response; модуль сам HTTP-ответы не строит.
+read/write_settings answer with dicts: a failure carries the HTTP code under
+"code" (the strata_ctl convention), and the thin app.py handlers turn it into
+a response via _action_response; the module builds no HTTP responses itself.
 """
 import fnmatch
 import json
@@ -26,8 +27,8 @@ import starter_args
 import strata as models_ctl
 from collectors._util import atomic_write
 
-# Имя логгера намеренно «rig-web.app»: журнал settings не должен менять
-# свой вид из-за расположения блока в модулях.
+# The logger name is deliberately "rig-web.app": the settings journal must
+# not change its shape because of where the block lives in the modules.
 _log = logging.getLogger("rig-web.app")
 
 # The starter knobs live in the run config's JSON: the GPU list and roles and
@@ -38,9 +39,10 @@ _log = logging.getLogger("rig-web.app")
 _ARG_FLAGS = {
     # --max-context (GGUF builds), --max-ctx (.strata) and --ctx (the ling32
     # engine) are the same knob: read and replace whichever is present
-    "context": ("--max-context", "--max-ctx", "--ctx"),
-    "parallel": ("--parallel",),
-    "prefill": ("--prefill",),
+    # (the spelling table lives once, in starter_args)
+    "context": starter_args.CONTEXT_FLAGS,
+    "parallel": starter_args.PARALLEL_FLAGS,
+    "prefill": starter_args.PREFILL_FLAGS,
     "vram_reserve_mib": ("--vram-reserve-mib",),
 }
 # The ling32 engine takes --ctx and knows none of the qwen4 knob flags:
@@ -51,13 +53,13 @@ _ARG_FLAGS = {
 _LING_FAMILY = "ling"
 _LING_CTX_FLAGS = ("--ctx", "--max-ctx", "--max-context")
 _SETTINGS_MAX_CONTEXT = 4 * 1024 * 1024
-# read-modify-write конфига одной модели: два параллельных PUT не должны
-# потерять изменения друг друга или оставить половину JSON
+# read-modify-write of one model's config: two parallel PUTs must not lose
+# each other's changes or leave half a JSON behind
 _SETTINGS_WRITE_LOCK = threading.Lock()
 
 
 def _write_config_atomic(path: Path, text: str) -> None:
-    """Атомарно записать конфиг, сохранив mode исходника."""
+    """Write the config atomically, keeping the source's mode."""
     # The shared helper fsyncs the directory after os.replace, so the rename
     # is durable.  The mode is stat'ed here, explicitly: the helper keeps
     # mkstemp's private 0600 when mode is not given, and a run config must
@@ -66,8 +68,8 @@ def _write_config_atomic(path: Path, text: str) -> None:
 
 
 def _model_row(model_id: str) -> dict | None:
-    # кэш list_models(): этот путь дёргается на каждый GET/PUT settings, а
-    # сканирование starters + опрос движка на каждый запрос не нужны
+    # list_models() cache: this path runs on every GET/PUT settings, and a
+    # starters scan plus an engine poll per request are not needed
     for row in models_ctl.list_models().get("items", []):
         if model_id in (row.get("id"), row.get("name")):
             return row
@@ -163,20 +165,6 @@ def _arg_set(args: list, key: str, value: int,
     return starter_args.arg_set(args, flags or _ARG_FLAGS[key], value)
 
 
-def _cfg_int(raw: dict, *keys: str) -> int | None:
-    """The first integer of the config's top-level fields (setup wrote some
-    knobs there: the qwen4 "parallel"), None when there is none."""
-    for k in keys:
-        v = raw.get(k)
-        if isinstance(v, bool) or v is None:
-            continue
-        try:
-            return int(v)
-        except (TypeError, ValueError):
-            continue
-    return None
-
-
 def _stored_context(path: Path) -> int:
     """The context the config currently stores; 0 when unknown.
 
@@ -185,17 +173,13 @@ def _stored_context(path: Path) -> int:
     not pass validation and only fail when the engine refuses to start. The
     flag spellings are read first (the same table read_settings uses), then
     the top-level fields setup sometimes wrote; an unreadable or odd config
-    yields 0 ("no bound stored", range-only check)."""
+    yields 0 ("no bound stored", range-only check). The parse is the same
+    starter_args.parse_config the model list uses."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return 0
-    if not isinstance(raw, dict):
-        return 0
-    ctx = _arg_get(_config_args(raw), "context")
-    if ctx is None:
-        ctx = _cfg_int(raw, "max_context_length", "context_length")
-    return ctx or 0
+    return starter_args.parse_config(raw)["context"]
 
 
 class SettingsGpu(BaseModel):
@@ -243,11 +227,11 @@ def read_settings(model_id: str):
     row = _model_row(model_id)
     path = _editable_config((row or {}).get("config") or "")
     if row is None or path is None:
-        return _settings_error("модель или её конфиг не найдены", 404)
+        return _settings_error("model or its config not found", 404)
     try:
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
-        return _settings_error(f"не прочитать конфиг: {exc}", 500)
+        return _settings_error(f"cannot read config: {exc}", 500)
     if not isinstance(raw, dict):
         raw = {}
     roles = raw.get("gpu_roles")
@@ -281,17 +265,17 @@ def read_settings(model_id: str):
                           "name": str(cards.get(str(idx)) or f"GPU {idx}"),
                           "role": role_of.get(idx, "off")})
     args = _config_args(raw)
-    # the qwen4 setup wrote the slot count as a top-level "parallel", not as
-    # an --parallel flag: the form must show it (the models list already does)
-    par = _arg_get(args, "parallel")
-    if par is None:
-        par = _cfg_int(raw, "parallel", "n_parallel")
+    # context/parallel/prefill come from the shared parse
+    # (starter_args.parse_config): a knob lives either in an args flag or in
+    # a top-level config field, and the form must read both places from one
+    # parse — otherwise a save would erase a top-level knob with zero
+    knobs = starter_args.parse_config(raw)
     return {"ok": True, "id": model_id, "starter": row.get("starter"),
             "config": path.name,
             "family": row.get("family") or "",
-            "context": _arg_get(args, "context") or 0,
-            "parallel": par or 0,
-            "prefill": _arg_get(args, "prefill") or 0,
+            "context": knobs["context"],
+            "parallel": knobs["parallel"],
+            "prefill": knobs["prefill"],
             "vram_reserve_mib": _arg_get(args, "vram_reserve_mib") or 0,
             "gpus": items}
 
@@ -300,38 +284,41 @@ def write_settings(model_id: str, req: ModelSettingsBody):
     row = _model_row(model_id)
     path = _editable_config((row or {}).get("config") or "")
     if row is None or path is None:
-        return _settings_error("модель или её конфиг не найдены", 404)
+        return _settings_error("model or its config not found", 404)
     allowed_roles = ("main", "helper", "off")
     bad_roles = sorted({g.role for g in req.gpus if g.role not in allowed_roles})
     if bad_roles:
-        return _settings_error(f"неизвестная роль GPU: {', '.join(bad_roles)}"
-                               f" (допустимо: main, helper, off)", 400)
+        return _settings_error(f"unknown GPU role: {', '.join(bad_roles)}"
+                               f" (allowed: main, helper, off)", 400)
     if len({g.index for g in req.gpus}) != len(req.gpus):
-        return _settings_error("GPU не должны повторяться", 400)
+        return _settings_error("GPU indices must not repeat", 400)
     role_of = {g.index: g.role for g in req.gpus}
     mains = [i for i, r in role_of.items() if r == "main"]
     if len(mains) != 1:
-        return _settings_error("ровно одна карта должна быть «main»", 400)
+        return _settings_error("exactly one card must be main", 400)
     family = (row.get("family") or "").strip()
     is_ling = family == _LING_FAMILY
     on_cards = [i for i, r in role_of.items() if r != "off"]
     if is_ling and len(on_cards) > 1:
-        return _settings_error("движок ling32 однодевайсный: включите ровно "
-                               "одну карту (main) — вторая всё равно не "
-                               "используется, но забирает видимость первой", 400)
+        return _settings_error("the ling32 engine is single-device: enable "
+                               "exactly one card (main) — a second one would "
+                               "not be used anyway, but would take the first "
+                               "visibility slot", 400)
     if is_ling and (req.parallel or req.prefill or req.vram_reserve_mib):
         unknown = [name for name, v in (
             ("--parallel", req.parallel), ("--prefill", req.prefill),
             ("--vram-reserve-mib", req.vram_reserve_mib)) if v]
-        # None-поля выше отброшены (if v), проверка не меняется: 0/None —
-        # «значение не задано», для ling32 запрещено любое ненулевое
-        return _settings_error("движок ling32 не знает флаг "
-                               f"{' '.join(unknown)} (пул экспертов и слоты "
-                               "он планирует сам): поле не для этой модели", 400)
+        # the None fields above were dropped (if v), so the check is
+        # unchanged: 0/None means "not set", and any non-zero value is
+        # forbidden for ling32
+        return _settings_error("the ling32 engine does not know the flag "
+                               f"{' '.join(unknown)} (it plans expert pools "
+                               "and slots on its own): this field is not for "
+                               "this model", 400)
     if req.context is not None and not (0 <= req.context <= _SETTINGS_MAX_CONTEXT):
-        return _settings_error("контекст: 0 … 4 194 304 (0 — умолчание)", 400)
+        return _settings_error("context: 0 … 4194304 (0 = engine default)", 400)
     if req.parallel is not None and not (0 <= req.parallel <= 256):
-        return _settings_error("слотов: 0 … 256 (0 — умолчание)", 400)
+        return _settings_error("parallel: 0 … 256 (0 = engine default)", 400)
     # the prefill-vs-context cross-check needs both fields: when the request
     # omits context, the bound is the one the config stores — an omitted
     # context must not leave prefill bounded by the absolute range only, or a
@@ -344,16 +331,16 @@ def write_settings(model_id: str, req: ModelSettingsBody):
             not (0 <= req.prefill <= _SETTINGS_MAX_CONTEXT)
             or (eff_context is not None and eff_context > 0
                 and req.prefill > eff_context)):
-        return _settings_error("prefill: 0 … контекст (0 — умолчание)", 400)
+        return _settings_error("prefill: 0 … context (0 = engine default)", 400)
     if req.vram_reserve_mib is not None and not (0 <= req.vram_reserve_mib <= 65536):
-        return _settings_error("VRAM reserve: 0 … 65536 МиБ", 400)
+        return _settings_error("VRAM reserve: 0 … 65536 MiB", 400)
     with _SETTINGS_WRITE_LOCK:
         try:
             raw = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
-            return _settings_error(f"не прочитать конфиг: {exc}", 500)
+            return _settings_error(f"cannot read config: {exc}", 500)
         if not isinstance(raw, dict):
-            return _settings_error("конфиг не объект JSON", 500)
+            return _settings_error("config is not a JSON object", 500)
         # helpers first, Main last: the engine reads the visibility order that
         # way (the same rule its own roles-to-list builder uses)
         order = sorted(i for i, r in role_of.items() if r == "helper") + mains
@@ -397,5 +384,5 @@ def write_settings(model_id: str, req: ModelSettingsBody):
             shutil.copy2(path, path.with_name(path.name + ".bak"))
             _write_config_atomic(path, text)
         except OSError as exc:
-            return _settings_error(f"не записать: {exc}", 500)
+            return _settings_error(f"cannot write settings: {exc}", 500)
     return {"ok": True, "id": model_id, "config": path.name}

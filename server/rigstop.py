@@ -232,6 +232,11 @@ def stop_engine(ports, strata_dir, *, deadline=None,
         held = tuple(p for p in ports if remaining.get(p))
         if held:
             _sleep(1.0)
+    if held and _over():
+        # The deadline passed while waiting for the ports to free — that is a
+        # timeout, not a refusal: the caller re-checks the engine and answers
+        # per contract (success/503), not a bare 500 from the refusal branch.
+        return _timed_out("port-free wait")
     if held:
         detail_parts.append("ports still held: " + ", ".join(
             f"{p} (pid {remaining.get(p)})" for p in held))
