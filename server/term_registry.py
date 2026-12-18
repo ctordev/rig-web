@@ -15,6 +15,31 @@ from term_session import (TermError, TermNotFound, TermSession,
 _log = logging.getLogger("rig-web.term")
 
 
+def _register_started(sid: int, session: TermSession) -> None:
+    """Register a freshly started session or fail the API call.
+
+    A shell can die between the fork and the registration (bad startup
+    files, an immediate exit). Reporting success then would hand the client
+    an id that is already dead — and, before _finish_session_reservation
+    learned to skip closed sessions, a registry entry that never goes away.
+    """
+    registered = _finish_session_reservation(sid, session)
+    exited = getattr(session, "_exited", None)
+    if registered and (getattr(session, "closed", False)
+                       or (exited is not None and exited.is_set())):
+        # It died right after registration: close() removes the entry.
+        registered = False
+    if registered:
+        return
+    close = getattr(session, "close", None)
+    if callable(close):
+        try:
+            close(json.dumps({"type": "exit"}))
+        except Exception:  # noqa: BLE001 - the failure below is the answer
+            pass
+    raise TermError("session exited during startup")
+
+
 def create_session(loop) -> int:
     """Fork a new shell session and register it; returns its id."""
     with _session_lock:
@@ -27,7 +52,7 @@ def create_session(loop) -> int:
     except Exception as exc:
         _finish_session_reservation(sid, None)
         raise TermError(f"cannot create a pty session: {exc}") from exc
-    _finish_session_reservation(sid, session)
+    _register_started(sid, session)
     _log.info("term: session %s started (pid %s)", sid,
               getattr(session, "pid", "?"))
     return sid
@@ -90,7 +115,7 @@ def restart_session(sid: int, loop) -> int:
     except Exception as exc:
         _finish_session_reservation(new_sid, None)
         raise TermError(f"cannot create a pty session: {exc}") from exc
-    _finish_session_reservation(new_sid, session)
+    _register_started(new_sid, session)
     _log.info("term: session %s restarted as %s (pid %s)",
               sid, new_sid, getattr(session, "pid", "?"))
     return new_sid

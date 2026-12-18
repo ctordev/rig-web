@@ -121,8 +121,11 @@ def _compact(snap: dict) -> dict:
             "rx_mib_s": net.get("rx_mib_s") or 0.0,
             "tx_mib_s": net.get("tx_mib_s") or 0.0,
         },
+        # the process table is a live-only readout (Dashboard reads it from
+        # `latest`); keeping it out of every history point is what makes the
+        # 2400-point ring affordable. The total stays for shape parity.
         "procs": {
-            "top": procs.get("top") or [],
+            "top": [],
             "total": procs.get("total") or 0,
         },
         "strata": {
@@ -151,23 +154,32 @@ def _compact(snap: dict) -> dict:
         # boundary: a history point without the set falls back to the whole
         # host while a live point falls back to the engine's devices. Same
         # precedence as the frontend's engineDeviceIndices()
-        topo = mon.get("topology") or {}
-        sel = topo.get("selected_devices") or []
-        if sel:
-            engine_devs = [i for i in (_safe_int(d) for d in sel)
+        # The collector may already have resolved the engine's device set
+        # (live frames); history points carry the same set so the PCIe series
+        # keeps one meaning across the history/live boundary. Older payloads
+        # without the field fall back to the topology chain.
+        carried = mon.get("engine_devs")
+        if isinstance(carried, list) and carried:
+            engine_devs = [i for i in (_safe_int(d) for d in carried)
                            if i is not None]
         else:
-            engine_devs = [
-                i for i in (_safe_int(s.get("device_index"))
-                            for s in (topo.get("stages") or [])
-                            if isinstance(s, dict))
-                if i is not None
-            ] or [
-                i for i in (_safe_int(d.get("index"))
-                            for d in (mon.get("devices") or [])
-                            if isinstance(d, dict))
-                if i is not None
-            ]
+            topo = mon.get("topology") or {}
+            sel = topo.get("selected_devices") or []
+            if sel:
+                engine_devs = [i for i in (_safe_int(d) for d in sel)
+                               if i is not None]
+            else:
+                engine_devs = [
+                    i for i in (_safe_int(s.get("device_index"))
+                                for s in (topo.get("stages") or [])
+                                if isinstance(s, dict))
+                    if i is not None
+                ] or [
+                    i for i in (_safe_int(d.get("index"))
+                                for d in (mon.get("devices") or [])
+                                if isinstance(d, dict))
+                    if i is not None
+                ]
         record["strata"]["monitor"] = {
             "sampled_at": mon.get("sampled_at"),
             "engine_devs": engine_devs or None,
@@ -433,11 +445,13 @@ class Hub:
                 # change detection stays on the list view: speeds move on
                 # every poll and the event contract is «when the list
                 # changes» — comparing the full payload would fire an event
-                # on every poll
+                # on every poll. The cached seed payload, however, must stay
+                # fresh: a new subscriber gets the latest speeds even when
+                # no event was fired for them.
                 view = {k: v for k, v in payload.items() if k != "speeds"}
+                self._last_models_payload = payload
                 if view != self._last_models:
                     self._last_models = view
-                    self._last_models_payload = payload
                     self._broadcast("models", payload)
             except Exception:
                 # same throttle as the snapshot errors, but a separate gate:

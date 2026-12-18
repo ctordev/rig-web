@@ -459,6 +459,85 @@ class RegistryLifecycleTests(unittest.TestCase):
         self.assertEqual(term_session._session_starting, 0)  # nothing left reserved
 
 
+# ------------------------------------------- dead-on-arrival registration
+class DeadSessionRegistrationTests(unittest.TestCase):
+    """A shell that dies before registration must not produce a success id."""
+
+    def setUp(self):
+        self._saved = dict(term._SESSIONS)
+        self._saved_starting = term_session._session_starting
+        term._SESSIONS.clear()
+        term_session._session_starting = 0
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        term._SESSIONS.clear()
+        term._SESSIONS.update(self._saved)
+        term_session._session_starting = self._saved_starting
+
+    class _DeadSession(_FakeSession):
+        def __init__(self, sid):
+            super().__init__(sid)
+            self.closed = True  # died between fork and registration
+
+    class _ExitedSession(_FakeSession):
+        def __init__(self, sid):
+            super().__init__(sid)
+            self._exited = threading.Event()
+            self._exited.set()  # reaped, close() not run yet
+
+    def test_create_session_fails_for_a_reaped_shell(self):
+        created = []
+
+        def factory(sid, loop):
+            session = self._ExitedSession(sid)
+            created.append(session)
+            return session
+
+        with mock.patch.object(term_registry, "TermSession", factory):
+            with self.assertRaises(term.TermError):
+                term.create_session(None)
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].close_calls, 1)
+        self.assertEqual(term._SESSIONS, {})
+        self.assertEqual(term_session._session_starting, 0)
+
+    def test_create_session_fails_instead_of_returning_a_dead_id(self):
+        created = []
+
+        def factory(sid, loop):
+            session = self._DeadSession(sid)
+            created.append(session)
+            return session
+
+        with mock.patch.object(term_registry, "TermSession", factory):
+            with self.assertRaises(term.TermError):
+                term.create_session(None)
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].close_calls, 1)
+        self.assertEqual(term._SESSIONS, {})
+        self.assertEqual(term_session._session_starting, 0)
+
+    def test_restart_fails_instead_of_returning_a_dead_id(self):
+        old = _FakeSession(1)
+        term._SESSIONS[1] = old
+        created = []
+
+        def factory(sid, loop):
+            session = self._DeadSession(sid)
+            created.append(session)
+            return session
+
+        with mock.patch.object(term_registry, "TermSession", factory):
+            with self.assertRaises(term.TermError):
+                term.restart_session(1, None)
+        self.assertEqual(old.close_calls, 1)  # the old session was replaced
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].close_calls, 1)
+        self.assertNotIn(1, term._SESSIONS)
+        self.assertEqual(term_session._session_starting, 0)
+
+
 # --------------------------------------------------- per-session client limit
 class AttachLimitTests(unittest.TestCase):
     """The number of WS clients per session is capped

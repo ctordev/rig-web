@@ -17,9 +17,11 @@ No server module is imported, so _bootstrap.ensure_test_env() is not needed.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,6 +36,7 @@ CHECK_SH = REPO / "scripts" / "check.sh"
 GATES_SH = REPO / "scripts" / "gates.sh"
 ENSURE_VENV_SH = REPO / "scripts" / "ensure-venv.sh"
 SMOKE_PY = TESTS_DIR / "smoke.py"
+RUN_QA_PY = TESTS_DIR / "run_qa.py"
 EXCLUDES_TXT = REPO / "deploy" / "rsync-excludes.txt"
 
 _TIMEOUT = 60
@@ -397,29 +400,48 @@ class SyncVenvTests(unittest.TestCase):
         self.fakepy.chmod(0o755)
         self.rig_dir = str(self.rig)
 
-    def _sync(self, py_sig: str):
+    def _req_want(self) -> str:
+        digest = hashlib.sha256(
+            (Path(self.rig_dir) / "server" / "requirements.txt")
+            .read_bytes()).hexdigest()
+        return f"sha256={digest}\n"
+
+    def _sync(self, py_sig: str, extra_env: dict | None = None,
+              expect_ok: bool = True):
         script = "\n".join([
             "set -euo pipefail",
             '_ssh_bash() { local script=$1; shift; bash -c "$script" _ "$@"; }',
             self.func,
             "_sync_venv",
         ]) + "\n"
-        proc = _run_bash(script, {
+        env = {
             "FAKE_SIG": py_sig,
             "RIG_DIR": self.rig_dir,
             "RIG_PYTHON": str(self.fakepy),
-        })
-        self.assertEqual(proc.returncode, 0,
-                         f"_sync_venv failed: {proc.stderr}")
+        }
+        env.update(extra_env or {})
+        proc = _run_bash(script, env)
+        if expect_ok:
+            self.assertEqual(proc.returncode, 0,
+                             f"_sync_venv failed: {proc.stderr}")
+        else:
+            self.assertNotEqual(proc.returncode, 0,
+                                "_sync_venv unexpectedly succeeded")
         return proc
 
     def _make_venv_with_sig(self, sig: str):
-        """Pre-build a venv whose bin/python echoes `sig` (no stamp)."""
+        """Pre-build a venv whose bin/python echoes `sig`.
+
+        The dependency stamp matches the test requirements, so this isolates
+        the interpreter/python-stamp behaviour the test is about.
+        """
         proc = subprocess.run(
             [str(self.fakepy), "-m", "venv", str(Path(self.rig_dir) / ".venv")],
             env=_base_env({"FAKE_SIG": sig}),
             capture_output=True, text=True, timeout=_TIMEOUT)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+        (Path(self.rig_dir) / ".venv" / ".rigweb-requirements").write_text(
+            self._req_want(), encoding="utf-8")
 
     def _stamp_text(self) -> str | None:
         p = Path(self.rig_dir) / ".venv" / ".rigweb-python"
@@ -483,6 +505,66 @@ class SyncVenvTests(unittest.TestCase):
                          "a missing stamp alone must not rebuild a healthy venv")
         self.assertEqual(self._stamp_text(), self._want_stamp())
 
+    def test_requirements_change_rebuilds_staged(self):
+        self._sync(self.RIG_PY)
+        req = Path(self.rig_dir) / "server" / "requirements.txt"
+        req.write_text("fastapi==0\n", encoding="utf-8")
+        self._sync(self.RIG_PY)
+        self.assertTrue((Path(self.rig_dir) / ".venv.old").exists(),
+                        "a requirements change must rebuild into .venv.new")
+        self.assertFalse((Path(self.rig_dir) / ".venv.new").exists())
+        deps = (Path(self.rig_dir) / ".venv"
+                / ".rigweb-requirements").read_text(encoding="utf-8")
+        self.assertEqual(deps, self._req_want())
+
+    def test_failed_dependency_install_keeps_live_venv(self):
+        self._make_venv_with_sig(self.RIG_PY)
+        (Path(self.rig_dir) / ".venv" / ".rigweb-python").write_text(
+            self._want_stamp(), encoding="utf-8")
+        old_deps = self._req_want()
+        req = Path(self.rig_dir) / "server" / "requirements.txt"
+        req.write_text("fastapi==0\n", encoding="utf-8")
+        self._sync(self.RIG_PY, {"FAKE_PIP_RC": "1"}, expect_ok=False)
+        venv = Path(self.rig_dir) / ".venv"
+        self.assertTrue((venv / "bin" / "python").exists(),
+                        "the live venv must survive a failed staged install")
+        self.assertFalse((Path(self.rig_dir) / ".venv.old").exists(),
+                         "the swap must not happen before pip succeeds")
+        self.assertTrue((Path(self.rig_dir) / ".venv.new").exists(),
+                        "the failed staging tree is left for diagnostics")
+        self.assertEqual(
+            (venv / ".rigweb-requirements").read_text(encoding="utf-8"),
+            old_deps)
+
+    def test_failed_swap_restores_live_venv(self):
+        # The two renames of the swap are not atomic: a failure of the second
+        # one must put .venv.old back instead of leaving no venv at all.
+        self._make_venv_with_sig(self.RIG_PY)
+        (Path(self.rig_dir) / ".venv" / ".rigweb-python").write_text(
+            self._want_stamp(), encoding="utf-8")
+        req = Path(self.rig_dir) / "server" / "requirements.txt"
+        req.write_text("fastapi==0\n", encoding="utf-8")
+        fakebin = Path(self._tmp.name) / "fakebin"
+        fakebin.mkdir()
+        mv = fakebin / "mv"
+        mv.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = .venv.new ] && [ \"$2\" = .venv ]; then exit 1; fi\n"
+            "exec /bin/mv \"$@\"\n",
+            encoding="utf-8")
+        mv.chmod(0o755)
+        self._sync(
+            self.RIG_PY,
+            {"PATH": f"{fakebin}:{os.environ.get('PATH', '/usr/bin:/bin')}"},
+            expect_ok=False)
+        venv = Path(self.rig_dir) / ".venv"
+        self.assertTrue((venv / "bin" / "python").exists(),
+                        "the previous venv must be restored")
+        self.assertFalse((Path(self.rig_dir) / ".venv.old").exists(),
+                         "the rollback must move .venv.old back")
+        self.assertTrue((Path(self.rig_dir) / ".venv.new").exists(),
+                        "the staged tree is left for diagnostics")
+
 
 FAKE_PY = """#!/bin/sh
 # fake python for the _sync_venv tests: -c prints $FAKE_SIG; -m venv DIR
@@ -497,7 +579,7 @@ case "$1" in
     baked=${FAKE_VENV_SIG-$FAKE_SIG}
     mkdir -p "$d/bin"
     printf '#!/bin/sh\\necho "%s"\\n' "$baked" > "$d/bin/python"
-    printf '#!/bin/sh\\nexit 0\\n' > "$d/bin/pip"
+    printf '#!/bin/sh\\nexit %s\\n' "${FAKE_PIP_RC:-0}" > "$d/bin/pip"
     chmod +x "$d/bin/python" "$d/bin/pip"
     ;;
   *)
@@ -505,6 +587,67 @@ case "$1" in
     ;;
 esac
 """
+
+
+class BackupPreviousTests(unittest.TestCase):
+    """_backup_previous stages .prev.new and only replaces a healthy .prev
+    after the new copy is complete."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.func = _extract_func(_deploy_text(), "_backup_previous")
+
+    def _run(self, fail_rsync: bool):
+        tmp = tempfile.TemporaryDirectory(prefix="rigweb-qa8-backup-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        rig = root / "rig"
+        rig.mkdir()
+        (rig / "new.txt").write_text("new", encoding="utf-8")
+        prev = root / "rig.prev"
+        prev.mkdir()
+        (prev / "old.txt").write_text("old", encoding="utf-8")
+        fakebin = root / "bin"
+        fakebin.mkdir()
+        rsync = fakebin / "rsync"
+        rsync.write_text(
+            "#!/bin/sh\n"
+            "if [ \"${FAKE_RSYNC_FAIL:-0}\" = 1 ]; then exit 1; fi\n"
+            "n=$#\n"
+            "eval \"src=\\${$((n-1))}\"\n"
+            "eval \"dst=\\${$n}\"\n"
+            "cp -a \"$src/.\" \"$dst/\"\n",
+            encoding="utf-8")
+        rsync.chmod(0o755)
+        script = "\n".join([
+            "set -uo pipefail",
+            f"HERE={shlex.quote(str(REPO))}",
+            f"RIG_DIR={shlex.quote(str(rig))}",
+            f"PATH={shlex.quote(str(fakebin))}:$PATH",
+            '_ssh_bash() { local script=$1; shift; '
+            'bash -c "$script" _ "$@"; }',
+            self.func,
+            "_backup_previous",
+            'echo "rc=$?"',
+        ]) + "\n"
+        proc = _run_bash(script, {"FAKE_RSYNC_FAIL": "1" if fail_rsync else "0"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return rig, prev, proc
+
+    def test_failed_backup_keeps_previous_backup(self):
+        rig, prev, proc = self._run(fail_rsync=True)
+        self.assertIn("rc=1", proc.stdout)
+        self.assertEqual((prev / "old.txt").read_text(encoding="utf-8"), "old")
+        self.assertFalse((prev / "new.txt").exists())
+        self.assertFalse((rig.parent / "rig.prev.old").exists())
+
+    def test_successful_backup_replaces_previous_backup(self):
+        rig, prev, proc = self._run(fail_rsync=False)
+        self.assertIn("rc=0", proc.stdout)
+        self.assertEqual((prev / "new.txt").read_text(encoding="utf-8"), "new")
+        self.assertFalse((prev / "old.txt").exists())
+        self.assertFalse((rig.parent / "rig.prev.old").exists())
+        self.assertFalse((rig.parent / "rig.prev.new").exists())
 
 
 class InstallComfyNodeTests(unittest.TestCase):
@@ -604,6 +747,7 @@ class TarExcludesTests(unittest.TestCase):
         # unanchored patterns match at any depth (*/name) — deploy/deploy.conf
         # has no leading slash in the canonical list, so it is unanchored
         for unanchored in ("*/.git", "*/node_modules", "*/.venv",
+                           "*/.venv.new", "*/.venv.old",
                            "*/__pycache__", "*/*.log", "*/.env",
                            "*/deploy/deploy.conf"):
             self.assertIn(unanchored, pats)
@@ -618,7 +762,8 @@ class TarExcludesTests(unittest.TestCase):
             for rel in ("keep.txt", "data/top.txt", "server/data/keep.txt",
                         ".git/cfg", "nested/.git/cfg", "top.log",
                         "deep/dir/x.log", ".env", "deploy/deploy.conf",
-                        ".venv/bin/python", "node_modules/pkg/index.js",
+                        ".venv/bin/python", ".venv.new/bin/python",
+                         ".venv.old/bin/python", "node_modules/pkg/index.js",
                         "server/__pycache__/mod.pyc"):
                 p = tree / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
@@ -644,7 +789,9 @@ class TarExcludesTests(unittest.TestCase):
         for rel in ("./data/", "./data/top.txt", "./.git/", "./.git/cfg",
                     "./nested/.git/", "./nested/.git/cfg", "./top.log",
                     "./deep/dir/x.log", "./.env", "./deploy/deploy.conf",
-                    "./.venv/", "./.venv/bin/python", "./node_modules/",
+                    "./.venv/", "./.venv/bin/python", "./.venv.new/",
+                    "./.venv.new/bin/python", "./.venv.old/",
+                    "./.venv.old/bin/python", "./node_modules/",
                     "./node_modules/pkg/index.js", "./server/__pycache__/",
                     "./server/__pycache__/mod.pyc"):
             self.assertNotIn(rel, entries)
@@ -656,10 +803,11 @@ class EnsureVenvTests(unittest.TestCase):
     python3 builds a throwaway venv from an EMPTY requirements file — the
     pip stub of an empty req list never touches the network."""
 
-    def _run(self, root: Path):
+    def _run(self, root: Path, extra: dict | None = None):
         env = {"VENV_DIR": str(root / "venv"),
                "REQ": str(root / "requirements.txt"),
                "PYTHON": "python3"}
+        env.update(extra or {})
         return subprocess.run(["bash", str(ENSURE_VENV_SH)],
                               env=_base_env(env), capture_output=True,
                               text=True, timeout=_TIMEOUT)
@@ -696,6 +844,40 @@ class EnsureVenvTests(unittest.TestCase):
         # on every rebuild; versions change only via requirements.txt now
         text = ENSURE_VENV_SH.read_text(encoding="utf-8")
         self.assertNotIn("--upgrade pip", text)
+
+    def test_failed_swap_restores_previous_venv(self):
+        # The two renames of the swap are not atomic: a failure of the second
+        # one must put the old venv back instead of leaving none.
+        with tempfile.TemporaryDirectory(prefix="rigweb-qa8-ensure-") as tmp:
+            root = Path(tmp)
+            req = root / "requirements.txt"
+            req.write_text("", encoding="utf-8")
+            venv = root / "venv"
+            proc = self._run(root)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            req.write_text("# changed\n", encoding="utf-8")
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            mv = fakebin / "mv"
+            mv.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"$FAIL_SRC\" ] && [ \"$2\" = \"$FAIL_DST\" ]; "
+                "then exit 1; fi\n"
+                "exec /bin/mv \"$@\"\n",
+                encoding="utf-8")
+            mv.chmod(0o755)
+            proc = self._run(root, {
+                "PATH": f"{fakebin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "FAIL_SRC": str(root / "venv.new"),
+                "FAIL_DST": str(venv),
+            })
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertTrue((venv / "bin" / "python").exists(),
+                            "the previous venv must be restored")
+            self.assertFalse((root / "venv.old").exists(),
+                             "the rollback must move .venv.old back")
+            self.assertTrue((root / "venv.new").exists(),
+                            "the staged tree is left for diagnostics")
 
 
 class OnExitTests(unittest.TestCase):
@@ -766,6 +948,55 @@ class OnExitTests(unittest.TestCase):
         self.assertNotIn("FAIL", proc.stderr)
 
 
+class RestartServiceTests(unittest.TestCase):
+    """A dead/unmanageable unit must not make an old process look restarted:
+    only a build match counts; a still-running old process blocks nohup."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.func = _extract_func(_deploy_text(), "_restart_service")
+
+    def _run(self, *, systemctl_rc: int, process_rc: int, probe: str,
+             nohup_rc: int = 0):
+        script = "\n".join([
+            "set -uo pipefail",
+            "RIG_DIR=/home/rigrig/rig-web",
+            "RIG_WEB_BUILD=build-1",
+            "RIG_WEB_PORT=8090",
+            f"_ssh_bash() {{ return {systemctl_rc}; }}",
+            f"_remote_process_ok() {{ return {process_rc}; }}",
+            f"_remote_build_probe() {{ printf '%s\\n' {shlex.quote(probe)}; }}",
+            f"_start_nohup() {{ echo STUB-NOHUP; return {nohup_rc}; }}",
+            "sleep() { :; }",
+            self.func,
+            "_restart_service",
+        ]) + "\n"
+        return _run_bash(script)
+
+    def test_systemd_success_needs_no_probe(self):
+        proc = self._run(systemctl_rc=0, process_rc=1, probe="unreachable")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("STUB-NOHUP", proc.stdout)
+
+    def test_old_process_with_matching_build_is_ok(self):
+        proc = self._run(systemctl_rc=1, process_rc=0, probe="match")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("already running", proc.stdout)
+        self.assertNotIn("STUB-NOHUP", proc.stdout)
+
+    def test_old_process_without_build_match_is_an_error(self):
+        for probe in ("missing", "mismatch:'old'", "unreachable"):
+            proc = self._run(systemctl_rc=1, process_rc=0, probe=probe)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("not manageable", proc.stderr)
+            self.assertNotIn("STUB-NOHUP", proc.stdout)
+
+    def test_no_live_process_falls_back_to_nohup(self):
+        proc = self._run(systemctl_rc=1, process_rc=1, probe="unreachable")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("STUB-NOHUP", proc.stdout)
+
+
 class CheckModeTests(unittest.TestCase):
     """End-to-end through `deploy.sh --check` (read-only)."""
 
@@ -811,6 +1042,19 @@ class CheckModeTests(unittest.TestCase):
         proc = self._check({})
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("RIG_HOST is not set", proc.stderr)
+
+    def test_host_with_whitespace_is_rejected(self):
+        proc = self._check({"RIG_HOST": "local host",
+                            "RIG_DIR": self.SAFE_DIR})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("contains whitespace", proc.stderr)
+
+    def test_host_starting_with_dash_is_rejected(self):
+        # otherwise ssh would parse it as an option (e.g. -oProxyCommand=...)
+        proc = self._check({"RIG_HOST": "-oProxyCommand=evil",
+                            "RIG_DIR": self.SAFE_DIR})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("must not start with '-'", proc.stderr)
 
     def test_check_fails_fast_without_dir(self):
         proc = self._check({"RIG_HOST": "localhost"})
@@ -872,6 +1116,57 @@ class CheckModeTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("COMFY_DIR=", proc.stderr)
 
+    def test_custom_strata_dir_is_canonicalized_and_protected(self):
+        with tempfile.TemporaryDirectory(prefix="rigweb-qa8-strata-") as tmp:
+            strata = Path(tmp) / "checkout"
+            (strata / "terminal").mkdir(parents=True)
+            proc = self._check({"RIG_HOST": "localhost",
+                                "RIG_DIR": str(strata / "terminal"),
+                                "RIG_STRATA_DIR": str(strata)})
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("Strata directory", proc.stderr)
+
+    def test_strata_inside_rig_dir_is_rejected(self):
+        # rsync --delete deploys into RIG_DIR: a Strata tree under it would be
+        # destroyed even though RIG_DIR itself is outside the checkout.
+        proc = self._check(
+            {"RIG_HOST": "localhost",
+             "RIG_DIR": self.SAFE_DIR,
+             "RIG_STRATA_DIR": self.SAFE_DIR + "/Strata"})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("contains the Strata directory", proc.stderr)
+
+    def test_comfy_dir_must_be_absolute(self):
+        proc = self._check({"RIG_HOST": "localhost",
+                            "RIG_DIR": self.SAFE_DIR,
+                            "COMFY_DIR": "relative/ComfyUI"})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("COMFY_DIR=", proc.stderr)
+        self.assertIn("absolute", proc.stderr)
+
+    def test_comfy_dir_inside_rig_dir_is_rejected(self):
+        proc = self._check({"RIG_HOST": "localhost",
+                            "RIG_DIR": self.SAFE_DIR,
+                            "COMFY_DIR": self.SAFE_DIR + "/ComfyUI"})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("COMFY_DIR=", proc.stderr)
+        self.assertIn("inside RIG_DIR", proc.stderr)
+
+    def test_rig_dir_inside_comfy_dir_is_rejected(self):
+        proc = self._check({"RIG_HOST": "localhost",
+                            "RIG_DIR": self.SAFE_DIR,
+                            "COMFY_DIR": "/home/rigweb-qa8"})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("COMFY_DIR=", proc.stderr)
+        self.assertIn("inside COMFY_DIR", proc.stderr)
+
+    def test_sibling_comfy_dir_is_accepted(self):
+        proc = self._check({"RIG_HOST": "localhost",
+                            "RIG_DIR": self.SAFE_DIR,
+                            "COMFY_DIR": "/home/rigweb-qa8/ComfyUI"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), os.path.realpath(self.SAFE_DIR))
+
 
 class ShellGuardsTests(unittest.TestCase):
     """Textual pins for the gate-script fixes: the scripts are exercised by
@@ -910,6 +1205,61 @@ class ShellGuardsTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(proc.stdout.strip().isdigit(),
                         f"no port printed: {proc.stdout!r}")
+
+    def test_gates_require_smoke_and_frontend_sse(self):
+        text = GATES_SH.read_text(encoding="utf-8")
+        self.assertIn("smoke.py", text)
+        self.assertIn("sse.test.mjs", text)
+        self.assertIn("node --test tests/*.test.mjs", text)
+        self.assertIn("mandatory", text)
+        self.assertNotIn("NOTE: server/tests/smoke.py is absent", text)
+
+    def test_smoke_clean_env_isolates_comfy_mirror(self):
+        proc = subprocess.run(
+            [sys.executable, "-c",
+             "import os, sys; sys.path.insert(0, 'server/tests'); "
+             "import smoke; "
+             "os.environ['RIGWEB_COMFY_PROGRESS']="
+             "'/tmp/rigweb-comfy-progress.json'; "
+             "env = smoke._clean_env(); "
+             "print(env['RIGWEB_COMFY_PROGRESS'])"],
+            cwd=str(REPO), capture_output=True, text=True, timeout=_TIMEOUT)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        path = proc.stdout.strip()
+        self.assertNotEqual(path, "/tmp/rigweb-comfy-progress.json")
+        self.assertIn("rigweb-smoke-comfy", path)
+
+    def test_rig_smoke_is_host_isolated(self):
+        text = _deploy_text()
+        self.assertIn("RIG_WEB_SMOKE_ISOLATED=1", text)
+        self.assertIn("RIG_WEB_TERM_ENABLED=0", text)
+        self.assertIn("RIGWEB_COMFY_PROGRESS=", text)
+
+    def test_harness_appprocess_sets_marker_stop_and_mirror(self):
+        text = (TESTS_DIR / "harness.py").read_text(encoding="utf-8")
+        self.assertIn('"RIG_WEB_STOP_SCRIPT": "rig-stop.sh"', text)
+        self.assertIn('env["RIG_WEB_STOP_SCRIPT"] = "rig-stop.sh"', text)
+        self.assertIn('env["RIGWEB_COMFY_PROGRESS"]', text)
+
+    def test_run_qa_timeout_is_enforced(self):
+        with tempfile.TemporaryDirectory(prefix="rigweb-qa8-timeout-") as tmp:
+            root = Path(tmp)
+            tests = root / "server" / "tests"
+            tests.mkdir(parents=True)
+            shutil.copy(RUN_QA_PY, tests / "run_qa.py")
+            (tests / "test_qa_slow.py").write_text(
+                "import time, unittest\n"
+                "class Slow(unittest.TestCase):\n"
+                "    def test_sleep(self):\n"
+                "        time.sleep(5)\n",
+                encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(tests / "run_qa.py")],
+                cwd=str(root),
+                env=_base_env({"RIG_WEB_QA_TIMEOUT_SEC": "1"}),
+                capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("timed out after 1 s", proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":

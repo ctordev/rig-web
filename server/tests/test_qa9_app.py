@@ -288,6 +288,12 @@ class VpnActionAuditTests(unittest.TestCase):
     """vpn/action answers like every other privileged action: the audit line
     names who asked, the failure keeps the {ok:false, error} 502 shape."""
 
+    def setUp(self):
+        # the real branch: fake mode deliberately skips wg-quick
+        patcher = mock.patch.object(app_module.config, "FAKE", False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_success_is_audited(self):
         state = {"up": True, "iface": "wg0", "configured": True}
         with mock.patch.object(app_module.vpn, "set_up",
@@ -305,6 +311,26 @@ class VpnActionAuditTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 502)
         self.assertEqual(json.loads(resp.body),
                          {"ok": False, "error": "wg-quick: exit 1"})
+
+    def test_fake_action_does_not_call_wg_quick(self):
+        with mock.patch.object(app_module.config, "FAKE", True), \
+                mock.patch.object(app_module.vpn, "configured", lambda: True), \
+                mock.patch.object(app_module.vpn, "set_up") as set_up:
+            resp = app_module.api_vpn_action(app_module.VpnAction(up=True))
+        self.assertEqual(resp["ok"], True)
+        self.assertEqual(resp["fake"], True)
+        self.assertTrue(resp["status"]["up"])
+        self.assertTrue(resp["status"]["configured"])
+        set_up.assert_not_called()
+
+    def test_fake_action_without_config_keeps_the_502(self):
+        with mock.patch.object(app_module.config, "FAKE", True), \
+                mock.patch.object(app_module.vpn, "configured", lambda: False), \
+                mock.patch.object(app_module.vpn, "set_up") as set_up:
+            resp = app_module.api_vpn_action(app_module.VpnAction(up=False))
+        self.assertEqual(resp.status_code, 502)
+        self.assertFalse(json.loads(resp.body)["ok"])
+        set_up.assert_not_called()
 
 
 # ------------------------------------------------------ models event payload

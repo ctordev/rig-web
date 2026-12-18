@@ -1,4 +1,26 @@
 // Formatting helpers shared by the views. Leaf module: no imports.
+//
+// The Stats buckets are aligned by the RIG's local time (the backend uses
+// time.localtime), which need not be the browser's zone. When /api/stats
+// carries `server_tz_offset_sec`, bucketLabel/ymd/fromYmd render in that
+// zone; without it they fall back to the browser's local zone.
+
+let rigTzOffsetSec: number | null = null;
+
+/** Set the rig's UTC offset (seconds east of UTC); null/undefined restores
+ *  the browser-local fallback. */
+export function setRigTzOffset(sec: number | null | undefined): void {
+  rigTzOffsetSec =
+    typeof sec === "number" && Number.isFinite(sec)
+      ? Math.max(-18 * 3600, Math.min(18 * 3600, Math.round(sec)))
+      : null;
+}
+
+export function getRigTzOffset(): number | null {
+  return rigTzOffsetSec;
+}
+
+const pad2 = (n: number): string => String(n).padStart(2, "0");
 
 export const compact = new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 1 });
 export const plain = new Intl.NumberFormat("ru-RU");
@@ -51,25 +73,55 @@ export function fmtHours(ms: number | undefined): string {
 }
 
 /** x-axis label of a stats bucket: a date for the daily buckets, a time for
- *  the hourly ones */
+ *  the hourly ones. In the rig's zone when the API supplied its offset. */
 export function bucketLabel(t: number, bucketSec: number): string {
+  if (rigTzOffsetSec != null) {
+    const d = new Date((t + rigTzOffsetSec) * 1000);
+    return bucketSec >= 86400
+      ? d.toLocaleDateString("ru-RU", { day: "numeric", month: "short", timeZone: "UTC" })
+      : d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+  }
   const d = new Date(t * 1000);
   return bucketSec >= 86400
     ? d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" })
     : d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 }
 
-/** local YYYY-MM-DD for <input type="date"> */
+/** YYYY-MM-DD in the rig's zone (or the browser's local zone as fallback) */
 export function ymd(sec: number): string {
+  if (rigTzOffsetSec != null) {
+    const d = new Date((sec + rigTzOffsetSec) * 1000);
+    return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+  }
   const d = new Date(sec * 1000);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
-/** the inverse of ymd: null for anything that is not a valid date string */
+/** the inverse of ymd: midnight of that date in the rig's zone (or the
+ *  browser's local zone as fallback); null for an invalid date string */
 export function fromYmd(s: string): number | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
-  const t = new Date(`${s}T00:00:00`).getTime() / 1000;
-  return Number.isFinite(t) ? t : null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (rigTzOffsetSec != null) {
+    const utc = Date.UTC(y, month - 1, day);
+    const check = new Date(utc);
+    if (
+      check.getUTCFullYear() !== y ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    return Math.floor(utc / 1000) - rigTzOffsetSec;
+  }
+  const d = new Date(y, month - 1, day);
+  if (d.getFullYear() !== y || d.getMonth() !== month - 1 || d.getDate() !== day) {
+    return null;
+  }
+  return Math.floor(d.getTime() / 1000);
 }
 
 /** duration in seconds: days+hours, hours+minutes, minutes+seconds or bare

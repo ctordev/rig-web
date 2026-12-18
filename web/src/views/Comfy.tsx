@@ -35,6 +35,7 @@ import { useArmConfirm } from "../components/useArmConfirm";
 import { useGuardedFetch } from "../components/useGuardedFetch";
 import { tempColor } from "../components/heat";
 import { C } from "../palette";
+import { dedupeRuns, focusModelOf } from "./comfyUtils";
 
 /** milliseconds as a duration (the shared fmtDuration's units) */
 function fmtMs(ms: number | null | undefined): string {
@@ -179,7 +180,6 @@ export function Comfy({
   const cfg = st?.devices_cfg ?? [];
   // the armed flags the buttons render
   const armedRestart = restartArm.armed === "restart";
-  const armedStagesReset = stagesArm.armed === "stages";
 
   // latest answer wins; the shared guard adds the in-flight guard, the
   // unmount abort and the sequence for the interval, while `load()` is also
@@ -239,9 +239,9 @@ export function Comfy({
   };
 
   const resetStagesClicked = (model: string) => {
-    // one fixed key: any second press while armed fires (the model argument
-    // is read at fire time)
-    if (stagesArm.press("stages")) void doResetStages(model);
+    // the key carries the model: arming one model's reset must not fire on a
+    // different model after the focus changes
+    if (stagesArm.press(`stages:${model}`)) void doResetStages(model);
   };
 
   const toggleGpu = (idx: number) => {
@@ -388,8 +388,10 @@ export function Comfy({
     }
     return map;
   }, [st?.stage_times]);
-  const focusModel = st?.running?.[0]?.primary ?? st?.current_model
-    ?? st?.runs?.[0]?.model ?? null;
+  const focusModel = focusModelOf(st);
+  // the armed reset belongs to the model it was armed for; a focus change
+  // disarms it instead of offering to wipe another model's timings
+  const armedStagesReset = focusModel != null && stagesArm.armed === `stages:${focusModel}`;
   const stageRows = useMemo(
     () => (focusModel ? stageGroups.get(focusModel) ?? [] : []),
     [stageGroups, focusModel],
@@ -401,7 +403,9 @@ export function Comfy({
   const hist = st?.history;
   const running = st?.running ?? [];
   const pending = st?.pending ?? [];
-  const runs = st?.runs ?? [];
+  // a queue/history race can list the same prompt twice; render one row per
+  // run id (and keep React keys unique)
+  const runs = useMemo(() => dedupeRuns(st?.runs ?? []), [st?.runs]);
   const stateLabel = st == null
     ? err
       ? "нет данных"
@@ -759,8 +763,8 @@ export function Comfy({
                   </tr>
                 </thead>
                 <tbody>
-                  {runs.map((run) => (
-                    <tr key={run.id}>
+                  {runs.map((run, i) => (
+                    <tr key={run.id || `run-${i}`}>
                       <td className="mono">{run.at ? fmtClock(run.at) : "—"}</td>
                       <td className="cmd" data-tip={`${run.model || run.id} · ${run.id}`}>
                         {run.model || "—"}

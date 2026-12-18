@@ -339,6 +339,10 @@ class AppProcess:
             "RIG_WEB_MODELS_POLL_SEC": "0.2",
             "RIG_WEB_STOP_TIMEOUT_SEC": "3",
             "RIG_WEB_STARTING_TTL_SEC": "10",
+            # TempStrata writes this marker stop script; without the explicit
+            # variable the app would use its native stop path and could signal
+            # real engine processes on a rig (the suite runs there as a gate).
+            "RIG_WEB_STOP_SCRIPT": "rig-stop.sh",
             "RIGWEB_COMFY_PROGRESS": str(self.tmp / "comfy-progress.json"),
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONPATH": os.pathsep.join(
@@ -350,6 +354,11 @@ class AppProcess:
             env.pop("RIG_WEB_FAKE", None)
         if extra_env:
             env.update({str(k): str(v) for k, v in extra_env.items()})
+        # Safety invariants: a caller must not be able to point the app at the
+        # native stop path or at the live ComfyUI mirror. The temp strata
+        # always carries the marker rig-stop.sh (TempStrata).
+        env["RIG_WEB_STOP_SCRIPT"] = "rig-stop.sh"
+        env["RIGWEB_COMFY_PROGRESS"] = str(self.tmp / "comfy-progress.json")
         self.env = env
 
     def start(self):

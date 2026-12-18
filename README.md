@@ -18,9 +18,14 @@ tok/s, события. Отдельная вкладка ведёт генера
 
 ```sh
 make dev      # backend в fake-режиме (8090) + dev-сервер фронта (5173, прокси на 8090)
-make check    # интеграционная проверка: QA-набор, smoke в fake-режиме,
+make check    # интеграционная проверка: QA-набор, smoke, frontend unit-тесты,
               # сборка фронта, deploy-гейты (rsync dry-run, bash -n)
 ```
+
+Fake-режим не пишет в боевой журнал: без явного `RIG_WEB_DATA_DIR` он
+использует `data-fake/`, а `make dev` — изолированный `.dev-data`. Порт
+`RIG_WEB_PORT` в `make dev` подхватывается и Vite-прокси
+(`VITE_PROXY_TARGET` по умолчанию следует за ним; явный override важнее).
 
 ## Деплой на риг
 

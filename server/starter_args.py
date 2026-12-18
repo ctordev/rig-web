@@ -172,7 +172,9 @@ PREFILL_FLAGS = ("--prefill",)
 # of args flags (qwen4: "parallel"/"n_parallel"; older builds:
 # max_context_length/context_length).
 _PARALLEL_TOP_KEYS = ("parallel", "n_parallel")
-_CONTEXT_TOP_KEYS = ("max_context_length", "context_length")
+# Public: the settings writer clears these when context=0 is chosen, so the
+# field names live in this module only (a second copy would drift).
+CONTEXT_TOP_KEYS = ("max_context_length", "context_length")
 
 
 def _top_level_int(raw: dict, keys) -> int | None:
@@ -211,7 +213,7 @@ def parse_config(raw) -> dict:
     args = normalize_args(raw.get("args") or [])
     for key, flags, top_keys in (
             ("parallel", PARALLEL_FLAGS, _PARALLEL_TOP_KEYS),
-            ("context", CONTEXT_FLAGS, _CONTEXT_TOP_KEYS),
+            ("context", CONTEXT_FLAGS, CONTEXT_TOP_KEYS),
             ("prefill", PREFILL_FLAGS, ())):
         found = arg_get(args, flags)
         if found is None and top_keys:

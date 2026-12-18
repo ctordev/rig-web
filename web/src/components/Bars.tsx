@@ -137,12 +137,29 @@ export function Bars({
                 width={bw}
                 height={100}
                 fill="transparent"
+                role={onBarClick ? "button" : undefined}
+                tabIndex={onBarClick ? 0 : undefined}
+                focusable={onBarClick ? "true" : undefined}
+                aria-label={
+                  onBarClick
+                    ? `${labels[i]}${clickHint ? ` — ${clickHint}` : ""}`
+                    : undefined
+                }
                 onMouseEnter={() => setHover(i)}
+                onFocus={() => setHover(i)}
+                onBlur={() => setHover(null)}
                 // touch has no hover: a tap shows the tooltip on charts
                 // without a drill-down, and a second tap hides it again
                 onClick={() =>
                   onBarClick ? onBarClick(i) : setHover((h) => (h === i ? null : i))
                 }
+                onKeyDown={(e) => {
+                  if (!onBarClick) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onBarClick(i);
+                  }
+                }}
               />
             ))}
           </svg>

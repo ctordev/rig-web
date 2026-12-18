@@ -6,6 +6,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   bucketLabel,
+  clampStatsRange,
   compact,
   errorText,
   fetchStats,
@@ -15,9 +16,11 @@ import {
   fmtUsd,
   fmtWh,
   fromYmd,
+  normalizeCustomRange,
   plain,
   resetStats,
   savePrices,
+  setRigTzOffset,
   storageGet,
   storageRemove,
   storageSet,
@@ -77,6 +80,14 @@ function toForm(p: Prices): PriceForm {
   };
 }
 
+/** identity of the request a response belongs to: old data must never be
+ *  rendered under a newly selected period */
+function requestKey(win: StatsWindow, range: StatsRange | null): string {
+  return win === "custom"
+    ? `custom|${range?.from ?? ""}|${range?.to ?? ""}`
+    : `${win}||`;
+}
+
 // --------------------------------------------------------------------- view
 
 // memo: App re-renders at 2 Hz off the SSE stream; this tab takes no props,
@@ -87,7 +98,11 @@ export const Stats = memo(function Stats() {
   const [range, setRange] = useState<StatsRange | null>(() => {
     try {
       const r = JSON.parse(storageGet("rigweb.statsRange") || "null");
-      if (r && Number.isFinite(r.from) && Number.isFinite(r.to) && r.to > r.from) return r;
+      if (r && Number.isFinite(r.from) && Number.isFinite(r.to) && r.to > r.from) {
+        // a stored range may be in the future after a clock change: clamp it
+        // now so it does not fall through to the backend's week fallback
+        return clampStatsRange(r.from, r.to, Math.floor(Date.now() / 1000));
+      }
     } catch {
       /* nothing stored */
     }
@@ -120,10 +135,26 @@ export const Stats = memo(function Stats() {
   const [backTo, setBackTo] = useState<{ win: StatsWindow; range: StatsRange | null } | null>(null);
 
   const [data, setData] = useState<StatsResponse | null>(null);
+  // key of the request that produced `data`; a response for another period
+  // is never shown under the current period's label
+  const [dataKey, setDataKey] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // when the rig's zone becomes known, re-render the custom date inputs in
+  // that zone (a range edit already syncs them through applyRange)
+  const tzOffset = data?.server_tz_offset_sec;
+  useEffect(() => {
+    if (win !== "custom" || !range) return;
+    setDraftFrom(ymd(range.from));
+    setDraftTo(ymd(Math.max(range.from, range.to - 60)));
+  }, [tzOffset]);
 
   const [form, setForm] = useState<PriceForm | null>(null);
   const dirty = useRef(false);
+  // bumped on every user edit and around a save: a stats response that raced
+  // the edit/save must not overwrite the form with stale prices
+  const formRev = useRef(0);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   // full-journal reset: the same two-press arming as every other destructive
@@ -145,23 +176,66 @@ export const Stats = memo(function Stats() {
   // request may touch the state (the shared guard: sequence + unmount)
   const { load } = useGuardedFetch((signal, isCurrent) => {
     const r = win === "custom" ? range : null;
-    if (win === "custom" && !r) return;
+    if (win === "custom" && !r) {
+      setWin("week");
+      setRange(null);
+      storageRemove("rigweb.statsRange");
+      return;
+    }
+    const key = requestKey(win, r);
+    const rev = formRev.current;
+    setLoading(true);
     return fetchStats(win, r, { signal })
       .then((d) => {
         if (!isCurrent()) return;
+        // the backend may fall back to another window (custom with invalid
+        // bounds silently becomes week): show the data under its REAL window
+        const requested = win === "custom" ? "custom" : win;
+        const responseWin: StatsWindow =
+          d.window === "day" || d.window === "week" || d.window === "month" ||
+          d.window === "all" || d.window === "custom"
+            ? d.window
+            : requested;
+        let shownKey = key;
+        if (responseWin !== requested) {
+          if (responseWin === "custom") {
+            const r2 = { from: d.from, to: d.to };
+            setRange(r2);
+            setWin("custom");
+            setBackTo(null);
+            storageSet("rigweb.statsRange", JSON.stringify(r2));
+            shownKey = requestKey("custom", r2);
+          } else {
+            setWin(responseWin);
+            setRange(null);
+            setBackTo(null);
+            storageRemove("rigweb.statsRange");
+            shownKey = requestKey(responseWin, null);
+          }
+        }
+        // the zone must be set before the render that formats labels
+        setRigTzOffset(d.server_tz_offset_sec);
         setData(d);
+        setDataKey(shownKey);
         setError(null);
-        if (!dirty.current) setForm(toForm(d.prices));
+        setLoading(false);
+        // a response that raced a user edit or a save must not reset the form
+        if (formRev.current === rev && !dirty.current) setForm(toForm(d.prices));
+        // an armed per-model reset belongs to the previous data
+        setConfirmRow(null);
       })
       .catch((e) => {
         if (!isCurrent()) return;
         setError(errorText(e));
+        setLoading(false);
       });
   });
 
   // period changes reload immediately; the interval uses the latest closure
-  // through usePoll's ref (and through the hook's taskRef)
+  // through usePoll's ref (and through the hook's taskRef). The previous
+  // period's error must not linger over the new period's loading state.
   useEffect(() => {
+    setError(null);
     load();
   }, [load, win, range]);
   usePoll((signal, isCurrent) => load(signal, isCurrent), 10_000, { immediate: false });
@@ -170,21 +244,21 @@ export const Stats = memo(function Stats() {
 
   const applyRange = (fStr = draftFrom, tStr = draftTo) => {
     const nowS = Math.floor(Date.now() / 1000);
-    let f = fromYmd(fStr);
-    let t = fromYmd(tStr);
-    if (f === null) f = nowS - 7 * 86400;
-    if (t === null) t = nowS;
-    if (t < f) {
-      const s = f;
-      f = t;
-      t = s;
-    }
-    // the «to» day is inclusive: the range ends at the start of the next day;
-    // clamped to now — an open day must not carry an empty bucket onto the axis
-    const r = { from: f, to: Math.min(t + 86400, nowS) };
+    const f0 = fromYmd(fStr);
+    const t0 = fromYmd(tStr);
+    // both ends are clamped to now, swapped when backwards, and the «to» day
+    // is inclusive; a collapsed range becomes a valid one-second window
+    // instead of falling through to the backend's week fallback
+    const r = normalizeCustomRange(f0, t0, nowS);
     setRange(r);
     setWin("custom");
     setBackTo(null);
+    // only rewrite the inputs when both dates parsed: an emptied/half-typed
+    // field must not be replaced under the user's cursor
+    if (f0 !== null && t0 !== null) {
+      setDraftFrom(ymd(r.from));
+      setDraftTo(ymd(Math.max(r.from, r.to - 60)));
+    }
     storageSet("rigweb.statsRange", JSON.stringify(r));
   };
 
@@ -202,11 +276,14 @@ export const Stats = memo(function Stats() {
   // click on a day column: open that day hour by hour
   const drillDay = (t: number) => {
     setBackTo({ win, range });
-    const r = { from: t, to: t + (data?.bucket_sec ?? 86400) };
+    // a daily bucket opens that day hour by hour; clamp to now so the open
+    // day does not carry an empty bucket onto the axis
+    const nowS = Math.floor(Date.now() / 1000);
+    const r = normalizeCustomRange(t, t, nowS);
     setRange(r);
     setWin("custom");
-    setDraftFrom(ymd(t));
-    setDraftTo(ymd(t + 86400 - 60));
+    setDraftFrom(ymd(r.from));
+    setDraftTo(ymd(Math.max(r.from, r.to - 60)));
     storageSet("rigweb.statsRange", JSON.stringify(r));
   };
 
@@ -231,6 +308,7 @@ export const Stats = memo(function Stats() {
     const p = PRESETS.find((x) => x.label === label);
     if (!p) return;
     dirty.current = true;
+    formRev.current += 1;
     const next = toForm(p);
     // usd_rub/tariff are the rig's own rates, not the preset's: whatever the
     // form holds carries over verbatim — an emptied field stays emptied (a 0
@@ -259,12 +337,25 @@ export const Stats = memo(function Stats() {
       }
       patch[f.key] = v;
     }
+    // invalidate stats responses that are already in flight: they may have
+    // read the prices before this save and must not overwrite the form after it
+    const sentRev = formRev.current;
+    formRev.current += 1;
     setSaving(true);
     try {
       const next = await savePrices(patch);
-      dirty.current = false;
-      setForm(toForm(next));
-      showMsg("сохранено", 2500);
+      const clean = formRev.current === sentRev + 1;
+      // invalidate responses that raced the save, then reload fresh prices
+      formRev.current += 1;
+      if (clean) {
+        dirty.current = false;
+        setForm(toForm(next));
+        showMsg("сохранено", 2500);
+      } else {
+        // the user kept typing while the request was in flight: keep those
+        // edits, they are not part of the saved patch
+        showMsg("сохранено; в форме есть новые правки", 5000);
+      }
       load();
     } catch (e) {
       showMsg(errorText(e), 10_000);
@@ -288,6 +379,10 @@ export const Stats = memo(function Stats() {
   // per-model reset: only that model's requests; energy is whole-rig and stays.
   // key by model_raw (the display name is "—" for unnamed rows)
   const [confirmRow, setConfirmRow] = useState<string | null>(null);
+  // the armed row belongs to the period/data it was armed on
+  useEffect(() => {
+    setConfirmRow(null);
+  }, [win, range]);
   const onResetModel = async (modelRaw: string, label: string) => {
     if (typeof modelRaw !== "string") {
       showMsg("сервер не отдал ключ модели; обновите страницу", 10_000);
@@ -305,21 +400,39 @@ export const Stats = memo(function Stats() {
 
   // ------------------------------------------------------------------ view
 
-  const totals = data?.totals;
-  const buckets = data ?? null;
-  const bucketSec = data?.bucket_sec ?? 3600;
+  // a response belongs to the period it was requested for: while a new
+  // period loads, the old response is hidden instead of being labelled with
+  // the new period
+  const currentKey = requestKey(win, win === "custom" ? range : null);
+  const view = data && dataKey === currentKey ? data : null;
+  const totals = view?.totals;
+  const buckets = view;
+  const bucketSec = view?.bucket_sec ?? 3600;
   const labels = buckets ? buckets.buckets.map((b) => bucketLabel(b.t, bucketSec)) : [];
   const cachePct = totals && totals.prompt_tokens > 0 ? Math.round((totals.reused / totals.prompt_tokens) * 100) : 0;
-  const prices = data?.prices;
+  const prices = view?.prices;
   const nowSec = Date.now() / 1000;
   // average power over the time the collectors actually measured (measured_sec):
   // the wall-clock width of the window would understate the power
   const measuredH = (totals?.measured_sec ?? 0) / 3600;
   const avgW = totals && measuredH > 0 ? (totals.energy_wh.gpu + totals.energy_wh.cpu) / measuredH : 0;
-  const noData = data !== null && data.first_ts === null;
+  const noData = view !== null && view.first_ts === null;
+  // explicit loading state: never print «журнал пуст» while the request for
+  // the current period is still in flight (or failed). `stale` covers the
+  // render between a period change and the effect that starts its request.
+  const stale = data !== null && dataKey !== currentKey;
+  const placeholder = !view
+    ? loading || stale
+      ? "загрузка…"
+      : error
+        ? "данные недоступны"
+        : "нет данных"
+    : noData
+      ? "нет данных — журнал пуст"
+      : null;
   // day columns of daily charts open that day hour by hour
-  const canDrill = bucketSec >= 86400;
-  const onDayClick = canDrill ? (i: number) => drillDay(buckets!.buckets[i].t) : undefined;
+  const canDrill = view != null && bucketSec >= 86400;
+  const onDayClick = canDrill ? (i: number) => drillDay(view.buckets[i].t) : undefined;
   const today = ymd(nowSec);
   // cumulative mode: running totals instead of per-bucket values
   const maybeCum = (a: number[]): number[] => {
@@ -328,7 +441,7 @@ export const Stats = memo(function Stats() {
     return a.map((v) => (acc += v));
   };
   // speed comes from the rolling last-1000-uses window, not the selected one
-  const speedBy = new Map((data?.speeds ?? []).map((s) => [s.model_raw ?? s.model, s]));
+  const speedBy = new Map((view?.speeds ?? []).map((s) => [s.model_raw ?? s.model, s]));
   // cost recomputed client-side so the «reused» toggle can drop cached tokens:
   // mirrors _usd_for on the server, so with the toggle on the numbers match
   const costUsd = (fresh: number, reused: number, out: number) =>
@@ -424,8 +537,8 @@ export const Stats = memo(function Stats() {
               { label: "генерация", value: fmtHours(totals?.decode_ms) },
             ]}
           />
-          {noData ? (
-            <div className="hint">нет данных — журнал пуст</div>
+          {placeholder ? (
+            <div className="hint">{placeholder}</div>
           ) : (
             <Bars
               labels={labels}
@@ -463,8 +576,8 @@ export const Stats = memo(function Stats() {
               { label: "электричество", value: fmtRub(totals?.energy_rub), tone: "warn" },
             ]}
           />
-          {noData ? (
-            <div className="hint">нет данных — журнал пуст</div>
+          {placeholder ? (
+            <div className="hint">{placeholder}</div>
           ) : (
             <Bars
               labels={labels}
@@ -496,8 +609,8 @@ export const Stats = memo(function Stats() {
               { label: "средняя мощность", value: avgW > 0 ? `${avgW.toFixed(0)} Вт` : "—" },
             ]}
           />
-          {noData ? (
-            <div className="hint">нет данных — журнал пуст</div>
+          {placeholder ? (
+            <div className="hint">{placeholder}</div>
           ) : (
             <Bars
               labels={labels}
@@ -522,7 +635,7 @@ export const Stats = memo(function Stats() {
         </Card>
 
         <Card title="По моделям" className="stats-wide">
-          {data && data.by_model.length > 0 ? (
+          {view && view.by_model.length > 0 ? (
             <div className="table-wrap">
               <table className="table">
                 <thead>
@@ -541,7 +654,7 @@ export const Stats = memo(function Stats() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.by_model.map((m, mi) => {
+                  {view.by_model.map((m) => {
                     // An old backend may omit model_raw. Never let that fall
                     // through to resetStats(undefined) — a FULL journal wipe.
                     const raw = typeof m.model_raw === "string" ? m.model_raw : null;
@@ -550,7 +663,7 @@ export const Stats = memo(function Stats() {
                     // row stays, but reads as archived (dimmed + badge)
                     const inactive = m.active === false;
                     return (
-                    <tr key={`${raw ?? m.model}-${mi}`} className={inactive ? "row-inactive" : undefined}>
+                    <tr key={raw ?? m.model} className={inactive ? "row-inactive" : undefined}>
                       <td className={inactive ? "cmd cmd-cell" : "cmd"}>
                         {inactive ? (
                           <>
@@ -607,7 +720,7 @@ export const Stats = memo(function Stats() {
               </table>
             </div>
           ) : (
-            <div className="hint">нет данных — журнал пуст</div>
+            <div className="hint">{placeholder ?? "нет данных — журнал пуст"}</div>
           )}
         </Card>
 
@@ -638,6 +751,7 @@ export const Stats = memo(function Stats() {
                   value={form?.[f.key] ?? ""}
                   onChange={(e) => {
                     dirty.current = true;
+                    formRev.current += 1;
                     setForm((prev) => (prev ? { ...prev, [f.key]: e.target.value } : prev));
                   }}
                 />

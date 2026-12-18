@@ -24,7 +24,7 @@ SERVER_DIR = Path(__file__).resolve().parent.parent
 # this file puts server/tests on sys.path by itself, so the import needs no
 # path surgery.
 from harness import usage_sandbox  # noqa: E402
-from _bootstrap import free_port  # noqa: E402
+from _bootstrap import free_port, write_marker_stop  # noqa: E402
 
 
 def _free_port() -> int:
@@ -78,14 +78,51 @@ def http(method: str, path: str, body=None, headers=None, base=None):
             return e.code, None
 
 
-def _clean_env() -> dict:
+def _isolated() -> bool:
+    """RIG_WEB_SMOKE_ISOLATED=1: the deploy's rig smoke.
+
+    It must not create web-terminal sessions, probe/mutate the real ComfyUI
+    or touch the VPN stack. Local smoke runs leave it unset and keep the full
+    coverage.
+    """
+    return os.environ.get("RIG_WEB_SMOKE_ISOLATED") == "1"
+
+
+def _host_comfy_unit() -> bool:
+    """A real comfyui.service on this host.
+
+    The backend has no fake ComfyUI implementation: on a host with the unit,
+    even a RIG_WEB_FAKE app would GET the real 127.0.0.1:8188 from
+    comfy.status(). Smoke skips those checks instead of touching it.
+    """
+    return Path("/etc/systemd/system/comfyui.service").is_file()
+
+
+def _comfy_checks_allowed() -> bool:
+    return not _isolated() and not _host_comfy_unit()
+
+
+def _isolated_comfy_path(base=None) -> str:
+    """A mirror path the real ComfyUI never writes."""
+    if base is not None:
+        return os.path.join(str(base), "comfy-progress.json")
+    return os.path.join(tempfile.gettempdir(),
+                        f"rigweb-smoke-comfy-{os.getpid()}.json")
+
+
+def _clean_env(comfy_progress=None) -> dict:
     """Environment for a spawned app instance: strip every caller-side
     RIG_WEB_* (and the ComfyUI progress mirror path) first — a developer
     shell exporting e.g. RIG_WEB_TICK_SEC=2 would otherwise leak into the
     spawned app and make the checks flaky. The checks then set exactly the
-    variables they need."""
-    return {k: v for k, v in os.environ.items()
-            if not k.startswith("RIG_WEB_") and k != "RIGWEB_COMFY_PROGRESS"}
+    variables they need. The ComfyUI mirror always gets an isolated path:
+    the caller may choose it, otherwise a per-process path is used."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("RIG_WEB_") and k != "RIGWEB_COMFY_PROGRESS"}
+    env["RIGWEB_COMFY_PROGRESS"] = str(
+        comfy_progress if comfy_progress is not None
+        else _isolated_comfy_path())
+    return env
 
 
 def wait_ready(proc, timeout=20.0, base=None):
@@ -418,7 +455,19 @@ def check_history():
 
 
 def check_power():
-    """POST /api/power in fake mode: answers, and never reaches sudo/reboot."""
+    """POST /api/power in fake mode: answers, and never reaches sudo/reboot.
+
+    The isolated rig smoke disables power actions in the child app, so it
+    verifies the 403 guard instead of the fake success.
+    """
+    if _isolated():
+        for action in ("reboot", "shutdown"):
+            status, body = http("POST", "/api/power", {"action": action})
+            report(f"POST /api/power {action} (isolated) -> 403",
+                   status == 403 and isinstance(body, dict)
+                   and body.get("ok") is False,
+                   f"status={status} body={body}")
+        return
     for action in ("reboot", "shutdown"):
         status, body = http("POST", "/api/power", {"action": action})
         report(f"POST /api/power {action} (fake) -> 200 {{ok,fake}}",
@@ -435,7 +484,11 @@ def check_term_registry():
     """Web-terminal session registry (server/term.py): sessions live on the
     server and the REST endpoints create/list/kill/restart them. These are
     real pty shells on the box running the smoke test; every session made
-    here is killed again below so none outlives the run."""
+    here is killed again below so none outlives the run. The isolated rig
+    smoke skips them: no interactive shells on the production host."""
+    if _isolated():
+        report("terminal registry checks skipped (isolated smoke)", True)
+        return
     status, body = http("GET", "/api/term/sessions")
     report("GET /api/term/sessions -> 200 {sessions:[…]}",
            status == 200 and isinstance(body, dict) and isinstance(body.get("sessions"), list),
@@ -494,17 +547,31 @@ def check_engine_down():
     engine port (9, nothing listens) and a nonexistent Strata dir: the
     collectors must report "engine stopped" instead of raising a 500 — that
     is exactly what a stopped 8080 looks like on the rig.
+
+    A non-fake app also starts the ComfyUI progress reader, so on a host with
+    the real unit (or in the isolated rig smoke) the whole check is skipped:
+    it would open a WS to 127.0.0.1:8188 even though the status assertions
+    are skipped.
     """
+    if not _comfy_checks_allowed():
+        report("engine down: skipped (isolated smoke or a real comfyui.service)",
+               True)
+        return
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
     data_dir = tempfile.mkdtemp(prefix="rigweb-smoke-down-")
-    env = _clean_env()  # RIG_WEB_FAKE and friends: stripped, never inherited
+    stop_script = write_marker_stop(data_dir)
+    env = _clean_env(_isolated_comfy_path(data_dir))
     env.update({
         "RIG_WEB_HOST": "127.0.0.1",
         "RIG_WEB_PORT": str(port),
         "RIG_WEB_DATA_DIR": data_dir,
+        "RIG_WEB_LOG_DIR": data_dir,
         "RIG_WEB_ENGINE_PORT": "9",  # discard / closed: no engine here
         "RIG_WEB_STRATA_DIR": "/nonexistent-rig-web-smoke-down",
+        "RIG_WEB_STOP_SCRIPT": str(stop_script),
+        "RIG_WEB_GPU_BACKEND": "off",
+        "RIG_WEB_POWER_ENABLED": "0",
     })
     proc = subprocess.Popen(
         [sys.executable, str(SERVER_DIR / "app.py")],
@@ -525,10 +592,13 @@ def check_engine_down():
         status, _ = http("GET", "/api/models", base=base)
         report("engine down: GET /api/models -> 200 (no 500)", status == 200,
                f"status={status}")
-        status, body = http("GET", "/api/comfy/status", base=base)
-        report("engine down: GET /api/comfy/status carries stage_times",
-               status == 200 and isinstance(body, dict)
-               and "stage_times" in body, f"status={status}")
+        if _comfy_checks_allowed():
+            status, body = http("GET", "/api/comfy/status", base=base)
+            report("engine down: GET /api/comfy/status carries stage_times",
+                   status == 200 and isinstance(body, dict)
+                   and "stage_times" in body, f"status={status}")
+        else:
+            report("engine down: comfy status skipped (isolated smoke)", True)
     except Exception as exc:
         report("engine down: second instance", False, repr(exc))
     finally:
@@ -584,14 +654,19 @@ def check_model_settings():
         "parallel": 16,
         "args": ["--max-context", "344064"],
     }, indent=2) + "\n")
-    env = _clean_env()  # throwaway instance: no caller-side RIG_WEB_* leaks
+    stop_script = write_marker_stop(strata_dir)
+    env = _clean_env(_isolated_comfy_path(data_dir))
     env.update({
         "RIG_WEB_FAKE": "1",
         "RIG_WEB_HOST": "127.0.0.1",
         "RIG_WEB_PORT": str(port),
         "RIG_WEB_DATA_DIR": data_dir,
+        "RIG_WEB_LOG_DIR": data_dir,
         "RIG_WEB_ENGINE_PORT": "9",  # never poll the dev box's real 8080
         "RIG_WEB_STRATA_DIR": strata_dir,
+        "RIG_WEB_STOP_SCRIPT": str(stop_script),
+        "RIG_WEB_GPU_BACKEND": "off",
+        "RIG_WEB_POWER_ENABLED": "0",
     })
     proc = subprocess.Popen(
         [sys.executable, str(SERVER_DIR / "app.py")],
@@ -620,7 +695,7 @@ def check_model_settings():
         status, body = http("PUT", "/api/models/smoke-model/settings", {
             "context": 2000, "parallel": 3, "prefill": 150, "vram_reserve_mib": 256,
             "gpus": [{"index": 0, "role": "main"}, {"index": 1, "role": "helper"},
-                     {"index": 99, "role": "off"}],
+                     {"index": 7, "role": "off"}],
         }, base=base)
         disk = json.loads(config.read_text())
         args = disk.get("args") or []
@@ -754,8 +829,13 @@ def check_model_settings():
 
 def check_comfy():
     """ComfyUI integration. On a host without the unit: the not-installed
-    shape and action refusal. On a host WITH the unit (the rig): read-only
-    shape checks only — a smoke must never restart the real daemon."""
+    shape and action refusal. A host WITH the unit is skipped entirely: the
+    backend has no fake ComfyUI, so even a fake app would GET the real
+    127.0.0.1:8188 — a smoke must never touch the live daemon."""
+    if not _comfy_checks_allowed():
+        report("comfy checks skipped: isolated smoke or a real comfyui.service",
+               True)
+        return
     status, body = http("GET", "/api/comfy/status")
     if not isinstance(body, dict):
         report("GET /api/comfy/status -> 200", status == 200, f"status={status} body={body}")
@@ -1416,16 +1496,21 @@ def check_vpn():
     base = f"http://127.0.0.1:{port}"
     data_dir = tempfile.mkdtemp(prefix="rigweb-smoke-vpn-")
     conf_dir = tempfile.mkdtemp(prefix="rigweb-smoke-vpn-conf-")
-    env = _clean_env()  # no caller-side RIG_WEB_* leaks into the app
+    stop_script = write_marker_stop(data_dir)
+    env = _clean_env(_isolated_comfy_path(data_dir))
     env.update({
         "RIG_WEB_FAKE": "1",
         "RIG_WEB_HOST": "127.0.0.1",
         "RIG_WEB_PORT": str(port),
         "RIG_WEB_DATA_DIR": data_dir,
+        "RIG_WEB_LOG_DIR": data_dir,
         "RIG_WEB_VPN_IFACE": "smoke-none",
         "RIG_WEB_VPN_CONF_DIR": conf_dir,
         "RIG_WEB_ENGINE_PORT": "9",  # never poll a real engine
         "RIG_WEB_STRATA_DIR": "/nonexistent-rig-web-smoke-vpn",
+        "RIG_WEB_STOP_SCRIPT": str(stop_script),
+        "RIG_WEB_GPU_BACKEND": "off",
+        "RIG_WEB_POWER_ENABLED": "0",
     })
     proc = subprocess.Popen(
         [sys.executable, str(SERVER_DIR / "app.py")],
@@ -1488,12 +1573,23 @@ def main():
     os.environ["RIG_WEB_GPU_BACKEND"] = "off"
     os.environ["RIG_WEB_STRATA_DIR"] = "/nonexistent-rig-web-smoke"
     os.environ["RIG_WEB_DATA_DIR"] = data_dir
-    env = _clean_env()  # caller-side RIG_WEB_* must not leak into the app
+    os.environ["RIGWEB_COMFY_PROGRESS"] = _isolated_comfy_path(data_dir)
+    if _isolated():
+        os.environ["RIG_WEB_TERM_ENABLED"] = "0"
+        os.environ["RIG_WEB_POWER_ENABLED"] = "0"
+    stop_script = write_marker_stop(data_dir)
+    env = _clean_env(os.environ["RIGWEB_COMFY_PROGRESS"])
     env.update({"RIG_WEB_FAKE": "1", "RIG_WEB_PORT": str(PORT),
                 "RIG_WEB_HOST": "127.0.0.1",
-                "RIG_WEB_DATA_DIR": data_dir})
+                "RIG_WEB_DATA_DIR": data_dir,
+                "RIG_WEB_LOG_DIR": data_dir,
+                "RIG_WEB_STOP_SCRIPT": str(stop_script),
+                "RIG_WEB_GPU_BACKEND": "off"})
     # force a nonexistent Strata dir so the built-in fake list is deterministic
     env["RIG_WEB_STRATA_DIR"] = "/nonexistent-rig-web-smoke"
+    if _isolated():
+        env["RIG_WEB_TERM_ENABLED"] = "0"
+        env["RIG_WEB_POWER_ENABLED"] = "0"
     proc = subprocess.Popen(
         [sys.executable, str(SERVER_DIR / "app.py")],
         cwd=str(SERVER_DIR), env=env,
@@ -1509,7 +1605,10 @@ def main():
         check_history()
         check_compact_nulls()
         check_power()
-        check_term_registry()
+        if _isolated():
+            report("terminal registry checks skipped (isolated smoke)", True)
+        else:
+            check_term_registry()
         check_stats()
         check_write_protection()
         check_usage_ledger()
@@ -1522,7 +1621,10 @@ def main():
         # last: these start throwaway app instances of their own
         check_engine_down()
         check_engine_offtick()
-        check_vpn()
+        if _isolated():
+            report("vpn checks skipped (isolated smoke)", True)
+        else:
+            check_vpn()
     except Exception as exc:
         report("smoke run", False, repr(exc))
     finally:

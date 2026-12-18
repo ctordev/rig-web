@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { subscribeSse } from "../sse";
+import { insertPoint, pointTs } from "./ring";
 import type { HistoryPoint, StateSnapshot } from "./types";
 
 export interface UsePollOptions {
@@ -79,7 +80,7 @@ export function usePoll(
 // SSE transport: one EventSource per URL, shared by every hook instance
 // ---------------------------------------------------------------------------
 
-export interface UseSSEOptions {
+export interface UseSSEOptions<T = unknown, R = T> {
   /** named SSE event to listen for (default: plain "message" events) */
   event?: string;
   /** how many recent points to keep (default 1800 = 15 min at 2 Hz) */
@@ -90,25 +91,26 @@ export interface UseSSEOptions {
    *  pre-fills the buffer. Re-fetched on every (re)connect: a backend/proxy
    *  restart leaves a hole only the server-side history can fill. */
   historyUrl?: string;
+  /** compact projection stored in the ring buffer; `latest` always keeps the
+   *  full live frame. Used by the snapshot stream to keep 20 minutes of
+   *  chart points without 20 minutes of full snapshots. */
+  project?: (data: R) => T;
 }
 
 export interface UseSSEResult<T, L = T> {
   /** recent points, oldest first. The ring buffer mixes the compact
-   *  server-history points with the full live frames, so it is typed by the
-   *  narrower `T` (HistoryPoint on the snapshot stream) */
+   *  server-history points with the projected live frames, so it is typed by
+   *  the narrower `T` (HistoryPoint on the snapshot stream) */
   points: T[];
   /** most recent point, null before the first one arrives. Live frames
    *  only: `L` (StateSnapshot on the snapshot stream) stays the full shape */
   latest: L | null;
+  /** monotonic counter incremented on every received frame, including
+   *  ts-less events (the `models` event). Unlike points.length it keeps
+   *  changing after the ring buffer fills. */
+  frameSeq: number;
   connected: boolean;
   lastError: string | null;
-}
-
-/** epoch seconds of a buffered point; 0 when the payload carries no `ts` */
-function pointTs(point: unknown): number {
-  if (point === null || typeof point !== "object") return 0;
-  const ts = (point as { ts?: unknown }).ts;
-  return typeof ts === "number" && Number.isFinite(ts) ? ts : 0;
 }
 
 /**
@@ -118,17 +120,28 @@ function pointTs(point: unknown): number {
  */
 /** snapshot stream: `points` carry the compact history shape, `latest` the
  *  full StateSnapshot (live frames only) */
-export function useSSE(url: string, options?: UseSSEOptions): UseSSEResult<HistoryPoint, StateSnapshot>;
+export function useSSE(
+  url: string,
+  options?: UseSSEOptions<HistoryPoint, StateSnapshot>,
+): UseSSEResult<HistoryPoint, StateSnapshot>;
 /** non-snapshot payloads (e.g. the `models` event) carry no `ts` */
-export function useSSE<T>(url: string, options?: UseSSEOptions): UseSSEResult<T>;
-export function useSSE<T, L = T>(url: string, options: UseSSEOptions = {}): UseSSEResult<T, L> {
-  const { event, bufferSize = 1800, reconnectMs = 1000, historyUrl } = options;
+export function useSSE<T>(url: string, options?: UseSSEOptions<T, T>): UseSSEResult<T>;
+export function useSSE<T, L = T>(
+  url: string,
+  options: UseSSEOptions<T, L> = {},
+): UseSSEResult<T, L> {
+  const { event, bufferSize = 1800, reconnectMs = 1000, historyUrl, project } = options;
   const [points, setPoints] = useState<T[]>([]);
   const [live, setLive] = useState<L | null>(null);
+  const [frameSeq, setFrameSeq] = useState(0);
   const [connected, setConnected] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
   const bufRef = useRef<T[]>([]);
   const keyRef = useRef<string>("");
+  // the projection is read through a ref: an inline closure from the caller
+  // must not tear down and re-open the shared EventSource on every render
+  const projectRef = useRef(project);
+  projectRef.current = project;
 
   useEffect(() => {
     // another URL or event type → the old buffer means nothing
@@ -153,30 +166,16 @@ export function useSSE<T, L = T>(url: string, options: UseSSEOptions = {}): UseS
 
     const push = (data: T) => {
       if (disposed) return;
-      const ts = pointTs(data);
-      let buf = bufRef.current;
-      if (ts > 0) {
-        // events.py resends the last snapshot as the first frame of every
-        // subscription: a frame whose ts is already buffered replaces that
-        // point instead of duplicating the x (the same rule merge() applies
-        // to the history). ts-less frames (e.g. the models event) pass
-        // through untouched.
-        const at = buf.findIndex((p) => pointTs(p) === ts);
-        if (at >= 0) {
-          buf = buf.slice();
-          buf[at] = data;
-          bufRef.current = buf;
-          setPoints(buf);
-          setLive(data as unknown as L);
-          return;
-        }
-      }
-      buf = trim(buf.concat([data]));
+      // every frame counts, including ts-less events: points.length stops
+      // changing once the ring is full, this counter does not
+      setFrameSeq((n) => n + 1);
+      const raw = data as unknown as L;
+      const stored = projectRef.current ? projectRef.current(raw) : data;
+      const { buf, newest } = insertPoint(bufRef.current, stored, bufferSize);
       bufRef.current = buf;
       setPoints(buf);
-      // a live frame is the full snapshot, `L` on the snapshot stream; the
-      // buffer only ever promises the narrower `T`, hence the cast
-      setLive(data as unknown as L);
+      // `latest` is always the full live frame, never the projection
+      if (newest) setLive(raw);
     };
 
     // seed the buffer from the server-side history; merged by ts so points
@@ -256,6 +255,7 @@ export function useSSE<T, L = T>(url: string, options: UseSSEOptions = {}): UseS
   return {
     points,
     latest: live,
+    frameSeq,
     connected,
     lastError,
   };

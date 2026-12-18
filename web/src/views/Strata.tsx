@@ -28,6 +28,7 @@ import {
 import { TaskChips } from "../components/TaskChips";
 import { Badge, Card, Disclosure, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { C, FILL } from "../palette";
+import { MAX_SLOT_INDEX, slotColumn } from "./strataUtils";
 
 
 // the answer/prefill/PCIe series specs are shared with the Dashboard tab
@@ -122,8 +123,8 @@ export function Strata({
     let maxSlot = -1;
     for (const p of win) {
       (p.strata?.monitor?.work?.slots ?? []).forEach((s, idx) => {
-        const k = typeof s.slot === "number" ? s.slot : idx;
-        if (k > maxSlot) maxSlot = k;
+        const k = slotColumn(s.slot, idx);
+        if (k != null && k > maxSlot) maxSlot = k;
       });
     }
     // a window without a single slot: empty times, so every Sparkline below
@@ -136,11 +137,11 @@ export function Strata({
     // stretch beats a fake zero)
     const series: (number | null)[][] = Array.from({ length: n }, () => []);
     for (const p of win) {
-      const zeroFill = p.strata?.engine?.up === true;
+      const zeroFill = p.strata?.engine?.up === true && p.strata?.monitor != null;
       const bySlot = new Map<number, number>();
       (p.strata?.monitor?.work?.slots ?? []).forEach((s, idx) => {
-        const k = typeof s.slot === "number" ? s.slot : idx;
-        if (s.tok_s != null) bySlot.set(k, s.tok_s);
+        const k = slotColumn(s.slot, idx);
+        if (k != null && s.tok_s != null) bySlot.set(k, s.tok_s);
       });
       for (let c = 0; c < n; c++) {
         const v = bySlot.get(c);
@@ -260,16 +261,21 @@ export function Strata({
   const speedCols = 2 + (soloEngine ? 0 : 1) + (pcieOk ? 1 : 0);
   const byIndex = new Map<number, MonitorSlot>();
   slots.forEach((s, i) => {
-    const key = typeof s.slot === "number" ? s.slot : i;
-    byIndex.set(key, s);
+    const key = slotColumn(s.slot, i);
+    if (key != null) byIndex.set(key, s);
   });
   const cells: MonitorSlot[] = [];
   // the grid spans the slots' own numbering, not 0..slotCount-1: slotHist keys
   // its columns by the slot number and allows sparse 1-based numbering —
-  // building from zero would show a phantom slot #0
+  // building from zero would show a phantom slot #0. Both ends are bounded:
+  // a malformed huge slot number must not allocate an unbounded grid.
   const keys = [...byIndex.keys()];
   const lo = keys.length > 0 ? Math.min(...keys) : 0;
-  const hi = keys.length > 0 ? Math.max(...keys, lo + slotCount - 1) : slotCount - 1;
+  const wanted = Number.isFinite(slotCount) ? Math.trunc(slotCount) : 0;
+  const gridCount = Math.min(Math.max(0, wanted), MAX_SLOT_INDEX + 1);
+  const hi = keys.length > 0
+    ? Math.min(Math.max(...keys, lo + gridCount - 1), MAX_SLOT_INDEX)
+    : gridCount - 1;
   for (let i = lo; i <= hi; i++) cells.push(byIndex.get(i) ?? { slot: i, state: "idle" });
 
   const activeCount = cells.filter((c) => c.state && c.state !== "idle").length;
@@ -286,9 +292,10 @@ export function Strata({
   /* one effective state per live request — the rules live in effRequestState
      (api.ts), through the shared hook */
   const effState = act.eff;
-  // the 2 s hold from the hook: without it a ~1 s phase caught by one
-  // 1 Hz sample lights the chip for a single invisible render
-  const thinkingShown = act.thinkingNow || act.thinkHold.shown;
+  // the one Thinking state shared with the Dashboard: the concrete request
+  // and the 2 s hold from the shared hook
+  const thinkingShown = act.thinkingShown;
+  const thinkingId = act.thinkingId;
   const uptime = fmtUptime(inst.boot_time ?? null, snapshot.ts);
   const heldKnown = slots
     .map((c) => c.held_tokens)
@@ -516,10 +523,10 @@ export function Strata({
                 // queued never borrows the live block's counters either: when
                 // every visible request waits, the live block is stale
                 const lv = isTracked && r.slot == null && r.state !== "queued" ? liveOp : null;
-                /* the tracked row says «thinking» while the Thinking chip is
-                   lit (the chip holds the phase for 2 s); a queued row never
-                   takes it — it waits, no matter what the chip holds */
-                const state = isTracked && thinkingShown && effState(r) !== "queued" ? "thinking" : effState(r);
+                /* only the concrete thinking request wears the state; the tracked
+                   row is not a stand-in for a global phase */
+                const isThinking = thinkingId != null && r.id === thinkingId && thinkingShown;
+                const state = isThinking ? "thinking" : effState(r);
                 const total = r.prompt_tokens ?? lv?.prompt_total ?? lv?.prompt_tokens ?? null;
                 const read = r.prompt_read ?? lv?.prompt_read ?? null;
                 const gen = r.generated ?? lv?.generated ?? null;
@@ -613,7 +620,7 @@ export function Strata({
               const state = c.state ?? "idle";
               const active = state !== "idle";
               const held = c.held_tokens ?? null;
-              const slotNum = typeof c.slot === "number" ? c.slot : i;
+              const slotNum = slotColumn(c.slot, i) ?? i;
               // the grid can span slot numbers the history never saw
               // (slots_effective beyond the arrived slots, sparse numbering):
               // a missing column becomes a null line of the SAME length —
@@ -732,8 +739,11 @@ export function Strata({
                       : lv?.tok_s ?? null;
                   const out = r.generated ?? lv?.generated ?? null;
                   // the badge text and tone both come from the same effective
-                  // state, not from two different sources
-                  const eff = effState(r);
+                  // state, not from two different sources; the concrete
+                  // thinking request overrides its own row only
+                  const eff = thinkingId != null && r.id === thinkingId && thinkingShown
+                    ? "thinking"
+                    : effState(r);
                   const promptLabel =
                     eff === "reading" && (r.prompt_read ?? lv?.prompt_read) != null
                       ? `${fmtNum(r.prompt_read ?? lv?.prompt_read, 0)}/${fmtNum(r.prompt_tokens ?? lv?.prompt_total, 0)}`

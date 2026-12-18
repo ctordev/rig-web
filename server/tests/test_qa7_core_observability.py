@@ -354,6 +354,13 @@ def _post_json(app_obj, path: str, payload):
 
 
 class ComfyDeviceTests(unittest.TestCase):
+    def setUp(self):
+        # These cases exercise the real branch: fake mode deliberately
+        # short-circuits set_devices (see FakeComfyGuardTests).
+        patcher = mock.patch.object(config, "FAKE", False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @needs_app
     def test_empty_device_list_unpins_instead_of_400(self):
         # comfy.set_devices: an empty selection removes the pin — the unit
@@ -400,6 +407,63 @@ class ComfyDeviceTests(unittest.TestCase):
         set_devices.assert_called_once_with([0, 1], 0)
 
 
+class FakeComfyGuardTests(unittest.TestCase):
+    """Fake mode must not reach systemctl, the unit rewrite or ComfyUI HTTP."""
+
+    @needs_app
+    def test_action_with_unit_returns_fake_without_calling_action(self):
+        with mock.patch.object(config, "FAKE", True), \
+                mock.patch.object(comfy, "installed", lambda: True), \
+                mock.patch.object(comfy, "action") as action:
+            resp = app_module.api_comfy_action(
+                app_module.ComfyAction(action="start"), None)
+        self.assertTrue(resp["ok"])
+        self.assertTrue(resp["fake"])
+        action.assert_not_called()
+
+    @needs_app
+    def test_action_without_unit_keeps_the_404(self):
+        with mock.patch.object(config, "FAKE", True), \
+                mock.patch.object(comfy, "installed", lambda: False), \
+                mock.patch.object(comfy, "action") as action:
+            resp = app_module.api_comfy_action(
+                app_module.ComfyAction(action="restart"), None)
+        self.assertEqual(resp.status_code, 404)
+        action.assert_not_called()
+
+    @needs_app
+    def test_device_with_unit_returns_fake_without_writing_the_unit(self):
+        with mock.patch.object(config, "FAKE", True), \
+                mock.patch.object(comfy, "installed", lambda: True), \
+                mock.patch.object(comfy, "set_devices") as set_devices:
+            status, payload = _post_json(
+                app_module.app, "/api/comfy/device",
+                {"devices": [0, 1], "default": 1})
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload, {"ok": True, "fake": True,
+                                   "devices": [0, 1], "default": 1})
+        set_devices.assert_not_called()
+
+    @needs_app
+    def test_device_without_unit_keeps_the_404(self):
+        with mock.patch.object(config, "FAKE", True), \
+                mock.patch.object(comfy, "installed", lambda: False), \
+                mock.patch.object(comfy, "set_devices") as set_devices:
+            status, payload = _post_json(
+                app_module.app, "/api/comfy/device", {"devices": []})
+        self.assertEqual(status, 404, payload)
+        set_devices.assert_not_called()
+
+    @needs_app
+    def test_status_is_synthetic_and_does_not_call_the_real_status(self):
+        with mock.patch.object(config, "FAKE", True), \
+                mock.patch.object(comfy, "status") as status:
+            payload = app_module.api_comfy_status()
+        self.assertFalse(payload["installed"])
+        self.assertFalse(payload["active"])
+        status.assert_not_called()
+
+
 # --------------------------------------------------------------------- audit
 class AuditLogTests(unittest.TestCase):
     @needs_app
@@ -422,7 +486,8 @@ class AuditLogTests(unittest.TestCase):
 
     @needs_app
     def test_comfy_action_is_audited(self):
-        with mock.patch.object(comfy, "installed", lambda: True), \
+        with mock.patch.object(config, "FAKE", False), \
+                mock.patch.object(comfy, "installed", lambda: True), \
                 mock.patch.object(comfy, "action", lambda what: "active"):
             with self.assertLogs("rig-web.app", level="INFO") as logs:
                 app_module.api_comfy_action(app_module.ComfyAction(action="start"), None)

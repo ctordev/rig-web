@@ -7,6 +7,9 @@ export * from "./api/client";
 export * from "./api/hooks";
 export * from "./api/derive";
 export * from "./api/format";
+export * from "./api/project";
+export * from "./api/range";
+export * from "./api/ring";
 export * from "./api/storage";
 
 export { SseChannel, subscribeSse, backoffDelay } from "./sse";

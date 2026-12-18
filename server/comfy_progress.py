@@ -20,6 +20,38 @@ import time
 
 import comfy_http  # the prompt resolver and the node-class map
 import comfy_stages  # the stage intervals this module closes/opens
+import config
+
+# Mirror events are stamped by the custom node with time.time(). A bool is
+# an int subclass in Python but is not a timestamp, and an epoch from 1970
+# or from the far future would poison stage durations (or make them
+# negative), so an implausible value falls back to the poll's clock.
+_TS_MIN_EPOCH = 1_000_000_000.0       # 2001-09-09: older is not a Comfy run
+_TS_MAX_AGE_SEC = 7 * 86400.0         # the mirror ring holds recent events
+_TS_FUTURE_SKEW_SEC = 300.0           # tolerate a small clock skew
+
+
+def _event_ts(value, now: float | None = None) -> float | None:
+    """A plausible event timestamp, or None when it must not be used.
+
+    Rejects bool, non-numeric values, NaN/Infinity, gigantic ints and epochs
+    outside the recent past / small future-skew window. Callers fall back to
+    their own clock, so one corrupt field cannot break the fold.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        ts = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(ts):
+        return None
+    now = time.time() if now is None else now
+    if ts < _TS_MIN_EPOCH or ts < now - _TS_MAX_AGE_SEC:
+        return None
+    if ts > now + _TS_FUTURE_SKEW_SEC:
+        return None
+    return ts
 
 # A run that stops producing mirror events must not leave the tab at a frozen
 # percent forever. Model loads can be slow, so the timeout is deliberately
@@ -292,18 +324,11 @@ def _apply_event(msg: dict) -> None:
     # stage timings: a terminal event closes the run's last interval, any
     # other event re-checks the class of the node the run moved to; the
     # interval bounds are the events' own timestamps, not the poll's clock
-    ts = msg.get("ts")
-    if not isinstance(ts, (int, float)):
-        ts = time.time()
-    else:
-        try:
-            if not math.isfinite(float(ts)):
-                ts = time.time()
-        except (OverflowError, ValueError):
-            # a gigantic int (corrupt or hand-written payload) has no
-            # float representation — treat it as «no usable timestamp»
-            # instead of letting the exception block the whole fold.
-            ts = time.time()
+    ts = _event_ts(msg.get("ts"), now)
+    if ts is None:
+        # no usable timestamp (bool, NaN, gigantic int, an implausible
+        # epoch): use the fold's clock instead of losing the stage
+        ts = now
     if typ in _TERMINAL or (typ == "executing" and data.get("node") is None):
         with _progress_lock:
             last_pid = comfy._LAST_PROMPT
@@ -716,9 +741,24 @@ async def progress_loop() -> None:
             await asyncio.sleep(3.0)
 
 
+async def _fake_progress_idle() -> None:
+    """Fake mode's reader task: no socket, no state, just wait for cancel.
+
+    The lifespan cancels and gathers this exactly like the real reader, so
+    fake runs never connect to a ComfyUI that may be installed on the host.
+    """
+    await asyncio.Event().wait()
+
+
 def start_progress() -> "asyncio.Task":
-    """The lifespan's entry: one reader task for the whole process."""
+    """The lifespan's entry: one reader task for the whole process.
+
+    Fake mode gets an idle task instead of progress_loop(): direct users of
+    progress_loop (tests, diagnostics) keep the real reader semantics, while
+    the app never opens a real WS to 127.0.0.1:8188 in fake mode."""
     global _progress_task
     if _progress_task is None or _progress_task.done():
-        _progress_task = asyncio.get_running_loop().create_task(progress_loop())
+        loop = asyncio.get_running_loop()
+        _progress_task = loop.create_task(
+            _fake_progress_idle() if config.FAKE else progress_loop())
     return _progress_task

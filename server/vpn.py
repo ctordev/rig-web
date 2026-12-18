@@ -93,6 +93,35 @@ _UNITS = {"B": 1.0, "KiB": 2**10, "MiB": 2**20, "GiB": 2**30}
 _IFACE_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 
+class VpnProbeError(RuntimeError):
+    """The WireGuard state could not be determined.
+
+    Distinct from a known-down interface (``_show()`` returns None): a
+    missing wg binary, a wedged sudo, a timeout or output that no longer
+    looks like `wg show` must never be read as "down" by a toggle, because
+    an idempotent down over an unknown state would report success without
+    doing anything.
+    """
+
+
+# `wg show <iface>` exits non-zero both for a genuinely absent/down interface
+# and for a probe that never reached it. These messages mean the former; an
+# empty or different stderr is a probe failure.
+_DOWN_MARKERS = (
+    "not running",
+    "does not exist",
+    "no such device",
+    "no such interface",
+    "cannot find device",
+    "is not up",
+)
+
+
+def _down_detail(detail: str) -> bool:
+    low = detail.lower()
+    return any(marker in low for marker in _DOWN_MARKERS)
+
+
 def _checked_iface() -> str:
     """config.VPN_IFACE, validated before it goes into a subprocess.
 
@@ -196,9 +225,14 @@ def _latest_handshakes_dump() -> dict[str, int] | None:
 
 
 def _show() -> dict | None:
-    """Plain `wg show <iface>`, parsed; None when the interface is down or
-    wg is unavailable (a missing interface and a down one answer the same
-    way). This wg-tools build has no `json` argument, hence the text.
+    """Plain `wg show <iface>`, parsed; None when the interface is known
+    down, VpnProbeError when its state cannot be determined.
+
+    This wg-tools build has no `json` argument, hence the text. A non-zero
+    exit is classified: wg's "interface is not running"/"No such device"
+    answers are a known down state, while a missing wg binary, a sudo/timeout
+    failure, an unexpected exit or output without an ``interface:`` line is a
+    probe failure — the caller must not treat it as down.
 
     Handshakes here are only the fallback: the plain output carries a
     human-readable duration, parsed by _parse_handshake_age; the primary
@@ -212,10 +246,15 @@ def _show() -> dict | None:
             ["sudo", "-n", "wg", "show", name],
             capture_output=True, text=True, timeout=5,
         )
-    except Exception:  # noqa: BLE001 - a wedged sudo must not raise here
-        return None
+    except Exception as exc:  # noqa: BLE001 - a wedged sudo/wg is a probe failure
+        raise VpnProbeError(f"wg show {name} failed: {exc}") from exc
     if r.returncode != 0:
-        return None
+        detail = (r.stderr or r.stdout or "").strip()
+        if _down_detail(detail):
+            return None
+        raise VpnProbeError(
+            f"wg show {name} failed (exit {r.returncode}): "
+            f"{detail[:300] or 'no output'}")
     peers: list[dict] = []
     cur: dict | None = None
     iface = None
@@ -239,7 +278,8 @@ def _show() -> dict | None:
             cur["transfer_rx"] = _mib(rx.strip())
             cur["transfer_tx"] = _mib(tx.strip().removesuffix(" sent").strip())
     if iface is None:
-        return None
+        raise VpnProbeError(
+            f"wg show {name}: output has no interface line")
     return {"interface": iface, "peers": peers}
 
 
@@ -310,8 +350,13 @@ def _invalidate_status() -> None:
         _CACHE.invalidate(_STATUS_KEY)
 
 
-def _build_status() -> dict:
-    """The uncached status build — the get_or_set factory."""
+def _build_status(strict: bool = False) -> dict:
+    """The uncached status build — the get_or_set factory.
+
+    ``strict`` is for the toggle's post-action read: a probe failure raises
+    instead of degrading to the down-looking payload, so set_up never reports
+    success while the resulting state is unknown. The regular poll keeps the
+    graceful degrade (the UI must not 500 when wg/sudo breaks)."""
     out = {
         "configured": configured(),
         "iface": config.VPN_IFACE,
@@ -322,7 +367,12 @@ def _build_status() -> dict:
         "endpoint": None,
     }
     if out["configured"]:
-        data = _show()
+        try:
+            data = _show()
+        except VpnProbeError:
+            if strict:
+                raise
+            data = None
         if data is not None:
             peers = data["peers"]
             out["up"] = True
@@ -347,6 +397,35 @@ def _build_status() -> dict:
     return out
 
 
+def _status_after_action() -> dict:
+    """Fresh status for a completed toggle, cached and strict.
+
+    The cache is replaced under _BUILD_LOCK so a concurrent poll cannot serve
+    the pre-toggle state; a probe failure propagates instead of returning a
+    down-looking payload the app would wrap as a successful toggle."""
+    with _BUILD_LOCK:
+        _CACHE.invalidate(_STATUS_KEY)
+        out = _build_status(strict=True)
+        _CACHE.set(_STATUS_KEY, out, ttl=_TTL_SEC)
+        return dict(out)
+
+
+def fake_status(up: bool = False, configured: bool = True) -> dict:
+    """Synthetic status for fake mode: no wg/wg-quick call is made.
+
+    The shape is the regular status payload, so the API contract and the UI
+    stay identical; only the values are synthetic."""
+    return {
+        "configured": bool(configured),
+        "iface": config.VPN_IFACE,
+        "up": bool(up),
+        "handshake_age_s": None,
+        "rx_mib": None,
+        "tx_mib": None,
+        "endpoint": None,
+    }
+
+
 def set_up(up: bool) -> dict:
     """wg-quick up/down on the interface; returns the fresh status.
 
@@ -362,15 +441,16 @@ def set_up(up: bool) -> dict:
     with _ACTION_LOCK:
         if not configured():
             raise RuntimeError(f"interface {iface} is not configured")
+        # Unknown state is not down: a probe failure aborts the toggle, so a
+        # down request cannot return an idempotent "success" without ever
+        # reaching wg-quick.
         already = _show() is not None
         if (up and already) or (not up and not already):
-            _invalidate_status()
-            return status()
+            return _status_after_action()
         r = subprocess.run(
             ["sudo", "-n", "wg-quick", "up" if up else "down", iface],
             capture_output=True, text=True, timeout=30,
         )
         if r.returncode != 0:
             raise RuntimeError((r.stderr or r.stdout or "wg-quick failed").strip()[:300])
-        _invalidate_status()
-        return status()
+        return _status_after_action()

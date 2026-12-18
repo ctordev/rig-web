@@ -3,7 +3,9 @@
 
 import { Component, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  errorText,
   fetchComfyStatus,
+  projectHistoryPoint,
   storageGet,
   storageSet,
   usePoll,
@@ -206,12 +208,17 @@ export default function App() {
   // (the install state changes with hardware). `null` is «still checking» —
   // it must not read as «not installed».
   const [comfyOn, setComfyOn] = useState<boolean | null>(null);
+  const [comfyErr, setComfyErr] = useState<string | null>(null);
   usePoll(async (signal, isCurrent) => {
     try {
       const s = await fetchComfyStatus({ signal });
-      if (isCurrent()) setComfyOn(!!s.installed);
-    } catch {
-      // keep the last known value; the initial null stays «checking»
+      if (!isCurrent()) return;
+      setComfyOn(!!s.installed);
+      setComfyErr(null);
+    } catch (e) {
+      // keep the last known value, but surface the failure: an initial null
+      // must not read «проверка ComfyUI…» forever
+      if (isCurrent()) setComfyErr(errorText(e));
     }
   }, 15000);
 
@@ -223,7 +230,14 @@ export default function App() {
 
   // no explicit type arguments: the snapshot overload types the ring buffer as
   // HistoryPoint[] and `latest` as the full StateSnapshot
-  const sse = useSSE("/api/events", { event: "snapshot", bufferSize: 2400, historyUrl: "/api/history" });
+  const sse = useSSE("/api/events", {
+    event: "snapshot",
+    bufferSize: 2400,
+    historyUrl: "/api/history",
+    // keep 20 minutes of compact chart points, not 20 minutes of full
+    // snapshots; `latest` remains the full live frame
+    project: projectHistoryPoint,
+  });
   const latest = sse.latest;
   const engine = latest?.strata?.engine;
   const engineUp = engine?.up ?? false;
@@ -343,6 +357,10 @@ export default function App() {
                 <Comfy latest={latest} points={sse.points} />
               ) : comfyOn === false ? (
                 <Dashboard points={sse.points} latest={latest} />
+              ) : comfyErr ? (
+                <div className="hint">
+                  не удалось проверить ComfyUI: {comfyErr} — повтор через 15 с
+                </div>
               ) : (
                 <div className="hint">проверка ComfyUI…</div>
               )

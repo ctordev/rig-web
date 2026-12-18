@@ -18,6 +18,8 @@
 # without an ssh call; an ssh alias also works — keys/proxies come from
 # ~/.ssh/config). There is no default inside deploy.sh: if the variable is
 # set neither here nor in the environment, the deploy stops with a hint.
+# No whitespace and no leading '-' — the value is an ssh argument, and a
+# leading dash would be parsed as an ssh option.
 RIG_HOST="<rig-host>"
 
 # User on the rig. Empty — take it from RIG_HOST (user@...) or determine it
@@ -26,10 +28,18 @@ RIG_USER=
 
 # Deploy directory on the rig: an absolute path without ".." segments or
 # whitespace; deploy.sh canonicalizes it with realpath -m. Forbidden: "/",
-# "/home", "/home/<user>", $RIG_HOME, $RIG_HOME/Strata and its children,
-# system prefixes — rsync --delete could wipe their contents; symlinks to
-# Strata are cut off too. There is no default inside deploy.sh.
+# "/home", "/home/<user>", $RIG_HOME, the Strata tree ($RIG_STRATA_DIR) and
+# any directory that CONTAINS it, system prefixes — rsync --delete could wipe
+# their contents; symlinks to Strata are cut off too. There is no default
+# inside deploy.sh.
 RIG_DIR="<rig-dir>"
+
+# The real Strata checkout on the rig. Empty — $RIG_HOME/Strata, which also
+# covers the application default RIG_WEB_STRATA_DIR=$HOME/Strata/terminal.
+# If /etc/rig-web.env sets a non-standard RIG_WEB_STRATA_DIR, mirror the
+# checkout root here: the guard canonicalizes this path and rejects RIG_DIR
+# both inside it and as its parent. A wrong value protects the wrong tree.
+RIG_STRATA_DIR=
 
 # Home directory of the user on the rig (default: /home/<RIG_USER>).
 # Substituted into the unit (Environment=HOME); for non-standard cases
@@ -54,6 +64,8 @@ RIG_PYTHON=python3
 # only for the progress mirror node (deploy/comfyui-progress-node ->
 # custom_nodes). Empty — the step is skipped: the ComfyUI tab shows no step
 # progress. The step is optional: a copy failure does not abort the deploy.
+# Must be an absolute canonical path without ".."; it must not be RIG_DIR,
+# sit inside it, or contain it (the two rsync targets have to stay disjoint).
 COMFY_DIR=
 
 # ssh options: BatchMode (never hang on a password prompt), timeouts,

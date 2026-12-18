@@ -636,6 +636,24 @@ span.hint {
   white-space: nowrap;
 }
 
+/* the sort control is a real button inside the th (aria-sort stays on th) */
+.procs-sort-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+
+.procs-sort-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
 .procs-table th.procs-sort:hover {
   color: var(--text);
 }
@@ -2689,6 +2707,26 @@ a.btn {
   user-select: none;
 }
 
+/* the tab's select button: the action buttons (⟳/×) stay its siblings, so
+   the tab itself is a real button with role=tab and arrow-key navigation */
+.term-tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+
+.term-tab-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .term-tab-active {
   border-color: var(--accent);
   color: var(--text);
@@ -3070,6 +3108,13 @@ a.btn {
 
 .bars-hit-act {
   cursor: pointer;
+}
+
+/* keyboard focus on a drill-down column (SVG rects have no native outline) */
+.bars-hit[role="button"]:focus {
+  outline: none;
+  stroke: var(--accent);
+  stroke-width: 2;
 }
 
 /* value above the column when there are few columns */

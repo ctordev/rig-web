@@ -29,6 +29,10 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
   const [notFound, setNotFound] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
+  // manual retry after a permanent refusal (1013/429/meta error) and the
+  // attempt counter that re-runs the effect
+  const [attempt, setAttempt] = useState(0);
+  const [canRetry, setCanRetry] = useState(false);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -37,6 +41,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     setNotFound(false);
     setStreamError(null);
     setAtBottom(true);
+    setCanRetry(false);
     if (!host || !modelId) return;
 
     let disposed = false;
@@ -45,6 +50,12 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     let reconnect: number | null = null;
     let metaTimer: number | null = null;
     let firstOpen = true;
+    // bumped on every connect: a REST snapshot that resolves after a
+    // reconnect/reset must not write stale content into the new stream
+    let generation = 0;
+    // no WebSocket before xterm exists (visibility events can fire while the
+    // dynamic import is still in flight)
+    let termReady = false;
     // a persistent refusal (meta with error, an error frame, close 1013):
     // reconnecting every 2 s would only spam the server — the channel stops
     // and the reason stays on screen; a modelId change re-runs this effect
@@ -58,6 +69,9 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     // model restart). A plain local of this effect — a modelId change re-runs
     // the effect and starts with no ident, i.e. the server-side fallback map
     let logIdent: string | null = null;
+    // content generation token: catches a truncate+regrow of the same file
+    // (ident stays the same); absent on older backends
+    let logToken: string | null = null;
 
     // Fallback for stuck sockets (the backend may accept the upgrade and die
     // before any frame, leaving the client OPEN forever): fill the screen from
@@ -65,10 +79,13 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     // tail (offset=-1), so a replaced file simply restarts the tail — there is
     // no accumulated offset to reset here.
     const snapshot = () => {
-      fetchModelLog(modelId, -1, logIdent ?? undefined)
+      const gen = generation;
+      fetchModelLog(modelId, -1, logIdent ?? undefined, logToken ?? undefined)
         .then((chunk) => {
-          if (disposed) return;
+          // a reconnect (or unmount) happened while the request was in flight
+          if (disposed || gen !== generation) return;
           if (chunk.ident) logIdent = chunk.ident;
+          if (chunk.token) logToken = chunk.token;
           setNotFound(false);
           if (chunk.path) setPath(chunk.path);
           if (chunk.text) term?.write(chunk.text);
@@ -101,8 +118,9 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     };
 
     const connect = () => {
-      if (disposed) return;
+      if (disposed || !termReady) return;
       if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
+      generation += 1;
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       let sock: WebSocket;
       try {
@@ -137,6 +155,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
               // streams and closes with 1013): name the reason, stop the
               // reconnect loop
               stopped = true;
+              setCanRetry(true);
               setStreamError(
                 ctl.error
                   ? `сервер отклонил подключение к потоку лога: ${ctl.error}`
@@ -154,6 +173,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
                 // model not found (deleted starter, stale id): terminal for
                 // this modelId — reconnecting would retry the same miss
                 stopped = true;
+                setCanRetry(true);
               }
               setPath(ctl.path ?? null);
               if (!ctl.error && !ctl.path) {
@@ -181,6 +201,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
           // Try Again Later (the stream limit): persistent refusal, even if
           // the error frame never arrived
           stopped = true;
+          setCanRetry(true);
           setStreamError((p) => p ?? "сервер отклонил подключение к потоку лога — попробуйте позже");
           return;
         }
@@ -212,7 +233,10 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
           import("@xterm/addon-fit"),
         ]);
       } catch {
-        if (!disposed) setStreamError("не удалось загрузить компонент терминала");
+        if (!disposed) {
+          setStreamError("не удалось загрузить компонент терминала");
+          setCanRetry(true);
+        }
         return;
       }
       const [{ Terminal }, { FitAddon }] = modules;
@@ -249,6 +273,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
         }
       });
       ro.observe(host);
+      termReady = true;
       connect();
     })();
 
@@ -269,7 +294,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
       term?.dispose();
       termRef.current = null;
     };
-  }, [modelId]);
+  }, [modelId, attempt]);
 
   return (
     <div className="log-view">
@@ -304,6 +329,16 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
         {!atBottom && (
           <button type="button" className="btn btn-sm" onClick={() => termRef.current?.scrollToBottom()}>
             ↓ вниз
+          </button>
+        )}
+        {canRetry && modelId && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setAttempt((a) => a + 1)}
+            data-tip="повторить подключение к потоку лога"
+          >
+            переподключить
           </button>
         )}
         <button type="button" className="btn btn-sm" onClick={() => termRef.current?.reset()} data-tip="очистить экран">

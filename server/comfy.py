@@ -272,7 +272,16 @@ def status() -> dict:
 
     stats = _http("/system_stats") if is_active else None
     queue = _http("/queue") if is_active else None
-    system = (stats or {}).get("system") or {}
+    # Valid JSON of an unexpected shape (a list, a string, a nested value
+    # of the wrong type) must degrade the payload, not turn the tab's poll
+    # into a 500.
+    if not isinstance(stats, dict):
+        stats = {}
+    if not isinstance(queue, dict):
+        queue = None
+    system = stats.get("system")
+    if not isinstance(system, dict):
+        system = {}
 
     dev_hosts, dev_default = unit_pinned_hosts()
     # unpinned («all») daemon: its cuda:i indices follow torch's own
@@ -287,7 +296,12 @@ def status() -> dict:
     gpu_info = _gpu_info() if not dev_hosts else {}
     devices = []
     unmatched: list[str] = []
-    for d in (stats or {}).get("devices") or []:
+    raw_devices = stats.get("devices")
+    if not isinstance(raw_devices, list):
+        raw_devices = []
+    for d in raw_devices:
+        if not isinstance(d, dict):
+            continue
         name = str(d.get("name") or "")
         host_idx = None
         if gpu_info:
@@ -395,7 +409,13 @@ def status() -> dict:
     merged.sort(key=lambda r: (r["status"] == "pending", -(r.get("at") or 0)))
     merged = merged[:25]
 
-    packages = system.get("comfy_package_versions") or []
+    packages = system.get("comfy_package_versions")
+    if not isinstance(packages, list):
+        packages = []
+    packages = [p for p in packages if isinstance(p, dict)]
+    argv = system.get("argv")
+    if not isinstance(argv, list):
+        argv = []
     frontend = next((p for p in packages if "frontend" in str(p.get("name"))), {})
     templates = next((p for p in packages if "templates" in str(p.get("name"))), {})
 
@@ -403,7 +423,9 @@ def status() -> dict:
     if is_active:
         prompt = _http("/prompt")
         if isinstance(prompt, dict):
-            remaining = (prompt.get("exec_info") or {}).get("queue_remaining")
+            exec_info = prompt.get("exec_info")
+            if isinstance(exec_info, dict):
+                remaining = exec_info.get("queue_remaining")
 
     up = _uptime_sec(props.get("ExecMainStartTimestampMonotonic"))
     rss = _num(props.get("MemoryCurrent"))
@@ -432,7 +454,7 @@ def status() -> dict:
         "os": system.get("os") or "",
         "embedded_python": system.get("embedded_python"),
         "deploy_environment": system.get("deploy_environment") or "",
-        "argv": system.get("argv") or [],
+        "argv": argv,
         "frontend": {"installed": frontend.get("installed") or "",
                      "required": frontend.get("required")
                      or system.get("required_frontend_version") or ""},

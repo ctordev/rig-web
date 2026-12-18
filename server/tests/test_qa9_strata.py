@@ -315,6 +315,20 @@ class ScanConfigPathTests(unittest.TestCase):
         strata._LIST_CACHE.update(ts=0.0, data=None)
         return strata.list_models()["items"]
 
+    def test_commented_example_does_not_beat_the_active_config(self):
+        # a commented example may point at a real file; the working line wins
+        (self.root / "strata-commented.json").write_text(
+            json.dumps({"model_name": "commented"}), encoding="utf-8")
+        (self.root / "strata-real.json").write_text(
+            json.dumps({"model_name": "real"}), encoding="utf-8")
+        (self.root / "run-x.sh").write_text(
+            "#!/bin/sh\n"
+            f"# --config {self.root}/strata-commented.json\n"
+            f"exec serve --config {self.root}/strata-real.json\n",
+            encoding="utf-8")
+        items = self._scan()
+        self.assertEqual([it["id"] for it in items], ["real"])
+
     def test_relative_config_with_subdirectory_is_found(self):
         self._starter('--config ./configs/strata-sub.json',
                       "configs/strata-sub.json",
@@ -680,6 +694,94 @@ class HubErrorGateTests(unittest.TestCase):
         # the snapshot itself succeeded: its gate never fired (one source's
         # failure does not emit another's errors)
         self.assertNotIn("snapshot collection failed", records)
+
+
+class MissingStrataDirTests(unittest.TestCase):
+    """Real mode: a missing starter dir is a scan failure; fake mode keeps
+    the fixture fallback, and an existing empty dir is a valid empty list."""
+
+    def setUp(self):
+        self._old_dir = config.STRATA_DIR
+        self._old_fake = config.FAKE
+        self._old_cache = dict(strata._LIST_CACHE)
+        self.tmp = tempfile.TemporaryDirectory(prefix="rig-web-qa-missing-")
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self._restore)
+        self.missing = Path(self.tmp.name) / "does-not-exist"
+
+    def _restore(self):
+        config.STRATA_DIR = self._old_dir
+        config.FAKE = self._old_fake
+        strata._LIST_CACHE.update(**self._old_cache)
+
+    def test_real_missing_dir_raises(self):
+        config.FAKE = False
+        config.STRATA_DIR = self.missing
+        with self.assertRaises(FileNotFoundError) as caught:
+            strata_scan._scan_starters()
+        self.assertIn(str(self.missing), str(caught.exception))
+
+    def test_fake_missing_dir_is_an_empty_scan(self):
+        config.FAKE = True
+        config.STRATA_DIR = self.missing
+        self.assertEqual(strata_scan._scan_starters(), [])
+
+    def test_real_existing_empty_dir_is_an_empty_scan(self):
+        config.FAKE = False
+        config.STRATA_DIR = Path(self.tmp.name)
+        self.assertEqual(strata_scan._scan_starters(), [])
+
+    def test_fake_missing_dir_still_gets_the_fixtures(self):
+        config.FAKE = True
+        config.STRATA_DIR = self.missing
+        strata._LIST_CACHE.update(ts=0.0, data=None)
+        result = strata.list_models()
+        self.assertEqual(result["current"], fakes._FAKE_CURRENT)
+        self.assertEqual(len(result["items"]), len(fakes._FAKE_MODELS))
+
+
+class BrokenConfigEncodingTests(unittest.TestCase):
+    """One invalid-UTF-8 config must not empty the whole model list."""
+
+    def setUp(self):
+        self._old_dir = config.STRATA_DIR
+        self._old_fake = config.FAKE
+        self._old_cache = dict(strata._LIST_CACHE)
+        self.tmp = tempfile.TemporaryDirectory(prefix="rig-web-qa-badcfg-")
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self._restore)
+        self.root = Path(self.tmp.name)
+
+    def _restore(self):
+        config.STRATA_DIR = self._old_dir
+        config.FAKE = self._old_fake
+        strata._LIST_CACHE.update(**self._old_cache)
+
+    def test_parse_config_invalid_utf8_yields_zero_knobs(self):
+        path = self.root / "strata-bad.json"
+        path.write_bytes(b'{"model_name": "bad", "\xff}')  # noqa: E501
+        self.assertEqual(strata_scan._parse_config(path),
+                         {"model_name": "", "parallel": 0,
+                          "context": 0, "prefill": 0})
+
+    def test_one_bad_config_does_not_drop_the_good_entries(self):
+        (self.root / "strata-good.json").write_text(json.dumps({
+            "model_name": "good", "args": ["--max-context", "4096"],
+        }), encoding="utf-8")
+        (self.root / "strata-bad.json").write_bytes(b'\xff\xfe\x00broken')
+        for name in ("run-good.sh", "run-bad.sh"):
+            cfg = self.root / ("strata-good.json" if "good" in name
+                               else "strata-bad.json")
+            (self.root / name).write_text(
+                f"#!/bin/sh\n# --config {cfg}\nexit 0\n", encoding="utf-8")
+        config.FAKE = False
+        config.STRATA_DIR = self.root
+        strata._LIST_CACHE.update(ts=0.0, data=None)
+        items = {it["id"]: it for it in strata.list_models()["items"]}
+        self.assertIn("good", items)
+        self.assertIn("bad", items)  # the broken config falls back to the id
+        self.assertEqual(items["good"]["context"], 4096)
+        self.assertEqual(items["bad"]["context"], 0)
 
 
 if __name__ == "__main__":

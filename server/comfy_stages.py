@@ -8,7 +8,6 @@ state the tests and smoke rebind (``_STAGE_BASE``, ``_STAGE_LOADED``,
 ``import comfy`` so those rebinding stay live.
 """
 import collections
-import math
 import threading
 import time
 
@@ -138,7 +137,9 @@ def _merge_stages() -> list:
 def _close_stage(pid, ts: float | None = None) -> None:
     if not pid:
         return
-    now = ts if ts is not None else time.time()
+    now = comfy_progress._event_ts(ts)
+    if now is None:
+        now = time.time()
     with _stages_lock:
         open_ = _STAGE_OPEN.pop(pid, None)
         if not open_:
@@ -147,7 +148,9 @@ def _close_stage(pid, ts: float | None = None) -> None:
 
 
 def _close_all_stages(ts: float | None = None) -> None:
-    now = time.time() if ts is None else ts
+    now = comfy_progress._event_ts(ts)
+    if now is None:
+        now = time.time()
     with _stages_lock:
         for pid, open_ in list(_STAGE_OPEN.items()):
             _append_stage_locked(pid, open_, now)
@@ -174,8 +177,8 @@ def _note_stage(ts: float | None = None) -> None:
         m = comfy_http._NODE_CLASSES.get(pid)
         model = comfy_http._RUN_MODELS.get(pid) or "—"
     cls = (m or {}).get(node) if node else None
-    now = ts if ts is not None else time.time()
-    if not isinstance(now, (int, float)) or not math.isfinite(float(now)):
+    now = comfy_progress._event_ts(ts)
+    if now is None:
         now = time.time()
     with _stages_lock:
         open_ = _STAGE_OPEN.get(pid)

@@ -122,9 +122,15 @@ def _gpus() -> list[dict]:
             except (TypeError, ValueError):
                 continue
             out.append({"idx": idx, "name": str(g.get("name") or f"GPU {idx}")})
-        _GPUS_AT_START = out
+        if out:
+            # Fix the list for the process lifetime only after a successful
+            # non-empty detection. A transient driver error or an empty
+            # answer leaves the cache unset, so the next settings read
+            # retries instead of freezing an empty form forever.
+            _GPUS_AT_START = out
         _log.info("settings: GPUs at start: %s",
                   ", ".join(f"{g['idx']} {g['name']}" for g in out) or "none")
+        return out
     return _GPUS_AT_START
 
 
@@ -292,6 +298,13 @@ def write_settings(model_id: str, req: ModelSettingsBody):
                                f" (allowed: main, helper, off)", 400)
     if len({g.index for g in req.gpus}) != len(req.gpus):
         return _settings_error("GPU indices must not repeat", 400)
+    # Sane bounds only: an index outside the current collector answer is
+    # still valid (a card may be missing from a transient probe, and the
+    # smoke test uses index 7 on a one-GPU host) — the form keeps such a
+    # row instead of silently dropping it on save. Negative indices and
+    # absurd values are not GPU indices.
+    if any(not (0 <= g.index <= 15) for g in req.gpus):
+        return _settings_error("GPU index: 0 … 15", 400)
     role_of = {g.index: g.role for g in req.gpus}
     mains = [i for i, r in role_of.items() if r == "main"]
     if len(mains) != 1:
@@ -324,6 +337,11 @@ def write_settings(model_id: str, req: ModelSettingsBody):
     # context must not leave prefill bounded by the absolute range only, or a
     # partial PUT could write prefill > context. 0 means "no bound known":
     # range only.
+    # Effective context of the config this PUT will produce: an explicit
+    # context=0 clears both the args flag and the legacy top-level fields, so
+    # the engine falls back to its own default (no numeric bound to check
+    # prefill against); a positive value is the bound; an omitted field
+    # leaves the stored context in force.
     eff_context = req.context
     if eff_context is None and req.prefill is not None:
         eff_context = _stored_context(path)
@@ -354,10 +372,22 @@ def write_settings(model_id: str, req: ModelSettingsBody):
         args = _config_args(raw)
         # the ling32 engine spells the context flag --ctx and refuses the
         # flag names it does not know, so a fresh --max-context append must
-        # not land in its args
+        # not land in its args. Existing unsupported flags are removed even
+        # when the form does not send those fields: leaving them would keep
+        # the engine refusing to start after any save.
+        if is_ling:
+            for key in ("parallel", "prefill", "vram_reserve_mib"):
+                args = starter_args.arg_drop(args, _ARG_FLAGS[key])
         # an omitted field (None) leaves its config key untouched — the form
         # sends only what the user actually filled in
         if req.context is not None:
+            if req.context == 0:
+                # The flag and the legacy top-level fields are one knob:
+                # leaving the top-level context behind would resurrect the
+                # old value through parse_config's fallback (and the engine
+                # reads it too). 0 means "engine default".
+                for key in starter_args.CONTEXT_TOP_KEYS:
+                    raw.pop(key, None)
             args = _arg_set(args, "context", req.context,
                             flags=_LING_CTX_FLAGS if is_ling else None)
         # parallel: a flag when the args carry one, the top-level field when

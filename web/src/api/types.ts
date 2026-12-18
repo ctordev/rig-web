@@ -99,8 +99,8 @@ export interface EngineState {
   port?: number | null;
   /** the load in flight: model + start time (epoch s), null when none.
    *  Server-side truth for the pending row — it survives the tab's cancel
-   *  button. */
-  loading?: { model_id: string; since: number } | null;
+   *  button. `ttl_sec` is the guard's own TTL (absent on older backends). */
+  loading?: { model_id: string; since: number; ttl_sec?: number | null } | null;
 }
 
 // monitor — snapshot of `GET /v1/telemetry` (sanitized telemetry v1),
@@ -424,6 +424,11 @@ export interface ModelLogChunk {
    *  file was replaced (log rotation, model restart). Absent when no log
    *  file exists */
   ident?: string;
+  /** content generation token; echo it back on the next poll. Unlike ident
+   *  it changes when the same file is truncated and regrown, so the server
+   *  can reject an offset that now points into different content. Absent on
+   *  older backends — keep the previous ident-only behaviour then. */
+  token?: string;
 }
 
 export type PowerAction = "reboot" | "shutdown";
@@ -733,6 +738,10 @@ export interface StatsResponse {
   from: number;
   to: number;
   first_ts: number | null;
+  /** UTC offset of the rig's local zone in seconds (the zone the buckets are
+   *  aligned in). Optional: older backends omit it and the UI falls back to
+   *  the browser's zone. */
+  server_tz_offset_sec?: number | null;
   totals: {
     requests: number;
     prompt_tokens: number;

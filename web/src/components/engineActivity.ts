@@ -17,6 +17,7 @@ import {
 } from "../api";
 import { C, FILL } from "../palette";
 import { useThinkHold } from "./TaskChips";
+import { pickThinkingRequest } from "./thinking";
 import type { SeriesSpec } from "./Chart";
 
 // answer speed with the averaged line the bouncing per-request rate is read
@@ -59,6 +60,13 @@ export interface EngineActivity {
   /** one effective state per live request (rules: effRequestState, api.ts) */
   eff: (r: MonitorRequest) => string;
   phaseThinking: boolean;
+  /** the concrete request in the reasoning phase (never the tracked row by
+   *  virtue of the global live phase alone) */
+  thinkingReq: MonitorRequest | null;
+  thinkingId: string | null;
+  thinkingSlot: number | null;
+  /** the single Thinking-lamp state both tabs render (hold included) */
+  thinkingShown: boolean;
   /** the 2 s hold: { shown, slot } */
   thinkHold: { shown: boolean; slot: number | null };
   reading: number;
@@ -94,20 +102,26 @@ export function useEngineActivity(snapshot: StateSnapshot | null): EngineActivit
   const trackedSlot = newest?.slot ?? null;
   const eff = (r: MonitorRequest): string => effRequestState(r, trackedId, liveOp);
   const phaseThinking = (liveOp?.phase ?? "") === "thinking";
+  // the concrete thinking request and its slot: a global phase must not be
+  // pinned on whichever row happens to be tracked
+  const thinkingReq = pickThinkingRequest(reqs, newest, liveOp);
+  const thinkingId = thinkingReq?.id ?? null;
+  const thinkingSlot = thinkingReq?.slot ?? null;
   /* the reasoning phase can be shorter than the monitor's 1 Hz sampling, so
      a sample that does catch it renders a flash no human sees: the hold keeps
      the chip lit for two seconds after the last thinking sample */
-  const thinkHold = useThinkHold(phaseThinking, trackedSlot);
+  const thinkHold = useThinkHold(thinkingReq != null, thinkingSlot);
+  // the one value both tabs use for the lamp (and the row highlight)
+  const thinkingShown = thinkHold.shown;
   const reading = reqs.filter((r) => eff(r) === "reading").length;
   const generating = reqs.filter((r) => {
     const s = eff(r);
     return s === "decoding" || s === "generating";
   }).length;
-  // reasoning shows up as the engine's phase, not its state: live.state stays
-  // "generating" while live.phase reads "thinking"; a request state of
-  // "thinking" is kept as a fallback
-  const thinkingNow =
-    reqs.some((r) => r.state === "thinking" || eff(r) === "thinking") || phaseThinking;
+  // reasoning shows up as the engine's phase, not its state; the concrete
+  // request is picked above (a request state of "thinking" or the solo
+  // live phase), never the tracked row by default
+  const thinkingNow = thinkingReq != null;
   const queued = work.queued ?? 0;
   const inflight = work.active ?? reqs.length;
   // last-resort fallback is the number of slots telemetry actually carries,
@@ -135,6 +149,10 @@ export function useEngineActivity(snapshot: StateSnapshot | null): EngineActivit
     trackedSlot,
     eff,
     phaseThinking,
+    thinkingReq,
+    thinkingId,
+    thinkingSlot,
+    thinkingShown,
     thinkHold,
     reading,
     generating,

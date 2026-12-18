@@ -442,7 +442,8 @@ export function Dashboard({
             queued={act.queued}
             reading={act.reading}
             generating={act.generating}
-            thinking={act.thinkHold.shown}
+            thinking={act.thinkingShown}
+            thinkSlot={act.thinkHold.slot}
             error={act.errors120}
             live={act.solo ? undefined : act.inflight}
           />
@@ -635,11 +636,23 @@ export function Dashboard({
                       <th
                         key={c.key}
                         className={`procs-sort${c.num ? " num" : ""}`}
-                        onClick={() => toggleProcSort(c.key)}
-                        data-tip="сортировать"
+                        aria-sort={
+                          procSort === c.key
+                            ? procDesc
+                              ? "descending"
+                              : "ascending"
+                            : "none"
+                        }
                       >
-                        {c.label}
-                        {procSort === c.key ? (procDesc ? " ↓" : " ↑") : ""}
+                        <button
+                          type="button"
+                          className="procs-sort-btn"
+                          onClick={() => toggleProcSort(c.key)}
+                          data-tip="сортировать"
+                        >
+                          {c.label}
+                          {procSort === c.key ? (procDesc ? " ↓" : " ↑") : ""}
+                        </button>
                       </th>
                     ))}
                   </tr>

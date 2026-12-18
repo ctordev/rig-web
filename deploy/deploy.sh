@@ -22,10 +22,11 @@ while [ "$#" -gt 0 ]; do
       cat <<'EOF'
 Usage: deploy.sh [--check|--dry-run]
 
-  --check, --dry-run  validate RIG_DIR and print the canonical path.
-                      If ssh to the rig is unavailable, canonicalization
-                      falls back to the local side (for guard tests);
-                      force it with RIG_CHECK_LOCAL=1.
+  --check, --dry-run  validate RIG_DIR, RIG_STRATA_DIR and COMFY_DIR and
+                      print the canonical RIG_DIR. If ssh to the rig is
+                      unavailable, canonicalization falls back to the local
+                      side (for guard tests); force it with
+                      RIG_CHECK_LOCAL=1.
   -h, --help          this help.
 
 Without --check/--dry-run the real deploy runs (make deploy calls it).
@@ -105,6 +106,12 @@ RIG_HOME=${RIG_HOME:-}
 RIG_GROUP=${RIG_GROUP:-}
 RIG_WEB_PORT=${RIG_WEB_PORT:-8090}
 RIG_PYTHON=${RIG_PYTHON:-python3}
+# The real Strata checkout on the rig: RIG_DIR must not be it, sit inside it,
+# or contain it. Empty means $RIG_HOME/Strata (the default layout).
+RIG_STRATA_DIR=${RIG_STRATA_DIR:-}
+# ComfyUI checkout (optional): the progress-node target. Canonicalized and
+# checked against RIG_DIR in both directions.
+COMFY_DIR=${COMFY_DIR:-}
 # BatchMode: without it ssh hangs on an interactive password prompt
 # (ConnectTimeout covers the connection only) and the deploy stalls silently.
 SSH_OPTS=${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4}
@@ -206,25 +213,38 @@ _validate_raw_rig_dir() {
 }
 
 _resolve_paths_local() {
-  local d h s
+  local d h s c
   d=$(realpath -m -- "$RIG_DIR") || return 1
   h=$(realpath -m -- "$RIG_HOME") || return 1
-  s=$(realpath -m -- "$h/Strata") || return 1
+  s=$(realpath -m -- "$RIG_STRATA_DIR") || return 1
   [ -n "$d" ] && [ -n "$h" ] && [ -n "$s" ] || return 1
   RIG_DIR=$d
   RIG_HOME=$h
+  RIG_STRATA_DIR=$s
+  # STRATA_DIR is the historical name used by the guard below.
   STRATA_DIR=$s
+  if [ -n "$COMFY_DIR" ]; then
+    c=$(realpath -m -- "$COMFY_DIR") || return 1
+    [ -n "$c" ] || return 1
+    COMFY_DIR=$c
+  fi
 }
 
 _resolve_paths_remote() {
-  local d h s
+  local d h s c
   d=$(_ssh_bash 'realpath -m -- "$1"' "$RIG_DIR") || return 1
   h=$(_ssh_bash 'realpath -m -- "$1"' "$RIG_HOME") || return 1
-  s=$(_ssh_bash 'realpath -m -- "$1/Strata"' "$h") || return 1
+  s=$(_ssh_bash 'realpath -m -- "$1"' "$RIG_STRATA_DIR") || return 1
   [ -n "$d" ] && [ -n "$h" ] && [ -n "$s" ] || return 1
   RIG_DIR=$d
   RIG_HOME=$h
+  RIG_STRATA_DIR=$s
   STRATA_DIR=$s
+  if [ -n "$COMFY_DIR" ]; then
+    c=$(_ssh_bash 'realpath -m -- "$1"' "$COMFY_DIR") || return 1
+    [ -n "$c" ] || return 1
+    COMFY_DIR=$c
+  fi
 }
 
 _path_within() {
@@ -258,7 +278,7 @@ _forbidden_reason() {
     return 0
   fi
   if [ -n "${STRATA_DIR:-}" ] && _path_within "$p" "$STRATA_DIR"; then
-    echo "the Strata directory or one of its children"
+    echo "the Strata directory (RIG_STRATA_DIR) or one of its children"
     return 0
   fi
   for root in /bin /boot /dev /etc /lib /lib64 /media /mnt /opt /proc /root /run /sbin /snap /srv /sys /tmp /usr /var; do
@@ -364,21 +384,63 @@ echo started
 ' "$RIG_DIR" "$RIG_WEB_BUILD"
 }
 
+# Print the build identity of the app answering on the rig port:
+# match / missing / mismatch:<repr> / invalid / unreachable. A live process
+# from the right directory is not enough: it may still run the old code.
+_remote_build_probe() {
+  local state probe
+  if ! state=$(_ssh_bash 'curl -sf -m 5 "$1"' \
+      "http://127.0.0.1:$RIG_WEB_PORT/api/state"); then
+    printf 'unreachable\n'
+    return 0
+  fi
+  probe=$(printf '%s' "$state" | python3 -c '
+import json
+import sys
+
+expected = sys.argv[1]
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    print("invalid")
+    raise SystemExit(0)
+if not isinstance(data, dict):
+    print("invalid")
+elif "build" not in data:
+    print("missing")
+elif data.get("build") == expected:
+    print("match")
+else:
+    print("mismatch:" + repr(data.get("build")))
+' "$RIG_WEB_BUILD") || probe=invalid
+  printf '%s\n' "$probe"
+}
+
 _restart_service() {
   if _ssh_bash 'sudo -n systemctl restart rig-web.service'; then
     return 0
   fi
   echo "WARN: systemctl restart did not work" >&2
   # The unit may have come back on its own after the pkill (Restart=on-failure).
-  # Check the process of this very directory, not any HTTP 200 on the port.
-  local _
+  # Check the process of this very directory AND its build: an old process
+  # answering HTTP 200 is not a successful restart.
+  local _ probe=""
   for _ in 1 2 3 4 5; do
     if _remote_process_ok; then
-      echo "OK: the rig-web process from $RIG_DIR is already running"
-      return 0
+      probe=$(_remote_build_probe)
+      if [ "$probe" = match ]; then
+        echo "OK: the rig-web process from $RIG_DIR is already running (build $RIG_WEB_BUILD)"
+        return 0
+      fi
     fi
     sleep 1
   done
+  if _remote_process_ok; then
+    probe=$(_remote_build_probe)
+    echo "FAIL: systemctl restart failed and the process from $RIG_DIR is still running (build probe: ${probe:-unknown})" >&2
+    echo "FAIL: the unit is not manageable (sudo -n?) and a nohup fallback would collide with the live process on port $RIG_WEB_PORT — fix rig-web.service/sudo or stop the old process manually" >&2
+    return 1
+  fi
   echo "WARN: falling back to nohup" >&2
   _start_nohup
 }
@@ -415,11 +477,13 @@ _sync_venv() {
   # The rebuild criterion is shared with the local side (scripts/ensure-venv.sh;
   # this block runs on the rig over ssh and cannot call it): the stamp
   # .venv/.rigweb-python stores the interpreter command and its signature
-  # (version|implementation). Rebuild when the actual .venv/bin/python
-  # interpreter does not run or its signature differs from the $RIG_PYTHON
-  # one, or when the stamp is stale. Sacred rule: never remove the venv from
-  # under a running service — a rebuild is staged in .venv.new and swapped
-  # atomically, the old tree moves to .venv.old.
+  # (version|implementation), and .venv/.rigweb-requirements stores the
+  # requirements.txt content hash. Rebuild when the actual .venv/bin/python
+  # interpreter does not run, its signature differs from the $RIG_PYTHON one,
+  # a stamp is stale, or requirements.txt changed. Sacred rule: never remove or
+  # update the venv from under a running service — a rebuild is staged in
+  # .venv.new and swapped, the old tree moves to .venv.old. A failed venv/pip
+  # step leaves the live venv untouched.
   _ssh_bash '
 set -euo pipefail
 dir=$1
@@ -429,6 +493,16 @@ sig=$("$py" -c "import sys; print(\"{}.{}.{}|{}\".format(sys.version_info[0], sy
 want="command=$py
 python=$sig"
 stamp_rel=.venv/.rigweb-python
+deps_rel=.venv/.rigweb-requirements
+req=server/requirements.txt
+[ -f "$req" ] || { echo "requirements.txt is missing in $dir" >&2; exit 1; }
+if command -v sha256sum >/dev/null 2>&1; then
+  set -- $(sha256sum "$req")
+  req_want="sha256=$1"
+else
+  set -- $(cksum "$req")
+  req_want="cksum=$1-${2:-}"
+fi
 # Never rm -rf .venv under a running service: a rebuild is staged next to it
 # (.venv.new), so a failed venv/pip step leaves the old venv serving instead
 # of a crash-loop.
@@ -446,35 +520,41 @@ if [ -e .venv ]; then
     rebuild=1
   elif [ -f "$stamp_rel" ] && [ "$(cat "$stamp_rel" 2>/dev/null || true)" != "$want" ]; then
     rebuild=1
+  elif [ ! -f "$deps_rel" ] || [ "$(cat "$deps_rel" 2>/dev/null || true)" != "$req_want" ]; then
+    rebuild=1
   fi
 fi
-if [ "$rebuild" = 1 ]; then
+if [ "$rebuild" = 1 ] || [ ! -e .venv ]; then
   rm -rf .venv.new
   mkdir -p .venv.new
   "$py" -m venv .venv.new
-  .venv.new/bin/pip install -q -r server/requirements.txt
+  .venv.new/bin/pip install -q -r "$req"
   printf "%s\n" "$want" > .venv.new/.rigweb-python
+  printf "%s\n" "$req_want" > .venv.new/.rigweb-requirements
   # Swap: the new tree takes the name; the old one moves aside so a failed
   # restart can be rolled back by hand (README, rollback section). .venv.old
   # is removed on the next rebuild.
   rm -rf .venv.old
-  if [ -e .venv ]; then mv .venv .venv.old; fi
-  mv .venv.new .venv
-else
-  # Top up the LIVE venv without recreating it (lazy imports of the old
-  # process may still pick new packages up — documented trade-off).
-  if [ ! -x .venv/bin/python ]; then
-    # fresh install: nothing is running on it yet, create in place
-    "$py" -m venv .venv
+  if [ -e .venv ]; then
+    mv .venv .venv.old
+    # The two renames are not one atomic operation: if the second one fails
+    # the service would have no venv at all. Put the old tree back before
+    # failing — the deploy must leave a runnable .venv behind.
+    if ! mv .venv.new .venv; then
+      echo "venv swap failed — restoring the previous .venv" >&2
+      mv .venv.old .venv
+      exit 1
+    fi
+  else
+    mv .venv.new .venv
   fi
-  mkdir -p .venv
+else
+  # No in-place pip: a dependency change is a staged rebuild above. Only the
+  # interpreter stamp may be repaired in place (same Python, missing file).
   if [ ! -f "$stamp_rel" ] || [ "$(cat "$stamp_rel" 2>/dev/null || true)" != "$want" ]; then
     printf "%s\n" "$want" > "$stamp_rel.tmp"
     mv -f "$stamp_rel.tmp" "$stamp_rel"
   fi
-  # requirements.txt is pinned with ==: versions are fixed by the file itself,
-  # so --upgrade is not needed and must not silently pull new releases.
-  .venv/bin/pip install -q -r server/requirements.txt
 fi
 ' "$RIG_DIR" "$RIG_PYTHON"
 }
@@ -486,11 +566,18 @@ dir=$1
 tmp=$(mktemp -d)
 trap "rm -rf \"$tmp\"" EXIT
 cd "$dir"
-# the mirror is isolated too: the live ComfyUI on the rig writes
-# /tmp/rigweb-comfy-progress.json and could break the smoke idle checks.
+# The rig smoke is host-isolated: no web-terminal sessions, no ComfyUI
+# status/action probes (a fake app on a ComfyUI host would still reach the
+# real 127.0.0.1:8188) and no VPN probes. The mirror is isolated too: the
+# live ComfyUI writes /tmp/rigweb-comfy-progress.json and could break the
+# smoke idle checks.
 env -u SMOKE_PORT -u RIG_WEB_SMOKE_PORT \
+  RIG_WEB_SMOKE_ISOLATED=1 \
   RIG_WEB_FAKE=1 RIG_WEB_DATA_DIR="$tmp" \
   RIG_WEB_STRATA_DIR=/nonexistent-rig-web-deploy-smoke \
+  RIG_WEB_TERM_ENABLED=0 \
+  RIG_WEB_POWER_ENABLED=0 \
+  RIG_WEB_GPU_BACKEND=off \
   RIGWEB_COMFY_PROGRESS="$tmp/comfy-progress.json" \
   "$dir/.venv/bin/python" "$dir/server/tests/smoke.py"
 ' "$RIG_DIR"
@@ -562,6 +649,37 @@ _on_exit() {
   exit "$rc"
 }
 
+# Back up the previous tree into $RIG_DIR.prev without touching the existing
+# backup until the new copy is complete: stage in $RIG_DIR.prev.new, then
+# rename the old .prev aside and the new one into place. A failed rsync leaves
+# the previous .prev intact for rollback. The exclusions are the canonical
+# list (deploy/rsync-excludes.txt): the rig .venv is recreated by _sync_venv,
+# and data/ is not copied from a live SQLite in WAL mode.
+_backup_previous() {
+  local -a excludes=()
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    excludes+=(--exclude "$line")
+  done < "$HERE/deploy/rsync-excludes.txt"
+  _ssh_bash '
+set -euo pipefail
+dir=$1
+shift
+if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
+  rm -rf -- "$dir.prev.new"
+  mkdir -p -- "$dir.prev.new"
+  rsync -a "$@" "$dir/" "$dir.prev.new/"
+  rm -rf -- "$dir.prev.old"
+  if [ -e "$dir.prev" ]; then
+    mv -- "$dir.prev" "$dir.prev.old"
+  fi
+  mv -- "$dir.prev.new" "$dir.prev"
+  rm -rf -- "$dir.prev.old"
+fi
+' "$RIG_DIR" ${excludes[@]+"${excludes[@]}"}
+}
+
 # ---------------------------------------------------------------- arguments
 # RIG_HOST/RIG_DIR have no built-in defaults — they must come from
 # deploy/deploy.conf or the environment; fail fast with a pointer instead of
@@ -573,6 +691,17 @@ if [ -z "$RIG_DIR" ]; then
   _fail "RIG_DIR is not set — create deploy/deploy.conf from deploy.conf.example or export the variable (the deploy directory on the rig)"
 fi
 _validate_raw_rig_dir "$RIG_DIR"
+
+# RIG_HOST is an ssh argument: whitespace would split it, and a leading dash
+# would be parsed as an ssh option (e.g. -oProxyCommand=...). Reject both
+# before any ssh call (the RIG_DIR validation above stays first so a bad
+# deploy directory is still reported as such).
+if [[ "$RIG_HOST" =~ [[:space:]] ]]; then
+  _fail "RIG_HOST='$RIG_HOST' contains whitespace — use a host or user@host without spaces/tabs"
+fi
+case "$RIG_HOST" in
+  -*) _fail "RIG_HOST='$RIG_HOST' must not start with '-' — ssh would parse it as an option" ;;
+esac
 
 # RIG_USER: the user part of user@host, or determined once via ssh whoami.
 _want_local=0
@@ -603,6 +732,11 @@ fi
 [ -n "$RIG_USER" ] || _fail "RIG_USER is empty"
 RIG_GROUP=${RIG_GROUP:-$RIG_USER}
 RIG_HOME=${RIG_HOME:-/home/$RIG_USER}
+# The Strata checkout root: the default is the whole $RIG_HOME/Strata tree,
+# which also covers the app's default $RIG_WEB_STRATA_DIR
+# ($RIG_HOME/Strata/terminal). Mirror a non-standard RIG_WEB_STRATA_DIR here,
+# or the guard would protect a directory the app does not use.
+RIG_STRATA_DIR=${RIG_STRATA_DIR:-$RIG_HOME/Strata}
 
 [ -n "$RIG_GROUP" ] || _fail "RIG_GROUP is empty"
 if [[ "$RIG_USER" =~ [[:space:]] ]] || [[ "$RIG_GROUP" =~ [[:space:]] ]]; then
@@ -615,10 +749,29 @@ esac
 if [[ "$RIG_HOME" =~ [[:space:]] ]]; then
   _fail "RIG_HOME='$RIG_HOME' contains whitespace"
 fi
+case "$RIG_STRATA_DIR" in
+  /*) ;;
+  *) _fail "RIG_STRATA_DIR='$RIG_STRATA_DIR' must be an absolute path" ;;
+esac
+if [[ "$RIG_STRATA_DIR" =~ [[:space:]] ]]; then
+  _fail "RIG_STRATA_DIR='$RIG_STRATA_DIR' contains whitespace"
+fi
+case "/$RIG_STRATA_DIR/" in
+  */../*) _fail "RIG_STRATA_DIR='$RIG_STRATA_DIR' contains a '..' segment — use a canonical path without it" ;;
+esac
 # COMFY_DIR ends up in remote rsync targets and test paths — reject whitespace
-# in it like RIG_DIR (empty is valid: the step is skipped).
-if [[ "${COMFY_DIR:-}" =~ [[:space:]] ]]; then
-  _fail "COMFY_DIR='$COMFY_DIR' contains whitespace — use a path without spaces/tabs"
+# and relative paths like RIG_DIR (empty is valid: the step is skipped).
+if [ -n "$COMFY_DIR" ]; then
+  if [[ "$COMFY_DIR" =~ [[:space:]] ]]; then
+    _fail "COMFY_DIR='$COMFY_DIR' contains whitespace — use a path without spaces/tabs"
+  fi
+  case "$COMFY_DIR" in
+    /*) ;;
+    *) _fail "COMFY_DIR='$COMFY_DIR' must be an absolute path" ;;
+  esac
+  case "/$COMFY_DIR/" in
+    */../*) _fail "COMFY_DIR='$COMFY_DIR' contains a '..' segment — use a canonical path without it" ;;
+  esac
 fi
 case "$RIG_WEB_PORT" in
   ''|*[!0-9]*) _fail "RIG_WEB_PORT='$RIG_WEB_PORT' must be a number" ;;
@@ -657,8 +810,40 @@ esac
 if [[ "$RIG_HOME" =~ [[:space:]] ]]; then
   _fail "canonical RIG_HOME='$RIG_HOME' contains whitespace"
 fi
+case "$RIG_STRATA_DIR" in
+  /*) ;;
+  *) _fail "canonical RIG_STRATA_DIR='$RIG_STRATA_DIR' is not absolute" ;;
+esac
+if [[ "$RIG_STRATA_DIR" =~ [[:space:]] ]]; then
+  _fail "canonical RIG_STRATA_DIR='$RIG_STRATA_DIR' contains whitespace"
+fi
 if reason=$(_forbidden_reason "$RIG_DIR"); then
   _fail "RIG_DIR='$RIG_DIR' is forbidden: $reason. Use a dedicated deploy directory, not a Strata/home/system path"
+fi
+# The reverse containment matters too: rsync --delete deploys INTO RIG_DIR,
+# so a Strata checkout that lives under it would be deleted even though
+# RIG_DIR itself is outside the checkout.
+if [ "$RIG_STRATA_DIR" != "$RIG_DIR" ] \
+   && _path_within "$RIG_STRATA_DIR" "$RIG_DIR"; then
+  _fail "RIG_DIR='$RIG_DIR' contains the Strata directory '$RIG_STRATA_DIR' — rsync --delete would destroy it"
+fi
+if [ -n "$COMFY_DIR" ]; then
+  case "$COMFY_DIR" in
+    /*) ;;
+    *) _fail "canonical COMFY_DIR='$COMFY_DIR' is not absolute" ;;
+  esac
+  if [[ "$COMFY_DIR" =~ [[:space:]] ]]; then
+    _fail "canonical COMFY_DIR='$COMFY_DIR' contains whitespace"
+  fi
+  # The two rsync targets must stay disjoint: a deploy rsync --delete would
+  # wipe a ComfyUI tree inside RIG_DIR, and the ComfyUI node copy would write
+  # into a deploy tree inside COMFY_DIR.
+  if _path_within "$COMFY_DIR" "$RIG_DIR"; then
+    _fail "COMFY_DIR='$COMFY_DIR' is inside RIG_DIR='$RIG_DIR' — the deploy rsync --delete would destroy it"
+  fi
+  if _path_within "$RIG_DIR" "$COMFY_DIR"; then
+    _fail "RIG_DIR='$RIG_DIR' is inside COMFY_DIR='$COMFY_DIR' — the two trees must be disjoint"
+  fi
 fi
 
 if [ "$MODE" = check ]; then
@@ -749,12 +934,12 @@ echo "   directory: $RIG_DIR, health-check port: $RIG_WEB_PORT, python: $RIG_PYT
 _step "frontend: npm ci && npm run build"
 (cd "$HERE/web" && npm ci && npm run build)
 
-# The backend gates (hermetic: fake mode, temp dirs; the repo's own venv) run
+# The release gates (hermetic: fake mode, temp dirs; the repo's own venv) run
 # before rsync — any failure cancels the deploy. The gate list lives in
 # scripts/gates.sh, the single entry point shared with check.sh and `make test`.
 [ -x "$HERE/server/.venv/bin/python" ] || _fail "no server/.venv — run make venv (or make deploy)"
 
-_step "backend: gates (QA suite + smoke, scripts/gates.sh)"
+_step "gates (QA suite + smoke + frontend unit tests, scripts/gates.sh)"
 if ! bash "$HERE/scripts/gates.sh"; then
   echo "FAIL: backend gates failed — deploy cancelled" >&2
   exit 1
@@ -767,29 +952,10 @@ set -E
 trap '_failed_line=$LINENO' ERR
 trap _on_exit EXIT
 
-_step "backup of the previous version on the rig -> $RIG_DIR.prev"
-# rsync, not cp -a: the rig .venv (hundreds of megabytes) does not belong in
-# the backup — the dependency step below recreates it. Neither does data/:
-# the backup is taken before the unit stops (rsyncing a live SQLite in WAL
-# mode would carry a torn dump), and the rollback (README) keeps the working
-# data/ separately. The exclusions are the canonical list
-# (deploy/rsync-excludes.txt), passed to the rig as positional arguments;
-# the / anchors keep their meaning (the backup root is $RIG_DIR).
-_backup_excludes=()
-while IFS= read -r _line; do
-  case "$_line" in ''|'#'*) continue ;; esac
-  _backup_excludes+=(--exclude "$_line")
-done < "$HERE/deploy/rsync-excludes.txt"
-_ssh_bash '
-set -euo pipefail
-dir=$1
-shift
-if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
-  rm -rf -- "$dir.prev"
-  mkdir -p -- "$dir.prev"
-  rsync -a "$@" "$dir/" "$dir.prev/"
-fi
-' "$RIG_DIR" ${_backup_excludes[@]+"${_backup_excludes[@]}"}
+_step "backup of the previous version on the rig -> $RIG_DIR.prev (staged)"
+# The old .prev survives until the new rsync copy is complete (see
+# _backup_previous): a failed backup must not destroy the only rollback copy.
+_backup_previous
 
 _step "rsync -> $RIG_HOST:$RIG_DIR"
 _ssh_bash 'mkdir -p "$1"' "$RIG_DIR"

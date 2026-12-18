@@ -28,6 +28,11 @@ import { LogView } from "../components/LogView";
 import { ModelSettingsPanel } from "../components/ModelSettings";
 import { useGuardedFetch } from "../components/useGuardedFetch";
 import { getTheme } from "../theme";
+import {
+  DEFAULT_PENDING_TIMEOUT_MS,
+  pendingExpired,
+  serverLoadingElapsedMs,
+} from "./modelsLogic";
 
 interface PendingStart {
   id: string;
@@ -43,10 +48,11 @@ const PENDING_KEY = "rigweb.pendingStart";
 // hard staleness bound for a stored entry: anything older is dropped on
 // load without a word (the soft timeout below reports instead)
 const PENDING_MAX_AGE_MS = 30 * 60 * 1000;
-// how long the readiness poll waits for engine.model_id to name the started
-// model: a real load takes 40–120 s, so 5 min covers the slowest rig while
-// never locking the buttons when the engine never reports the model
-const PENDING_TIMEOUT_MS = 5 * 60 * 1000;
+// fallback for backends that do not publish engine.loading.ttl_sec. The
+// server guard (engine.loading) is the primary truth: while it is active the
+// local timer neither expires nor unlocks Start. A real load takes 40–120 s,
+// so 5 min covers the slowest rig; the server TTL overrides it when present.
+const PENDING_TIMEOUT_MS = DEFAULT_PENDING_TIMEOUT_MS;
 
 function loadPending(): PendingStart | null {
   try {
@@ -162,10 +168,12 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
 
   // backend announces model-list changes over SSE ("models" event)
   const modelsEv = useSSE<ModelsResponse>("/api/events", { event: "models" });
-  const evCount = modelsEv.points.length;
+  // points.length freezes once the ring is full; frameSeq counts every
+  // models event, so a change after the buffer filled still reloads
+  const evSeq = modelsEv.frameSeq;
   useEffect(() => {
-    if (evCount > 0) reload();
-  }, [evCount, reload]);
+    if (evSeq > 0) reload();
+  }, [evSeq, reload]);
 
   // tick the elapsed-time indicator while a model loads — the local wait or
   // the server-side guard alike (a cancelled or second-tab load still ticks)
@@ -193,13 +201,20 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   );
 
   // give up on a start the engine never reported: unlock the buttons with a
-  // visible warning instead of holding them for PENDING_MAX_AGE_MS
+  // visible warning instead of holding them for PENDING_MAX_AGE_MS. Only
+  // reached when the server guard is not active (pendingExpired).
   const expirePending = useCallback((id: string) => {
-    if (pendingRef.current?.id !== id) return;
+    const current = pendingRef.current;
+    if (current?.id !== id) return;
+    // report the actual wait, not the timeout that happened to be in force:
+    // a server guard may have kept the load alive well past the local TTL
+    const waitedMs = Math.max(0, Date.now() - current.startedAt);
     storageRemove(PENDING_KEY);
     setPending(null);
+    const secs = Math.max(1, Math.round(waitedMs / 1000));
+    const waited = secs >= 60 && secs % 60 === 0 ? `${secs / 60} мин` : `${secs} с`;
     setActionError(
-      `модель «${id}» не появилась в движке за ${Math.round(PENDING_TIMEOUT_MS / 60000)} мин — ожидание снято; ` +
+      `модель «${id}» не появилась в движке за ${waited} — ожидание снято; ` +
         "загрузка могла не запуститься или идёт дольше обычного (состояние движка — вкладка «Strata»)",
     );
   }, []);
@@ -217,10 +232,15 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   // engine.model_id)
   usePoll(async (signal, isCurrent) => {
     if (!pending) return;
+    // the freshest guard wins; the SSE snapshot is only a fallback when the
+    // direct poll failed (it may be stale, but it still knows about a load
+    // the server is actively guarding)
+    let loading = serverLoading;
     try {
       const st = await fetchState({ signal });
       if (!isCurrent()) return;
       const eng = st.strata?.engine;
+      loading = eng?.loading ?? null;
       if (eng?.up && eng.model_id === pending.id) {
         finishPending(pending.id);
         return;
@@ -229,9 +249,13 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
       /* not ready yet — keep polling */
     }
     if (!isCurrent()) return;
-    // checked after a failed fetch too: a start that never matches must
-    // not outlive the timeout whatever the poll saw
-    if (Date.now() - pending.startedAt > PENDING_TIMEOUT_MS) expirePending(pending.id);
+    // The server guard is authoritative: pendingExpired() is false while it
+    // protects this model, so no false error and no Start unlock. Without a
+    // guard, engine.loading.ttl_sec (or the legacy 5-minute fallback) bounds
+    // the local wait.
+    if (pendingExpired(pending, loading, Date.now(), PENDING_TIMEOUT_MS)) {
+      expirePending(pending.id);
+    }
   }, 2000, { enabled: pending != null });
 
   // the live SSE snapshot can reveal readiness even faster
@@ -396,10 +420,14 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                        not drop its timer and Stop button */
                     const isServerLoading = serverLoading?.model_id === m.id;
                     const isLoading = isPending || isServerLoading;
-                    const elapsedMs = isPending
-                      ? now - pending.startedAt
-                      : isServerLoading && serverLoading
-                        ? now - serverLoading.since * 1000
+                    // the server guard is measured on the server's clock: the SSE
+                    // frame carries snapshot.ts, so a skewed browser clock
+                    // cannot inflate/deflate the elapsed time. The local
+                    // pending timer is only the pre-guard/optimistic fallback.
+                    const elapsedMs = isServerLoading && serverLoading
+                      ? serverLoadingElapsedMs(serverLoading, snapshot?.ts, Date.now())
+                      : isPending
+                        ? now - pending.startedAt
                         : 0;
                     const elapsed = Math.max(0, Math.round(elapsedMs / 1000));
                     const pct = isLoading ? Math.min(96, Math.round((elapsed / LOAD_ESTIMATE_SEC) * 100)) : 0;

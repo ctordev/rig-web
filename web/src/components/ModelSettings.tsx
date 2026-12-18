@@ -99,12 +99,14 @@ export function ModelSettingsPanel({
     // (the server keeps the knob), but a NON-FINITE value (1e400 reads as
     // Infinity) must not be dropped silently — a "saved" confirmation over an
     // unchanged knob would lie
-    const fields: [string, string][] = [
-      [context, "контекст"],
-      [parallel, "слотов (parallel)"],
-      [prefill, "prefill, токенов"],
-      [vram, "VRAM reserve, МиБ"],
-    ];
+    const fields: [string, string][] = [[context, "контекст"]];
+    if (!isLing) {
+      fields.push(
+        [parallel, "слотов (parallel)"],
+        [prefill, "prefill, токенов"],
+        [vram, "VRAM reserve, МиБ"],
+      );
+    }
     const bad = fields.find(([raw]) => raw.trim() !== "" && !Number.isFinite(Number(raw)));
     if (bad) {
       setErr(`поле «${bad[1]}»: введите конечное число`);
@@ -117,13 +119,18 @@ export function ModelSettingsPanel({
         gpus: gpus.map((g) => ({ index: g.index, role: g.role })),
       };
       const ctx = numField(context);
-      const par = numField(parallel);
-      const pre = numField(prefill);
-      const vramMib = numField(vram);
       if (ctx !== undefined) patch.context = ctx;
-      if (par !== undefined) patch.parallel = par;
-      if (pre !== undefined) patch.prefill = pre;
-      if (vramMib !== undefined) patch.vram_reserve_mib = vramMib;
+      // ling manages parallel/prefill/VRAM itself and the inputs are
+      // disabled: sending their stale values would write knobs the engine
+      // refuses to start with
+      if (!isLing) {
+        const par = numField(parallel);
+        const pre = numField(prefill);
+        const vramMib = numField(vram);
+        if (par !== undefined) patch.parallel = par;
+        if (pre !== undefined) patch.prefill = pre;
+        if (vramMib !== undefined) patch.vram_reserve_mib = vramMib;
+      }
       await saveModelSettings(modelId, patch);
       setSaved(true);
       onSaved(modelId);

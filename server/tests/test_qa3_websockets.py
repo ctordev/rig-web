@@ -188,6 +188,84 @@ class EngineLogRestTests(unittest.TestCase):
             self.assertEqual(body["text"], "SECOND-FILE-LONGER")
             self.assertEqual(body["offset"], len(b"SECOND-FILE-LONGER"))
 
+    def test_token_catches_truncate_regrow_with_the_same_banner(self):
+        # ident is dev:ino and stays unchanged; the content token covers the
+        # bytes already served, so a truncate+regrow of the same inode with
+        # the same banner but a different tail is still caught
+        with running_app(fake=True) as app:
+            model_id = fakes._FAKE_CURRENT
+            log_path = app.log_dir / f"rig-web-{model_id}.log"
+            quoted = urllib.parse.quote(model_id, safe="")
+            banner = b"SAME-BANNER\n"
+            log_path.write_bytes(banner + b"A" * 1000)
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=-1&max_bytes=1024")
+            self.assertEqual(status, 200, body)
+            old_offset = body["offset"]
+            old_token = body["token"]
+            st = log_path.stat()
+            self.assertEqual(body["ident"], f"{st.st_dev}:{st.st_ino}")
+            self.assertIn(f":{old_offset}:", old_token)
+
+            # rewrite in place: open("r+b") + truncate keeps the inode
+            with log_path.open("r+b") as fh:
+                fh.seek(0)
+                fh.truncate(0)
+                fh.write(banner + b"B" * 2000)
+                fh.flush()
+            st2 = log_path.stat()
+            self.assertEqual((st2.st_dev, st2.st_ino),
+                             (st.st_dev, st.st_ino))
+
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset={old_offset}&max_bytes=1024"
+                f"&ident={urllib.parse.quote(body['ident'], safe='')}"
+                f"&token={urllib.parse.quote(old_token, safe='')}")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["text"], "B" * 1024)
+            self.assertEqual(body["offset"], len(banner) + 2000)
+            self.assertNotEqual(body["token"], old_token)
+
+    def test_token_stays_valid_across_append(self):
+        with running_app(fake=True) as app:
+            model_id = fakes._FAKE_CURRENT
+            log_path = app.log_dir / f"rig-web-{model_id}.log"
+            quoted = urllib.parse.quote(model_id, safe="")
+            log_path.write_bytes(b"X" * 5000)
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=-1&max_bytes=1024")
+            self.assertEqual(status, 200, body)
+            old_offset = body["offset"]
+            old_token = body["token"]
+            with log_path.open("ab") as fh:
+                fh.write(b"Y" * 100)
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset={old_offset}&max_bytes=1024"
+                f"&token={urllib.parse.quote(old_token, safe='')}")
+            self.assertEqual(status, 200, body)
+            # a plain delta: the token covers the old bytes and append does
+            # not invalidate it
+            self.assertEqual(body["text"], "Y" * 100)
+            self.assertEqual(body["offset"], old_offset + 100)
+
+    def test_token_is_bound_to_its_offset(self):
+        with running_app(fake=True) as app:
+            model_id = fakes._FAKE_CURRENT
+            log_path = app.log_dir / f"rig-web-{model_id}.log"
+            quoted = urllib.parse.quote(model_id, safe="")
+            log_path.write_bytes(b"Z" * 3000)
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=-1&max_bytes=1024")
+            token = body["token"]
+            # the token was issued for the returned offset; presenting it
+            # with another offset is stale and must jump to the tail
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=0&max_bytes=1024"
+                f"&token={urllib.parse.quote(token, safe='')}")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["text"], "Z" * 1024)
+            self.assertEqual(body["offset"], 3000)
+
     def test_utf8_head_and_tail_are_aligned(self):
         # a window that starts mid-character must not open with U+FFFD, and
         # an incomplete trailing sequence must stay unserved until complete

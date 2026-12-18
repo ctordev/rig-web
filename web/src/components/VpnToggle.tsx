@@ -29,7 +29,9 @@ export function VpnToggle() {
 
   usePoll((signal, isCurrent) => {
     const gen = genRef.current;
-    fetchVpnStatus({ signal })
+    // return the promise: usePoll's in-flight guard only schedules the next
+    // tick after this settles, so a slow status call cannot pile up
+    return fetchVpnStatus({ signal })
       .then((s) => {
         if (!isCurrent() || busyRef.current || gen !== genRef.current) return;
         setVpn(s);

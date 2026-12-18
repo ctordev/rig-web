@@ -8,11 +8,10 @@
 # .venv/.rigweb-python stores two lines — "command=<interpreter command>" and
 # "python=<version|implementation>"; rebuild when the actual
 # .venv/bin/python interpreter does not run or its signature differs from the
-# $PYTHON one, or when the stamp is stale. Dependencies are topped up into
-# the existing venv when requirements.txt is newer than .venv/.rigweb-stamp.
-# On the rig one rule differs: the venv under a running service is never
-# removed — the rebuild is staged in .venv.new and swapped atomically, the
-# old tree moves to .venv.old.
+# $PYTHON one, or when a stamp is stale. Dependencies are not installed into
+# the live venv: a requirements.txt change is a staged rebuild too, exactly
+# like the rig side — .venv.new is built, then swapped into place and the old
+# tree is removed only after the new one is complete.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 VENV_DIR=${VENV_DIR:-$HERE/server/.venv}
@@ -22,6 +21,8 @@ PYTHON=${PYTHON:-python3}
 PY_BIN="$VENV_DIR/bin/python"
 PY_STAMP="$VENV_DIR/.rigweb-python"
 STAMP="$VENV_DIR/.rigweb-stamp"
+NEW_DIR="$VENV_DIR.new"
+OLD_DIR="$VENV_DIR.old"
 
 # Interpreter signature: version + implementation. The executable path is
 # deliberately NOT part of it: comparing paths would loop the rebuild (a venv
@@ -36,37 +37,58 @@ if [ -z "$want" ]; then
   exit 1
 fi
 
-# A broken venv (no binary) is dropped; a changed interpreter too — the
-# binary packages and the paths are bound to the version.
-if [ -e "$VENV_DIR" ] && [ ! -x "$PY_BIN" ]; then
-  rm -rf "$VENV_DIR"
-elif [ -x "$PY_BIN" ]; then
-  have=$(_sig_cmd "$PY_BIN" 2>/dev/null || true)
-  if [ -z "$have" ] || [ "$have" != "$want" ]; then
-    echo "== Python changed — recreating $VENV_DIR"
-    rm -rf "$VENV_DIR"
+# A broken venv (no binary), a changed interpreter or stale stamps mean a
+# rebuild. A missing stamp is not "healthy": it is the only record of the
+# dependency install, so it is rebuilt rather than trusted.
+rebuild=0
+if [ -e "$VENV_DIR" ]; then
+  if [ ! -x "$PY_BIN" ]; then
+    rebuild=1
+  else
+    have=$(_sig_cmd "$PY_BIN" 2>/dev/null || true)
+    if [ -z "$have" ] || [ "$have" != "$want" ]; then
+      echo "== Python changed — recreating $VENV_DIR"
+      rebuild=1
+    fi
   fi
 fi
-
-# Nothing to do: the venv lives and the stamp is newer than both
-# requirements.txt and the python stamp.
-if [ -x "$PY_BIN" ] && [ -f "$STAMP" ] && [ -f "$PY_STAMP" ] \
-   && [ "$STAMP" -nt "$REQ" ] && [ "$STAMP" -nt "$PY_STAMP" ]; then
+if [ "$rebuild" = 0 ]; then
+  if [ ! -x "$PY_BIN" ] || [ ! -f "$STAMP" ] || [ ! -f "$PY_STAMP" ]; then
+    rebuild=1
+  elif [ ! "$STAMP" -nt "$REQ" ] || [ "$PY_STAMP" -nt "$STAMP" ]; then
+    rebuild=1
+  fi
+fi
+if [ "$rebuild" = 0 ]; then
   exit 0
 fi
 
-mkdir -p "$VENV_DIR"
-if [ ! -x "$PY_BIN" ]; then
-  "$PYTHON" -m venv "$VENV_DIR"
-fi
+# Build the replacement next to the live venv. A failure here leaves the old
+# one untouched — no in-place pip, no rm -rf of a working environment.
+rm -rf "$NEW_DIR"
+mkdir -p "$NEW_DIR"
+"$PYTHON" -m venv "$NEW_DIR"
 # The stamp uses the same two-line format as the rig side (_sync_venv): the
 # interpreter command plus its signature.
 stamp_want="command=$PYTHON
 python=$want"
-if [ ! -f "$PY_STAMP" ] || [ "$(cat "$PY_STAMP" 2>/dev/null || true)" != "$stamp_want" ]; then
-  printf '%s\n' "$stamp_want" > "$PY_STAMP"
-fi
+printf '%s\n' "$stamp_want" > "$NEW_DIR/.rigweb-python"
 # requirements are pinned with ==: no --upgrade, versions change only by
 # a deliberate edit of the file. pip itself is untouched — same principle.
-"$PY_BIN" -m pip install -q -r "$REQ"
-touch "$STAMP"
+"$NEW_DIR/bin/python" -m pip install -q -r "$REQ"
+touch "$NEW_DIR/.rigweb-stamp"
+
+rm -rf "$OLD_DIR"
+if [ -e "$VENV_DIR" ]; then
+  mv "$VENV_DIR" "$OLD_DIR"
+  # The two renames are not one atomic operation: if the second one fails the
+  # checkout would have no venv at all. Put the old tree back before failing.
+  if ! mv "$NEW_DIR" "$VENV_DIR"; then
+    echo "venv swap failed — restoring the previous $VENV_DIR" >&2
+    mv "$OLD_DIR" "$VENV_DIR"
+    exit 1
+  fi
+else
+  mv "$NEW_DIR" "$VENV_DIR"
+fi
+rm -rf "$OLD_DIR"

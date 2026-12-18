@@ -905,9 +905,9 @@ def _reserve_session_locked() -> int:
     return _session_seq
 
 
-def _finish_session_reservation(sid: int, session: TermSession | None) -> None:
+def _finish_session_reservation(sid: int, session: TermSession | None) -> bool:
     """Finish the reservation: release the slot and register the session, if
-    it is still alive.
+    it is still alive. Returns whether the session was registered.
 
     A session whose shell died instantly may have been closed by the
     reaper/reader (_shell_gone) BEFORE registration: close() then finds
@@ -920,5 +920,13 @@ def _finish_session_reservation(sid: int, session: TermSession | None) -> None:
     global _session_starting
     with _session_lock:
         _session_starting = max(0, _session_starting - 1)
-        if session is not None and not session.closed:
-            _SESSIONS[sid] = session
+        if session is None or session.closed:
+            return False
+        # The reaper marks _exited as soon as the shell is collected, even
+        # before close() runs on the loop: registering such a session would
+        # hand out a dead id.
+        exited = getattr(session, "_exited", None)
+        if exited is not None and exited.is_set():
+            return False
+        _SESSIONS[sid] = session
+        return True

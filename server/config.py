@@ -26,6 +26,17 @@ def _env_int(name: str, default: int) -> int:
         raise SystemExit(f"{name}: expected an integer, got {raw!r}") from None
 
 
+def _env_port(name: str, default: int) -> int:
+    """A TCP port in 1..65535. 0 is not a usable listen/connect port here,
+    and a value above 65535 would fail much later with an unreadable socket
+    error, so both are rejected at import with the variable named."""
+    value = _env_int(name, default)
+    if not 1 <= value <= 65535:
+        raise SystemExit(
+            f"{name}: expected a TCP port in 1..65535, got {value!r}")
+    return value
+
+
 def _env_float(name: str, default: float) -> float:
     """float() over an env var, with the same fail-fast contract as _env_int."""
     raw = os.environ.get(name, "")
@@ -75,7 +86,7 @@ def _url_host(host: str) -> str:
 
 
 HOST = os.environ.get("RIG_WEB_HOST", "0.0.0.0")
-PORT = _env_int("RIG_WEB_PORT", 8090)
+PORT = _env_port("RIG_WEB_PORT", 8090)
 # Identity of the deployed tree for health-checks: deploy renders the git
 # short sha; a plain source checkout answers "dev".
 BUILD = os.environ.get("RIG_WEB_BUILD", "dev") or "dev"
@@ -102,7 +113,7 @@ ALLOWED_HOSTS = os.environ.get("RIG_WEB_ALLOWED_HOSTS", "")
 # port the engine's built-in web app (chat + the standard Monitor tab) is
 # served on. One port per deployment — the starters share it; move it here
 # (RIG_WEB_ENGINE_PORT) if that ever changes.
-ENGINE_PORT = _env_int("RIG_WEB_ENGINE_PORT", 8080)
+ENGINE_PORT = _env_port("RIG_WEB_ENGINE_PORT", 8080)
 
 # Address the engine listens on. The engine runs on the rig itself and rig-web
 # polls it over loopback; only a remote engine would need RIG_WEB_ENGINE_HOST.
@@ -242,7 +253,21 @@ TARIFF_RUB_KWH = _env_positive_price("RIG_WEB_TARIFF_RUB_KWH")
 # an absolute path is used as-is. Empty (the default) — the native stop in
 # server/rigstop.py; a set value keeps the external-script path.
 STOP_SCRIPT = os.environ.get("RIG_WEB_STOP_SCRIPT", "")
-STARTER_GLOB = os.environ.get("RIG_WEB_STARTER_GLOB", "run-*.sh")
+# The glob is resolved against STRATA_DIR by Path.glob(), which rejects
+# absolute patterns with a late, unreadable NotImplementedError. Empty means
+# the default (an empty env var must not turn into "match nothing"), and an
+# absolute path is a deployment mistake: fail at import with the variable
+# named instead of at the first model-list poll.
+_STARTER_GLOB_DEFAULT = "run-*.sh"
+_starter_glob = os.environ.get("RIG_WEB_STARTER_GLOB", "")
+if not _starter_glob.strip():
+    STARTER_GLOB = _STARTER_GLOB_DEFAULT
+elif Path(_starter_glob).is_absolute():
+    raise SystemExit(
+        "RIG_WEB_STARTER_GLOB: expected a glob relative to "
+        f"RIG_WEB_STRATA_DIR, got the absolute path {_starter_glob!r}")
+else:
+    STARTER_GLOB = _starter_glob
 
 # -- VPN button --------------------------------------------------------------------
 

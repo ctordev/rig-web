@@ -151,15 +151,23 @@ function tickLive(dt) {
 
 // ------------------------------------------------------------- engine logs --
 // per-model log buffer: offset/size/truncate semantics of /api/models/{id}/log
-const logs = new Map(); // id -> { path, text, ident }
+const logs = new Map(); // id -> { path, text, ident, token }
 
 // ident mirrors the backend's "dev:ino" file identity: a fresh buffer means a
 // new file, hence a new ident (the client echoes it back on the next poll);
-// truncation keeps the same file, so the ident stays
+// truncation keeps the same file, so the ident stays. token is the content
+// generation: it changes when the same file is truncated and regrown, which
+// ident alone cannot see.
 let logIdentSeq = 0;
+let logTokenSeq = 0;
 function newLogEntry(id) {
   const path = `/tmp/rig-web-${id}.log`;
-  return { path, text: "", ident: `${path}#${++logIdentSeq}` };
+  return {
+    path,
+    text: "",
+    ident: `${path}#${++logIdentSeq}`,
+    token: `${path}#t${++logTokenSeq}`,
+  };
 }
 
 function logEntry(id) {
@@ -174,8 +182,12 @@ function logEntry(id) {
 function appendLog(id, line) {
   const e = logEntry(id);
   e.text += line.endsWith("\n") ? line : `${line}\n`;
-  // keep the mock bounded; truncation is part of the delta protocol
-  if (e.text.length > 512 * 1024) e.text = e.text.slice(-256 * 1024);
+  // keep the mock bounded; truncation is part of the delta protocol and
+  // starts a new content generation (the token the client echoes)
+  if (e.text.length > 512 * 1024) {
+    e.text = e.text.slice(-256 * 1024);
+    e.token = `${e.path}#t${++logTokenSeq}`;
+  }
 }
 
 // ------------------------------------------------------------------- comfy --
@@ -540,6 +552,9 @@ function buildMonitor() {
       source: "runtime",
     },
     devices,
+    // the engine's host GPU indices: the live frame carries the set so the
+    // PCIe series keeps its meaning across the history/live boundary
+    engine_devs: sim.gpus.map((g) => g.idx),
     recent: [
       {
         id: "req-recent-1", time: now - 12, duration_s: 4.2, finish: "stop",
@@ -621,7 +636,12 @@ function buildState() {
         // pending row and Stop button from it. Cleared with pendingStart on
         // completion (tick) and on stop-during-load (abort)
         loading: sim.pendingStart
-          ? { model_id: sim.pendingStart.id, since: sim.pendingStart.startedAt }
+          ? {
+              model_id: sim.pendingStart.id,
+              since: sim.pendingStart.startedAt,
+              // the guard's own TTL (backend: RIG_WEB_STARTING_TTL_SEC)
+              ttl_sec: 300,
+            }
           : null,
       },
       monitor: sim.engine.up ? buildMonitor() : null,
@@ -945,6 +965,9 @@ function buildStats(url) {
     from,
     to,
     first_ts: resetAll ? null : FIRST_STATS_TS,
+    // the zone the backend aligns buckets in (time.localtime); the UI uses
+    // it for labels/date inputs and falls back to the browser zone if absent
+    server_tz_offset_sec: -new Date().getTimezoneOffset() * 60,
     totals,
     buckets,
     by_model: byModel,
@@ -1238,6 +1261,7 @@ function attachWs(req, socket, head, kind, url) {
     wsSend(socket, JSON.stringify({
       type: "meta", path: entry?.path ?? null, size: entry?.text.length ?? 0,
       offset: entry?.text.length ?? 0, running,
+      ident: entry?.ident, token: entry?.token,
     }));
     let sent = 0;
     if (entry?.text) {
@@ -1322,10 +1346,16 @@ function handleModelLog(res, id, url) {
   const offset = Number.isFinite(rawOffset) ? Math.trunc(rawOffset) : -1;
   const rawMax = Number(url.searchParams.get("max_bytes") ?? LOG_MAX_BYTES);
   const maxBytes = clamp(Number.isFinite(rawMax) ? Math.trunc(rawMax) : LOG_MAX_BYTES, 1024, LOG_MAX_BYTES);
+  const reqToken = url.searchParams.get("token") ?? "";
+  // a token from another content generation means the file was truncated and
+  // regrown under the same ident: the old offset points into other content
+  const staleToken = reqToken !== "" && reqToken !== entry.token;
   const buf = Buffer.from(entry.text, "utf8");
   const size = buf.length;
   // negative or stale offset (file replaced/truncated) -> tail
-  const start = offset < 0 || offset > size ? Math.max(0, size - maxBytes) : offset;
+  const start = offset < 0 || offset > size || staleToken
+    ? Math.max(0, size - maxBytes)
+    : offset;
   const data = buf.subarray(start, Math.min(size, start + maxBytes));
   return sendJson(res, 200, {
     path: entry.path,
@@ -1334,6 +1364,7 @@ function handleModelLog(res, id, url) {
     text: data.toString("utf8"),
     running,
     ident: entry.ident,
+    token: entry.token,
   });
 }
 

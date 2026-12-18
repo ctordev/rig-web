@@ -220,7 +220,7 @@ class EnergyWorkerTests(unittest.TestCase):
         thread = threading.Thread(target=usage._worker_loop, args=(stop,),
                                   daemon=True, name="qa7-usage-worker")
         thread.start()
-        self.addCleanup(self._shutdown, usage, stop, thread)
+        self.addCleanup(EnergyWorkerTests._shutdown, usage, stop, thread)
         return stop, thread
 
     @staticmethod
@@ -577,7 +577,14 @@ class ComfyPollPumpTests(unittest.TestCase):
 
     def test_collect_returns_while_the_poll_blocks(self):
         import comfy
+        import config
         from collectors import comfyui
+
+        # this test exercises the real mirror pump; fake mode is hermetic
+        # and deliberately has no pump at all
+        old_fake = config.FAKE
+        config.FAKE = False
+        self.addCleanup(setattr, config, "FAKE", old_fake)
 
         gate = threading.Event()
         started = threading.Event()
@@ -802,6 +809,31 @@ class AnswerRateDerivationTests(unittest.TestCase):
         d = self._sample(5, 101.0, instance="eng-2", answer=9.0)
         self.sc._note_answer_rate(d)
         self.assertEqual(d["rates"]["answer_tok_s"], 9.0)
+
+    def test_engine_restart_clears_the_slot_map(self):
+        sc = self.sc
+        with sc._SLOT_MAP_LOCK:
+            old_slots = dict(sc._SLOT_MAP)
+            sc._SLOT_MAP.clear()
+
+        def restore_slots():
+            with sc._SLOT_MAP_LOCK:
+                sc._SLOT_MAP.clear()
+                sc._SLOT_MAP.update(old_slots)
+
+        self.addCleanup(restore_slots)
+        sc._note_answer_rate(self._sample(1000, 100.0, instance="eng-1"))
+        sc._note_slots({"work": {"requests": [
+            {"id": "reused-id", "slot": 3}]}})
+        self.assertEqual(sc.slot_map(), {"reused-id": 3})
+        # a different instance must not inherit the old process's slots
+        sc._note_answer_rate(self._sample(5, 101.0, instance="eng-2"))
+        self.assertEqual(sc.slot_map(), {})
+        # the same instance keeps its slots (only a change clears)
+        sc._note_slots({"work": {"requests": [
+            {"id": "fresh-id", "slot": 1}]}})
+        sc._note_answer_rate(self._sample(6, 102.0, instance="eng-2"))
+        self.assertEqual(sc.slot_map(), {"fresh-id": 1})
 
     def test_counter_regression_keeps_the_engine_value(self):
         self.sc._note_answer_rate(self._sample(1000, 100.0))
@@ -1143,6 +1175,36 @@ class ResetGuardCoverageTests(unittest.TestCase):
                     "SELECT COUNT(*) FROM reset_guard").fetchone()[0], n)
 
 
+class ResetGuardInsertSelectTests(unittest.TestCase):
+    """The persistent guard is written with INSERT ... SELECT; only the
+    in-memory fast path is capped."""
+
+    def test_all_ids_are_guarded_and_fast_path_is_capped(self):
+        with usage_sandbox() as (usage, _root):
+            now = time.time()
+            n = usage._RESET_IDS_CAP + 250
+            with usage._db_lock, usage._db({}) as con:
+                con.executemany(
+                    "INSERT INTO requests(id, ts, model, prompt_tokens,"
+                    " reused, output_tokens, prompt_ms, decode_ms,"
+                    " duration_s, finish, slot) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    [(f"bulk-{i}", now - i, "m", 1, 0, 1, 0.0, 0.0, 0.0,
+                      "stop", None) for i in range(n)])
+            with usage._db_lock, usage._db({}) as con:
+                subset = usage._remember_reset_ids(con, "m")
+            self.assertLessEqual(len(subset), usage._RESET_IDS_CAP)
+            with usage._db_lock, usage._db({}) as con:
+                self.assertEqual(con.execute(
+                    "SELECT COUNT(*) FROM reset_guard").fetchone()[0], n)
+                # a repeated reset refreshes the guard timestamp in place
+                con.execute("UPDATE reset_guard SET ts=0")
+            with usage._db_lock, usage._db({}) as con:
+                usage._remember_reset_ids(con, "m")
+            with usage._db_lock, usage._db({}) as con:
+                self.assertGreater(con.execute(
+                    "SELECT MIN(ts) FROM reset_guard").fetchone()[0], 0)
+
+
 class StopWorkerTimeoutTests(unittest.TestCase):
     """A stop whose join timed out leaves the worker alive: the started flag
     must stay set so the next start never spawns a twin (two workers would
@@ -1233,6 +1295,320 @@ class AliasRecoveryMigrationTests(unittest.TestCase):
             usage._migrate_dirty_names()
 
 
+class ModelAliasesRobustnessTests(unittest.TestCase):
+    """One broken config must not disable the aliases of healthy starters."""
+
+    def test_bad_configs_are_skipped_and_scan_stays_ok(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        tmp = tempfile.TemporaryDirectory(prefix="rig-web-qa-alias-bad-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "strata-good.json").write_text(json.dumps({
+            "args": ["serve", "--model", "/models/Qwen4-Test.strata"],
+        }), encoding="utf-8")
+        (root / "strata-bad-utf8.json").write_bytes(b'{"args": ["\xff"]}')
+        (root / "strata-list.json").write_text("[]", encoding="utf-8")
+        (root / "strata-broken.json").write_text("{not json", encoding="utf-8")
+        items = {"items": [
+            {"id": "good", "config": "strata-good.json", "parallel": 2},
+            {"id": "bad-utf8", "config": "strata-bad-utf8.json", "parallel": 2},
+            {"id": "list", "config": "strata-list.json", "parallel": 2},
+            {"id": "broken", "config": "strata-broken.json", "parallel": 2},
+            {"id": "absent", "config": "strata-absent.json", "parallel": 2},
+            "not-a-dict",
+        ]}
+        with usage_sandbox(strata_dir=root) as (usage, _root):
+            with mock.patch("strata.list_models", return_value=items):
+                aliases = usage._model_aliases()
+            self.assertEqual(aliases.get("Qwen4-Test.strata"), "good")
+            self.assertEqual(aliases.get("Qwen4-Test"), "good")
+            self.assertTrue(usage._ALIAS_CACHE.get("ok", True))
+
+    def test_failed_scan_is_not_a_successful_empty_one(self):
+        with usage_sandbox() as (usage, _root):
+            with mock.patch("strata.list_models",
+                            side_effect=OSError("starter dir gone")):
+                self.assertEqual(usage._model_aliases(), {})
+            self.assertFalse(usage._ALIAS_CACHE.get("ok", True))
+
+
+class FacadeRebindingTests(unittest.TestCase):
+    """Mutable registries rebound through the facade reach their owner."""
+
+    def test_mutable_registries_rebind_to_usage_ingest(self):
+        with usage_sandbox() as (usage, _root):
+            ing = usage.usage_ingest
+            for name in ("_SEEN_IDS", "_SEEN_SET", "_SEEN_SLOT_IDS",
+                         "_SEEN_SLOT", "_RESET_IDS", "_PAR_MAP",
+                         "_ALIAS_CACHE", "_fake_state"):
+                old = getattr(usage, name)
+                new = type(old)()
+                setattr(usage, name, new)
+                self.assertIs(getattr(ing, name), new, name)
+                self.assertIs(getattr(usage, name), new, name)
+                setattr(usage, name, old)
+                self.assertIs(getattr(ing, name), old, name)
+
+    def test_scalar_worker_state_rebinds_to_usage_ingest(self):
+        with usage_sandbox() as (usage, _root):
+            ing = usage.usage_ingest
+            for name, value in (("_SPEED_DIRTY", True),
+                                ("_ALIASES_DIRTY", True),
+                                ("_worker_started", True),
+                                ("_turbostat", "/fake/turbostat"),
+                                ("_turbostat_ts", 123.0),
+                                ("_last_err_log", 45.0)):
+                old = getattr(usage, name)
+                setattr(usage, name, value)
+                self.assertEqual(getattr(ing, name), value, name)
+                setattr(usage, name, old)
+
+    def test_reset_ids_rebind_reaches_reset(self):
+        """usage_stats imports _RESET_IDS by value: the facade must fan the
+        rebinding out to both the ingest module and the stats module."""
+        with usage_sandbox() as (usage, _root):
+            now = time.time()
+            usage._record_requests("m", [_request("reset-rebind", now - 1)])
+            fresh: set = set()
+            usage._RESET_IDS = fresh
+            self.assertIs(usage.usage_ingest._RESET_IDS, fresh)
+            self.assertIs(usage.usage_stats._RESET_IDS, fresh)
+            result = usage.reset("m")
+            self.assertTrue(result.get("ok"), result)
+            self.assertIn("reset-rebind", fresh)
+            # the persistent guard is the source of truth and still rejects
+            # the id the engine re-offers after the reset
+            usage._record_requests("m", [_request("reset-rebind", now - 1)])
+            with usage._db_lock, usage._db({}) as con:
+                self.assertEqual(con.execute(
+                    "SELECT COUNT(*) FROM requests").fetchone()[0], 0)
+
+
+class PowerSanityTests(unittest.TestCase):
+    """Negative/absurd/non-finite power is no reading, not energy."""
+
+    def test_cpu_power_rejects_implausible_values(self):
+        import config
+        old_fake, old_cmd = config.FAKE, config.CPU_POWER_CMD
+        config.FAKE = False
+        self.addCleanup(setattr, config, "FAKE", old_fake)
+        self.addCleanup(setattr, config, "CPU_POWER_CMD", old_cmd)
+        with usage_sandbox() as (usage, _root):
+            def reading(cmd: str):
+                config.CPU_POWER_CMD = cmd
+                return usage._cpu_power_w(time.time())
+
+            self.assertEqual(reading(r"printf '61.25\n'"), 61.25)
+            self.assertIsNone(reading(r"printf '%s\n' -1"))
+            self.assertIsNone(reading(r"printf '%s\n' 10001"))
+            self.assertIsNone(reading(r"printf '%s\n' 1e309"))
+            self.assertIsNone(reading(r"printf '%s\n' nan"))
+
+    def test_energy_write_drops_invalid_pairs_together(self):
+        with usage_sandbox() as (usage, _root):
+            h = usage._hour_start(time.time())
+            usage._add_energy(h, gpu_wh=float("inf"), gpu_s=10.0,
+                              cpu_wh=5.0, cpu_s=10.0)
+            usage._add_energy(h + 3600, gpu_wh=5.0, gpu_s=float("inf"),
+                              cpu_wh=-1.0, cpu_s=5.0)
+            with usage._db_lock, usage._db({}) as con:
+                first = con.execute(
+                    "SELECT gpu_wh, cpu_wh, gpu_meas_s, cpu_meas_s"
+                    " FROM energy WHERE hour=?", (h,)).fetchone()
+                second = con.execute(
+                    "SELECT gpu_wh, cpu_wh, gpu_meas_s, cpu_meas_s"
+                    " FROM energy WHERE hour=?", (h + 3600,)).fetchone()
+            self.assertEqual(first, (0.0, 5.0, 0.0, 10.0))
+            self.assertEqual(second, (0.0, 0.0, 0.0, 0.0))
+
+    def test_implausible_gpu_power_is_skipped_by_the_worker(self):
+        with usage_sandbox() as (usage, _root):
+            clock = _FakeClock()
+            stop, thread = EnergyWorkerTests._run_worker(
+                self, usage, clock, [1.0e9], [None])
+            t0 = clock.t
+            self.assertTrue(_tick_at(clock, t0))
+            self.assertTrue(_tick_at(clock, t0 + 0.04))
+            self.assertEqual(EnergyWorkerTests._energy(usage),
+                             (0.0, 0.0, 0.0, 0.0))
+            self.assertTrue(thread.is_alive())
+            stop.set()
+
+
+class EnsureThreadsRetryTests(unittest.TestCase):
+    """A Thread.start() failure must not latch _threads_started forever."""
+
+    def test_failed_start_rolls_back_and_retries(self):
+        from collectors import strata as sc
+        old = (sc._threads_started, sc._engine_thread, sc._monitor_thread)
+        sc._threads_started = False
+        sc._engine_thread = None
+        sc._monitor_thread = None
+
+        class _BoomThread:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def start(self):
+                raise RuntimeError("cannot start thread")
+
+            def is_alive(self):
+                return False
+
+        try:
+            with mock.patch.object(sc.threading, "Thread", _BoomThread):
+                with self.assertRaises(RuntimeError):
+                    sc._ensure_threads()
+                self.assertFalse(sc._threads_started)
+
+            created = []
+
+            class _OkThread:
+                def __init__(self, *args, **kwargs):
+                    created.append(self)
+
+                def start(self):
+                    pass
+
+                def is_alive(self):
+                    return True
+
+            with mock.patch.object(sc.threading, "Thread", _OkThread):
+                sc._ensure_threads()
+            self.assertTrue(sc._threads_started)
+            self.assertEqual(len(created), 2)
+        finally:
+            (sc._threads_started, sc._engine_thread,
+             sc._monitor_thread) = old
+
+    def test_partial_start_retries_only_the_missing_thread(self):
+        from collectors import strata as sc
+        old = (sc._threads_started, sc._engine_thread, sc._monitor_thread)
+        sc._threads_started = False
+        sc._engine_thread = None
+        sc._monitor_thread = None
+
+        class _PartialThread:
+            calls = 0
+
+            def __init__(self, *args, **kwargs):
+                self.started = False
+
+            def start(self):
+                type(self).calls += 1
+                if type(self).calls == 2:
+                    raise RuntimeError("second thread refused")
+                self.started = True
+
+            def is_alive(self):
+                return self.started
+
+        try:
+            with mock.patch.object(sc.threading, "Thread", _PartialThread):
+                with self.assertRaises(RuntimeError):
+                    sc._ensure_threads()
+            self.assertFalse(sc._threads_started)
+            self.assertTrue(sc._engine_thread.is_alive())
+
+            created = []
+
+            class _OkThread:
+                def __init__(self, *args, **kwargs):
+                    self.started = False
+                    created.append(self)
+
+                def start(self):
+                    self.started = True
+
+                def is_alive(self):
+                    return self.started
+
+            with mock.patch.object(sc.threading, "Thread", _OkThread):
+                sc._ensure_threads()
+            self.assertTrue(sc._threads_started)
+            # the engine poller survived the first attempt: only the monitor
+            # half is started on retry
+            self.assertEqual(len(created), 1)
+        finally:
+            (sc._threads_started, sc._engine_thread,
+             sc._monitor_thread) = old
+
+
+class EngineDeviceProjectionTests(unittest.TestCase):
+    """The live monitor carries the engine's GPU set, resolved collector-side."""
+
+    def setUp(self):
+        from collectors import strata as sc
+        self.sc = sc
+        self._old_started = sc._threads_started
+        sc._threads_started = True
+        self.addCleanup(setattr, sc, "_threads_started", self._old_started)
+
+    def _snapshot(self, monitor):
+        with mock.patch.dict(self.sc._MONITOR_CACHE,
+                             {"ts": time.monotonic(), "data": monitor,
+                              "live": None}):
+            return self.sc._monitor_snapshot()
+
+    def test_selected_devices_win(self):
+        snap = self._snapshot({
+            "topology": {"selected_devices": ["junk", None, "2", 3]},
+            "devices": [{"index": 5}],
+        })
+        self.assertEqual(snap["engine_devs"], [2, 3])
+
+    def test_stages_then_devices_are_fallbacks(self):
+        snap = self._snapshot({
+            "topology": {"selected_devices": [],
+                         "stages": [{"device_index": "x"}, None,
+                                    {"device_index": 1}]},
+            "devices": [{"index": 5}],
+        })
+        self.assertEqual(snap["engine_devs"], [1])
+        snap = self._snapshot({
+            "topology": {},
+            "devices": [{"index": None}, {"index": 5}],
+        })
+        self.assertEqual(snap["engine_devs"], [5])
+
+    def test_carried_value_is_kept(self):
+        snap = self._snapshot({
+            "engine_devs": [7],
+            "topology": {"selected_devices": [1]},
+        })
+        self.assertEqual(snap["engine_devs"], [7])
+
+
+class FakeComfyCollectorTests(unittest.TestCase):
+    """Fake mode must not touch the live mirror, journal or ComfyUI socket."""
+
+    def test_fake_collect_is_synthetic_and_isolated(self):
+        import collectors
+        import config
+        from collectors import comfyui
+
+        with mock.patch.object(config, "FAKE", True), \
+             mock.patch.object(comfyui, "_start_poll",
+                               side_effect=AssertionError("poll started")), \
+             mock.patch.object(comfyui.comfy, "poll_progress_file",
+                               side_effect=AssertionError("mirror read")), \
+             mock.patch.object(comfyui.comfy, "progress_snapshot",
+                               side_effect=AssertionError("live state read")):
+            first = comfyui.collect()
+            second = comfyui.collect()
+        self.assertEqual(set(first), {"progress"})
+        self.assertEqual(set(first["progress"]),
+                         set(collectors._BLOCKS["comfy"]["progress"]))
+        self.assertEqual(first["progress"]["state"], "idle")
+        self.assertEqual(first["progress"]["link"], "down")
+        # a caller may mutate its copy; the next tick is pristine
+        first["progress"]["state"] = "running"
+        self.assertEqual(second["progress"]["state"], "idle")
+
+
 class TurbostatRecheckTests(unittest.TestCase):
     """The found turbostat path is re-checked too: removing the package must
     not disable cpu_wh silently until the next restart."""
@@ -1256,6 +1632,85 @@ class TurbostatRecheckTests(unittest.TestCase):
                 ing._turbostat_ts -= 61.0
                 with mock.patch("shutil.which", return_value=None):
                     self.assertIsNone(ing._find_turbostat())
+
+
+class ParallelScanActiveTests(unittest.TestCase):
+    """active=false needs a successful scan; a failed scan blames nobody."""
+
+    @staticmethod
+    def _seed(usage):
+        now = time.time()
+        hour = usage._hour_start(now)
+        with usage._db() as con:
+            for model in ("gone-model", ""):
+                con.execute(
+                    "INSERT INTO agg_model(model, hour, requests, prompt,"
+                    " reused, output, prompt_ms, decode_ms, last_ts)"
+                    " VALUES(?,?,?,?,?,?,?,?,?)",
+                    (model, hour, 1, 10, 1, 5, 0.0, 0.0, now))
+                con.execute(
+                    "INSERT INTO agg_speed(model, requests, solo_requests,"
+                    " solo_output, solo_ms, multi_requests, multi_output,"
+                    " multi_union_ms) VALUES(?,?,?,?,?,?,?,?)",
+                    (model, 1, 1, 5, 1000.0, 0, 0, 0.0))
+
+    @staticmethod
+    def _by_raw(rows):
+        return {r["model_raw"]: r for r in rows}
+
+    def test_successful_empty_catalogue_marks_named_models_inactive(self):
+        with usage_sandbox() as (usage, _root):
+            self._seed(usage)
+            with mock.patch("strata.list_models", return_value={"items": []}):
+                usage._PAR_MAP.update(ts=None, map={}, ok=True)
+                stats = usage.get_stats("day")
+                speeds = usage.get_speeds()
+            for rows in (stats["by_model"], speeds):
+                by_raw = self._by_raw(rows)
+                self.assertFalse(by_raw["gone-model"]["active"])
+                # the unnamed journal row is never accused
+                self.assertTrue(by_raw[""]["active"])
+
+    def test_failed_scan_keeps_every_model_active(self):
+        with usage_sandbox() as (usage, _root):
+            self._seed(usage)
+            with mock.patch("strata.list_models",
+                            side_effect=OSError("starter dir gone")):
+                usage._PAR_MAP.update(ts=None, map={}, ok=True)
+                pars = usage._parallel_map()
+                self.assertIsInstance(pars, dict)
+                self.assertFalse(pars.ok)
+                stats = usage.get_stats("day")
+                speeds = usage.get_speeds()
+            for rows in (stats["by_model"], speeds):
+                by_raw = self._by_raw(rows)
+                self.assertTrue(by_raw["gone-model"]["active"])
+                self.assertTrue(by_raw[""]["active"])
+
+    def test_plain_dict_from_a_patched_map_is_a_successful_scan(self):
+        with usage_sandbox() as (usage, _root):
+            self._seed(usage)
+            old = usage._parallel_map
+            usage._parallel_map = lambda: {"gone-model": 4}
+            try:
+                rows = usage.get_speeds()
+            finally:
+                usage._parallel_map = old
+            by_raw = self._by_raw(rows)
+            self.assertTrue(by_raw["gone-model"]["active"])
+            self.assertTrue(by_raw[""]["active"])
+
+    def test_one_bad_parallel_value_does_not_fail_the_scan(self):
+        with usage_sandbox() as (usage, _root):
+            items = {"items": [
+                {"id": "bad", "parallel": float("inf")},
+                {"id": "good", "parallel": 2},
+            ]}
+            with mock.patch("strata.list_models", return_value=items):
+                usage._PAR_MAP.update(ts=None, map={}, ok=True)
+                pars = usage._parallel_map()
+            self.assertTrue(pars.ok)
+            self.assertEqual(dict(pars), {"good": 2})
 
 
 class CpuPowerParsingTests(unittest.TestCase):

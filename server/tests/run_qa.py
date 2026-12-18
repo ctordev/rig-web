@@ -11,6 +11,7 @@ Usage:
 """
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import sys
@@ -18,6 +19,28 @@ from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
 SERVER_DIR = TESTS_DIR.parent
+
+DEFAULT_TIMEOUT_SEC = 300.0
+
+
+def timeout_sec() -> float:
+    """Per-file timeout: RIG_WEB_QA_TIMEOUT_SEC (default 300 s).
+
+    A hung test file must not block the deploy gates forever. Invalid values
+    fail fast with the variable name instead of a traceback.
+    """
+    raw = os.environ.get("RIG_WEB_QA_TIMEOUT_SEC", "")
+    if not raw:
+        return DEFAULT_TIMEOUT_SEC
+    try:
+        value = float(raw)
+    except ValueError:
+        raise SystemExit(
+            f"RIG_WEB_QA_TIMEOUT_SEC: expected a number, got {raw!r}") from None
+    if not math.isfinite(value) or value <= 0:
+        raise SystemExit(
+            f"RIG_WEB_QA_TIMEOUT_SEC: expected a positive number, got {raw!r}")
+    return value
 
 
 def selected_files(args: list[str]) -> list[Path]:
@@ -42,12 +65,19 @@ def main(argv: list[str]) -> int:
         [str(SERVER_DIR), str(TESTS_DIR),
          env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
     failed = []
+    timeout = timeout_sec()
     for path in files:
         print(f"\n===== {path.name} =====", flush=True)
-        proc = subprocess.run(
-            [sys.executable, "-m", "unittest", "discover",
-             "-s", str(TESTS_DIR), "-p", path.name, "-v"],
-            cwd=str(SERVER_DIR), env=env)
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "unittest", "discover",
+                 "-s", str(TESTS_DIR), "-p", path.name, "-v"],
+                cwd=str(SERVER_DIR), env=env, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            print(f"FAIL {path.name}: timed out after {timeout:g} s",
+                  flush=True)
+            failed.append(path.name)
+            continue
         if proc.returncode:
             failed.append(path.name)
     print("\n===== summary =====")

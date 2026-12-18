@@ -11,7 +11,7 @@ make deploy        # = bash deploy/deploy.sh
 `<strata-dir>` — корень checkout'а Strata.
 
 Машинные настройки — в `deploy/deploy.conf` (не в git; шаблон —
-`deploy/deploy.conf.example`, канонический перечень всех одиннадцати
+`deploy/deploy.conf.example`, канонический перечень всех двенадцати
 переменных деплоя с комментариями — там же). Переменные приложения
 (`RIG_WEB_*`) — в конце, в разделе «Порты и переменные». У `RIG_HOST` и
 `RIG_DIR` дефолтов нет: не заданы ни в conf, ни в окружении — deploy.sh
@@ -19,13 +19,21 @@ make deploy        # = bash deploy/deploy.sh
 
 Что делает скрипт:
 
-0. Проверяет `RIG_DIR`: только абсолютный путь, без сегментов `..` и без
-   whitespace. На риге выполняется `realpath -m`, и дальше везде используется
+0. Проверяет `RIG_HOST` (непустой, без whitespace и без ведущего `-` — иначе
+   ssh примет его за опцию) и `RIG_DIR`: только абсолютный путь, без сегментов
+   `..` и без whitespace. На риге выполняется `realpath -m`, и дальше везде используется
    канонический путь. Запрещены `/`, `/home`, `/home/<user>`, `$RIG_HOME`,
-   `$RIG_HOME/Strata` и его потомки, системные префиксы (`/etc`, `/usr`, `/var`,
-   `/tmp`, `/root` и т.п.). Symlink на Strata отсекается уже после `realpath`.
-   `deploy.sh --check` (алиас `--dry-run`) выполняет только эту проверку и
-   печатает канонический путь; rsync/ssh-мутаций и сборки в этом режиме нет.
+   дерево Strata (`RIG_STRATA_DIR`, по умолчанию `$RIG_HOME/Strata`) и его
+   потомки, системные префиксы (`/etc`, `/usr`, `/var`, `/tmp`, `/root` и т.п.).
+   Проверяются оба направления: `RIG_DIR` не должен лежать внутри Strata и не
+   должен содержать её (иначе `rsync --delete` уничтожит checkout). Symlink на
+   Strata отсекается уже после `realpath`. Если `RIG_WEB_STRATA_DIR` на риге
+   нестандартный, его корень надо зеркалить в `RIG_STRATA_DIR` deploy.sh —
+   иначе guard защищает не то дерево. `COMFY_DIR` (если задан) тоже
+   канонизируется: абсолютный путь, не пересекающийся с `RIG_DIR` ни в одну
+   сторону. `deploy.sh --check` (алиас `--dry-run`) выполняет только эти
+   проверки и печатает канонический путь; rsync/ssh-мутаций и сборки в этом
+   режиме нет.
 1. Собирает фронтенд: `npm ci && npm run build` на каждом деплое (безусловно —
    устаревший `web/dist` не должен уезжать на риг; `npm run build` гоняет `tsc -b`,
    это обязательная проверка перед деплоем).
@@ -39,7 +47,10 @@ make deploy        # = bash deploy/deploy.sh
    (rsync с каноническим списком исключений `deploy/rsync-excludes.txt`:
    `.venv` в бэкапе не нужен — его пересоздаст шаг зависимостей; `data/` тоже
    не попадает — бэкап снимается до остановки юнита, а rsync живой SQLite в WAL
-   унёс бы порванный дамп).
+   унёс бы порванный дамп). Старый `.prev` не удаляется заранее: новый снимок
+   сначала полностью копируется в `$RIG_DIR.prev.new`, затем старый `.prev`
+   переименовывается в `.prev.old`, новый — в `.prev`, и только после этого
+   `.prev.old` удаляется. Упавший rsync оставляет прежний `.prev` на месте.
 4. rsync проекта. Исключения — единый список `deploy/rsync-excludes.txt`
    (deploy.sh передаёт его в `--exclude-from`, тот же файл читает
    `scripts/check.sh`). Ведущий `/` в шаблоне заякоривает его в корне
@@ -69,15 +80,23 @@ make deploy        # = bash deploy/deploy.sh
    `server/requirements.txt`. Requirements закреплены через `==`, поэтому
    `--upgrade` не используется: версии меняются только осознанной правкой
    файла. Stamp `.venv/.rigweb-python` хранит команду интерпретатора и её
-   сигнатуру (версия|implementation); venv пересоздаётся, если фактический
-   `.venv/bin/python` не запускается, его сигнатура расходится с `$RIG_PYTHON`
-   или stamp устарел (критерий общий с `scripts/ensure-venv.sh`). Новое
-   окружение собирается рядом (`.venv.new`) и лишь потом атомарно встаёт на его
-   место, а старый отодвигается в `.venv.old`: если создание venv или установка
-   зависимостей упадёт, работающий сервис сохранит старый venv и ручной
-   рестарт юнита не уйдёт в crash-loop. Перед рестартом
-   на риге запускается smoke через `.venv/bin/python` с временным
-   `RIG_WEB_DATA_DIR`.
+   сигнатуру (версия|implementation), а `.venv/.rigweb-requirements` — хеш
+   содержимого `requirements.txt`; venv пересоздаётся, если фактический
+   `.venv/bin/python` не запускается, его сигнатура расходится с `$RIG_PYTHON`,
+   устарел stamp или изменился `requirements.txt` (критерий общий с
+   `scripts/ensure-venv.sh`). Новое окружение всегда собирается рядом
+   (`.venv.new`) и лишь потом встаёт на его место, а старое отодвигается в
+   `.venv.old`: если создание venv или установка зависимостей упадёт,
+   работающий сервис сохранит старый venv и ручной рестарт юнита не уйдёт в
+   crash-loop. **In-place `pip install` в живой venv больше не выполняется** —
+   смена зависимостей проходит через тот же staging/swap, что и смена
+   интерпретатора. Два `mv` свапа не атомарны, поэтому при сбое второго старый
+   venv возвращается из `.venv.old`: без рабочего `.venv` риг не остаётся.
+   `.venv.new` и `.venv.old` исключены из rsync. Перед
+   рестартом на риге запускается smoke через `.venv/bin/python` с временным
+   `RIG_WEB_DATA_DIR`; этот smoke изолирован (`RIG_WEB_SMOKE_ISOLATED=1`): он
+   не создаёт терминальные сессии, не опрашивает/не меняет ComfyUI и не
+   трогает VPN.
 7. Рендерит юнит из шаблона локально (`@RIG_USER@`, `@RIG_GROUP@`,
    `@RIG_DIR@`, `@RIG_HOME@`, `@RIG_WEB_BUILD@`; sed-replacement экранирует
    `&`, `\`, `|`) и ставит/включает его (**необязательный** шаг: если `sudo -n`
@@ -91,7 +110,12 @@ make deploy        # = bash deploy/deploy.sh
    перезапускает юнит через `systemctl restart`.
    Если systemd недоступен, nohup-фолбэк читает `/etc/rig-web.env` (если он
    есть) и запускает приложение. `RIG_WEB_BUILD=<git short sha>` выставляется
-   и в юните, и в фолбэке.
+   и в юните, и в фолбэке. Если `systemctl restart` не сработал, старый
+   процесс из `$RIG_DIR` больше не считается успешным рестартом: проверяется
+   `build` в `/api/state`, и успех засчитывается только при совпадении. Если
+   процесс жив, но build чужой/отсутствует, а юнит неуправляем, деплой
+   завершается понятной ошибкой — nohup-фолбэк не запускается, потому что он
+   всё равно упрётся в занятый порт.
 9. Health-check до 60 секунд сверяет `build` из `/api/state` с деплойным SHA и
    проверяет, что процесс запущен из `$RIG_DIR`. Ответ без поля `build` или с
    чужим `build` — это старый процесс, а не успех (HTTP 200 сам по себе ничего
@@ -129,19 +153,29 @@ ssh до рига доступен, `realpath -m` выполняется на р
 
 ```sh
 bash -n deploy/deploy.sh scripts/check.sh
-make check          # QA-набор, fake backend, smoke (если есть), web build,
-                    # deploy guard-тесты, rsync dry-run, bash -n/shellcheck
+make check          # QA-набор, smoke, frontend unit-тесты, fake backend,
+                    # web build, deploy guard-тесты, rsync dry-run,
+                    # bash -n/shellcheck
 ```
 
-`make check` без `server/tests/smoke.py` явно пишет «базовое покрытие» и не
-выдаёт себя за полный прогон. Если установлен `shellcheck`, он запускается
-автоматически; его отсутствие не является ошибкой.
+`scripts/gates.sh` — единая точка гейтов: QA-набор (`run_qa.py`), smoke
+(`smoke.py`) и все frontend unit-тесты (`web/tests/*.test.mjs`, включая
+SSE-тесты канала). Отсутствие `smoke.py` или `web/tests/*.test.mjs` —
+**ошибка**, а не «базовое покрытие»:
+релиз/деплой не может молча потерять обязательные проверки. Каждый файл
+QA-набора ограничен таймаутом `RIG_WEB_QA_TIMEOUT_SEC` (по умолчанию 300 с),
+чтобы зависший тест не блокировал деплой бесконечно. Если установлен
+`shellcheck`, он запускается автоматически; его отсутствие не является
+ошибкой.
 
 `make test`, `make check` и `make deploy` зависят от `VENV_STAMP`: на чистом
 checkout сначала создаётся `server/.venv` и ставятся pinned-зависимости. Stamp
 `.rigweb-python` хранит команду интерпретатора и её сигнатуру (версия|implementation) — venv
 пересоздаётся, если фактический интерпретатор не запускается, его сигнатура
-сменилась или stamp устарел (критерий общий с `deploy.sh`).
+сменилась или stamp устарел (критерий общий с `deploy.sh`). Локальный
+`ensure-venv.sh` тоже не обновляет живой venv на месте: при смене
+интерпретатора или `requirements.txt` собирается `.venv.new` и делается swap
+(старое дерево удаляется после успеха).
 
 ## Перенос на другой риг
 
@@ -213,6 +247,11 @@ ssh <rig-host> 'sudo -n mkdir -p /etc/systemd/system/rig-web.service.d && \
 канонический путь после `realpath -m`; `RIG_GROUP` по умолчанию равен
 `RIG_USER`.
 
+Для локальной разработки `make dev` экспортирует `VITE_PROXY_TARGET` из
+`RIG_WEB_PORT` (по умолчанию `http://127.0.0.1:8090`), поэтому
+`RIG_WEB_PORT=8091 make dev` поднимает backend и Vite-прокси на одном порту;
+явно заданный `VITE_PROXY_TARGET` имеет приоритет (например, mock-сервер).
+
 ## Автозапуск (systemd system-unit)
 
 Юнит `deploy/rig-web.service` ставится в `/etc/systemd/system/` и включается
@@ -258,21 +297,43 @@ nohup-фолбэк (когда юнита нет) — деградированн
 
 ## Откат
 
-Откат подменяет каталог целиком, поэтому сначала текущий `data/` отодвигается
-в сторону: журнал статистики возвращается от работавшей версии (записи между
-бэкапом и откатом не теряются), а не копией на момент бэкапа. Пример ниже —
-для текущей конфигурации (риг <rig-host>, каталог `<rig-dir>`);
-при другом `RIG_DIR` подставьте свой путь.
+Откат подменяет каталог целиком, но не удаляет текущий: он сначала
+переименовывается в `<rig-dir>.failed-<дата>`, затем `.prev` встаёт на его
+место, и только потом из `.failed-*` возвращается рабочий `data/` — журнал
+статистики остаётся от работавшей версии (записи между бэкапом и откатом не
+теряются), а не копией на момент бэкапа. Безусловного `rm -rf` здесь нет:
+если что-то пошло не так, обе копии остаются на диске. Пример — для рига
+<rig-host> и каталога `<rig-dir>`; при другом `RIG_DIR` подставьте свой путь.
 
 ```sh
-ssh <rig-host> 'sudo -n systemctl stop rig-web; \
-  mv <rig-dir>/data <rig-dir>.data-keep 2>/dev/null || true; \
-  rm -rf <rig-dir> && mv <rig-dir>.prev <rig-dir>; \
-  if [ -d <rig-dir>.data-keep ]; then rm -rf <rig-dir>/data; \
-    mv <rig-dir>.data-keep <rig-dir>/data; fi; \
-  cd <rig-dir> && { [ -x .venv/bin/python ] || python3 -m venv .venv; } \
-    && .venv/bin/pip install -q -r server/requirements.txt; \
-  sudo -n systemctl start rig-web'
+ssh <rig-host> 'set -euo pipefail
+# откат возможен только при наличии бэкапа — проверяем до остановки
+[ -d <rig-dir>.prev ] || {
+  echo "no <rig-dir>.prev — rollback impossible" >&2
+  exit 1
+}
+sudo -n systemctl stop rig-web.service
+# убедиться, что сервис действительно остановлен
+if systemctl is-active --quiet rig-web.service; then
+  echo "rig-web is still active — rollback aborted" >&2
+  exit 1
+fi
+failed=<rig-dir>.failed-$(date +%Y%m%d-%H%M%S)
+# сначала отодвигаем текущий каталог, потом восстанавливаем .prev
+mv <rig-dir> "$failed"
+mv <rig-dir>.prev <rig-dir>
+# data/ в бэкапе нет: переносим журнал из отодвинутой версии
+if [ -d "$failed/data" ]; then
+  if [ -e <rig-dir>/data ]; then
+    echo "restored tree unexpectedly has data/ — resolve manually" >&2
+    exit 1
+  fi
+  mv "$failed/data" <rig-dir>/data
+fi
+cd <rig-dir>
+if [ ! -x .venv/bin/python ]; then python3 -m venv .venv; fi
+.venv/bin/pip install -q -r server/requirements.txt
+sudo -n systemctl start rig-web.service'
 ```
 
 `.venv` в `.prev` нет (бэкап его исключает), поэтому откат пересоздаёт venv и
@@ -282,6 +343,8 @@ ssh <rig-host> 'sudo -n systemctl stop rig-web; \
 юнит стартует с
 `ExecStart=/usr/bin/env RIG_WEB_BUILD=<sha> <RIG_DIR>/.venv/bin/python server/app.py`,
 и без этого шага он ушёл бы в crash-loop на отсутствующем интерпретаторе.
+Каталог `.failed-*` после успешного отката можно удалить вручную — скрипт
+этого не делает.
 
 ## Журнал статистики
 
@@ -342,12 +405,13 @@ make (`make deploy RIG_HOST=x`): GNU make (проверено на 4.3) эксп
 не делать, и поведение рецептов может измениться — на окружение и deploy.conf
 полагаться можно всегда.
 
-Канонический перечень всех одиннадцати переменных деплоя — с комментариями
-по каждой (валидация `RIG_DIR`, порт health-check'а, подписи venv, опции ssh) —
-в `deploy/deploy.conf.example`: `RIG_HOST`, `RIG_USER`, `RIG_DIR`, `RIG_HOME`,
-`RIG_GROUP`, `RIG_WEB_PORT`, `RIG_PYTHON`, `SSH_OPTS`, `COMFY_DIR`,
-`RIG_CHECK_LOCAL`, `RIG_DEPLOY_CONF`. Это первоисточник, дублей таблицы здесь
-больше нет: правится или example, или ваш `deploy/deploy.conf`.
+Канонический перечень всех двенадцати переменных деплоя — с комментариями
+по каждой (валидация `RIG_DIR`/`RIG_STRATA_DIR`/`COMFY_DIR`, порт
+health-check'а, подписи venv, опции ssh) — в `deploy/deploy.conf.example`:
+`RIG_HOST`, `RIG_USER`, `RIG_DIR`, `RIG_STRATA_DIR`, `RIG_HOME`, `RIG_GROUP`,
+`RIG_WEB_PORT`, `RIG_PYTHON`, `SSH_OPTS`, `COMFY_DIR`, `RIG_CHECK_LOCAL`,
+`RIG_DEPLOY_CONF`. Это первоисточник, дублей таблицы здесь больше нет:
+правится или example, или ваш `deploy/deploy.conf`.
 
 ### Переменные приложения (RIG_WEB_*, на риге)
 
@@ -364,9 +428,10 @@ drop-in. Первоисточник правды — `server/config.py`; те ж
 | `RIG_WEB_ALLOWED_NET` | `192.168.1.0/24` | CIDR(ы) через запятую, которым открыт UI; loopback разрешён всегда |
 | `RIG_WEB_ALLOWED_HOSTS` | (пусто) | дополнительные Host-имена через запятую (защита от DNS rebinding; плюс hostname и адреса интерфейсов) |
 | `RIG_WEB_FAKE` | — | `1` — синтетические данные (разработка) |
-| `RIG_WEB_DATA_DIR` | `<репозиторий>/data` | журнал статистики `usage.db` (SQLite) |
+| `RIG_WEB_DATA_DIR` | `<репозиторий>/data`; в fake-режиме без явного значения — `<репозиторий>/data-fake` | журнал статистики `usage.db` (SQLite); fake не пишет в боевой `data/` |
 | `RIG_WEB_LOG_DIR` | `/tmp` | каталог логов запущенных моделей (`rig-web-<id>.log`) |
 | `RIGWEB_COMFY_PROGRESS` | `/tmp/rigweb-comfy-progress.json` | файл-зеркало прогресса ComfyUI; одно и то же значение должно быть у rig-web и у comfyui.service |
+| `RIGWEB_COMFY_PROGRESS_RING` | `500` | размер кольца событий узла-зеркала (переменная comfyui.service, не rig-web); читается узлом при импорте |
 | `RIG_WEB_ENGINE_HOST` | `127.0.0.1` | адрес движка для опроса (API/telemetry/metrics) |
 | `RIG_WEB_ENGINE_PORT` | `8080` | порт прод-движка Strata |
 | `RIG_WEB_TICK_SEC` | `0.5` | период сбора снимков (частота SSE `snapshot`) |

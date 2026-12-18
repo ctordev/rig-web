@@ -11,6 +11,7 @@ No real systemd, no real sudo, no real nvidia-smi: UNIT_PATH points at a
 temporary file, _systemctl/action/_gpu_info are mocked, and the journal is
 sandboxed (harness.usage_sandbox).
 """
+import asyncio
 import contextlib
 import importlib.util
 import io
@@ -312,6 +313,47 @@ Description=ComfyUI daemon
         self.comfy.set_devices([], None)
         text = self.unit.read_text(encoding="utf-8")
         self.assertIn("main.py --listen 0.0.0.0 --cuda-device all", text)
+        self.assertNotIn("all 1", text)
+
+    def test_three_card_comma_list_is_read_and_replaced_whole(self):
+        import comfy_unit
+        self.unit.write_text(
+            "[Service]\nExecStart=/opt/ComfyUI/main.py "
+            "--cuda-device 0,1,2 --default-device 2\n",
+            encoding="utf-8")
+        self.assertEqual(comfy_unit.unit_devices(), [0, 1, 2])
+        self.assertEqual(comfy_unit.unit_default_device(), 2)
+        self.comfy.set_devices([], None)
+        text = self.unit.read_text(encoding="utf-8")
+        self.assertIn("--cuda-device all\n", text)
+        self.assertNotIn("all,", text)
+        self.assertNotIn("--default-device", text)
+
+    def test_four_card_spaced_list_is_read_and_replaced_whole(self):
+        import comfy_unit
+        self.unit.write_text(
+            "[Service]\nExecStart=/opt/ComfyUI/main.py "
+            "--cuda-device 0, 1, 2, 3 --default-device 3\n",
+            encoding="utf-8")
+        self.assertEqual(comfy_unit.unit_devices(), [0, 1, 2, 3])
+        self.assertEqual(comfy_unit.unit_default_device(), 3)
+        self.comfy.set_devices([], None)
+        text = self.unit.read_text(encoding="utf-8")
+        self.assertIn("--cuda-device all\n", text)
+        self.assertNotIn("all,", text)
+        self.assertNotIn("all 1", text)
+        self.assertNotIn("--default-device", text)
+
+    def test_space_separated_card_list_is_replaced_whole(self):
+        import comfy_unit
+        self.unit.write_text(
+            "[Service]\nExecStart=/opt/ComfyUI/main.py "
+            "--cuda-device 0 1 2 3\n",
+            encoding="utf-8")
+        self.assertEqual(comfy_unit.unit_devices(), [0, 1, 2, 3])
+        self.comfy.set_devices([], None)
+        text = self.unit.read_text(encoding="utf-8")
+        self.assertIn("--cuda-device all\n", text)
         self.assertNotIn("all 1", text)
 
     def test_empty_selection_without_a_pin_is_idempotent(self):
@@ -1492,6 +1534,145 @@ class MirrorWriterIdTests(unittest.TestCase):
             node._flush_mirror()
         self.assertGreaterEqual(node._write_errors, 1)
         self.assertEqual(len(FakePromptServer.calls), 1)
+
+
+class HttpDecodeTests(unittest.TestCase):
+    """ComfyUI HTTP answers are untrusted JSON: bad encodings and shapes
+    degrade instead of raising."""
+
+    def test_invalid_utf8_body_is_an_empty_answer(self):
+        import comfy_http
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b'\xff\xfe{"x": 1}'
+
+        with mock.patch.object(comfy_http.urllib.request, "urlopen",
+                               lambda *a, **k: Resp()):
+            self.assertIsNone(comfy_http._http("/system_stats"))
+
+    def test_history_entry_with_non_object_outputs_is_skipped(self):
+        import comfy_http
+        payload = {
+            "p1": {
+                "prompt": [0, 0, {"inputs": {}}],
+                "status": {"messages": []},
+                "outputs": [],
+            },
+        }
+        with mock.patch.object(comfy_http, "_http", lambda *a, **k: payload):
+            out = comfy_http._history_all()
+        self.assertEqual(out["total"], 1)
+        self.assertEqual(out["items"][0]["outputs"], 0)
+
+
+class FakeProgressStartTests(unittest.TestCase):
+    """The lifespan's fake reader must not open a real ComfyUI socket."""
+
+    def test_start_progress_uses_an_idle_task_in_fake_mode(self):
+        import comfy_progress as cp
+        fake_websockets = types.ModuleType("websockets")
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("websockets.connect called in fake mode")
+
+        fake_websockets.connect = forbidden
+
+        async def scenario():
+            with mock.patch.dict(sys.modules,
+                                 {"websockets": fake_websockets}), \
+                    mock.patch.object(cp.config, "FAKE", True), \
+                    mock.patch.object(cp, "_progress_task", None):
+                task = cp.start_progress()
+                self.assertEqual(task.get_coro().__name__,
+                                 "_fake_progress_idle")
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+        asyncio.run(scenario())
+
+
+class EventTimestampTests(_ComfySandboxCase):
+    """bool and implausible epochs must not become stage timestamps."""
+
+    def test_event_ts_rejects_bool_and_implausible_epochs(self):
+        import comfy_progress as cp
+        now = time.time()
+        self.assertIsNone(cp._event_ts(True, now))
+        self.assertIsNone(cp._event_ts(False, now))
+        self.assertIsNone(cp._event_ts(1, now))
+        self.assertIsNone(cp._event_ts(now + 86400, now))
+        self.assertIsNone(cp._event_ts(10 ** 400, now))
+        self.assertEqual(cp._event_ts(now - 1, now), now - 1)
+
+    def test_bool_ts_falls_back_to_the_clock_in_apply_event(self):
+        c = self.comfy
+        before = time.time()
+        c._apply_event({"type": "executing",
+                        "data": {"prompt_id": "p1", "node": "1"},
+                        "ts": True})
+        after = time.time()
+        opened = c._STAGE_OPEN.get("p1")
+        self.assertIsNotNone(opened)
+        self.assertIsInstance(opened["start"], float)
+        self.assertGreaterEqual(opened["start"], before)
+        self.assertLessEqual(opened["start"], after)
+
+    def test_bool_ts_falls_back_to_the_clock_in_close_stage(self):
+        c = self.comfy
+        c._STAGE_OPEN["p1"] = {"node": "1", "stage": "KSampler",
+                               "model": "m", "start": time.time() - 1}
+        before = time.time()
+        c._close_stage("p1", ts=True)
+        after = time.time()
+        entry = c._STAGE_LOG[-1]
+        self.assertIsInstance(entry["end"], float)
+        self.assertGreaterEqual(entry["end"], before)
+        self.assertLessEqual(entry["end"], after)
+
+
+class StatusShapeTests(_ComfySandboxCase):
+    """Valid JSON of the wrong shape must degrade, not 500 the tab."""
+
+    def test_system_stats_as_a_list_is_degraded(self):
+        with self._status_rig([], {}):
+            out = self.comfy.status()
+        self.assertTrue(out["installed"])
+        self.assertEqual(out["devices"], [])
+        self.assertEqual(out["packages"], [])
+        self.assertEqual(out["queue_running"], 0)
+
+    def test_queue_as_a_list_is_degraded(self):
+        with self._status_rig({"system": {}, "devices": []}, {}):
+            with mock.patch.object(
+                    self.comfy, "_http",
+                    lambda path, **kw: [] if path == "/queue" else None):
+                out = self.comfy.status()
+        self.assertTrue(out["installed"])
+        self.assertEqual(out["running"], [])
+        self.assertEqual(out["pending"], [])
+        self.assertEqual(out["queue_running"], 0)
+
+    def test_prompt_with_non_object_exec_info_is_degraded(self):
+        with self._status_rig({"system": {}, "devices": []}, {}):
+            with mock.patch.object(
+                    self.comfy, "_http",
+                    lambda path, **kw: {"exec_info": []} if path == "/prompt"
+                    else None):
+                out = self.comfy.status()
+        self.assertTrue(out["installed"])
+        self.assertIsNone(out["queue_remaining"])
 
 
 if __name__ == "__main__":

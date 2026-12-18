@@ -102,22 +102,37 @@ def _resume_worker():
     _log.info("auto-start: %s", outcome)
 
 
+def _resume_threads() -> list:
+    """Live auto-start threads (the registry may hold more than one after an
+    in-process restart; the name is the only handle the detached design has)."""
+    import strata
+    return [t for t in strata.threading.enumerate()
+            if t.name == _RESUME_THREAD_NAME and t.is_alive()]
+
+
 def start_resume_thread():
     """Background auto-start at daemon start (called from lifespan).
 
     In fake mode there is neither a real engine nor real starters: no thread
-    is created and nothing is written to the journal.
+    is created and nothing is written to the journal. A pass already running
+    is not duplicated, and a thread-creation failure is logged instead of
+    taking the whole web UI down.
     """
     if config.FAKE:
         return
     # the strata facade: strata.threading is what the tests replace
     import strata
 
+    if _resume_threads():
+        return
     # a previous pass may have left the event set (an in-process restart):
     # a stale event would skip this pass's wait and its start
     _resume_stop.clear()
-    strata.threading.Thread(target=_resume_worker, daemon=True,
-                            name=_RESUME_THREAD_NAME).start()
+    try:
+        strata.threading.Thread(target=_resume_worker, daemon=True,
+                                name=_RESUME_THREAD_NAME).start()
+    except Exception:  # noqa: BLE001 - a failed auto-start must not kill the UI
+        _log.exception("model auto-start thread failed to start")
 
 
 def stop_resume_thread(timeout: float = 2.0) -> None:
@@ -134,7 +149,9 @@ def stop_resume_thread(timeout: float = 2.0) -> None:
     # rest of the resume plane (tests replace strata.threading)
     import strata
 
+    # join every matching pass (an in-process restart may have left more than
+    # one) within one shared deadline, not just the first
+    deadline = time.monotonic() + max(0.0, float(timeout))
     for thread in strata.threading.enumerate():
         if thread.name == _RESUME_THREAD_NAME and thread.is_alive():
-            thread.join(timeout)
-            return
+            thread.join(max(0.0, deadline - time.monotonic()))

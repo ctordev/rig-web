@@ -6,6 +6,7 @@
 the rebind stays visible to ``status()`` and the stage journal.
 """
 import json
+import math
 import queue as _queue
 import threading
 import time
@@ -13,6 +14,32 @@ import urllib.parse
 import urllib.request
 
 import comfy_stages  # the resolver names the stage intervals it backfills
+
+
+def _dict(value) -> dict:
+    """The value when it is a JSON object, an empty dict otherwise.
+
+    ComfyUI answers are parsed with json.loads, so a valid JSON array/string
+    is not an error — but every consumer here expects an object, and one
+    unexpected shape must degrade the block, not raise a 500.
+    """
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value) -> list:
+    """The value when it is a JSON array, an empty list otherwise."""
+    return value if isinstance(value, list) else []
+
+
+def _finite(value) -> float | None:
+    """A finite JSON number; bool/strings/NaN/Infinity/garbage -> None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 # folder_paths registers non-model trees too; they must not show up in the
 # inventory as "models" (custom_nodes would dwarf everything else)
@@ -71,15 +98,22 @@ def _gib(value) -> float | None:
 
 def _summarize_prompt(prompt: dict) -> dict:
     """What is worth showing about one queued prompt: its model files, the
-    sampler knobs and the latent size. The full workflow stays on the rig."""
+    sampler knobs and the latent size. The full workflow stays on the rig.
+
+    Valid JSON of an unexpected shape (a list, a string, nodes whose inputs
+    are not an object) degrades to an empty summary instead of raising."""
+    if not isinstance(prompt, dict):
+        prompt = {}
     files: list[str] = []
     loras: list[str] = []
     primary = None
     steps = cfg = sampler = seed = width = height = None
-    for node in (prompt or {}).values():
+    for node in prompt.values():
         if not isinstance(node, dict):
             continue
-        inp = node.get("inputs") or {}
+        inp = node.get("inputs")
+        if not isinstance(inp, dict):
+            continue
         for key in _MODEL_KEYS:
             val = inp.get(key)
             if not isinstance(val, str) or not val or val in files:
@@ -89,23 +123,28 @@ def _summarize_prompt(prompt: dict) -> dict:
                 primary = val
             elif key == "lora_name":
                 loras.append(val)
-        if steps is None and isinstance(inp.get("steps"), (int, float)):
-            steps = int(inp["steps"])
-        if cfg is None and isinstance(inp.get("cfg"), (int, float)):
-            cfg = round(float(inp["cfg"]), 2)
+        steps_num = _finite(inp.get("steps"))
+        if steps is None and steps_num is not None:
+            steps = int(steps_num)
+        cfg_num = _finite(inp.get("cfg"))
+        if cfg is None and cfg_num is not None:
+            cfg = round(cfg_num, 2)
         if sampler is None and isinstance(inp.get("sampler_name"), str):
             sampler = inp["sampler_name"]
-        if seed is None and isinstance(inp.get("seed"), (int, float)):
-            seed = int(inp["seed"])
-        if width is None and isinstance(inp.get("width"), (int, float)):
-            width = int(inp["width"])
-        if height is None and isinstance(inp.get("height"), (int, float)):
-            height = int(inp["height"])
+        seed_num = _finite(inp.get("seed"))
+        if seed is None and seed_num is not None:
+            seed = int(seed_num)
+        width_num = _finite(inp.get("width"))
+        if width is None and width_num is not None:
+            width = int(width_num)
+        height_num = _finite(inp.get("height"))
+        if height is None and height_num is not None:
+            height = int(height_num)
     return {
         "files": files,
         "primary": primary or (files[0] if files else ""),
         "loras": loras,
-        "nodes": len(prompt or {}),
+        "nodes": len(prompt),
         "steps": steps,
         "cfg": cfg,
         "sampler": sampler,
@@ -116,21 +155,28 @@ def _summarize_prompt(prompt: dict) -> dict:
         # through this map (status() caches it per prompt id)
         "classes": {
             k: str((node.get("class_type") or ""))
-            for k, node in (prompt or {}).items() if isinstance(node, dict)
+            for k, node in prompt.items() if isinstance(node, dict)
         },
     }
 
 
 def _queue_items(queue: dict | None) -> tuple[list[dict], list[dict]]:
-    """Running and pending queue entries as summaries."""
+    """Running and pending queue entries as summaries.
+
+    A valid JSON answer of the wrong shape (a list queue, a non-array
+    queue_running, non-array entries) yields no rows, not an exception."""
     running: list[dict] = []
     pending: list[dict] = []
+    if not isinstance(queue, dict):
+        return running, pending
     for key, bucket in (("running", running), ("pending", pending)):
-        for item in (queue or {}).get(f"queue_{key}") or []:
-            try:
-                number, pid, prompt = item[0], str(item[1]), item[2]
-            except (TypeError, IndexError, KeyError):
+        items = queue.get(f"queue_{key}")
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, (list, tuple)) or len(item) < 3:
                 continue
+            number, pid, prompt = item[0], str(item[1]), item[2]
             meta = _summarize_prompt(prompt if isinstance(prompt, dict) else {})
             meta.update({"id": pid, "number": number})
             bucket.append(meta)
@@ -166,56 +212,67 @@ def _history_all() -> dict:
     for pid, entry in data.items():
         if not isinstance(entry, dict):
             continue
-        prompt = entry.get("prompt") or []
+        prompt = entry.get("prompt")
         prompt_dict = (prompt[2] if isinstance(prompt, (list, tuple))
-                       and len(prompt) > 2 and isinstance(prompt[2], dict) else {})
+                       and len(prompt) > 2 and isinstance(prompt[2], dict)
+                       else prompt if isinstance(prompt, dict) else {})
         meta = _summarize_prompt(prompt_dict)
-        status = entry.get("status") or {}
+        status = entry.get("status")
         if not isinstance(status, dict):
             status = {}
         start_ms = end_ms = None
         cached_nodes = 0
         error = ""
-        messages = status.get("messages") or []
+        messages = status.get("messages")
         for msg in messages if isinstance(messages, list) else []:
-            try:
-                event, payload = msg[0], (msg[1] or {})
-            except (TypeError, IndexError):
+            if not isinstance(msg, (list, tuple)) or not msg:
                 continue
+            event, payload = msg[0], (msg[1] if len(msg) > 1 else {})
             if not isinstance(payload, dict):
                 payload = {}
-            ts = payload.get("timestamp")
+            ts = _finite(payload.get("timestamp"))
             if event == "execution_start":
-                start_ms = ts or start_ms
+                if ts is not None:
+                    start_ms = ts
             elif event == "execution_cached":
-                cached_nodes = len(payload.get("nodes") or [])
+                nodes = payload.get("nodes")
+                cached_nodes = len(nodes) if isinstance(nodes, list) else 0
             elif event in ("execution_success", "execution_error", "execution_interrupted"):
-                end_ms = ts or end_ms
+                if ts is not None:
+                    end_ms = ts
             if event == "execution_error":
                 error = str(payload.get("exception_message")
                             or payload.get("exception_type") or "")
-        status_str = status.get("status_str") or ("success" if status.get("completed") else "error")
+        status_str = status.get("status_str")
+        if not isinstance(status_str, str) or not status_str:
+            status_str = "success" if status.get("completed") else "error"
         if status_str == "success":
             ok += 1
         else:
             err += 1
         dur = None
         sec_per_step = None
-        if start_ms and end_ms and end_ms >= start_ms:
-            dur = end_ms - start_ms
-            durations.append(dur)
-            if meta["steps"]:
-                sec_per_step = dur / 1000.0 / meta["steps"]
-                per_step.append(sec_per_step)
+        if start_ms is not None and end_ms is not None and end_ms >= start_ms:
+            candidate = end_ms - start_ms
+            if math.isfinite(candidate):
+                dur = candidate
+                durations.append(dur)
+                if meta["steps"]:
+                    step_value = dur / 1000.0 / meta["steps"]
+                    if math.isfinite(step_value):
+                        sec_per_step = step_value
+                        per_step.append(sec_per_step)
         cached.append(cached_nodes)
-        outputs = entry.get("outputs") or {}
+        outputs = entry.get("outputs")
         out_count = 0
-        for out in outputs.values():
-            if isinstance(out, dict):
-                for val in out.values():
-                    if isinstance(val, list):
-                        out_count += len(val)
-        at = (end_ms or start_ms or 0) / 1000.0
+        if isinstance(outputs, dict):
+            for out in outputs.values():
+                if isinstance(out, dict):
+                    for val in out.values():
+                        if isinstance(val, list):
+                            out_count += len(val)
+        at = (end_ms if end_ms is not None else
+              start_ms if start_ms is not None else 0) / 1000.0
         items.append({
             "id": pid,
             "at": at or None,
@@ -292,7 +349,7 @@ def _inventory_all() -> dict:
     total = 0
     types = _http("/models", timeout=5.0)
     for key in types if isinstance(types, list) else []:
-        if key in _NON_MODEL:
+        if not isinstance(key, str) or key in _NON_MODEL:
             continue
         files = _http(f"/models/{key}", timeout=5.0)
         if not isinstance(files, list) or not files:
@@ -457,13 +514,14 @@ def _resolve_prompt(pid: str) -> bool:
     queue_pids: set = set()
     found_prompt = None
     if queue_ok:
-        items = ((queue.get("queue_running") or [])
-                 + (queue.get("queue_pending") or []))
+        running = queue.get("queue_running")
+        pending = queue.get("queue_pending")
+        items = ((running if isinstance(running, list) else [])
+                 + (pending if isinstance(pending, list) else []))
         for item in items:
-            try:
-                item_pid = str(item[1])
-            except (TypeError, IndexError, KeyError):
+            if not isinstance(item, (list, tuple)) or len(item) < 2:
                 continue
+            item_pid = str(item[1])
             queue_pids.add(item_pid)
             if item_pid == pid:
                 prompt = item[2] if len(item) > 2 else None

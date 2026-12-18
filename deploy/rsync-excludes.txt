@@ -13,6 +13,10 @@
 .git
 node_modules
 .venv
+# Staged venv trees from _sync_venv / ensure-venv.sh: never synced, never
+# mistaken for a deployable .venv (the live one is excluded above).
+.venv.new
+.venv.old
 __pycache__
 *.log
 /data/

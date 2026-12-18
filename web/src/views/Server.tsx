@@ -7,7 +7,7 @@
 // session (the button for a hung process: it takes the whole job tree down),
 // × ends it; both confirm with a second click, like the power buttons.
 
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -206,7 +206,12 @@ function TermPane({
   }, [attempt, sid]);
 
   return (
-    <div className={`term-pane${active ? "" : " term-pane-hidden"}`}>
+    <div
+      className={`term-pane${active ? "" : " term-pane-hidden"}`}
+      role="tabpanel"
+      id={`term-panel-${sid}`}
+      aria-labelledby={`term-tab-${sid}`}
+    >
       <div ref={hostRef} className="term-host" />
       {(conn === "closed" || conn === "exit") && (
         <div className="term-overlay">
@@ -475,6 +480,24 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
     }
   };
 
+  // arrow-key navigation for the tab strip (Enter/Space are native button
+  // activation); focus follows the selection
+  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, id: number) => {
+    const idx = tabs.indexOf(id);
+    if (idx < 0 || tabs.length === 0) return;
+    let next: number;
+    if (e.key === "ArrowRight") next = tabs[(idx + 1) % tabs.length];
+    else if (e.key === "ArrowLeft") next = tabs[(idx - 1 + tabs.length) % tabs.length];
+    else if (e.key === "Home") next = tabs[0];
+    else if (e.key === "End") next = tabs[tabs.length - 1];
+    else return;
+    e.preventDefault();
+    setActiveId(next);
+    document
+      .querySelector<HTMLButtonElement>(`[data-term-tab="${next}"]`)
+      ?.focus();
+  };
+
   const badge = disabled ? (
     <Badge tone="warn">терминал отключён</Badge>
   ) : (
@@ -485,7 +508,7 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
 
   return (
     <Card wide={wide} className="card-term" title="Терминал" badge={badge}>
-      <div className="term-strip">
+      <div className="term-strip" role="tablist" aria-label="терминальные сессии">
         {tabs.map((id) => {
           const isDead = dead.includes(id);
           const c = conns[id];
@@ -501,10 +524,22 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
             <div
               key={id}
               className={`term-tab${id === activeId ? " term-tab-active" : ""}${isDead ? " term-tab-dead" : ""}`}
-              onClick={() => setActiveId(id)}
             >
-              <span className={`term-dot term-dot-${dot}`} />
-              <span className="term-tab-label">терминал {id}</span>
+              <button
+                type="button"
+                role="tab"
+                id={`term-tab-${id}`}
+                aria-selected={id === activeId}
+                aria-controls={`term-panel-${id}`}
+                tabIndex={id === activeId ? 0 : -1}
+                className="term-tab-main"
+                data-term-tab={id}
+                onClick={() => setActiveId(id)}
+                onKeyDown={(e) => onTabKeyDown(e, id)}
+              >
+                <span className={`term-dot term-dot-${dot}`} />
+                <span className="term-tab-label">терминал {id}</span>
+              </button>
               {isDead ? (
                 <>
                   <button

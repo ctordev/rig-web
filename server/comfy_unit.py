@@ -18,6 +18,13 @@ UNIT = "comfyui"
 
 _log = logging.getLogger("rig-web.comfy")
 
+# A --cuda-device value: either the literal «all» or a list of card indices
+# separated by commas and/or whitespace. The list form must be consumed
+# whole by both the reader and the rewriter: «0, 1, 2, 3» with a partial
+# match would leave a tail («--cuda-device all, 2, 3») in the unit.
+_CUDA_LIST = r"\d[\d,]*(?:[ \t]+[\d,]+)*"
+_CUDA_VALUE = rf"(?:{_CUDA_LIST}|all\b|\S+)"
+
 # the whole set_devices operation (read -> edit -> backup -> write ->
 # daemon-reload -> restart) is serialized, the same way vpn.py serializes
 # its toggle: two concurrent POSTs would interleave their read-modify-write,
@@ -96,12 +103,13 @@ def unit_devices(text: str | None = None) -> list[int]:
         text = _unit_text()
     if text is None:
         return []
-    # tolerate spaces inside the list («--cuda-device 0, 1» from a
-    # hand-edited unit); the value stops at the newline, never at a space.
-    m = re.search(r"--cuda-device[ =]([\d, ]+)", text)
+    # tolerate commas and/or spaces inside the list («--cuda-device 0, 1, 2»
+    # from a hand-edited unit); the value stops at the newline, never at a
+    # space, and every index of a 3+ card list must be read.
+    m = re.search(rf"--cuda-device[ =]({_CUDA_LIST})", text)
     if not m:
         return []
-    return [int(x) for x in m.group(1).split(",") if x.strip().isdigit()]
+    return [int(x) for x in re.findall(r"\d+", m.group(1))]
 
 
 def unit_default_device(text: str | None = None) -> int | None:
@@ -331,11 +339,11 @@ def set_devices(devices: list[int], default: int | None = None) -> None:
         # main.py only: a bare "main.py" search also matches a comment above it
         # and would corrupt the unit. No such line — nothing to extend, say so.
         exec_re = re.compile(r"^\s*ExecStart=.*main\.py.*$", re.M)
-        # the value may be «all» or a comma-separated index list with
-        # spaces after the commas («--cuda-device 0, 1» from a hand-edited
-        # unit); the pattern must cover the whole list, or the rewrite
-        # would leave its tail («all 1») behind.
-        cuda_re = re.compile(r"--cuda-device[ =]\S+(?:[ \t]+\d+)*")
+        # the value may be «all» or a comma/space-separated index list
+        # («--cuda-device 0, 1, 2, 3» from a hand-edited unit); the pattern
+        # must cover the whole list, or the rewrite would leave its tail
+        # («all, 2, 3») behind.
+        cuda_re = re.compile(rf"--cuda-device[ =]{_CUDA_VALUE}")
         if cuda_re.search(text):
             text = cuda_re.sub("--cuda-device all", text)
         elif exec_re.search(text):

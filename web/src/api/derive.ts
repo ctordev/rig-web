@@ -117,12 +117,15 @@ export function speedHist(points: HistoryPoint[]) {
     ans.push(a);
     pre.push(pr);
     act.push(ac);
-    // same zero-vs-gap rule as the header: UP without a rate this tick = idle
-    // → zero; down or unproven = nothing measured → gap
+    // zero only when the monitor is present AND the engine is verifiably up:
+    // then a missing rate is a real idle tick. monitor=null (even with
+    // engine.up) is unproven — nothing was measured — and stays a gap, as
+    // does an engine that is down
     const up = p.strata?.engine?.up === true;
-    ans0.push(mon ? a ?? 0 : up ? 0 : null);
-    pre0.push(mon ? pr ?? 0 : up ? 0 : null);
-    act0.push(mon ? ac ?? 0 : up ? 0 : null);
+    const measured = up && mon != null;
+    ans0.push(measured ? a ?? 0 : null);
+    pre0.push(measured ? pr ?? 0 : null);
+    act0.push(measured ? ac ?? 0 : null);
     // PCIe over the engine's GPUs only: a second card carries traffic that
     // is not the model's. No monitor → chart stays EMPTY (a whole-host
     // fallback would draw traffic of a model that is not loaded).
@@ -167,7 +170,10 @@ export function effRequestState(
 ): string {
   if (r.state === "queued") return "queued";
   if (trackedId != null && r.id === trackedId) {
-    if ((liveOp?.phase ?? "") === "thinking") return "thinking";
+    // The live block's phase is global and names no request: it must not
+    // turn the tracked row into «thinking». The concrete thinking request is
+    // picked separately (components/thinking.ts); here only the slot-less
+    // live state is lent to the tracked row.
     if (r.slot == null && liveActive(liveOp)) return liveOp?.state ?? r.state ?? "";
   }
   return r.state ?? "";

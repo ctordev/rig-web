@@ -64,6 +64,10 @@ _LIVE_KEYS = (
 )
 _threads_lock = threading.Lock()
 _threads_started = False
+# the two poller threads, kept so a failed start can be retried without
+# duplicating the one that did start
+_engine_thread: threading.Thread | None = None
+_monitor_thread: threading.Thread | None = None
 # the hub ticks at 2 Hz: one engine poll per second is plenty
 _ENGINE_CACHE_SEC = 1.0
 # Without an age check a dead poller (or a machine-wide stall) would freeze
@@ -636,7 +640,9 @@ def _note_answer_rate(data) -> None:
     valid samples around it is still correct). When a rate cannot be
     derived — first sample after start, engine restart (instance change or
     counter regression), a gap past _RATE_MAX_DT_S — the engine's own value
-    stands: a narrow window beats a made-up number.
+    stands: a narrow window beats a made-up number. An instance change also
+    drops the slot map: the new process may reuse request ids, and the old
+    process's slots would misclassify those requests' path.
     """
     global _RATE_PREV
     if not isinstance(data, dict):
@@ -652,7 +658,16 @@ def _note_answer_rate(data) -> None:
     instance = instance.get("id") if isinstance(instance, dict) else None
     prev = _RATE_PREV
     _RATE_PREV = {"counter": counter, "at": sampled_at, "instance": instance}
-    if prev is None or prev.get("instance") != instance:
+    if prev is None:
+        return
+    if prev.get("instance") != instance:
+        # A new engine process may reuse request ids (its counter/deque
+        # starts over). Slots learned from the previous instance describe
+        # different requests, so keeping them could classify a GEN-path
+        # request as slot-path in the journal. Drop them with the rate
+        # baseline; the 1 Hz sampler repopulates the map from live telemetry.
+        with _SLOT_MAP_LOCK:
+            _SLOT_MAP.clear()
         return
     dt = sampled_at - prev["at"]
     if dt <= 0 or dt > _RATE_MAX_DT_S or counter < prev["counter"]:
@@ -718,16 +733,76 @@ def _ensure_threads() -> None:
     Separate loops, not one chained cycle: the telemetry/metrics worker can
     spend up to 3 s in timeouts on a hung engine, and sharing its cycle
     would freeze the engine state chip (and the /metrics `live` progress)
-    for the same duration."""
-    global _threads_started
-    if not _threads_started:
-        with _threads_lock:
-            if not _threads_started:
-                _threads_started = True
-                threading.Thread(target=_engine_loop, daemon=True,
-                                 name="rig-web-engine").start()
-                threading.Thread(target=_worker_loop, daemon=True,
-                                 name="rig-web-monitor").start()
+    for the same duration.
+
+    A failed Thread.start() rolls _threads_started back so the next caller
+    retries. The already-started thread is remembered: the retry only starts
+    the missing half instead of duplicating a live poller.
+    """
+    global _threads_started, _engine_thread, _monitor_thread
+    if _threads_started:
+        return
+    with _threads_lock:
+        if _threads_started:
+            return
+        try:
+            if _engine_thread is None or not _engine_thread.is_alive():
+                thread = threading.Thread(
+                    target=_engine_loop, daemon=True, name="rig-web-engine")
+                thread.start()
+                # publish only after a successful start: a failed start must
+                # not leave a dead thread object that blocks the retry
+                _engine_thread = thread
+            if _monitor_thread is None or not _monitor_thread.is_alive():
+                thread = threading.Thread(
+                    target=_worker_loop, daemon=True, name="rig-web-monitor")
+                thread.start()
+                _monitor_thread = thread
+        except Exception:
+            _threads_started = False
+            raise
+        _threads_started = True
+
+
+def _device_index(value):
+    """int() that skips junk instead of raising (engine payload data)."""
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _engine_device_indices(data: dict) -> list[int]:
+    """The GPUs the engine runs on: selected_devices -> stages -> devices.
+
+    Same precedence as events._compact and the frontend's
+    engineDeviceIndices(). The collector resolves it once per live snapshot
+    so history and the browser do not have to re-derive it from the raw
+    topology; junk entries are skipped, never raised.
+    """
+    carried = data.get("engine_devs")
+    if isinstance(carried, list) and carried:
+        return [i for i in (_device_index(v) for v in carried)
+                if i is not None]
+    topo = data.get("topology") or {}
+    if not isinstance(topo, dict):
+        topo = {}
+    sel = topo.get("selected_devices") or []
+    if isinstance(sel, (list, tuple)) and sel:
+        return [i for i in (_device_index(v) for v in sel) if i is not None]
+    stages = topo.get("stages") or []
+    if isinstance(stages, (list, tuple)):
+        idx = [i for i in (_device_index(s.get("device_index"))
+                           for s in stages if isinstance(s, dict))
+               if i is not None]
+        if idx:
+            return idx
+    devices = data.get("devices") or []
+    if isinstance(devices, (list, tuple)):
+        return [i for i in (_device_index(d.get("index"))
+                            for d in devices if isinstance(d, dict))
+                if i is not None]
+    return []
 
 
 def _monitor_snapshot():
@@ -758,8 +833,12 @@ def _monitor_snapshot():
     if time.monotonic() - cache["ts"] > _MONITOR_STALE_SEC:
         return None
     # always carry the key: a failed /metrics poll is a null reading, not a
-    # missing field (the frontend and history projection rely on the shape)
-    return {**cache["data"], "live": cache.get("live")}
+    # missing field (the frontend and history projection rely on the shape).
+    # engine_devs is resolved here so the browser does not re-derive it from
+    # topology; null when the engine reported no usable device index.
+    engine_devs = _engine_device_indices(cache["data"])
+    return {**cache["data"], "live": cache.get("live"),
+            "engine_devs": engine_devs or None}
 
 
 def collect() -> dict:

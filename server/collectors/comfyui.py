@@ -13,8 +13,26 @@ import logging
 import threading
 
 import comfy
+import config
 
 _log = logging.getLogger("rig-web.comfyui")
+
+# Fake mode is a fully synthetic snapshot: the dev/QA process must not read a
+# live mirror file, touch the journal, or open the real ComfyUI WS/HTTP
+# endpoints. The shape matches comfy.progress_snapshot() and the collector
+# fallback (idle, link down, no node class).
+_FAKE_PROGRESS = {
+    "state": "idle",
+    "prompt_id": None,
+    "node": None,
+    "value": 0,
+    "max": 0,
+    "pct": None,
+    "updated": 0.0,
+    "status_updated": 0.0,
+    "link": "down",
+    "node_class": None,
+}
 
 # poll_progress_file() can block on the journal: the periodic stage flush
 # and the mirror high-water write take _db_lock with a busy_timeout up to
@@ -55,6 +73,11 @@ def _start_poll() -> None:
 
 
 def collect() -> dict:
+    # fake mode must be hermetic: no mirror poll (which could read a real
+    # file and reach the journal), no progress-state read fed by a live WS,
+    # and no HTTP — just the synthetic idle block
+    if config.FAKE:
+        return {"progress": dict(_FAKE_PROGRESS)}
     # the mirror file is the progress source (ComfyUI sends execution events
     # to the prompt's submitter only); the poll is one stat() when idle. A
     # malformed mirror must not take down the whole snapshot: keep the last

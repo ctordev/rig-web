@@ -75,8 +75,10 @@ def _parse_config(path: Path) -> dict:
     cannot drift apart. A broken/unreadable config yields zero values, not
     an exception: one bad entry must not empty the whole model list."""
     try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        # A config that is not valid UTF-8/JSON is one broken entry: the
+        # scan must keep the rest of the model list, not fail as a whole.
         data = None
     return starter_args.parse_config(data)
 
@@ -104,14 +106,38 @@ def _scan_starters() -> list[dict]:
     seen_ids: dict[str, str] = {}
     directory = Path(config.STRATA_DIR)
     if not directory.is_dir():
-        return items
-    for starter in sorted(directory.glob(config.STARTER_GLOB)):
+        if config.FAKE:
+            # make dev on a workstation without a Strata checkout: the
+            # caller substitutes the fake fixtures
+            return items
+        # Real mode: a missing/unreadable starter dir is a scan failure, not
+        # an empty catalogue. /api/models turns it into the error marker and
+        # usage._parallel_map records a failed scan instead of caching an
+        # empty slot map as a success.
+        raise FileNotFoundError(
+            f"Strata starter directory is missing or unreadable: {directory}")
+    try:
+        starters = sorted(directory.glob(config.STARTER_GLOB))
+    except OSError:
+        if config.FAKE:
+            return items
+        raise
+    for starter in starters:
         try:
             text = starter.read_text(errors="replace")
         except OSError:
             continue
-        # the quoted form first — it also covers quoted paths with spaces
-        m = _CONFIG_RE_QUOTED.search(text) or _CONFIG_RE.search(text)
+        # Ignore whole-line comments: a commented example may point at a real
+        # file and hijack the parse. Inline comments are left alone — telling
+        # a '#' inside quotes/a path from a shell comment is a shell parser's
+        # job, not this scan's. If the starter has no active --config at all,
+        # fall back to the full text: the marker-style starters (and older
+        # hand-written ones) document their config in a comment.
+        active = "\n".join(
+            line for line in text.splitlines()
+            if not line.lstrip().startswith("#"))
+        m = (_CONFIG_RE_QUOTED.search(active) or _CONFIG_RE.search(active)
+             or _CONFIG_RE_QUOTED.search(text) or _CONFIG_RE.search(text))
         cfg_path = None
         if m:
             raw = m.group(1)

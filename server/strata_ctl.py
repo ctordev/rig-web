@@ -152,7 +152,11 @@ def loading_state() -> dict | None:
             return None
         model_id, guard_ts = next(iter(_starting.items()))
         return {"model_id": model_id,
-                "since": time.time() - (time.monotonic() - guard_ts)}
+                "since": time.time() - (time.monotonic() - guard_ts),
+                # the guard's own TTL: the UI must not invent a different
+                # timeout and declare a load failed while the backend still
+                # protects it
+                "ttl_sec": _STARTING_TTL_SEC}
 
 
 def _reap_start_proc(proc: subprocess.Popen | None) -> None:

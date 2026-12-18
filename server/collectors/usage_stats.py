@@ -4,6 +4,7 @@ get_prices()/set_prices() over the meta table, get_stats() (window buckets,
 totals, speeds, by-model), the journal reset and the persisted ComfyUI
 stage-time helpers.
 """
+import bisect
 import json
 import math
 import time
@@ -14,6 +15,12 @@ from . import usage_ingest
 from .usage_ingest import _RESET_IDS, _bound_reset_ids, _forget_seen, \
     _remember_reset_ids
 from .usage_store import _db, _db_lock, _set_meta
+
+
+# the facade forwards ``time`` for clock injection, so local-calendar
+# conversion must not go through the rebindable name: a fake clock provides
+# localtime(), but mktime() is a property of the real timezone database
+_STDLIB_TIME = time
 
 
 # $ per 1M tokens + money conversions — editable via the UI, applied
@@ -45,6 +52,42 @@ _WINDOWS = {
     "month": (30 * 86400, 86400),
     "all": (None, 86400),
 }
+
+
+def _local_day_start(ts: float) -> int:
+    """Epoch seconds of the local midnight of the calendar date holding ts.
+
+    Computed from the local *calendar date* via mktime(..., tm_isdst=-1), not
+    by subtracting the wall-clock time or by a fixed 86400-second grid. Both
+    of those are wrong on a DST transition day: after spring-forward,
+    ``ts - 12h`` is 23:00 of the previous day, and a 23/25-hour day shifts a
+    fixed grid by an hour. mktime resolves midnight in the correct offset for
+    that date."""
+    lt = time.localtime(ts)
+    return int(_STDLIB_TIME.mktime(
+        (lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
+
+
+def _next_local_day_start(day_start: float) -> int:
+    """Local midnight after `day_start` (a local midnight).
+
+    +36 h lands in the middle of the next local day for both 23 h and 25 h
+    DST days; taking that instant's date midnight yields the next boundary.
+    """
+    nxt = _local_day_start(day_start + 36 * 3600)
+    if nxt <= day_start:       # defensive: never loop on one boundary
+        nxt = _local_day_start(day_start + 48 * 3600)
+    if nxt <= day_start:
+        nxt = int(day_start) + 86400
+    return nxt
+
+
+def _local_day_bounds(start: int, stop: int) -> list[int]:
+    """[start, next midnight, …, stop] for a daily bucket range."""
+    bounds = [start]
+    while bounds[-1] < stop:
+        bounds.append(_next_local_day_start(bounds[-1]))
+    return bounds
 
 
 # -------------------------------------------------------------------- prices
@@ -172,25 +215,112 @@ def _usd_for(prompt_sum: float, reused_sum: float, out_sum: float, p: dict) -> f
             + out_sum * p["price_out_usd"]) / 1e6
 
 
+def _model_active(model: str, pars: dict) -> bool:
+    """Whether the model still has a starter on the rig.
+
+    The journal outlives the config. A failed starter scan (a ParallelMap
+    with ``ok=False``) knows nothing, so nobody is blamed and every row stays
+    active — the historical behaviour. A successful scan, including a
+    successfully empty catalogue, is authoritative: a named model missing
+    from it is inactive, while an unnamed journal row ("") is never accused.
+    A plain dict has no status and counts as a successful scan.
+    """
+    if not getattr(pars, "ok", True):
+        return True
+    return not model or model in pars
+
+
+def _finite_or_zero(value) -> float:
+    """A finite float for the response, or 0.0 for Inf/NaN/garbage.
+
+    Old journals may already carry a poisoned energy row; the stats answer
+    must stay JSON-serialisable (allow_nan=False) even then.
+    """
+    number = _as_finite_float(value)
+    return number if number is not None else 0.0
+
+
+def _finite_num(value):
+    """A finite number for the response, preserving the normal type.
+
+    SQLite SUM/MAX over a poisoned legacy row can be Inf or NaN; every numeric
+    field the stats response carries goes through here. Normal integers stay
+    integers (the API shape), normal floats stay floats, and garbage becomes 0.
+    """
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    number = _as_finite_float(value)
+    return number if number is not None else 0
+
+
+def _safe_ratio(numerator, denominator) -> float:
+    """numerator / (denominator / 1000), finite or 0.0.
+
+    Both operands are already _finite_num-sanitized; a legacy denominator
+    close to zero can still overflow the float division, so the result is
+    checked before it reaches round()/JSON.
+    """
+    return _finite_or_zero(numerator / (denominator / 1000.0))
+
+
+def _by_model_row(mrow, prices: dict, pars: dict) -> dict:
+    """One agg_model row -> the by_model element of the API.
+
+    Every numeric field is sanitized: a legacy Inf/NaN in any rollup column
+    must not make /api/stats unserialisable (JSONResponse allow_nan=False).
+    """
+    requests = _finite_num(mrow[1])
+    prompt = _finite_num(mrow[2])
+    reused = min(_finite_num(mrow[3]), prompt)
+    out = _finite_num(mrow[4])
+    decode_ms = _finite_num(mrow[5])
+    last_ts = _finite_num(mrow[6])
+    return {
+        "model": mrow[0] or "—",
+        "model_raw": mrow[0] or "",
+        "requests": requests,
+        "prompt": prompt,
+        "reused": reused,
+        "fresh": max(prompt - reused, 0),
+        "output": out,
+        "decode_ms": decode_ms,
+        "last_ts": last_ts,
+        "api_cost_usd": round(
+            _finite_or_zero(_usd_for(prompt, reused, out, prices)), 6),
+        # false when a successful starter scan no longer lists the model; a
+        # failed scan blames nobody, and an unnamed journal row ("—") is
+        # never accused
+        "active": _model_active(mrow[0], pars),
+    }
+
+
 def _speed_row(s, pars: dict) -> dict:
     """One agg_speed row -> the speeds element of the API. Shared by
-    get_stats() and get_speeds() so the two answers cannot drift."""
+    get_stats() and get_speeds() so the two answers cannot drift.
+
+    Every numeric field is sanitized: a legacy Inf/NaN in agg_speed must not
+    make /api/stats unserialisable (JSONResponse allow_nan=False).
+    """
+    requests = _finite_num(s[1])
+    solo_requests = _finite_num(s[2])
+    solo_output = _finite_num(s[3])
+    solo_ms = _finite_num(s[4])
+    multi_requests = _finite_num(s[5])
+    multi_output = _finite_num(s[6])
+    multi_ms = _finite_num(s[7])
     return {
         "model": s[0],
         "model_raw": s[0] or "",
-        "requests": s[1],
-        "solo_requests": s[2],
+        "requests": requests,
+        "solo_requests": solo_requests,
         # GEN path: requests that decoded without overlapping another
-        "tps_stream": round(s[3] / (s[4] / 1000), 1) if s[4] > 0 else 0.0,
-        "multi_requests": s[5],
+        "tps_stream": _safe_ratio(solo_output, solo_ms) if solo_ms > 0 else 0.0,
+        "multi_requests": multi_requests,
         # slot path: total throughput of the overlapping runs
-        "tps": round(s[6] / (s[7] / 1000), 1) if s[7] > 0 else 0.0,
-        # the journal outlives the config: a model whose starter is
-        # gone from the rig is marked inactive (an empty pars map means
-        # an unreadable starter dir, and then nobody is blamed)
-        # same exemption as by_model: an unnamed journal row ("") is
-        # not accused of a missing starter
-        "active": ((not s[0] or s[0] in pars) if pars else True),
+        "tps": _safe_ratio(multi_output, multi_ms) if multi_ms > 0 else 0.0,
+        "active": _model_active(s[0], pars),
     }
 
 
@@ -255,40 +385,91 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             frm = first_ts if span is None and first_ts else (now - span if span else now - 30 * 86400)
             frm = min(frm, now)
             stop_ts = None
-        # local-time alignment: buckets start at local midnight / full hours
-        off = time.localtime(frm).tm_gmtoff
-        start = frm - ((frm + off) % bucket)
-        if stop_ts is not None:
-            # the bucket holding the last requested second, exclusive end
-            stop = (stop_ts - 1) - ((stop_ts - 1 + time.localtime(stop_ts).tm_gmtoff) % bucket) + bucket
+        # local-time alignment: buckets start at local midnight / full hours.
+        # Daily buckets follow the calendar, not a fixed 86400-second grid:
+        # a DST day is 23 or 25 hours, so a fixed grid would shift the bucket
+        # boundary by an hour after the transition and mis-file the rows.
+        daily = bucket == 86400
+        if daily:
+            start = _local_day_start(frm)
+            if stop_ts is not None:
+                # the local day holding the last requested second, exclusive
+                stop = _next_local_day_start(_local_day_start(stop_ts - 1))
+            else:
+                stop = _next_local_day_start(_local_day_start(now))
+            if stop <= start:
+                stop = _next_local_day_start(start)
         else:
-            stop = now - ((now + time.localtime(now).tm_gmtoff) % bucket) + bucket
+            off = time.localtime(frm).tm_gmtoff
+            start = frm - ((frm + off) % bucket)
+            if stop_ts is not None:
+                # the bucket holding the last requested second, exclusive end
+                stop = (stop_ts - 1) - ((stop_ts - 1 + time.localtime(stop_ts).tm_gmtoff) % bucket) + bucket
+            else:
+                stop = now - ((now + time.localtime(now).tm_gmtoff) % bucket) + bucket
         sums = con.execute(
             "SELECT COALESCE(SUM(requests),0), COALESCE(SUM(prompt),0),"
             " COALESCE(SUM(reused),0), COALESCE(SUM(output),0),"
             " COALESCE(SUM(prompt_ms),0), COALESCE(SUM(decode_ms),0)"
             " FROM agg_hour WHERE hour>=? AND hour<?", (start, stop)).fetchone()
         tok = {
-            "requests": sums[0], "prompt_tokens": sums[1], "reused": sums[2],
-            "output_tokens": sums[3], "prompt_ms": sums[4], "decode_ms": sums[5],
+            "requests": _finite_num(sums[0]),
+            "prompt_tokens": _finite_num(sums[1]),
+            "reused": _finite_num(sums[2]),
+            "output_tokens": _finite_num(sums[3]),
+            "prompt_ms": _finite_num(sums[4]),
+            "decode_ms": _finite_num(sums[5]),
         }
         e_sums = con.execute(
             "SELECT COALESCE(SUM(gpu_wh),0), COALESCE(SUM(cpu_wh),0),"
             " COALESCE(SUM(gpu_meas_s),0), COALESCE(SUM(cpu_meas_s),0) FROM energy"
             " WHERE hour>=? AND hour<?", (start, stop)).fetchone()
-        # GROUP BY/SUM like the energy query below: one daily bucket holds up
-        # to 24 hour rows; a plain SELECT would let the repeats overwrite each
-        # other and a single hour survive
-        rows = con.execute(
-            "SELECT CAST((hour - ?) / ? AS INT) b, SUM(requests),"
-            " SUM(prompt), SUM(reused), SUM(output)"
-            " FROM agg_hour WHERE hour>=? AND hour<? GROUP BY b",
-            (start, bucket, start, stop)).fetchall()
-        erows = con.execute(
-            "SELECT CAST((hour - ?) / ? AS INT) b, SUM(gpu_wh), SUM(cpu_wh),"
-            " SUM(gpu_meas_s), SUM(cpu_meas_s)"
-            " FROM energy WHERE hour>=? AND hour<? GROUP BY b",
-            (start, bucket, start, stop)).fetchall()
+        if daily:
+            # bucket index per local calendar day: the day boundaries come
+            # from the wall clock, so 23 h/25 h DST days stay one bucket and
+            # the rows of each local day sum into their own bar
+            day_starts = _local_day_bounds(start, stop)
+            n_all = max(1, len(day_starts) - 1)
+            by_b: dict = {}
+            for hour, rq, prompt, reused, out in con.execute(
+                    "SELECT hour, requests, prompt, reused, output"
+                    " FROM agg_hour WHERE hour>=? AND hour<?", (start, stop)):
+                i = bisect.bisect_right(day_starts, hour) - 1
+                if 0 <= i < n_all:
+                    acc = by_b.setdefault(i, [0, 0, 0, 0])
+                    acc[0] += rq
+                    acc[1] += prompt
+                    acc[2] += reused
+                    acc[3] += out
+            eby_b: dict = {}
+            for hour, gpu_wh, cpu_wh, gpu_s, cpu_s in con.execute(
+                    "SELECT hour, gpu_wh, cpu_wh, gpu_meas_s, cpu_meas_s"
+                    " FROM energy WHERE hour>=? AND hour<?", (start, stop)):
+                i = bisect.bisect_right(day_starts, hour) - 1
+                if 0 <= i < n_all:
+                    acc = eby_b.setdefault(i, [i, 0.0, 0.0, 0.0, 0.0])
+                    acc[1] += gpu_wh
+                    acc[2] += cpu_wh
+                    acc[3] += gpu_s
+                    acc[4] += cpu_s
+        else:
+            day_starts = None
+            n_all = max(1, int((stop - start) // bucket))
+            # GROUP BY/SUM like the energy query below: one daily bucket holds
+            # up to 24 hour rows; a plain SELECT would let the repeats
+            # overwrite each other and a single hour survive
+            rows = con.execute(
+                "SELECT CAST((hour - ?) / ? AS INT) b, SUM(requests),"
+                " SUM(prompt), SUM(reused), SUM(output)"
+                " FROM agg_hour WHERE hour>=? AND hour<? GROUP BY b",
+                (start, bucket, start, stop)).fetchall()
+            erows = con.execute(
+                "SELECT CAST((hour - ?) / ? AS INT) b, SUM(gpu_wh), SUM(cpu_wh),"
+                " SUM(gpu_meas_s), SUM(cpu_meas_s)"
+                " FROM energy WHERE hour>=? AND hour<? GROUP BY b",
+                (start, bucket, start, stop)).fetchall()
+            by_b = {r[0]: r[1:] for r in rows}
+            eby_b = {r[0]: r for r in erows}
         models = con.execute(
             "SELECT model, SUM(requests), SUM(prompt), SUM(reused),"
             " SUM(output), SUM(decode_ms), MAX(last_ts) FROM agg_model"
@@ -302,76 +483,75 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
         # of each path (GEN vs slots), each on its own
         speeds = con.execute(_SPEED_QUERY).fetchall()
 
-    # r rows are (bucket index, count, prompt, reused, output): drop the join
-    # key from the value so the loop below reads count/prompt/reused/output
-    # from r[0..3] — keeping it there silently shifted every field by one
-    by_b = {r[0]: r[1:] for r in rows}
-    eby_b = {r[0]: r for r in erows}
     buckets = []
     # the response caps at 400 buckets; a window spanning more (window=all
     # over an old journal) keeps the NEWEST 400 — totals above still cover
     # the whole range
-    n_all = max(1, int((stop - start) // bucket))
     first_b = n_all - 400 if n_all > 400 else 0
     for i in range(first_b, n_all):
-        b = start + i * bucket
+        b = day_starts[i] if daily else start + i * bucket
         r = by_b.get(i)
         e = eby_b.get(i)
-        prompt = r[1] if r else 0
-        reused = min(r[2], prompt) if r else 0
-        out = r[3] if r else 0
+        requests = _finite_num(r[0]) if r else 0
+        prompt = _finite_num(r[1]) if r else 0
+        reused = min(_finite_num(r[2]), prompt) if r else 0
+        out = _finite_num(r[3]) if r else 0
         buckets.append({
             "t": b,
-            "requests": r[0] if r else 0,
+            "requests": requests,
             "prompt": prompt,
             "fresh": max(prompt - reused, 0),
             "reused": reused,
             "output": out,
-            "gpu_wh": round(e[1], 2) if e else 0.0,
-            "cpu_wh": round(e[2], 2) if e else 0.0,
-            "measured_sec": round(max(e[3] or 0, e[4] or 0), 1) if e else 0.0,
-            "api_cost_usd": round(_usd_for(prompt, reused, out, prices), 6),
+            "gpu_wh": round(_finite_or_zero(e[1]), 2) if e else 0.0,
+            "cpu_wh": round(_finite_or_zero(e[2]), 2) if e else 0.0,
+            "measured_sec": round(max(_finite_or_zero(e[3]),
+                                      _finite_or_zero(e[4])), 1) if e else 0.0,
+            "api_cost_usd": round(
+                _finite_or_zero(_usd_for(prompt, reused, out, prices)), 6),
         })
 
     reused_total = min(tok["reused"], tok["prompt_tokens"])
-    api_usd = _usd_for(tok["prompt_tokens"], reused_total, tok["output_tokens"], prices)
-    energy_wh = {"gpu": round(e_sums[0], 1), "cpu": round(e_sums[1], 1)}
+    api_usd = _finite_or_zero(
+        _usd_for(tok["prompt_tokens"], reused_total, tok["output_tokens"],
+                 prices))
+    # a legacy row may carry Inf/NaN from before the write-side guard: the
+    # response must stay finite (JSONResponse allow_nan=False) regardless
+    e_gpu_wh = _finite_or_zero(e_sums[0])
+    e_cpu_wh = _finite_or_zero(e_sums[1])
+    e_gpu_s = _finite_or_zero(e_sums[2])
+    e_cpu_s = _finite_or_zero(e_sums[3])
+    energy_wh = {"gpu": round(e_gpu_wh, 1), "cpu": round(e_cpu_wh, 1)}
     # seconds the collectors actually measured in the range — GPU ticks every
     # 5 s and CPU every second tick, so the larger is the covered time; the UI
     # divides Wh by it for «average power» (the window itself can be far longer)
-    measured_sec = round(max(e_sums[2], e_sums[3]), 1)
+    measured_sec = round(max(e_gpu_s, e_cpu_s), 1)
+    tz_offset = time.localtime(now).tm_gmtoff
     return {
         "window": window,
         "bucket_sec": bucket,
         "from": frm,
         "to": stop,
         "first_ts": first_ts,
+        # the rig's local UTC offset at ``now``: the frontend labels daily
+        # buckets and manual ranges on the rig's calendar, not the browser's
+        "server_tz_offset_sec": int(tz_offset or 0),
         "totals": {
             **tok,
             "reused": reused_total,
             "fresh": max(tok["prompt_tokens"] - reused_total, 0),
             "api_cost_usd": round(api_usd, 6),
-            "api_cost_rub": round(api_usd * prices["usd_rub"], 4),
+            "api_cost_rub": round(
+                _finite_or_zero(api_usd * prices["usd_rub"]), 4),
             "energy_wh": energy_wh,
             "measured_sec": measured_sec,
-            "energy_rub": round((e_sums[0] + e_sums[1]) / 1000.0 * prices["tariff_rub_kwh"], 4),
+            "energy_rub": round(_finite_or_zero(
+                (e_gpu_wh + e_cpu_wh) / 1000.0
+                * prices["tariff_rub_kwh"]), 4),
         },
         "buckets": buckets,
         "speeds": [_speed_row(s, pars) for s in speeds],
-        "by_model": [
-            {
-                "model": mrow[0] or "—",
-                "model_raw": mrow[0] or "",
-                "requests": mrow[1], "prompt": mrow[2], "reused": min(mrow[3], mrow[2]),
-                "fresh": max(mrow[2] - min(mrow[3], mrow[2]), 0),
-                "output": mrow[4], "decode_ms": mrow[5], "last_ts": mrow[6],
-                "api_cost_usd": round(_usd_for(mrow[2], min(mrow[3], mrow[2]), mrow[4], prices), 6),
-                # false when the model has no starter on the rig anymore; an
-                # unnamed journal row ("—") is not accused of anything
-                "active": ((not mrow[0] or mrow[0] in pars) if pars else True),
-            }
-            for mrow in models
-        ],
+        "by_model": [_by_model_row(mrow, prices, pars) for mrow in models],
         "prices": prices,
     }
 

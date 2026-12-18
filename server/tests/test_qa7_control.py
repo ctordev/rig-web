@@ -231,8 +231,62 @@ class SetUpToggleTests(unittest.TestCase):
         self.assertEqual(self.wg.wgquick_calls, ["up", "down"])
 
 
+class ProbeFailureTests(unittest.TestCase):
+    """A down interface and a failed probe are different states."""
+
+    def setUp(self):
+        vpn._CACHE.update(ts=0.0, data=None)
+        vpn._CONF_CACHE.update(ts=0.0, val=None)
+        self.addCleanup(vpn._CACHE.update, ts=0.0, data=None)
+        self.addCleanup(vpn._CONF_CACHE.update, ts=0.0, val=None)
+
+    def test_show_returns_none_for_down_and_raises_for_probe_failure(self):
+        down = subprocess.CompletedProcess(
+            ["sudo", "-n", "wg", "show", "wg0"], 1, "",
+            "Interface wg0 is not running")
+        with mock.patch.object(vpn.subprocess, "run", lambda *a, **k: down):
+            self.assertIsNone(vpn._show())
+        failed = subprocess.CompletedProcess(
+            ["sudo", "-n", "wg", "show", "wg0"], 1, "",
+            "sudo: a password is required")
+        with mock.patch.object(vpn.subprocess, "run", lambda *a, **k: failed):
+            with self.assertRaises(vpn.VpnProbeError):
+                vpn._show()
+        with mock.patch.object(
+                vpn.subprocess, "run",
+                mock.Mock(side_effect=subprocess.TimeoutExpired("wg", 5))):
+            with self.assertRaises(vpn.VpnProbeError):
+                vpn._show()
+
+    def test_status_still_degrades_to_down_on_probe_failure(self):
+        failed = subprocess.CompletedProcess(
+            ["sudo", "-n", "wg", "show", "wg0"], 1, "",
+            "sudo: a password is required")
+        with mock.patch.object(vpn, "configured", lambda: True), \
+                mock.patch.object(vpn.subprocess, "run",
+                                  lambda *a, **k: failed):
+            st = vpn.status()
+        self.assertFalse(st["up"])
+        self.assertTrue(st["configured"])
+
+    def test_down_toggle_does_not_succeed_when_state_is_unknown(self):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:4] == ["sudo", "-n", "wg", "show"]:
+                return subprocess.CompletedProcess(
+                    cmd, 1, "", "sudo: a password is required")
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(vpn, "configured", lambda: True), \
+                mock.patch.object(vpn.subprocess, "run", fake_run):
+            with self.assertRaises(vpn.VpnProbeError):
+                vpn.set_up(False)
+        self.assertEqual(calls, [], "wg-quick ran for an unknown state")
+
+
 class IfaceValidationTests(unittest.TestCase):
-    """The interface name is checked before anything reaches wg/wg-quick."""
 
     def setUp(self):
         self._old = config.VPN_IFACE
@@ -701,6 +755,142 @@ class StoredContextTests(unittest.TestCase):
             self.assertEqual(
                 starter_args.arg_get(cfg.get("args") or [], ("--prefill",)),
                 500)
+
+
+class SettingsWriteValidationTests(unittest.TestCase):
+    """context=0 clears the top-level fallback, GPU indices stay sane, and
+    a transient GPU probe failure does not freeze the form."""
+
+    def setUp(self):
+        self._old_dir = config.STRATA_DIR
+        self._old_cache = dict(strata._LIST_CACHE)
+        self.ts = TempStrata()
+        self.addCleanup(self.ts.close)
+        self.ts.add_model("alpha", context=1000)
+        config.STRATA_DIR = self.ts.root
+        strata._LIST_CACHE.update(ts=0.0, data=None)
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        config.STRATA_DIR = self._old_dir
+        strata._LIST_CACHE.update(**self._old_cache)
+
+    def _body(self, **over):
+        fields = dict(context=None, parallel=None, prefill=None,
+                      vram_reserve_mib=None,
+                      gpus=[model_settings.SettingsGpu(index=0, role="main")])
+        fields.update(over)
+        return model_settings.ModelSettingsBody(**fields)
+
+    def test_context_zero_clears_the_top_level_fields(self):
+        cfg = self.ts.root / "strata-alpha.json"
+        cfg.write_text(json.dumps({
+            "model_name": "alpha",
+            "gpu": [0],
+            "max_context_length": 8192,
+            "context_length": 4096,
+            "args": ["--max-context", "8192"],
+        }), encoding="utf-8")
+        strata._LIST_CACHE.update(ts=0.0, data=None)
+        resp = model_settings.write_settings("alpha", self._body(context=0))
+        self.assertIsInstance(resp, dict, resp)
+        self.assertTrue(resp.get("ok"), resp)
+        raw = json.loads(cfg.read_text(encoding="utf-8"))
+        for key in starter_args.CONTEXT_TOP_KEYS:
+            self.assertNotIn(key, raw)
+        self.assertEqual(starter_args.parse_config(raw)["context"], 0)
+        # the form reads the same cleared value back
+        read = model_settings.read_settings("alpha")
+        self.assertTrue(read.get("ok"), read)
+        self.assertEqual(read["context"], 0)
+
+    def test_ling_save_drops_unsupported_flags_and_keeps_ctx(self):
+        self.ts.add_model(
+            "ling",
+            args=["--ctx", "262144", "--parallel", "4",
+                  "--prefill", "128", "--vram-reserve-mib", "512"])
+        strata._LIST_CACHE.update(ts=0.0, data=None)
+        resp = model_settings.write_settings(
+            "ling", self._body(gpus=[
+                model_settings.SettingsGpu(index=0, role="main")]))
+        self.assertIsInstance(resp, dict, resp)
+        self.assertTrue(resp.get("ok"), resp)
+        raw = json.loads(
+            (self.ts.root / "strata-ling.json").read_text(encoding="utf-8"))
+        args = raw.get("args") or []
+        self.assertEqual(starter_args.arg_get(args, ("--ctx",)), 262144)
+        for flags in (("--parallel",), ("--prefill",),
+                      ("--vram-reserve-mib",)):
+            self.assertIsNone(starter_args.arg_get(args, flags))
+        self.assertFalse(
+            any(a in ("--parallel", "--prefill", "--vram-reserve-mib")
+                for a in args))
+
+    def test_prefill_is_checked_against_the_final_context(self):
+        resp = model_settings.write_settings(
+            "alpha", self._body(context=1000, prefill=2000))
+        self.assertEqual(getattr(resp, "status_code", 200), 400, resp)
+        resp = model_settings.write_settings(
+            "alpha", self._body(context=2000, prefill=1500))
+        self.assertIsInstance(resp, dict, resp)
+        self.assertTrue(resp.get("ok"), resp)
+        raw = json.loads(
+            (self.ts.root / "strata-alpha.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            starter_args.arg_get(raw["args"], ("--prefill",)), 1500)
+        self.assertEqual(
+            starter_args.arg_get(raw["args"], ("--max-context",)), 2000)
+
+    def test_gpu_index_bounds_and_indices_outside_the_live_list(self):
+        with mock.patch.object(model_settings, "_gpus",
+                               lambda: [{"idx": 0, "name": "GPU 0"}]):
+            resp = model_settings.write_settings(
+                "alpha", self._body(
+                    gpus=[model_settings.SettingsGpu(index=7, role="main")]))
+            self.assertIsInstance(resp, dict, resp)
+            self.assertTrue(resp.get("ok"), resp)
+            raw = json.loads((self.ts.root / "strata-alpha.json")
+                             .read_text(encoding="utf-8"))
+            self.assertEqual(raw["gpu"], [7])
+            for bad in (-1, 16):
+                with self.subTest(index=bad):
+                    resp = model_settings.write_settings(
+                        "alpha", self._body(gpus=[
+                            model_settings.SettingsGpu(index=bad, role="main")]))
+                    self.assertEqual(getattr(resp, "status_code", 200), 400,
+                                     resp)
+
+    def test_empty_or_failed_gpu_detection_is_retried(self):
+        saved = model_settings._GPUS_AT_START
+        model_settings._GPUS_AT_START = None
+        self.addCleanup(setattr, model_settings, "_GPUS_AT_START", saved)
+        calls = []
+
+        def failing():
+            calls.append("fail")
+            raise RuntimeError("driver gone")
+
+        def empty():
+            calls.append("empty")
+            return {"gpus": []}
+
+        def ok():
+            calls.append("ok")
+            return {"gpus": [{"idx": 3, "name": "Card"}]}
+
+        with mock.patch.object(model_settings.collectors.gpu, "collect", failing):
+            self.assertEqual(model_settings._gpus(), [])
+        self.assertIsNone(model_settings._GPUS_AT_START)
+        with mock.patch.object(model_settings.collectors.gpu, "collect", empty):
+            self.assertEqual(model_settings._gpus(), [])
+        self.assertIsNone(model_settings._GPUS_AT_START)
+        with mock.patch.object(model_settings.collectors.gpu, "collect", ok):
+            self.assertEqual(model_settings._gpus(),
+                             [{"idx": 3, "name": "Card"}])
+            # a successful non-empty detection is fixed for the process
+            self.assertEqual(model_settings._gpus(),
+                             [{"idx": 3, "name": "Card"}])
+        self.assertEqual(calls, ["fail", "empty", "ok"])
 
 
 class _NoopThreadMod:

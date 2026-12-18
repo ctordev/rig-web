@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# check.sh — workstation integration check: backend gates (scripts/gates.sh) +
-# backend in fake mode + all endpoints + SSE + frontend build, plus deploy.sh
-# guard tests, rsync excludes (deploy/rsync-excludes.txt), bash -n/shellcheck.
+# check.sh — workstation integration check: release gates (scripts/gates.sh:
+# QA suite + smoke + frontend unit tests) + backend in fake mode + all
+# endpoints + SSE + frontend build, plus deploy.sh guard tests, rsync excludes
+# (deploy/rsync-excludes.txt), bash -n/shellcheck.
 # SC2317: cleanup is called via trap, shellcheck cannot see it.
 # shellcheck disable=SC2317
 set -euo pipefail
@@ -57,6 +58,8 @@ _deploy_check() {
   env RIG_DEPLOY_CONF= RIG_CHECK_LOCAL=1 RIG_HOST=localhost \
     RIG_USER=rigweb-check RIG_HOME="${_DEPLOY_CHECK_HOME:-/home/rigweb-check}" \
     RIG_WEB_PORT=8090 RIG_DIR="$1" \
+    RIG_STRATA_DIR="${_DEPLOY_CHECK_STRATA_DIR:-}" \
+    COMFY_DIR="${_DEPLOY_CHECK_COMFY_DIR:-}" \
     bash deploy/deploy.sh --check
 }
 
@@ -108,6 +111,40 @@ if ln -s "$_guard_home/Strata" "$_guard_link" 2>/dev/null; then
 else
   bad "deploy guard: could not create the symlink for the check"
 fi
+# A non-default Strata checkout (RIG_WEB_STRATA_DIR mirrors it through
+# RIG_STRATA_DIR) must be protected the same way as $RIG_HOME/Strata.
+_DEPLOY_CHECK_STRATA_DIR=$CHECK_DATA/custom-strata
+mkdir -p "$_DEPLOY_CHECK_STRATA_DIR"
+_expect_guard_fail "custom Strata child" \
+  "$_DEPLOY_CHECK_STRATA_DIR/child" "Strata directory"
+_expect_guard_fail "custom Strata itself" \
+  "$_DEPLOY_CHECK_STRATA_DIR" "Strata directory"
+_DEPLOY_CHECK_STRATA_DIR=
+# Reverse containment: RIG_DIR is the rsync --delete target, so a Strata tree
+# inside it would be wiped even though RIG_DIR itself is outside Strata.
+_DEPLOY_CHECK_STRATA_DIR=/home/rigweb-check/rig-web/Strata
+_expect_guard_fail "Strata inside RIG_DIR" \
+  "/home/rigweb-check/rig-web" "contains the Strata directory"
+_DEPLOY_CHECK_STRATA_DIR=
+# COMFY_DIR: absolute, canonical, and disjoint from RIG_DIR in both directions.
+_DEPLOY_CHECK_COMFY_DIR=relative-comfy
+_expect_guard_fail "relative COMFY_DIR" \
+  "/home/rigweb-check/rig-web" "COMFY_DIR"
+_DEPLOY_CHECK_COMFY_DIR=
+_DEPLOY_CHECK_COMFY_DIR=/home/rigweb-check/rig-web/ComfyUI
+_expect_guard_fail "COMFY_DIR inside RIG_DIR" \
+  "/home/rigweb-check/rig-web" "COMFY_DIR"
+_DEPLOY_CHECK_COMFY_DIR=
+_DEPLOY_CHECK_COMFY_DIR=/home/rigweb-check
+_expect_guard_fail "RIG_DIR inside COMFY_DIR" \
+  "/home/rigweb-check/rig-web" "COMFY_DIR"
+_DEPLOY_CHECK_COMFY_DIR=
+if out=$(_DEPLOY_CHECK_COMFY_DIR=/home/rigweb-check/ComfyUI \
+    _deploy_check /home/rigweb-check/rig-web 2>&1); then
+  ok "deploy guard: sibling COMFY_DIR accepted"
+else
+  bad "deploy guard: sibling COMFY_DIR rejected: $out"
+fi
 
 # ------------------------------------------------------- rsync exclude tests
 # The exclude patterns have a single source, deploy/rsync-excludes.txt — this
@@ -123,7 +160,8 @@ else
   mkdir -p "$_rs/data" "$_rs/data-fake" "$_rs/.dev-data" "$_rs/.dev-data2" \
     "$_rs/server/data" "$_rs/sub/.dev-data" "$_rs/sub/.dev-data2" \
     "$_rs/nested/data-fake" \
-    "$_rs/.git" "$_rs/node_modules" "$_rs/.venv" "$_rs/__pycache__" \
+    "$_rs/.git" "$_rs/node_modules" "$_rs/.venv" "$_rs/.venv.new" \
+    "$_rs/.venv.old" "$_rs/__pycache__" \
     "$_rs/sub/__pycache__" "$_rs/deploy" "$_rs/nested/deploy" \
     "$_rs/nested" \
     "$_rs/keep" "$_rd"
@@ -138,6 +176,8 @@ else
   printf x > "$_rs/.git/config"
   printf x > "$_rs/node_modules/pkg.js"
   printf x > "$_rs/.venv/pyvenv.cfg"
+  printf x > "$_rs/.venv.new/pyvenv.cfg"
+  printf x > "$_rs/.venv.old/pyvenv.cfg"
   printf x > "$_rs/__pycache__/mod.pyc"
   printf x > "$_rs/sub/__pycache__/mod.pyc"
   printf x > "$_rs/app.log"
@@ -185,8 +225,8 @@ else
   fi
   _rs_ok=1
   for _p in data data-fake .dev-data .dev-data2 \
-            .git node_modules .venv __pycache__ sub/__pycache__ \
-            app.log .env nested/.env deploy/deploy.conf \
+            .git node_modules .venv .venv.new .venv.old __pycache__ \
+            sub/__pycache__ app.log .env nested/.env deploy/deploy.conf \
             nested/deploy/deploy.conf; do
     if [ -e "$_rd/$_p" ]; then
       bad "rsync: excluded path reached the copy: $_p"
@@ -206,15 +246,15 @@ else
   fi
 fi
 
-# -------------------------------------------- backend gates (QA + smoke)
+# ------------------------------------------------- release gates (QA + smoke)
 # The single entry point is scripts/gates.sh (deploy.sh and make test call it
 # too): QA suite + smoke in a hermetic env (temp data dir and ComfyUI progress
-# mirror). A failure must produce bad + FAIL=1, not an instant exit: set -e
-# does not fire inside an if condition.
+# mirror) + the frontend unit tests. A failure must produce bad + FAIL=1, not
+# an instant exit: set -e does not fire inside an if condition.
 if bash scripts/gates.sh; then
-  ok "backend gates (QA + smoke, scripts/gates.sh)"
+  ok "release gates (QA + smoke + frontend unit tests, scripts/gates.sh)"
 else
-  bad "backend gates (QA + smoke, scripts/gates.sh)"
+  bad "release gates (QA + smoke + frontend unit tests, scripts/gates.sh)"
 fi
 
 # ------------------------------------------------------------- fake backend
@@ -404,27 +444,14 @@ if [ -d web ]; then
   else
     bad "dist/index.html missing"
   fi
-  if [ -f web/tests/sse.test.mjs ]; then
-    if (cd web && node --test tests/sse.test.mjs) > "$CHECK_DATA/sse-test.log" 2>&1; then
-      ok "SSE channel tests"
-    else
-      bad "SSE channel tests"
-      tail -n 20 "$CHECK_DATA/sse-test.log" 2>/dev/null
-    fi
-  fi
 else
   bad "web/ directory not found"
 fi
 
-# The backend smoke ran above inside scripts/gates.sh; all that is left here
-# is to tell a full run from the basic coverage when smoke.py is absent.
-SMOKE_RAN=0
-if [ -f server/tests/smoke.py ]; then
-  SMOKE_RAN=1
-else
-  echo "CHECK NOTE server/tests/smoke.py is absent — smoke did not run"
-fi
-
+# QA, smoke and the frontend SSE channel tests run in scripts/gates.sh (the
+# single gate entry point shared with deploy.sh and `make test`); smoke.py
+# and web/tests/sse.test.mjs are mandatory there, so a missing file fails
+# instead of silently degrading coverage.
 kill "$BPID" 2>/dev/null || true
 wait "$BPID" 2>/dev/null || true
 BPID=
@@ -435,9 +462,7 @@ if [ $FAIL -ne 0 ]; then
   echo "== tail of $LOG"
   tail -n 40 "$LOG" 2>/dev/null || true
   echo "CHECK FAIL — there are failures (see above)"
-elif [ "$SMOKE_RAN" = 1 ]; then
-  echo "CHECK OK — backend, frontend, QA suite, smoke, deploy guards and rsync excludes"
 else
-  echo "CHECK OK (basic coverage) — smoke is absent, full coverage not confirmed"
+  echo "CHECK OK — backend, frontend, QA suite, smoke, frontend unit tests, deploy guards and rsync excludes"
 fi
 exit "$FAIL"

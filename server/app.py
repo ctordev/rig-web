@@ -3,6 +3,7 @@
 Run:  RIG_WEB_FAKE=1 RIG_WEB_PORT=18090 RIG_WEB_DATA_DIR=.dev-data python server/app.py
 """
 import asyncio
+import hashlib
 import inspect
 import json
 import logging
@@ -383,18 +384,95 @@ def _resolve_engine_log(item: dict) -> Path | None:
     return candidates[0] if item.get("running") else None
 
 
+# Content-generation token for the log delta protocol. `ident` stays the
+# stable "dev:ino" file identity; `token` adds a fingerprint of the bytes
+# already served (the last min(offset, 4096) bytes before the returned
+# offset), so a client that echoes it can tell an append from a
+# truncate+regrow of the SAME inode. The token is optional: old clients keep
+# the ident-only semantics, and a response without a file may omit it.
+_LOG_TOKEN_HEAD_BYTES = 4096
+_LOG_TOKEN_FP_HEX = 16  # blake2b(digest_size=8)
+
+
+def _log_token(path: Path, st, offset: int) -> str | None:
+    """``dev:ino:offset:fingerprint`` for the bytes already served.
+
+    The fingerprint covers the last min(offset, 4096) bytes before
+    ``offset``. Appending after that point leaves it unchanged; any rewrite
+    of the served range (including a truncate+regrow that keeps the file's
+    banner) changes it. For offset=0 the range is empty, so the fingerprint
+    is the hash of an empty byte string.
+    """
+    start = max(0, offset - _LOG_TOKEN_HEAD_BYTES)
+    try:
+        with path.open("rb") as fh:
+            fh.seek(start)
+            head = fh.read(offset - start)
+    except OSError:
+        return None
+    fp = hashlib.blake2b(head, digest_size=8).hexdigest()
+    return f"{st.st_dev}:{st.st_ino}:{offset}:{fp}"
+
+
+def _parse_log_token(token: str):
+    parts = token.split(":", 3)
+    if len(parts) != 4:
+        return None
+    try:
+        dev, ino, offset = int(parts[0]), int(parts[1]), int(parts[2])
+    except ValueError:
+        return None
+    fp = parts[3]
+    if offset < 0 or len(fp) != _LOG_TOKEN_FP_HEX:
+        return None
+    try:
+        int(fp, 16)
+    except ValueError:
+        return None
+    return dev, ino, offset, fp
+
+
+def _token_matches(token: str, path: Path, st, offset: int) -> bool:
+    """Does ``token`` still describe the bytes the client consumed?
+
+    The token is valid only for the exact offset it was issued for, on the
+    same dev/ino, with the file still at least that long. The fingerprint is
+    recomputed over the same trailing range of the current file: equal means
+    the served bytes are intact (an append is fine), different means they
+    were replaced and the client must jump to the tail.
+    """
+    parsed = _parse_log_token(token)
+    if parsed is None:
+        return False
+    dev, ino, token_offset, old_fp = parsed
+    if dev != st.st_dev or ino != st.st_ino:
+        return False
+    if token_offset != offset or token_offset > st.st_size:
+        return False
+    start = max(0, token_offset - _LOG_TOKEN_HEAD_BYTES)
+    try:
+        with path.open("rb") as fh:
+            fh.seek(start)
+            head = fh.read(token_offset - start)
+    except OSError:
+        return False
+    return hashlib.blake2b(head, digest_size=8).hexdigest() == old_fp
+
+
 @api.get("/api/models/{model_id}/log")
 def api_model_log(model_id: str, offset: int = -1,
-                  max_bytes: int = _LOG_MAX_BYTES, ident: str = ""):
+                  max_bytes: int = _LOG_MAX_BYTES, ident: str = "",
+                  token: str = ""):
     """Tail of the engine log for one model (REST snapshot; live streaming
     goes over /ws/log).
 
     Delta protocol: first call passes offset=-1 and gets the last `max_bytes`;
     then poll with the returned offset and append `text`. The response also
-    carries the file `ident` ("dev:ino"): echo it back on the next poll —
-    a client whose ident no longer matches is polling a replaced file and
-    gets its tail instead of the middle of a different one. A client that
-    does not send ident falls back to the server-side last-seen map.
+    carries the file `ident` ("dev:ino") and a content `token`: echo either
+    back on the next poll. A stale ident means the file was replaced (new
+    inode); a stale token additionally catches a truncate+regrow of the same
+    inode, which ident alone cannot see. Clients that send neither keep the
+    legacy server-side last-seen fallback.
     """
     item = models_ctl.find_model(model_id)
     if item is None:
@@ -407,7 +485,13 @@ def api_model_log(model_id: str, offset: int = -1,
     try:
         st = path.stat()
         ident_cur = f"{st.st_dev}:{st.st_ino}"
-        if ident:
+        if token:
+            # The content token is the precise per-client signal: it also
+            # catches a truncate+regrow of the same inode, which ident
+            # cannot see. A malformed token, or one issued for another
+            # offset, is treated as stale (safe tail).
+            replaced = not _token_matches(token, path, st, offset)
+        elif ident:
             # per-client stateless detection: compare what the client holds
             # against the current file; the shared map stays untouched
             replaced = ident != ident_cur
@@ -448,14 +532,21 @@ def api_model_log(model_id: str, offset: int = -1,
         if exc.reason == "unexpected end of data":
             data = data[:exc.start]
         text = data.decode("utf-8", "replace")
-    return {
+    out_offset = start + head + len(data)
+    response = {
         "path": str(path),
         "size": size,
-        "offset": start + head + len(data),
+        "offset": out_offset,
         "text": text,
         "running": running,
         "ident": ident_cur,
     }
+    # Every file answer carries a token for the offset it returns, including
+    # offset=0 (the empty-range fingerprint).
+    token_cur = _log_token(path, st, out_offset)
+    if token_cur is not None:
+        response["token"] = token_cur
+    return response
 
 
 # -------------------------------------------------- engine output stream (WS)
@@ -669,6 +760,11 @@ def _privileged_failed(exc: Exception) -> JSONResponse:
 
 @api.get("/api/comfy/status")
 def api_comfy_status():
+    if config.FAKE:
+        # Fake mode is a synthetic rig: never read the real unit/HTTP of a
+        # ComfyUI that may happen to be installed on the machine running
+        # the dev server or the smoke.
+        return comfy._not_installed()
     return comfy.status()
 
 
@@ -676,6 +772,15 @@ def api_comfy_status():
 def api_comfy_action(req: ComfyAction, request: Request = None):
     if req.action not in ("start", "stop", "restart"):
         return JSONResponse({"ok": False, "error": "start|stop|restart"}, status_code=400)
+    if config.FAKE:
+        # installed() is a plain stat; it preserves the local smoke contract
+        # (404 without a unit) while making a real mutation impossible on a
+        # machine that does have ComfyUI.
+        if not comfy.installed():
+            return _comfy_absent()
+        _log.info("audit: comfy %s from %s: fake",
+                  req.action, _client_host(request))
+        return {"ok": True, "fake": True, "state": "fake"}
     if not comfy.installed():
         return _comfy_absent()
     try:
@@ -702,6 +807,13 @@ def api_comfy_device(req: ComfyDevice, request: Request = None):
         return JSONResponse({"ok": False,
                              "error": "default device must be among the selected devices"},
                             status_code=400)
+    if config.FAKE:
+        if not comfy.installed():
+            return _comfy_absent()
+        _log.info("audit: comfy devices from %s: devices=%s default=%s (fake)",
+                  _client_host(request), req.devices, req.default)
+        return {"ok": True, "fake": True, "devices": req.devices,
+                "default": req.default}
     if not comfy.installed():
         return _comfy_absent()
     try:
@@ -731,7 +843,12 @@ def api_comfy_stages_reset(req: ComfyStagesReset, request: Request = None):
 @api.get("/api/vpn/status")
 def api_vpn_status():
     """WireGuard channel state; cached server-side, polled by the dashboard.
-    `configured` gates the button: a rig without a wg-quick config shows none."""
+    `configured` gates the button: a rig without a wg-quick config shows none.
+
+    Fake mode is synthetic: no `wg show`/sudo probe of the host's real
+    WireGuard state."""
+    if config.FAKE:
+        return vpn.fake_status(up=False, configured=vpn.configured())
     return vpn.status()
 
 
@@ -743,6 +860,19 @@ class VpnAction(BaseModel):
 def api_vpn_action(req: VpnAction, request: Request = None):
     """wg-quick up/down on the rig's interface; refuses where the interface
     is not configured (the button does not exist there either)."""
+    if config.FAKE:
+        # configured() is a read-only probe (stat, then sudo `test -f` at
+        # worst): keep the not-configured 502 contract, but never run
+        # wg-quick in fake mode.
+        if not vpn.configured():
+            return JSONResponse(
+                {"ok": False,
+                 "error": f"interface {config.VPN_IFACE} is not configured"},
+                status_code=502)
+        status = vpn.fake_status(up=req.up, configured=True)
+        _log.info("audit: vpn %s from %s: fake",
+                  "up" if req.up else "down", _client_host(request))
+        return {"ok": True, "fake": True, "status": status}
     try:
         status = vpn.set_up(req.up)
     except Exception as exc:  # noqa: BLE001 - wg-quick/sudo failure: say why

@@ -16,10 +16,10 @@ FORCE:
 # The venv bootstrap lives in scripts/ensure-venv.sh — the single place that
 # decides "when to rebuild the venv" (stamp .rigweb-python: the interpreter
 # command and its "version|implementation" signature — the same two lines as
-# on the rig; the dependency top-up follows the requirements.txt mtime).
-# scripts/check.sh calls the same script — no duplicated logic. The rig side
-# of deploy.sh (_sync_venv) uses the same criterion but runs over ssh and
-# rebuilds via the staged .venv.new/.venv.old swap — see its comments.
+# on the rig; the dependency rebuild follows the requirements.txt mtime).
+# scripts/check.sh calls the same script — no duplicated logic. Neither side
+# installs into the live venv: both stage .venv.new and swap, moving the old
+# tree to .venv.old (the rig side runs the same logic over ssh).
 #
 # The stamp file is make's "nothing to do" marker: bin/python itself cannot
 # serve (it is a symlink to the system python — make's mtime comparison
@@ -37,12 +37,14 @@ venv: $(VENV_STAMP)
 # RIG_WEB_STRATA_DIR goes to a nonexistent dir: on a machine with a real
 # ~/Strata the model list would not come from foreign starters (the fake
 # engine declares a model that is not there, so the UI shows the empty
-# state). A second parallel dev: RIG_WEB_PORT=8091 make dev and
-# VITE_PROXY_TARGET=http://127.0.0.1:8091 npm run dev (the vite proxy follows
-# the backend port).
+# state). The vite dev proxy follows the backend port by default; an explicit
+# VITE_PROXY_TARGET still wins (e.g. the mock server on 18091).
 dev: $(VENV_STAMP)
-	@RIG_WEB_FAKE=1 RIG_WEB_STRATA_DIR=/nonexistent-rig-web-dev \
-	RIG_WEB_DATA_DIR=$(CURDIR)/.dev-data RIG_WEB_PORT=$${RIG_WEB_PORT:-8090} \
+	@RIG_WEB_PORT=$${RIG_WEB_PORT:-8090}; export RIG_WEB_PORT; \
+	VITE_PROXY_TARGET=$${VITE_PROXY_TARGET:-http://127.0.0.1:$${RIG_WEB_PORT}}; \
+	export VITE_PROXY_TARGET; \
+	RIG_WEB_FAKE=1 RIG_WEB_STRATA_DIR=/nonexistent-rig-web-dev \
+	RIG_WEB_DATA_DIR=$(CURDIR)/.dev-data \
 	$(PY) server/app.py & bpid=$$!; \
 	trap 'kill $$bpid 2>/dev/null' EXIT INT TERM; \
 	cd web && { [ -d node_modules ] || npm ci; } && npm run dev
@@ -64,9 +66,9 @@ deploy: $(VENV_STAMP)
 
 clean:
 	@if [ "$(FORCE)" = "1" ]; then \
-		rm -rf server/.venv web/node_modules web/dist .dev-data .dev-data2; echo cleaned; \
+		rm -rf server/.venv server/.venv.new server/.venv.old web/node_modules web/dist .dev-data .dev-data2; echo cleaned; \
 	else \
-		read -r -p "Delete server/.venv, web/node_modules, web/dist, .dev-data, .dev-data2? [y/N] " ans; \
-		if [ "$$ans" = y ]; then rm -rf server/.venv web/node_modules web/dist .dev-data .dev-data2; echo cleaned; \
+		read -r -p "Delete server/.venv[.new|.old], web/node_modules, web/dist, .dev-data, .dev-data2? [y/N] " ans; \
+		if [ "$$ans" = y ]; then rm -rf server/.venv server/.venv.new server/.venv.old web/node_modules web/dist .dev-data .dev-data2; echo cleaned; \
 		else echo "kept"; fi; \
 	fi

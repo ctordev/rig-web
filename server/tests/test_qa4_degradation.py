@@ -238,6 +238,75 @@ class ConfigEngineUrlTests(unittest.TestCase):
                          _bootstrap.SERVER_DIR.parent / "data")
 
 
+class ConfigPortAndGlobTests(unittest.TestCase):
+    """Ports fail fast outside 1..65535; STARTER_GLOB is a relative glob."""
+
+    def _import_config(self, **overrides):
+        with tempfile.TemporaryDirectory(prefix="rig-web-cfg-port-") as td:
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith("RIG_WEB_")}
+            env.update({
+                "RIG_WEB_FAKE": "1",
+                "RIG_WEB_DATA_DIR": td,
+                "RIG_WEB_STRATA_DIR": td,
+                "PYTHONDONTWRITEBYTECODE": "1",
+            })
+            for key, value in overrides.items():
+                env[key] = str(value)
+            return subprocess.run(
+                [sys.executable, "-c",
+                 "import config;"
+                 " print(config.PORT);"
+                 " print(config.ENGINE_PORT);"
+                 " print(config.STARTER_GLOB)"],
+                cwd=str(_bootstrap.SERVER_DIR), env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, timeout=15)
+
+    def test_env_port_rejects_out_of_range_values(self):
+        for bad in ("0", "65536", "-1"):
+            with mock.patch.dict(os.environ, {"RIG_WEB_TEST_PORT": bad}):
+                with self.assertRaises(SystemExit) as caught:
+                    config._env_port("RIG_WEB_TEST_PORT", 8090)
+            self.assertIn("RIG_WEB_TEST_PORT", str(caught.exception))
+            self.assertIn("1..65535", str(caught.exception))
+        with mock.patch.dict(os.environ, {"RIG_WEB_TEST_PORT": "65535"}):
+            self.assertEqual(config._env_port("RIG_WEB_TEST_PORT", 8090),
+                             65535)
+
+    def test_both_configured_ports_are_validated(self):
+        for name in ("RIG_WEB_PORT", "RIG_WEB_ENGINE_PORT"):
+            for bad in ("0", "65536"):
+                with self.subTest(name=name, bad=bad):
+                    proc = self._import_config(**{name: bad})
+                    self.assertNotEqual(proc.returncode, 0, proc.stdout)
+                    self.assertIn(name, proc.stdout)
+                    self.assertIn("1..65535", proc.stdout)
+
+    def test_valid_ports_pass(self):
+        proc = self._import_config(RIG_WEB_PORT="18090",
+                                   RIG_WEB_ENGINE_PORT="18080")
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertEqual(proc.stdout.splitlines()[:2],
+                         ["18090", "18080"])
+
+    def test_empty_starter_glob_uses_the_default(self):
+        proc = self._import_config(RIG_WEB_STARTER_GLOB="")
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertEqual(proc.stdout.splitlines()[2], "run-*.sh")
+
+    def test_absolute_starter_glob_fails_fast(self):
+        proc = self._import_config(RIG_WEB_STARTER_GLOB="/tmp/run-*.sh")
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn("RIG_WEB_STARTER_GLOB", proc.stdout)
+        self.assertIn("absolute", proc.stdout)
+
+    def test_relative_starter_glob_is_accepted(self):
+        proc = self._import_config(RIG_WEB_STARTER_GLOB="sub/run-*.sh")
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertEqual(proc.stdout.splitlines()[2], "sub/run-*.sh")
+
+
 class PowerActionIsolationTests(unittest.TestCase):
     """Per-action override resolution (a broken override of one action must
     not break the other), raw shell-line execution and reaping of the

@@ -16,17 +16,24 @@ Source lives here; the rig only receives deploys.
             `rsync-excludes.txt` (the single exclude list deploy.sh and check.sh
             read — do not inline the patterns anywhere else)
 - `scripts/` integration checks (`check.sh`) and the shared entry points:
-            `gates.sh` (the backend gates QA+smoke — called by deploy.sh,
-            check.sh and `make test`), `ensure-venv.sh` (the single local
+            `gates.sh` (the release gates: QA + smoke + frontend unit tests —
+            called by deploy.sh, check.sh and `make test`; a missing smoke.py
+            or web/tests/*.test.mjs is an error), `ensure-venv.sh` (the single local
             server/.venv bootstrap — called by the Makefile and check.sh)
 
 ## Rules
 
 - Port **8090** for this app; Strata production is **8080** — never touch it.
 - Never edit files under the Strata checkout (`~/Strata`) from this project;
-  read-only use (starters, configs).
+  read-only use (starters, configs). The single exception is the runtime
+  model-settings API (`PUT /api/models/<id>/settings`): it atomically updates
+  only the whitelisted keys of the selected model's config and keeps a `.bak`
+  next to it. No other writes into the checkout — not by agents, not by the
+  backend.
 - Node on this workstation is 18.13: pin `vite@^5`, `react@^18`, `typescript@^5`.
 - Develop locally with `RIG_WEB_FAKE=1` (synthetic metrics, no real start/stop).
+  Without an explicit `RIG_WEB_DATA_DIR`, fake mode writes to `data-fake/`
+  (not the production `data/` journal); `make dev` uses `.dev-data`.
 - `npm run build` in `web/` must pass (tsc) before any deploy.
 - No secrets in the repo. Strata runs with `--no-api-key`; this app has no api_key.
 - No `git push` to remotes; deploys go over ssh/rsync (see `deploy/README.md`).
@@ -59,7 +66,11 @@ Source lives here; the rig only receives deploys.
 - Такие проверки — только на временном инстансе: `RIG_WEB_FAKE=1` или отдельный
   `RIG_WEB_DATA_DIR` на свободном порту (как в smoke).
 - После деплоя на проде — только безопасные GET/SSE и проверки на отдельном
-  инстансе.
+  инстансе. Rig-smoke деплоя (`_rig_smoke`, `RIG_WEB_SMOKE_ISOLATED=1`) не
+  создаёт веб-терминалы, не опрашивает и не меняет ComfyUI (на хосте с
+  `comfyui.service` fake-приложение всё равно ходило бы на реальный 8188) и
+  не трогает VPN; его `RIGWEB_COMFY_PROGRESS` всегда указывает во временный
+  каталог.
 
 ## VPN (WireGuard)
 

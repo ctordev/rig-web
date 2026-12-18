@@ -56,6 +56,10 @@ class JournalTests(unittest.TestCase):
         self._path.write_text("{not json")
         self.assertIsNone(lastmodel.read())
 
+    def test_read_invalid_utf8_is_none(self):
+        self._path.write_bytes(b'{"model": "m1", "running": tr\xff')
+        self.assertIsNone(lastmodel.read())
+
     def test_write_leaves_no_tmp(self):
         lastmodel.mark_started("m1")
         leftovers = [p for p in self._path.parent.glob("last_model.json*")

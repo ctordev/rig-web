@@ -3,7 +3,7 @@
 // between the two views. The chip words stay the engine's own (Idle/Queued/
 // Reading/Thinking/Generating/Error).
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export function TaskChips({
   idle,
@@ -21,9 +21,8 @@ export function TaskChips({
   reading: number;
   generating: number;
   thinking: boolean;
-  /** the tracked request's slot, printed next to Thinking when known — the
-   *  live block follows the newest admitted request only (the dashboard has
-   *  no slot concept and passes nothing) */
+  /** the concrete thinking request's slot, printed next to Thinking when
+   *  known (both tabs pass the same value from useEngineActivity) */
   thinkSlot?: number | null;
   /** finished-with-error requests of the last two minutes */
   error: number;
@@ -68,19 +67,30 @@ export function TaskChips({
  * held alongside, so the «· S N» suffix names the stream it was seen on.
  */
 export function useThinkHold(
-  phaseThinking: boolean,
+  thinking: boolean,
   slot?: number | null,
 ): { shown: boolean; slot: number | null } {
-  const [seenAt, setSeenAt] = useState(0);
-  const [heldSlot, setHeldSlot] = useState<number | null>(null);
+  const [held, setHeld] = useState<{ shown: boolean; slot: number | null }>({
+    shown: false,
+    slot: null,
+  });
+  const timer = useRef(0);
+
   useEffect(() => {
-    if (phaseThinking) {
-      setSeenAt(Date.now());
-      if (slot !== undefined) setHeldSlot(slot ?? null);
-    }
-  }, [phaseThinking, slot]);
-  // Date.now() at render: the hold expires without a timer (the SSE tick
-  // re-renders twice a second anyway)
-  const shown = phaseThinking || Date.now() - seenAt < 2000;
-  return { shown, slot: heldSlot };
+    if (!thinking) return;
+    // a fresh thinking sample re-arms the hold and refreshes the slot
+    setHeld({ shown: true, slot: slot ?? null });
+    window.clearTimeout(timer.current);
+    // the hold must expire on its own: an SSE stall must not leave the lamp
+    // lit forever (the old render-time Date.now() check needed a re-render)
+    timer.current = window.setTimeout(() => {
+      setHeld((h) => ({ shown: false, slot: h.slot }));
+    }, 2000);
+  }, [thinking, slot]);
+
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  // while the phase is active the lamp is on even before the effect runs; the
+  // held slot is only for the afterglow, never a previous request's slot
+  return thinking ? { shown: true, slot: slot ?? null } : held;
 }

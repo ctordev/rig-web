@@ -89,8 +89,81 @@ _PAR_TTL_SEC = 60.0
 # transient error does not pin the speed split to «unknown slots» for a minute
 _PAR_FAIL_TTL_SEC = 5.0
 _PAR_LOCK = threading.Lock()
+
+
+class ParallelMap(dict):
+    """{model id: slots} plus the scan status that produced it.
+
+    A plain dict is a valid answer too: ``_speed_row``/``by_model`` read
+    ``getattr(pars, "ok", True)``, so a caller-supplied dict (tests, the
+    smoke checks) counts as a successful scan. ``ok=False`` means the starter
+    scan failed and an empty map says nothing about which models exist.
+    """
+
+    def __init__(self, *args, ok: bool = True, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ok = bool(ok)
+
+
 # ok=False marks a failed scan; an empty map with ok=True is a real empty list
-_PAR_MAP: dict = {"ts": None, "map": {}, "ok": True}
+_PAR_MAP: dict = {"ts": None, "map": ParallelMap(), "ok": True}
+
+
+# A power reading is a physical measurement: negative watts and absurd values
+# are a broken sensor/parse, not data. The ceiling is deliberately far above
+# any real CPU package or GPU board, while keeping float sums far from
+# overflow (10 kW per sensor, a handful of sensors per rig).
+_MAX_POWER_W = 10_000.0
+# Per-write sanity ceilings for the energy table. Worker writes are far below
+# them; the limits only stop a malformed direct call from putting Inf or a
+# float-overflowing value into the rollups.
+_MAX_ENERGY_WH_STEP = 1_000_000.0
+_MAX_MEAS_S_STEP = 86_400.0
+
+
+def _sane_power_w(value) -> float | None:
+    """A plausible non-negative power reading, or None.
+
+    nan/inf, negatives and values past _MAX_POWER_W are rejected: they would
+    otherwise reach _add_energy and the stats response (JSON allow_nan=False)
+    as poison that outlives the tick.
+    """
+    try:
+        watts = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(watts) or watts < 0.0 or watts > _MAX_POWER_W:
+        return None
+    return watts
+
+
+def _energy_part(value, ceiling: float) -> tuple[float, bool]:
+    """(value, valid) for one energy-table operand.
+
+    Valid means finite, non-negative and within `ceiling`. An invalid reading
+    is no reading (0.0), never a reason to fail a tick.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0, False
+    if not math.isfinite(number) or number < 0.0 or number > ceiling:
+        return 0.0, False
+    return number, True
+
+
+def _energy_pair(wh, seconds) -> tuple[float, float]:
+    """(Wh, measured seconds) with the pair invalidated together.
+
+    Energy and its measurement time are one reading: keeping seconds while
+    dropping Wh (or the other way round) would make the UI divide zero energy
+    by a non-zero duration and report a bogus average power.
+    """
+    wh, wh_ok = _energy_part(wh, _MAX_ENERGY_WH_STEP)
+    seconds, sec_ok = _energy_part(seconds, _MAX_MEAS_S_STEP)
+    if not (wh_ok and sec_ok):
+        return 0.0, 0.0
+    return wh, seconds
 
 
 def _find_turbostat() -> str | None:
@@ -120,7 +193,12 @@ def _find_turbostat() -> str | None:
 def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
                 gpu_s: float = 0.0, cpu_s: float = 0.0) -> None:
     # no starter map here: the energy write never reads it, and a cold first
-    # connect resolves one lazily only if a migration needs it
+    # connect resolves one lazily only if a migration needs it.
+    # Every operand is sanitized: a malformed direct call must not put Inf
+    # (or a negative) into the rollups, where SUM could overflow and the
+    # allow_nan=False stats response would break for every later reader.
+    gpu_wh, gpu_s = _energy_pair(gpu_wh, gpu_s)
+    cpu_wh, cpu_s = _energy_pair(cpu_wh, cpu_s)
     with _db_lock, _db() as con:
         con.execute(
             "INSERT INTO energy(hour, gpu_wh, cpu_wh, gpu_meas_s, cpu_meas_s) "
@@ -155,7 +233,13 @@ def _model_aliases() -> dict[str, str]:
     (`qwen4-35b-a3b-ultra-256k`). The journal must key by the id: the
     Models tab joins its speed chips on it. The aliases come from each
     starter's config args (the --model path's basename and stem), so
-    nothing about the engines is hardcoded here."""
+    nothing about the engines is hardcoded here.
+
+    One unreadable config is a skipped file, not a failed scan: a bad JSON,
+    a non-object config or invalid UTF-8 must not disable the aliases of
+    every healthy starter. Only a failure of the starter-list scan itself
+    (or a future ``ok=False`` status from it) marks the cache as failed.
+    """
     global _ALIASES_DIRTY
     now = time.monotonic()
     if _ALIAS_CACHE["ts"] is not None:
@@ -169,37 +253,62 @@ def _model_aliases() -> dict[str, str]:
         import strata
 
         directory = Path(config.STRATA_DIR)
-        for item in strata.list_models().get("items") or []:
-            cfg_path = directory / item.get("config", "")
-            if not item.get("config") or not cfg_path.is_file():
+        result = strata.list_models()
+        if not isinstance(result, dict):
+            raise TypeError("model list is not an object")
+        # strata_scan may grow an explicit scan status; until then a
+        # successfully returned list (even an empty one) is a healthy scan
+        if result.get("ok") is False:
+            ok = False
+        items = result.get("items") or []
+        if not isinstance(items, list):
+            raise TypeError("model list items are not a list")
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            cfg_name = item.get("config")
+            model_id = item.get("id")
+            if not cfg_name or not model_id:
+                continue
+            cfg_path = directory / str(cfg_name)
+            if not cfg_path.is_file():
                 continue
             try:
-                data = json.loads(cfg_path.read_text())
-            except (OSError, json.JSONDecodeError):
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, ValueError, TypeError):
+                continue
+            if not isinstance(data, dict):
                 continue
             # the same normalizer as strata._parse_config and the settings API:
             # setup configs quote every token separately, and a quoted path
-            # may itself contain spaces
-            args = normalize_args(data.get("args"))
-            for i, a in enumerate(args):
-                # two spellings: the ultra config passes the build via
-                # --model, the inkling/qwen4/swift configs via --native;
-                # the value slot may hold the next flag (--vision --kv),
-                # such a non-path must not become an alias
-                if a in ("--model", "--native") and i + 1 < len(args) \
-                        and not args[i + 1].startswith("--"):
-                    f = Path(args[i + 1])
-                    # setdefault: configs may share one model file (the qwen4
-                    # slot/context variants share the trunk GGUF) — first
-                    # wins, deterministic regardless of the list order
-                    out.setdefault(f.name, item["id"])   # Qwen4-35B-A3B-Ultra.strata
-                    out.setdefault(f.stem, item["id"])    # Qwen4-35B-A3B-Ultra
-                    break
+            # may itself contain spaces. Any malformed config is one bad
+            # file: skip it, never fail the whole alias scan.
+            try:
+                args = normalize_args(data.get("args"))
+                for i, a in enumerate(args):
+                    # two spellings: the ultra config passes the build via
+                    # --model, the inkling/qwen4/swift configs via --native;
+                    # the value slot may hold the next flag (--vision --kv),
+                    # such a non-path must not become an alias
+                    if a in ("--model", "--native") and i + 1 < len(args) \
+                            and not args[i + 1].startswith("--"):
+                        f = Path(args[i + 1])
+                        # setdefault: configs may share one model file (the
+                        # qwen4 slot/context variants share the trunk GGUF) —
+                        # first wins, deterministic regardless of list order
+                        out.setdefault(f.name, str(model_id))
+                        out.setdefault(f.stem, str(model_id))
+                        break
+            except Exception:
+                continue
     except Exception:
         # an unreadable starter dir leaves the aliases empty: the raw engine
         # spelling then journals as-is, as it always did — and the failure
         # itself is cached briefly instead of rescanning every tick
         ok = False
+        out = {}
+    if not ok:
+        out = {}
     was_ok = _ALIAS_CACHE.get("ok", True)
     _ALIAS_CACHE.update(ts=now, map=out, ok=ok)
     if ok and not was_ok:
@@ -306,7 +415,7 @@ def _migrate_dirty_names() -> None:
         raise
 
 
-def _parallel_map() -> dict[str, int]:
+def _parallel_map() -> ParallelMap:
     """{model id: the slots its starter config declares}, TTL-cached.
 
     One starter-list scan per process (the list itself is cached for seconds
@@ -318,29 +427,60 @@ def _parallel_map() -> dict[str, int]:
     A failed scan (unreadable starter dir / engine poll) is not the same as a
     successfully empty starter list: failures are cached for
     _PAR_FAIL_TTL_SEC only, and the first success after one marks the speed
-    windows dirty so the split is recomputed with real slot counts."""
+    windows dirty so the split is recomputed with real slot counts.
+
+    The returned dict carries ``ok``: False after a failed scan, True for a
+    successful one (including a successful empty catalogue). Callers that
+    only need the mapping keep the old dict contract; the stats active flag
+    uses ``.ok`` to tell an empty catalogue from an unknown one.
+    """
     global _SPEED_DIRTY
     now = time.monotonic()
     with _PAR_LOCK:
         if _PAR_MAP["ts"] is not None:
             ttl = _PAR_TTL_SEC if _PAR_MAP.get("ok", True) else _PAR_FAIL_TTL_SEC
             if now - _PAR_MAP["ts"] < ttl:
-                return _PAR_MAP["map"]
-    out: dict[str, int] = {}
+                cached = _PAR_MAP["map"]
+                ok = bool(_PAR_MAP.get("ok", True))
+                if isinstance(cached, ParallelMap):
+                    # the cache's ok is authoritative: a caller may have
+                    # replaced the map/status pair independently
+                    cached.ok = ok
+                    return cached
+                # a caller replaced the cache with a plain dict: give it the
+                # scan status the cache recorded
+                return ParallelMap(cached, ok=ok)
+    out = ParallelMap(ok=True)
     ok = True
     try:
         import strata
 
-        for it in strata.list_models().get("items") or []:
+        result = strata.list_models()
+        if not isinstance(result, dict):
+            raise TypeError("model list is not an object")
+        # strata_scan may grow an explicit scan status; until then a
+        # successfully returned list (even an empty one) is a healthy scan
+        if result.get("ok") is False:
+            ok = False
+        items = result.get("items") or []
+        if not isinstance(items, list):
+            raise TypeError("model list items are not a list")
+        for it in items:
+            if not isinstance(it, dict):
+                continue
             try:
                 out[str(it.get("id"))] = int(it.get("parallel") or 0)
-            except (TypeError, ValueError):
-                continue   # a config with "parallel": "auto" and the like
+            except (TypeError, ValueError, OverflowError):
+                continue   # a config with "parallel": "auto"/Infinity and the like
     except Exception:
         # an unreadable starter dir / engine poll: unknown slots for now; the
         # overlap split stays, and recovery marks the windows dirty
         ok = False
-        out = {}
+        out = ParallelMap(ok=False)
+    if not ok:
+        out = ParallelMap(ok=False)
+    else:
+        out.ok = True
     with _PAR_LOCK:
         was_ok = _PAR_MAP.get("ok", True)
         _PAR_MAP.update(ts=now, map=out, ok=ok)
@@ -491,24 +631,35 @@ def _remember_reset_ids(con, model: str | None) -> set:
 
     Runs BEFORE the DELETE: the rows are still there to be read. `model is not
     None` selects that model's rows (the empty string is the unnamed model);
-    None guards the whole journal. The predicate matches the DELETE verbatim
-    and WITHOUT a limit: a long request still sitting in the engine's deque
-    can carry an admission time older than 10 000 newer rows of the same
-    model, and a top-N cap would let exactly that id come back after a restart
-    (the in-memory fast path is empty then). Returns the ids so the caller can
-    update the in-memory fast path only after the transaction commits."""
-    sql = "SELECT id FROM requests"
-    args: tuple = ()
-    if model is not None:
-        sql += " WHERE model=?"
-        args = (model,)
-    ids = {rid for (rid,) in con.execute(sql, args)}
+    None guards the whole journal. The predicate matches the DELETE verbatim:
+    a long request still sitting in the engine's deque can carry an admission
+    time older than 10 000 newer rows of the same model, and a top-N cap would
+    let exactly that id come back after a restart.
+
+    The persistent guard is written with one INSERT ... SELECT, so a large
+    journal is never materialised into a Python set just to be written back.
+    The returned subset is only the in-memory fast path: it is capped (the
+    guard table remains the source of truth) and the caller applies it after
+    the transaction commits, so a rollback leaves no id blocked in memory.
+    """
     now = time.time()
-    con.executemany(
-        "INSERT INTO reset_guard(id, ts) VALUES(?,?)"
-        " ON CONFLICT(id) DO UPDATE SET ts=excluded.ts",
-        [(rid, now) for rid in ids])
-    return ids
+    if model is None:
+        # WHERE 1: an INSERT ... SELECT without a WHERE clause makes the
+        # following ON CONFLICT ambiguous to SQLite's parser
+        con.execute(
+            "INSERT INTO reset_guard(id, ts)"
+            " SELECT id, ? FROM requests WHERE 1"
+            " ON CONFLICT(id) DO UPDATE SET ts=excluded.ts", (now,))
+        subset_sql = "SELECT id FROM requests WHERE 1 LIMIT ?"
+        subset_args: tuple = (_RESET_IDS_CAP,)
+    else:
+        con.execute(
+            "INSERT INTO reset_guard(id, ts)"
+            " SELECT id, ? FROM requests WHERE model=?"
+            " ON CONFLICT(id) DO UPDATE SET ts=excluded.ts", (now, model))
+        subset_sql = "SELECT id FROM requests WHERE model=? LIMIT ?"
+        subset_args = (model, _RESET_IDS_CAP)
+    return {rid for (rid,) in con.execute(subset_sql, subset_args)}
 
 
 def _forget_seen() -> None:
@@ -795,14 +946,14 @@ def _cpu_power_w(now: float):
         tokens = line.split()
         if len(tokens) != 1:
             return None   # a shape this parser does not know: no guesswork
-        value = float(tokens[0])
-        # nan/inf are formally «a single number», but not a reading: landing
-        # in _add_energy and the energy table they would poison the
-        # aggregates until retention expires, and get_stats() sums them
-        # unchecked — JSONResponse (allow_nan=False) would then break the
-        # /api/stats answer. Same guard as in _nv_number/_timing: not
-        # finite — no reading.
-        return value if math.isfinite(value) else None
+        value = _sane_power_w(tokens[0])
+        # nan/inf/negative/absurd are formally «a single number», but not a
+        # reading: landing in _add_energy and the energy table they would
+        # poison the aggregates until retention expires, and get_stats()
+        # sums them — JSONResponse (allow_nan=False) would then break the
+        # /api/stats answer. Same rule as the GPU path below: no plausible
+        # reading — no reading.
+        return value
     except Exception:
         return None
 
@@ -922,9 +1073,18 @@ def _worker_loop(stop_event=None):
             #    entirely: last_gpu stays put and measured_sec does not grow,
             #    so the average power is never dragged towards zero
             gpus = gpu.collect()["gpus"]
-            measured = [g for g in gpus if g.get("power_w") is not None]
+            # a card's sensor may be broken (negative, absurd, inf): that
+            # card is no reading, and it must not poison the cards that did
+            # answer. Only a tick with no plausible reading at all is skipped.
+            measured = []
+            for card in gpus:
+                if not isinstance(card, dict):
+                    continue
+                watts = _sane_power_w(card.get("power_w"))
+                if watts is not None:
+                    measured.append(watts)
             if measured:
-                power = sum(g["power_w"] for g in measured)
+                power = sum(measured)
                 if last_gpu is not None and 0 < now - last_gpu < 4 * _TICK_SEC:
                     # attribute the whole interval to the hour it started in:
                     # a span crossing an hour boundary must not land in the

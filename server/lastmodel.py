@@ -31,8 +31,10 @@ def path():
 def read():
     """``{"model": str, "running": bool}`` or None (no journal or garbage)."""
     try:
-        data = json.loads(path().read_text())
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(path().read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        # no journal, unreadable file or a torn/invalid-UTF-8 write: the
+        # auto-start simply proceeds on an empty journal
         return None
     if not isinstance(data, dict):
         return None

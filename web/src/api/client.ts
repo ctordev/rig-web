@@ -2,6 +2,7 @@
 // machinery and every fetch*/action helper. Types come from ./types;
 // no React here (the hooks live in ./hooks).
 
+import { clampStatsRange } from "./range";
 import type {
   ComfyStatus,
   ModelLogChunk,
@@ -304,10 +305,25 @@ export function powerAction(
 /** offset=-1 asks for the last chunk; afterwards pass the previous `offset`.
  *  `ident` (from a previous answer) is echoed back so the server detects a
  *  replaced log file per client; omit it to fall back to the server-side
- *  last-seen map. */
-export function fetchModelLog(id: string, offset: number, ident?: string, opts?: RequestOptions): Promise<ModelLogChunk> {
+ *  last-seen map. `token` is the content generation: echoing it catches a
+ *  truncate+regrow of the same file that ident alone cannot see. */
+export function fetchModelLog(
+  id: string,
+  offset: number,
+  ident?: string,
+  tokenOrOpts?: string | RequestOptions,
+  opts?: RequestOptions,
+): Promise<ModelLogChunk> {
+  // Backward-compatible call shapes: the 4th argument used to be `opts`.
+  // New callers pass the content token there and opts as the 5th argument.
+  const token = typeof tokenOrOpts === "string" ? tokenOrOpts : undefined;
+  const options = tokenOrOpts !== null && typeof tokenOrOpts === "object"
+    ? tokenOrOpts
+    : opts;
   const q = ident ? `&ident=${encodeURIComponent(ident)}` : "";
-  return request<ModelLogChunk>(`/api/models/${encodeURIComponent(id)}/log?offset=${offset}${q}`, {}, opts);
+  const t = token ? `&token=${encodeURIComponent(token)}` : "";
+  return request<ModelLogChunk>(
+    `/api/models/${encodeURIComponent(id)}/log?offset=${offset}${q}${t}`, {}, options);
 }
 
 export function fetchTermSessions(opts?: RequestOptions): Promise<{ sessions: TermSessionInfo[] }> {
@@ -420,18 +436,18 @@ export function fetchStats(
   opts?: RequestOptions,
 ): Promise<StatsResponse> {
   const params = new URLSearchParams();
-  const custom =
-    window === "custom" &&
-    !!range &&
-    Number.isFinite(range.from) &&
-    Number.isFinite(range.to) &&
-    range.to > range.from;
+  const now = Math.floor(Date.now() / 1000);
+  const clamped =
+    window === "custom" && !!range && Number.isFinite(range.from) && Number.isFinite(range.to)
+      ? clampStatsRange(range.from, range.to, now)
+      : null;
+  const custom = clamped != null && clamped.to > clamped.from;
   // the backend silently falls back to `week` for custom without from/to —
   // ask for `week` explicitly instead of showing «custom» over week data
   params.set("window", custom ? "custom" : window === "custom" ? "week" : window);
-  if (custom && range) {
-    params.set("from", String(Math.round(range.from)));
-    params.set("to", String(Math.round(range.to)));
+  if (custom && clamped) {
+    params.set("from", String(clamped.from));
+    params.set("to", String(clamped.to));
   }
   return request<StatsResponse>(`/api/stats?${params.toString()}`, {}, opts);
 }
