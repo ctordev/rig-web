@@ -15,10 +15,10 @@ from pathlib import Path
 
 BACKLOG_BYTES = 400_000  # tail sent to a fresh subscriber so the screen fills up
 POLL_SEC = 0.25          # file growth poll
-# Потолок выгребания за один тик (4 МиБ при 0.25 с = 16 МиБ/с): при более
-# быстром росте лога подписчики без потолка отставали бы неограниченно.
-# Потолок нужен, чтобы вечный писатель не голодил остальных подписчиков и
-# другие tailer'ы: pump держит общий _lock на всё чтение.
+# Cap of one drain tick (4 MiB per 0.25 s = 16 MiB/s): with a faster log
+# growth uncapped subscribers would fall behind without bound. The cap also
+# keeps a never-ending writer from starving the other subscribers and the
+# other tailers: the pump holds the shared _lock for the whole read.
 TICK_MAX_BYTES = 4 * 1024 * 1024
 
 
@@ -34,7 +34,6 @@ class _Tailer:
         self._ident: tuple[int, int] | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._retired = False
 
     # ---------------------------------------------------------- subscribers
     def attach(self, cb) -> tuple[bytes, callable]:
@@ -58,10 +57,10 @@ class _Tailer:
             def detach() -> None:
                 with self._lock:
                     self._subs.pop(key, None)
-                    # Обычный tailer тоже останавливается при нуле
-                    # подписчиков: держать stat-поток на каждый когда-либо
-                    # открытый лог — утечка.  Следующий attach поднимет pump
-                    # заново (и перечитает backlog/identity).
+                    # an ordinary tailer also stops at zero subscribers:
+                    # keeping a stat loop per log ever opened is a leak.
+                    # The next attach starts the pump again (and re-reads
+                    # backlog/identity).
                     if not self._subs:
                         self._stop.set()
                         self._thread = None
@@ -72,8 +71,8 @@ class _Tailer:
         """Start a pump if none is alive; call with self._lock held."""
         if self._thread is not None and self._thread.is_alive():
             return
-        # старый поток мог ещё завершаться после stop: даём ему собственный
-        # event, новый pump не должен сбросить его stop
+        # the old thread may still be finishing after stop: give it its own
+        # event — a new pump must not reset its stop
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._pump, args=(self._stop,), daemon=True,
@@ -88,7 +87,10 @@ class _Tailer:
                 size = fh.tell()
                 start = max(0, size - BACKLOG_BYTES)
                 fh.seek(start)
-                data = fh.read()
+                # bounded read: the file may have grown between stat() and
+                # read(); an unbounded read() would hand a fresh subscriber
+                # more than BACKLOG_BYTES
+                data = fh.read(BACKLOG_BYTES)
                 self._pos = start + len(data)
                 self._ident = (st.st_dev, st.st_ino)
                 return data
@@ -112,12 +114,11 @@ class _Tailer:
             stop.wait(POLL_SEC)
 
     def _drain_new_locked(self) -> bytes | None:
-        """Выгрести всё, что файл прирос за тик, с потолком на тик.
+        """Drain everything the file grew by during one tick, capped per tick.
 
-        Цикл читает порциями BACKLOG_BYTES, пока есть данные или пока не
-        выбран TICK_MAX_BYTES: остаток придёт на следующем тике, поэтому
-        задержка подписчиков ограничена, а чужие tailer'ы и отправители не
-        голодают."""
+        The loop reads in BACKLOG_BYTES portions while there is data or until
+        TICK_MAX_BYTES is spent: the remainder comes on the next tick, so the
+        subscriber delay stays bounded and no other tailer or sender starves."""
         out = bytearray()
         while len(out) < TICK_MAX_BYTES:
             chunk = self._read_new_locked()
@@ -125,7 +126,7 @@ class _Tailer:
                 break
             out += chunk
             if len(chunk) < BACKLOG_BYTES:
-                break  # прочитано меньше запроса: файл здесь кончился
+                break  # read less than asked: the file ends here
         return bytes(out) or None
 
     def _read_new_locked(self) -> bytes | None:
@@ -137,8 +138,8 @@ class _Tailer:
         if self._ident is None:
             self._ident = ident
         elif ident != self._ident:
-            # logrotate/атомарная замена: новый inode даже при большем size
-            # означает новый файл — читаем его с начала, а не со старого pos
+            # logrotate/atomic replacement: a new inode even with a bigger
+            # size means a new file — read it from the top, not the old pos
             self._ident = ident
             self._pos = 0
         if st.st_size < self._pos:  # truncated in place -> restart from the top
@@ -161,7 +162,6 @@ class _Tailer:
         detaches; stopping the pump right here would leave their sockets alive
         but silent forever."""
         with self._lock:
-            self._retired = True
             if not self._subs:
                 self._stop.set()
                 self._thread = None
@@ -169,7 +169,6 @@ class _Tailer:
     def shutdown(self) -> None:
         """Stop the pump regardless of subscribers (app shutdown)."""
         with self._lock:
-            self._retired = True
             self._stop.set()
             self._thread = None
 
@@ -183,11 +182,13 @@ class EngineStream:
         """Subscribe to chunks of the model's output file.
 
         Returns (backlog_bytes, unsubscribe). A missing file (model never
-        started) yields an empty backlog and a no-op unsubscribe. The
-        tailer thread stays alive while the app runs (one per model file,
-        a stat poll every POLL_SEC) so concurrent subscribers never disturb
-        each other; a tailer whose file was replaced is retired — it keeps
-        serving its subscribers until the last one detaches.
+        started) yields an empty backlog and a no-op unsubscribe. One pump
+        per model file stat-polls it every POLL_SEC while subscribers exist;
+        the last detach stops it — a pump per file for the life of the
+        process would be a leak — and a later attach starts it again, so
+        concurrent subscribers never disturb each other. A tailer whose
+        file was replaced is retired — it keeps serving its subscribers
+        until the last one detaches.
         """
         if path is None:
             return b"", lambda: None
@@ -208,7 +209,7 @@ class EngineStream:
         return backlog, detach
 
     def stop(self) -> None:
-        """Остановить все tailer'ы (вызывается из lifespan teardown)."""
+        """Stop every tailer (called from the lifespan teardown)."""
         with self._lock:
             tailers = list(self._tailers.values())
             self._tailers.clear()

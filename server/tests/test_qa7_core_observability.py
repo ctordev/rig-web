@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Ядро наблюдаемости: PollFilter, _compact, цены, comfy device, audit.
+"""Observability core: PollFilter, _compact, prices, comfy device, audit.
 
-PollFilter читает record.args uvicorn (status_code появляется только в
-форматтере); _compact переживает мусор в топологии и не глушит живой
-SSE-кадр; цены деградируют в None с WARNING; пустой список карт снимает
-пин; деструктивные операции пишут audit-строки.
+PollFilter reads uvicorn's record.args (status_code appears only in the
+formatter); _compact survives junk in the topology and never swallows the
+live SSE frame; prices degrade to None with a WARNING; an empty device list
+removes the pin; destructive operations write audit lines.
 """
 import asyncio
 import functools
@@ -32,7 +32,7 @@ from harness import http_asgi, http_scope, wait_for  # noqa: E402
 
 try:
     import app as app_module  # noqa: E402
-except Exception as _app_exc:  # app.py может быть в моментальной правке
+except Exception as _app_exc:  # app.py may be mid-edit by concurrent work
     app_module = None
     _APP_IMPORT_ERROR = _app_exc
 else:
@@ -43,7 +43,8 @@ def needs_app(fn):
     @functools.wraps(fn)
     def wrapper(self, *args, **kwargs):
         if app_module is None:
-            self.skipTest(f"app.py is mid-refactor: {_APP_IMPORT_ERROR}")
+            # no silent skip: an import failure is a test failure, not a skip
+            self.fail(f"app failed to import: {_APP_IMPORT_ERROR}")
         return fn(self, *args, **kwargs)
     return wrapper
 
@@ -68,8 +69,8 @@ class PollFilterTests(unittest.TestCase):
         return self.f.filter(rec)
 
     def test_poll_get_with_uvicorn_args_is_dropped(self):
-        # status_code существует только на копии record внутри форматтера,
-        # а фильтры работают раньше — фильтр обязан разбирать record.args
+        # status_code exists only on the record copy inside the formatter,
+        # and filters run earlier — the filter must parse record.args
         self.assertFalse(self._kept("GET", "/api/state", 200))
         self.assertFalse(self._kept("GET", "/api/models", 200))
         self.assertFalse(self._kept("GET", "/api/stats?window=day", 200))
@@ -115,15 +116,16 @@ class PollFilterTests(unittest.TestCase):
 
     def test_message_only_records_use_the_regex_fallback(self):
         poll = _record('127.0.0.1:52344 - "GET /api/vpn/status HTTP/1.1" 200')
-        self.assertFalse(self.f.filter(poll))  # дропается
+        self.assertFalse(self.f.filter(poll))  # dropped
         err = _record('127.0.0.1:52344 - "GET /api/vpn/status HTTP/1.1" 500')
-        self.assertTrue(self.f.filter(err))    # ошибка остаётся
+        self.assertTrue(self.f.filter(err))    # the error stays
         put = _record('127.0.0.1:52344 - "PUT /api/models/a/settings HTTP/1.1" 200')
         self.assertTrue(self.f.filter(put))
 
     def test_websocket_records_are_kept(self):
-        # WS-строки uvicorn не содержат HTTP-шаблон: фолбэк не должен их
-        # ломать и тем более дропать — фильтр не парсит их как опрос
+        # uvicorn WS lines carry no HTTP shape: the fallback must not break
+        # them and must not drop them — the filter does not parse them as
+        # polls
         accepted = _record('127.0.0.1:52344 - "WebSocket /ws/log?model=a" [accepted]')
         refused = _record('127.0.0.1:52344 - "WebSocket /ws/term" 403')
         closed = _record('127.0.0.1:52344 - "WebSocket /ws/term" 1011')
@@ -131,7 +133,8 @@ class PollFilterTests(unittest.TestCase):
             self.assertTrue(self.f.filter(rec), rec.getMessage())
 
     def test_unknown_shape_is_kept(self):
-        # запись без args и без шаблона — не угадываем, а пропускаем
+        # a record without args and without the shape — pass it through
+        # instead of guessing
         rec = _record("something else entirely")
         self.assertTrue(self.f.filter(rec))
 
@@ -153,8 +156,8 @@ def _snapshot_with_monitor(monitor):
 
 class CompactProjectionTests(unittest.TestCase):
     def test_junk_device_indices_are_skipped_not_raised(self):
-        # мусор в топологии не должен ронять _compact: за ним и точка
-        # истории, и живой кадр SSE
+        # junk in the topology must not break _compact: behind it stand both
+        # the history point and the live SSE frame
         monitor = {
             "sampled_at": 1.0,
             "topology": {
@@ -193,8 +196,8 @@ class CompactProjectionTests(unittest.TestCase):
 
 
 class _RecordingLoop:
-    """Достаточно мало от event loop для Hub._broadcast: записывает кадры,
-    которые стек бы запланировал на луп."""
+    """Just enough of an event loop for Hub._broadcast: records the frames
+    the stack would have scheduled on the loop."""
 
     def __init__(self):
         self.snapshots = []
@@ -227,7 +230,7 @@ class HubTickTests(unittest.TestCase):
             try:
                 self.assertTrue(
                     wait_for(lambda: loop.snapshots, timeout=5.0),
-                    "сбой проекции истории поглотил живой SSE-кадр")
+                    "the history projection failure swallowed the live SSE frame")
             finally:
                 stop.set()
                 thread.join(3.0)
@@ -237,9 +240,9 @@ class HubTickTests(unittest.TestCase):
 
 # ------------------------------------------------------------------- config
 class PriceEnvTests(unittest.TestCase):
-    """RIG_WEB_USD_RUB / RIG_WEB_TARIFF_RUB_KWH: невалидное или <= 0 —
-    WARNING и дефолт (None), а не SystemExit и не минус в базе цен.
-    Проверка импортом config в дочернем процессе."""
+    """RIG_WEB_USD_RUB / RIG_WEB_TARIFF_RUB_KWH: invalid or <= 0 — a
+    WARNING and the default (None), not SystemExit and not a minus in the
+    price database. Checked by importing config in a child process."""
 
     def _import_config_with(self, **price_env):
         with tempfile.TemporaryDirectory(prefix="rig-web-qa7-cfg-") as td:
@@ -329,8 +332,8 @@ class HistoryPointsTests(unittest.TestCase):
 
 # -------------------------------------------------------------- comfy device
 def _post_json(app_obj, path: str, payload):
-    """In-process POST с JSON-телом: harness.http_asgi шлёт пустое тело,
-    а валидации маршрута нужно настоящее."""
+    """In-process POST with a JSON body: harness.http_asgi sends an empty
+    body, and the route validation needs a real one."""
     scope = http_scope(path, "POST", host="localhost",
                        headers={"content-type": "application/json"})
     body = json.dumps(payload).encode()
@@ -353,8 +356,8 @@ def _post_json(app_obj, path: str, payload):
 class ComfyDeviceTests(unittest.TestCase):
     @needs_app
     def test_empty_device_list_unpins_instead_of_400(self):
-        # comfy.set_devices: пустой выбор снимает пин — юнит работает на
-        # всех картах; кнопка «все карты — применить» шлёт именно []
+        # comfy.set_devices: an empty selection removes the pin — the unit
+        # runs on all cards; the UI's "all cards — apply" button sends []
         with mock.patch.object(comfy, "installed", lambda: True), \
                 mock.patch.object(comfy, "set_devices") as set_devices:
             status, payload = _post_json(app_module.app, "/api/comfy/device",
@@ -368,15 +371,17 @@ class ComfyDeviceTests(unittest.TestCase):
         status, payload = _post_json(app_module.app, "/api/comfy/device",
                                      {"devices": [99], "default": None})
         self.assertEqual(status, 400)
-        self.assertIn("0 … 15", payload["error"])
-        self.assertNotIn("хотя бы одна", payload["error"])
+        # the exact app.py message: the frontend mock server validates the
+        # same body with its own wording, and the answer must be app.py's
+        self.assertEqual(payload["error"], "devices: indices must be 0-15")
 
     @needs_app
     def test_default_outside_empty_selection_is_400(self):
         status, payload = _post_json(app_module.app, "/api/comfy/device",
                                      {"devices": [], "default": 5})
         self.assertEqual(status, 400)
-        self.assertIn("среди выбранных", payload["error"])
+        self.assertEqual(payload["error"],
+                         "default device must be among the selected devices")
 
     @needs_app
     def test_duplicates_are_400(self):
@@ -404,7 +409,7 @@ class AuditLogTests(unittest.TestCase):
                 asyncio.run(app_module.api_term_kill(7, None))
         joined = "\n".join(logs.output)
         self.assertIn("audit: term kill sid=7", joined)
-        self.assertIn("from ?", joined)  # прямой вызов без ASGI-скоупа
+        self.assertIn("from ?", joined)  # a direct call without an ASGI scope
 
     @needs_app
     def test_term_restart_is_audited_with_new_sid(self):
@@ -438,15 +443,15 @@ class AuditLogTests(unittest.TestCase):
 
     @needs_app
     def test_term_disabled_dependency_keeps_the_403_body(self):
-        # выключатель проверяется в dependency + exception handler: тело
-        # ответа обязано остаться {ok:false, error:...}
+        # the switch is checked in the dependency + exception handler: the
+        # answer body must stay {ok:false, error:...}
         with mock.patch.object(config, "TERM_ENABLED", "0"):
             status, _headers, body = http_asgi(
                 app_module.app, http_scope("/api/term/sessions"))
         self.assertEqual(status, 403)
         self.assertEqual(json.loads(body),
                          {"ok": False,
-                          "error": "терминал отключён (RIG_WEB_TERM_ENABLED=0)"})
+                          "error": "terminal disabled (RIG_WEB_TERM_ENABLED=0)"})
 
 
 if __name__ == "__main__":

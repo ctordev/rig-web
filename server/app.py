@@ -30,7 +30,8 @@ import vpn
 from _audit import _client_host
 from collectors import usage
 from collectors._util import BoundedQueue, Throttled
-from events import _stamp_loading, finite_json, hub, history_points
+from events import (_stamp_loading, finite_json, hub, history_points,
+                    models_payload)
 # The middleware stack lives in server/middleware.py; the names below are
 # re-exported so existing imports and tests keep working.
 from middleware import (  # noqa: F401
@@ -39,14 +40,15 @@ from middleware import (  # noqa: F401
     SecurityHeaders,
     _allowed_hosts,
     _allowed_nets,
+    _host_allowed,
     _host_and_port,
     _is_loopback_host,
     _normalize_ip,
     _static_allowed_hosts,
 )
-# Фасады имён: power- и settings-блоки вынесены в отдельные модули, но имена
-# в пространстве app сохранены — прямые вызовы тестов (app.PowerRequest,
-# app._editable_config) и lifespan (app._gpus) не меняются.
+# Name facades: the power and settings blocks live in their own modules, but
+# their names stay in the app namespace — direct test calls (app.PowerRequest,
+# app._editable_config) and the lifespan (app._gpus) keep working.
 from model_settings import ModelSettingsBody, _editable_config, _gpus  # noqa: F401
 from power import PowerRequest
 
@@ -76,8 +78,8 @@ async def lifespan(app: FastAPI):
     usage.start_worker()   # request journal + energy integration
     _gpus()                # the settings form's GPU list, fixed at daemon start
     comfy_progress = comfy.start_progress()   # the ComfyUI run-progress reader
-    # Автозапуск последней запущенной модели: журнал last_model.json +
-    # состояние движка решают, запускать ли стартер (см. strata.resume_once).
+    # Auto-start of the last model: the last_model.json journal plus the
+    # engine state decide whether to run the starter (strata.resume_once).
     models_ctl.start_resume_thread()
     try:
         yield
@@ -87,9 +89,9 @@ async def lifespan(app: FastAPI):
             await asyncio.gather(comfy_progress, return_exceptions=True)
         except Exception:
             pass
-        # stop_worker может отсутствовать в старых сборках — завершение
-        # безопасно и без него.  join потока не должен блокировать event
-        # loop, поэтому синхронная функция уходит в threadpool.
+        # stop_worker may be missing in older builds — shutdown is safe
+        # without it. The join must not block the event loop, so the
+        # synchronous function goes to the threadpool.
         stop_usage = getattr(usage, "stop_worker", None)
         if callable(stop_usage):
             try:
@@ -101,26 +103,36 @@ async def lifespan(app: FastAPI):
         try:
             stop = getattr(hub, "stop", None)
             if stop is not None:
-                stop()
+                # hub.stop joins the collector threads (up to 2 s each):
+                # off the event loop, like the usage worker stop above
+                await run_in_threadpool(stop)
         except Exception:
             pass
         try:
             engine_stream.stream.stop()
         except Exception:
             pass
-        # Сироты фоновых job'ов при смерти сервера. KillMode=process: systemd
-        # при рестарте не трогает cgroup, а закрытие pty-master шлёт SIGHUP
-        # только foreground-группе — фоновые job'ы (`cmd &`) переживают
-        # `systemctl restart`. close_all() идемпотентен; проходы по /proc
-        # блокирующие, поэтому в threadpool.
+        # End the auto-start pass off the event loop: the facade signals the
+        # resume stop event and joins the detached thread with a bound, so a
+        # stuck pass delays the shutdown by at most its timeout — the bound
+        # lives in stop_resume_thread, not here.
+        try:
+            await run_in_threadpool(models_ctl.stop_resume_thread)
+        except Exception:
+            pass
+        # Background job orphans on server death. KillMode=process: systemd
+        # leaves the cgroup alone on restart, and closing the pty master
+        # sends SIGHUP only to the foreground group — background jobs
+        # (`cmd &`) survive `systemctl restart`. close_all() is idempotent;
+        # its /proc walks are blocking, hence the threadpool.
         try:
             await run_in_threadpool(term.close_all)
         except Exception:
             _log.exception("term close_all failed")
 
 
-# Маршруты висят на ``api``; ``app`` ниже — обёрнутый ASGI-стек
-# (мидлварьи + api), точка входа для uvicorn.run и тестов.
+# Routes hang off ``api``; ``app`` below is the wrapped ASGI stack
+# (middleware + api) — the entry point for uvicorn.run and the tests.
 api = FastAPI(title="rig-web", lifespan=lifespan)
 
 _log = logging.getLogger("rig-web.app")
@@ -163,8 +175,8 @@ def api_state():
         # load guard on it as well
         _stamp_loading(snap)
     else:
-        # не мутируем общий объект hub: добавление build не должно менять
-        # уже разосланный SSE-кадр
+        # do not mutate the hub's shared object: adding build must not change
+        # an SSE frame already handed out
         snap = dict(snap)
     snap["build"] = config.BUILD
     return JSONResponse(finite_json(snap))
@@ -227,7 +239,7 @@ def api_stats_prices_put(req: PricesPatch):
     try:
         return JSONResponse(usage.set_prices(req.model_dump(exclude_none=True)))
     except Exception as exc:
-        return JSONResponse({"error": f"не удалось сохранить цены: {exc}"}, status_code=400)
+        return JSONResponse({"error": f"failed to save prices: {exc}"}, status_code=400)
 
 
 @api.post("/api/stats/reset")
@@ -242,7 +254,7 @@ async def api_stats_reset(request: Request):
     ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     if ctype != "application/json":
         return JSONResponse({"ok": False,
-                             "error": "нужен Content-Type: application/json"},
+                             "error": "Content-Type: application/json required"},
                             status_code=415)
     raw = await request.body()
     model = None
@@ -250,24 +262,25 @@ async def api_stats_reset(request: Request):
         try:
             payload = json.loads(raw)
         except ValueError:
-            return JSONResponse({"ok": False, "error": "тело не JSON"},
+            return JSONResponse({"ok": False, "error": "body is not JSON"},
                                 status_code=400)
-        if payload is not None and not isinstance(payload, dict):
-            return JSONResponse({"ok": False, "error": "ожидался объект {...}"},
+        if not isinstance(payload, dict):
+            # null/list/str/number are not a reset body: a bare `null` must
+            # not fall through to the full-reset branch below
+            return JSONResponse({"ok": False, "error": "expected a JSON object"},
                                 status_code=400)
-        if isinstance(payload, dict):
-            model = payload.get("model")
-            if model is not None and not isinstance(model, str):
-                return JSONResponse({"ok": False, "error": "model должен быть строкой"},
-                                    status_code=400)
+        model = payload.get("model")
+        if model is not None and not isinstance(model, str):
+            return JSONResponse({"ok": False, "error": "model must be a string"},
+                                status_code=400)
     try:
         # usage.reset walks the starter dir, may poll the engine and rebuilds
         # the rollups: blocking work that must not freeze the event loop
         # (SSE clients included) — threadpool, as /ws/log runs find_model
         result = await run_in_threadpool(usage.reset, model)
     except Exception as exc:
-        return JSONResponse({"error": f"сброс не удался: {exc}"}, status_code=500)
-    # деструктивные операции попадают в журнал rig-web: хост и число строк
+        return JSONResponse({"error": f"reset failed: {exc}"}, status_code=500)
+    # destructive operations land in the rig-web journal: who and how much
     _log.info("audit: stats reset (%s) from %s: deleted=%s",
               "full" if model is None else f"model={model!r}",
               _client_host(request), result.get("deleted"))
@@ -275,27 +288,19 @@ async def api_stats_reset(request: Request):
 
 
 # ------------------------------------------------------------------ models
-def _model_speeds() -> list:
-    """The rolling speed windows the Models tab renders its chips from: the
-    same agg_speed rows /api/stats speeds carries, on their own rolling
-    windows. A journal failure must not break the model list — degrade to []
-    (the chips stay silent), never 500."""
-    try:
-        return usage.get_speeds()
-    except Exception:
-        return []
-
-
 @api.get("/api/models")
 def api_models():
     try:
-        body = models_ctl.list_models()
+        return JSONResponse(models_payload())
     except Exception as exc:
         # a broken list must not look like "no models" without a trace
         _log_model_list_failure(exc)
-        return JSONResponse({"current": "", "items": [], "speeds": []})
-    body["speeds"] = _model_speeds()
-    return JSONResponse(body)
+        # the degraded body keeps the TASK.md shape (200 + empty list, not a
+        # 500), but an `error` marker tells the UI "the list could not be
+        # read" apart from "there are no starters at all"; the marker is
+        # present only on failure, so a successful body stays clean
+        return JSONResponse({"current": "", "items": [], "speeds": [],
+                             "error": str(exc)})
 
 
 def _action_response(result: dict, default_code: int):
@@ -312,7 +317,7 @@ def _model_action(fn, model_id: str, default_code: int):
     try:
         return _action_response(fn(model_id), default_code)
     except Exception as exc:
-        return JSONResponse({"ok": False, "error": f"действие не выполнено: {exc}"},
+        return JSONResponse({"ok": False, "error": f"action failed: {exc}"},
                             status_code=500)
 
 
@@ -344,11 +349,13 @@ def api_model_stop(model_id: str, request: Request = None):
 
 # -------------------------------------------------- engine log (REST tail)
 _LOG_MAX_BYTES = 262_144  # per poll: cap the delta so the UI never chokes
-# Last (dev, ino) seen per log path: a replaced log file (rotation, a restart
-# that recreates it) makes the client's old offset point into a different
-# file. The REST tail is stateless client-side, so the replacement is
-# detected here (the same inode check the WS tailer does); on a replacement
-# the read jumps to the tail of the new file.
+# Replacement detection, two ways. Preferred: the response carries the file
+# `ident` ("dev:ino") and the client echoes it back — per-client stateless,
+# no shared state. Fallback for clients that do not send it: the last
+# (dev, ino) seen per log path, so a replaced log file (rotation, a restart
+# that recreates it) still invalidates the client's old offset — but a
+# shared map lets one client's poll erase the replacement signal for
+# another, hence the echo protocol above.
 _LOG_FILE_IDENTS: dict[str, tuple[int, int]] = {}
 _LOG_FILE_IDENTS_LOCK = threading.Lock()
 
@@ -377,12 +384,17 @@ def _resolve_engine_log(item: dict) -> Path | None:
 
 
 @api.get("/api/models/{model_id}/log")
-def api_model_log(model_id: str, offset: int = -1, max_bytes: int = _LOG_MAX_BYTES):
+def api_model_log(model_id: str, offset: int = -1,
+                  max_bytes: int = _LOG_MAX_BYTES, ident: str = ""):
     """Tail of the engine log for one model (REST snapshot; live streaming
     goes over /ws/log).
 
     Delta protocol: first call passes offset=-1 and gets the last `max_bytes`;
-    then poll with the returned offset and append `text`.
+    then poll with the returned offset and append `text`. The response also
+    carries the file `ident` ("dev:ino"): echo it back on the next poll —
+    a client whose ident no longer matches is polling a replaced file and
+    gets its tail instead of the middle of a different one. A client that
+    does not send ident falls back to the server-side last-seen map.
     """
     item = models_ctl.find_model(model_id)
     if item is None:
@@ -394,14 +406,19 @@ def api_model_log(model_id: str, offset: int = -1, max_bytes: int = _LOG_MAX_BYT
         return {"path": None, "size": 0, "offset": 0, "text": "", "running": running}
     try:
         st = path.stat()
-        ident = (st.st_dev, st.st_ino)
-        with _LOG_FILE_IDENTS_LOCK:
-            seen = _LOG_FILE_IDENTS.get(str(path))
-            _LOG_FILE_IDENTS[str(path)] = ident
-        # a replaced file (new inode) invalidates the client's offset even
-        # when the new file is bigger: jump to its tail instead of serving
-        # the middle of a different file
-        replaced = seen is not None and seen != ident
+        ident_cur = f"{st.st_dev}:{st.st_ino}"
+        if ident:
+            # per-client stateless detection: compare what the client holds
+            # against the current file; the shared map stays untouched
+            replaced = ident != ident_cur
+        else:
+            with _LOG_FILE_IDENTS_LOCK:
+                seen = _LOG_FILE_IDENTS.get(str(path))
+                _LOG_FILE_IDENTS[str(path)] = ident_cur
+            # a replaced file (new inode) invalidates the client's offset
+            # even when the new file is bigger: jump to its tail instead of
+            # serving the middle of a different file
+            replaced = seen is not None and seen != ident_cur
         size = st.st_size
         # negative or stale offset (file replaced/truncated) -> jump to the tail
         start = (max(0, size - max_bytes)
@@ -415,12 +432,29 @@ def api_model_log(model_id: str, offset: int = -1, max_bytes: int = _LOG_MAX_BYT
         # loop simply continues from offset 0
         return {"path": str(path), "size": 0, "offset": 0, "text": "",
                 "running": running}
+    # UTF-8 alignment of the served slice:
+    # - the read may start mid-character (start = size - max_bytes): skip the
+    #   leading continuation bytes so the text does not open with U+FFFD;
+    # - the writer may be mid-character at EOF: drop the incomplete trailing
+    #   sequence — the offset below stays before it, so the next poll picks
+    #   the whole character up
+    head = 0
+    while head < len(data) and (data[head] & 0xC0) == 0x80:
+        head += 1
+    data = data[head:]
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        if exc.reason == "unexpected end of data":
+            data = data[:exc.start]
+        text = data.decode("utf-8", "replace")
     return {
         "path": str(path),
         "size": size,
-        "offset": start + len(data),
-        "text": data.decode("utf-8", "replace"),
+        "offset": start + head + len(data),
+        "text": text,
         "running": running,
+        "ident": ident_cur,
     }
 
 
@@ -477,8 +511,8 @@ async def ws_engine_log(ws: WebSocket):
                                            "error": "model not found"}))
             await ws.close()
             return
-        # _resolve_engine_log делает is_file()/stat() по кандидатам — файловый
-        # IO, как и attach ниже, не должен держить event loop
+        # _resolve_engine_log does is_file()/stat() over the candidates —
+        # file IO, like the attach below, must not hold the event loop
         path = await run_in_threadpool(_resolve_engine_log, item)
         loop = asyncio.get_running_loop()
         # byte-budgeted FIFO of the not-yet-sent frames: a slow client loses
@@ -591,14 +625,14 @@ async def ws_engine_log(ws: WebSocket):
 
 
 # ------------------------------------------------------------------- power
-# POST /api/power: логика reboot/shutdown (команды, оверрайды RIG_WEB_POWER_*,
-# preflight sudo -n, запуск с задержкой) живёт в server/power.py; здесь
-# тонкий хендлер (include_router не используется: FastAPI 0.165 подключает
-# роутеры лениво — _IncludedRouter в api.routes — а список маршрутов должен
-# остаться прежним).
+# POST /api/power: the reboot/shutdown logic (commands, RIG_WEB_POWER_*
+# overrides, sudo -n preflight, delayed start) lives in server/power.py;
+# this is the thin handler (no include_router on purpose: FastAPI 0.165
+# mounts routers lazily — _IncludedRouter in api.routes — and the route
+# list must stay as it is).
 @api.post("/api/power")
 def api_power(req: PowerRequest, request: Request = None):
-    # request с дефолтом: тесты дёргают обработчик напрямую без ASGI-скоупа
+    # request defaults: tests call the handler directly without an ASGI scope
     return power.handle_power(req, request)
 
 
@@ -623,7 +657,7 @@ class ComfyStagesReset(BaseModel):
 def _comfy_absent() -> JSONResponse:
     """The one 404 the ComfyUI routes share: the daemon is not installed (the
     UI hides the tab then); degrade, never a traceback."""
-    return JSONResponse({"ok": False, "error": "ComfyUI не установлен"},
+    return JSONResponse({"ok": False, "error": "ComfyUI is not installed"},
                         status_code=404)
 
 
@@ -655,18 +689,18 @@ def api_comfy_action(req: ComfyAction, request: Request = None):
 
 @api.post("/api/comfy/device")
 def api_comfy_device(req: ComfyDevice, request: Request = None):
-    # пустой список разрешён: comfy.set_devices снимает пин — юнит работает
-    # на всех картах «из коробки» (его докстринг), и кнопка «все карты —
-    # применить» в UI шлёт именно []
+    # an empty list is allowed: comfy.set_devices removes the pin — the unit
+    # runs on all cards out of the box (its docstring) — and the UI's "all
+    # cards — apply" button sends exactly []
     if any(not (0 <= d <= 15) for d in req.devices):
-        return JSONResponse({"ok": False, "error": "карты: индексы 0 … 15"},
+        return JSONResponse({"ok": False, "error": "devices: indices must be 0-15"},
                             status_code=400)
     if len(set(req.devices)) != len(req.devices):
-        return JSONResponse({"ok": False, "error": "карты не должны повторяться"},
+        return JSONResponse({"ok": False, "error": "devices must not repeat"},
                             status_code=400)
     if req.default is not None and req.default not in req.devices:
         return JSONResponse({"ok": False,
-                             "error": "карта по умолчанию должна быть среди выбранных"},
+                             "error": "default device must be among the selected devices"},
                             status_code=400)
     if not comfy.installed():
         return _comfy_absent()
@@ -687,7 +721,7 @@ def api_comfy_stages_reset(req: ComfyStagesReset, request: Request = None):
         return _comfy_absent()
     removed = comfy.reset_stage_times(req.model)
     if removed < 0:
-        return JSONResponse({"ok": False, "error": "журнал недоступен"}, status_code=503)
+        return JSONResponse({"ok": False, "error": "journal unavailable"}, status_code=503)
     _log.info("audit: comfy stages reset from %s: model=%s removed=%s",
               _client_host(request), req.model or "all", removed)
     return {"ok": True, "removed": removed}
@@ -706,13 +740,18 @@ class VpnAction(BaseModel):
 
 
 @api.post("/api/vpn/action")
-def api_vpn_action(req: VpnAction):
+def api_vpn_action(req: VpnAction, request: Request = None):
     """wg-quick up/down on the rig's interface; refuses where the interface
     is not configured (the button does not exist there either)."""
     try:
-        return {"ok": True, "status": vpn.set_up(req.up)}
+        status = vpn.set_up(req.up)
     except Exception as exc:  # noqa: BLE001 - wg-quick/sudo failure: say why
         return _privileged_failed(exc)
+    # as every other privileged action: who asked for it and what happened
+    # (a failed wg-quick/sudo logs itself in the system journal)
+    _log.info("audit: vpn %s from %s: ok",
+              "up" if req.up else "down", _client_host(request))
+    return {"ok": True, "status": status}
 
 
 # ---------------------------------------------------------------- terminal
@@ -721,13 +760,13 @@ def api_vpn_action(req: VpnAction):
 # window to one session (?sid=N) or creates one when sid is omitted. Closing
 # or switching a window never ends a session; only its shell exiting, a
 # kill/restart call or the process itself does (server/term.py).
-_TERM_DISABLED = {"ok": False, "error": "терминал отключён (RIG_WEB_TERM_ENABLED=0)"}
+_TERM_DISABLED = {"ok": False, "error": "terminal disabled (RIG_WEB_TERM_ENABLED=0)"}
 
 
 class TermDisabled(Exception):
-    """Выключатель RIG_WEB_TERM_ENABLED=0. Handler ниже превращает его в 403:
-    HTTPException дал бы {"detail": ...}, а UI читает {"ok": false,
-    "error": ...}."""
+    """The RIG_WEB_TERM_ENABLED=0 switch. The handler below turns it into a
+    403: HTTPException would answer {"detail": ...}, and the UI reads
+    {"ok": false, "error": ...}."""
 
 
 @api.exception_handler(TermDisabled)
@@ -736,9 +775,9 @@ async def _term_disabled_handler(request: Request, exc: TermDisabled):
 
 
 def _require_term_enabled() -> None:
-    """Dependency REST-маршрутов терминала: 403, пока выключатель не «1».
-    WebSocket-маршрут проверяет выключатель сам — он закрывается кодом 1008,
-    а не HTTP-ответом, и зависимость туда не подходит."""
+    """Dependency of the terminal REST routes: 403 until the switch is "1".
+    The WebSocket route checks the switch itself — it closes with code 1008
+    instead of an HTTP answer, so a dependency does not fit there."""
     if config.TERM_ENABLED != "1":
         raise TermDisabled()
 
@@ -751,17 +790,17 @@ async def api_term_list():
 @api.post("/api/term/sessions", dependencies=[Depends(_require_term_enabled)])
 async def api_term_create(request: Request = None):
     try:
-        # pty.fork + резолв шелла + потоки сессии — блокирующая работа, как
-        # у kill/restart: не держим event loop
+        # pty.fork + shell resolution + session threads — blocking work, as
+        # in kill/restart: do not hold the event loop
         sid = await run_in_threadpool(
             term.create_session, asyncio.get_running_loop())
     except term.TermLimitError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=429)
     except term.TermError as exc:
-        return JSONResponse({"ok": False, "error": f"не удалось запустить shell: {exc}"},
+        return JSONResponse({"ok": False, "error": f"failed to start shell: {exc}"},
                             status_code=500)
-    # создание shell-сессии — самая чувствительная операция терминала: без
-    # строки в журнале не увидеть, кто и когда открыл сессию
+    # creating a shell session is the terminal's most sensitive operation:
+    # without a journal line, who opened a session and when stays invisible
     _log.info("audit: term create sid=%s from %s: ok", sid, _client_host(request))
     return {"ok": True, "id": sid}
 
@@ -769,11 +808,11 @@ async def api_term_create(request: Request = None):
 @api.post("/api/term/sessions/{sid}/kill",
           dependencies=[Depends(_require_term_enabled)])
 async def api_term_kill(sid: int, request: Request = None):
-    # close() делает /proc sweep по всем job'ам сессии — не блокируем им
-    # event loop (SSE/терминалы других окон)
+    # close() sweeps /proc over all of the session's jobs — do not block the
+    # event loop with it (other windows' SSE/terminals)
     killed = await run_in_threadpool(term.kill_session, sid)
     if not killed:
-        return JSONResponse({"ok": False, "error": f"сессия {sid} не найдена"},
+        return JSONResponse({"ok": False, "error": f"session {sid} not found"},
                             status_code=404)
     _log.info("audit: term kill sid=%s from %s: ok", sid, _client_host(request))
     return {"ok": True}
@@ -786,17 +825,17 @@ async def api_term_restart(sid: int, request: Request = None):
     # with the error and let the UI refresh the registry (the old session is
     # gone either way — that is what a restart of a hung shell means)
     try:
-        # Атомарность проверки/удаления/резервирования — в term.restart_session;
-        # вызов целиком уходит в threadpool вместе с /proc sweep.
+        # check/remove/reserve atomicity lives in term.restart_session; the
+        # whole call goes to the threadpool together with the /proc sweep.
         new_sid = await run_in_threadpool(
             term.restart_session, sid, asyncio.get_running_loop())
     except term.TermNotFound:
-        return JSONResponse({"ok": False, "error": f"сессия {sid} не найдена"},
+        return JSONResponse({"ok": False, "error": f"session {sid} not found"},
                             status_code=404)
     except term.TermLimitError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=429)
     except term.TermError as exc:
-        return JSONResponse({"ok": False, "error": f"не удалось запустить shell: {exc}"},
+        return JSONResponse({"ok": False, "error": f"failed to start shell: {exc}"},
                             status_code=500)
     _log.info("audit: term restart sid=%s from %s: new sid=%s",
               sid, _client_host(request), new_sid)
@@ -823,7 +862,7 @@ async def ws_term(ws: WebSocket):
         except ValueError:
             await ws.accept()
             await ws.send_text(json.dumps(
-                {"type": "error", "error": f"неверный sid: {raw_sid!r}"}))
+                {"type": "error", "error": f"invalid sid: {raw_sid!r}"}))
             await ws.close()
             return
     _log.info("term ws open from %s (sid=%s)", ws.client.host if ws.client else "?", sid)
@@ -831,10 +870,11 @@ async def ws_term(ws: WebSocket):
 
 
 # ---------------------------------------------------------- model settings
-# GET/PUT /api/models/{id}/settings: чтение и запись формы живут в
-# server/model_settings.py; здесь тонкие хендлеры (см. заметку про power
-# выше — почему без include_router). Функции отвечают dict'ами: ошибка несёт
-# HTTP-код под "code" (convention strata_ctl), _action_response их оборачивает.
+# GET/PUT /api/models/{id}/settings: the form's read and write live in
+# server/model_settings.py; these are the thin handlers (see the note on
+# power above — why without include_router). The functions answer dicts: an
+# error carries its HTTP code under "code" (strata_ctl convention), and
+# _action_response wraps them.
 @api.get("/api/models/{model_id}/settings")
 def api_model_settings(model_id: str):
     return _action_response(model_settings.read_settings(model_id), 200)
@@ -901,8 +941,8 @@ else:
 # and their helpers) lives in server/middleware.py; app.py re-exports the
 # names (see the import block) so existing imports keep working.
 
-# ASGI-точка входа: сеть -> same-origin -> security-заголовки -> FastAPI.
-# Это имя (а не ``api``) использует uvicorn.run и тесты.
+# ASGI entry point: network -> same-origin -> security headers -> FastAPI.
+# This name (not ``api``) is what uvicorn.run and the tests use.
 app = SecurityHeaders(SameOriginWrites(LocalNetOnly(api, _allowed_nets())))
 
 # uvicorn's default logging config plus one filter (poll_filter.PollFilter):

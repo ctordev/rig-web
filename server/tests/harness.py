@@ -478,8 +478,11 @@ async def collect_asgi(app, scope: dict, incoming: list[dict] | None = None):
     sent: list[dict] = []
     incoming = list(incoming or [])
     if scope["type"] == "http":
-        incoming.insert(0, {"type": "http.request", "body": b"",
-                            "more_body": False})
+        # a caller-supplied http.request (a POST body) wins; only
+        # synthesize the empty-body message when the caller sent none
+        if not any(m.get("type") == "http.request" for m in incoming):
+            incoming.insert(0, {"type": "http.request", "body": b"",
+                                "more_body": False})
     else:
         incoming.insert(0, {"type": "websocket.connect"})
 
@@ -557,6 +560,27 @@ def _load_usage_isolated():
     return module, pkg_name
 
 
+def _cleanup_temp_dir(tmp: tempfile.TemporaryDirectory) -> None:
+    """Best-effort TemporaryDirectory cleanup.
+
+    Errno 39 (Directory not empty) hits when a straggling writer (a sqlite
+    WAL checkpoint, a ledger worker that outlived the sandbox) recreates a
+    file mid-removal, or when the fs renames still-open files away. Retry a
+    few times; a directory that still will not go away is left in place with
+    a warning — raising here would mask the test outcome and skip whatever
+    cleanup the caller's finally block does after this call."""
+    for attempt in range(5):
+        try:
+            tmp.cleanup()
+            return
+        except OSError:
+            if attempt == 4:
+                print(f"warning: {tmp.name} not removed, leaving it in place",
+                      file=sys.stderr)
+                return
+            time.sleep(0.05 * (attempt + 1))
+
+
 @contextmanager
 def usage_sandbox(strata_dir: str | Path | None = None):
     """Redirect ``collectors.usage`` to a temporary SQLite journal.
@@ -594,15 +618,19 @@ def usage_sandbox(strata_dir: str | Path | None = None):
     try:
         yield usage, root
     finally:
-        for key, value in old.items():
-            setattr(config, key, value)
-        usage._SCHEMA_READY = False
-        for name in ("_SEEN_IDS", "_SEEN_SET", "_RESET_IDS"):
-            obj = getattr(usage, name, None)
-            if hasattr(obj, "clear"):
-                obj.clear()
-        tmp.cleanup()
-        if real_usage is not None:
-            real_usage._SCHEMA_READY = False
-        for suffix in (".usage", ".gpu", ".strata", ""):
-            sys.modules.pop(pkg_name + suffix, None)
+        # config and module namespace first, temp dir last: a failed dir
+        # removal must not skip the state restoration above
+        try:
+            for key, value in old.items():
+                setattr(config, key, value)
+            usage._SCHEMA_READY = False
+            for name in ("_SEEN_IDS", "_SEEN_SET", "_RESET_IDS"):
+                obj = getattr(usage, name, None)
+                if hasattr(obj, "clear"):
+                    obj.clear()
+            if real_usage is not None:
+                real_usage._SCHEMA_READY = False
+            for suffix in (".usage", ".gpu", ".strata", ""):
+                sys.modules.pop(pkg_name + suffix, None)
+        finally:
+            _cleanup_temp_dir(tmp)

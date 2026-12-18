@@ -36,10 +36,10 @@ def _allowed_nets():
 
 
 def _normalize_ip(addr):
-    """IPv4-mapped IPv6 (::ffff:127.0.0.1) -> обычный IPv4.
+    """IPv4-mapped IPv6 (::ffff:127.0.0.1) -> plain IPv4.
 
-    На dual-stack сокете клиент loopback приходит именно в mapped-форме и без
-    нормализации не попадает ни в 127.0.0.0/8, ни в ::1/128.
+    On a dual-stack socket a loopback client arrives in the mapped form and
+    without normalization matches neither 127.0.0.0/8 nor ::1/128.
     """
     mapped = getattr(addr, "ipv4_mapped", None)
     return mapped if mapped is not None else addr
@@ -77,7 +77,7 @@ class LocalNetOnly:
 
 
 class SecurityHeaders:
-    """Минимальные anti-clickjacking заголовки на API и статике."""
+    """Minimal anti-clickjacking headers on the API and the static files."""
 
     def __init__(self, app):
         self.app = app
@@ -116,8 +116,8 @@ def _host_and_port(value: str) -> tuple[str, int | None]:
     try:
         parts = urlsplit(raw)
         port = parts.port
-        # Host не содержит userinfo/path/query; иначе "evil.com@localhost"
-        # разбирался бы как localhost и обходил allowlist.
+        # Host carries no userinfo/path/query; otherwise "evil.com@localhost"
+        # would parse as localhost and slip past the allowlist.
         if (parts.username is not None or parts.password is not None
                 or parts.path not in ("", "/")
                 or parts.query or parts.fragment):
@@ -142,12 +142,25 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
+def _iface_host(address: str | None) -> str | None:
+    """Interface address as a Host header: no scope-id
+    (fe80::1%eth0 -> fe80::1), IPv4-mapped -> plain IPv4, canonical case.
+    None when the address does not parse (stays out of the allowlist)."""
+    if not address:
+        return None
+    host = address.split("%", 1)[0]
+    try:
+        return str(_normalize_ip(ipaddress.ip_address(host)))
+    except ValueError:
+        return None
+
+
 def _static_allowed_hosts() -> set:
     """Host names this machine answers on regardless of the network state."""
     hosts = {"localhost", "127.0.0.1", "::1"}
     if config.FAKE:
-        # Starlette/FastAPI TestClient ходит с Host: testserver; fake mode
-        # используется только в локальных тестах/разработке
+        # Starlette/FastAPI TestClient connects with Host: testserver; fake
+        # mode is only used by local tests/development
         hosts.add("testserver")
     try:
         hosts.add(socket.gethostname().lower())
@@ -178,17 +191,38 @@ def _allowed_hosts() -> set:
     stamp, addrs = _IFACE_ALLOWED_HOSTS
     if now - stamp > _IFACE_ALLOWED_TTL_SEC:
         try:
-            fresh = frozenset(
-                a.address
-                for if_addrs in psutil.net_if_addrs().values()
-                for a in if_addrs
-                if a.family == socket.AF_INET
-            )
-            _IFACE_ALLOWED_HOSTS = (now, fresh)
-            addrs = fresh
+            # IPv4 AND IPv6 interface addresses: a dual-stack client reaches
+            # us over its IPv6 address, so the Host allowlist must not be
+            # narrower than the network check (LocalNetOnly passes both
+            # families)
+            fresh = set()
+            for if_addrs in psutil.net_if_addrs().values():
+                for a in if_addrs:
+                    if a.family in (socket.AF_INET, socket.AF_INET6):
+                        host = _iface_host(a.address)
+                        if host:
+                            fresh.add(host)
+            _IFACE_ALLOWED_HOSTS = (now, frozenset(fresh))
+            addrs = _IFACE_ALLOWED_HOSTS[1]
         except Exception:
             pass  # keep the last known addresses
     return _STATIC_ALLOWED_HOSTS | set(addrs)
+
+
+def _host_allowed(host: str) -> bool:
+    """Does this Host header pass the allowlist?
+
+    Names come from _allowed_hosts() (hostname, interface addresses of both
+    families, RIG_WEB_ALLOWED_HOSTS). IP addresses: the whole loopback
+    127.0.0.0/8 and ::1 — LocalNetOnly passes the whole loopback and the
+    Host allowlist must not be stricter than the network check."""
+    if host.lower() in _allowed_hosts():
+        return True
+    try:
+        addr = _normalize_ip(ipaddress.ip_address(host))
+    except ValueError:
+        return False
+    return addr.is_loopback
 
 
 class SameOriginWrites:
@@ -236,12 +270,12 @@ class SameOriginWrites:
                     and scope.get("method", "GET").upper() in _MUTATING_METHODS)
         h_host, h_port = _host_and_port(headers.get("host", ""))
         error = None
-        # Host allowlist действует и на GET: DNS-rebinding читает ответы
-        # тоже.  HTTP/1.1 требует Host; локальный health-check проходит, если
-        # использует loopback-Host (localhost/127.0.0.1/::1).
+        # The Host allowlist covers GET too: a DNS-rebinding page reads the
+        # answers as well. HTTP/1.1 requires Host; a local health-check
+        # passes when it uses a loopback Host (localhost/127.0.0.1/::1).
         if not h_host:
             error = "host header required"
-        elif h_host.lower() not in _allowed_hosts():
+        elif not _host_allowed(h_host):
             error = (f"host not allowed: {headers.get('host', '')!r} "
                      f"(DNS-rebinding guard)")
         if error is None and (mutating or scope_type == "websocket"):
@@ -265,8 +299,9 @@ class SameOriginWrites:
                 error = f"cross-site write refused: Sec-Fetch-Site {site!r}"
         if error is not None:
             if scope_type == "websocket":
-                # WebSocket уже не HTTP-ответ: JSONResponse здесь давал 500.
-                # close до accept — корректный отказ handshake.
+                # a WebSocket has no HTTP answer left at this point: a
+                # JSONResponse here would be a 500. close before accept is
+                # the correct handshake refusal.
                 await send({"type": "websocket.close", "code": 1008})
             else:
                 resp = JSONResponse({"ok": False, "error": error}, status_code=403)

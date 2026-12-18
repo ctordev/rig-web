@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 """The harness itself must be trustworthy before it tests the app."""
+import io
 import json
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import redirect_stderr
+from unittest import mock
 
 import _bootstrap
 
 _bootstrap.ensure_test_env()
 
-from harness import AppProcess, FakeEngine, TempStrata, call_asgi, http_scope, ws_scope  # noqa: E402
+import config  # noqa: E402
+from harness import (AppProcess, FakeEngine, TempStrata, call_asgi,  # noqa: E402
+                     http_scope, usage_sandbox, ws_scope)
 
 
 class FakeEngineTests(unittest.TestCase):
@@ -71,7 +78,9 @@ class AppProcessTests(unittest.TestCase):
         try:
             app.start()
         except Exception as exc:
-            self.skipTest(f"Wave 1: app.py is mid-refactor: {exc}")
+            # no silent skip: a start failure is a test failure — skips used
+            # to hide real regressions behind "the module is mid-edit"
+            self.fail(f"app failed to start: {exc}")
         try:
             status, body = app.get("/api/state")
             self.assertEqual(status, 200)
@@ -108,6 +117,44 @@ class AsgiHarnessTests(unittest.TestCase):
 
         messages = call_asgi(app, ws_scope(peer=("::ffff:127.0.0.1", 1)))
         self.assertEqual(messages[0], {"type": "websocket.close", "code": 1008})
+
+
+class UsageSandboxCleanupTests(unittest.TestCase):
+    """Supplement: usage_sandbox must survive Errno 39 (Directory not empty)
+    on temp-dir removal — a straggling writer must not break the sandbox
+    exit or mask the test outcome."""
+
+    def test_transient_err39_is_retried_and_the_dir_gone(self):
+        old_data = config.DATA_DIR
+        real_cleanup = tempfile.TemporaryDirectory.cleanup
+        attempts = {"n": 0}
+
+        def flaky(self):
+            attempts["n"] += 1
+            if attempts["n"] < 3:
+                raise OSError(39, "Directory not empty")
+            return real_cleanup(self)
+
+        with mock.patch.object(tempfile.TemporaryDirectory, "cleanup", flaky):
+            with usage_sandbox() as (_usage, root):
+                pass
+        self.assertGreaterEqual(attempts["n"], 3)
+        self.assertEqual(config.DATA_DIR, old_data)
+        self.assertFalse(root.exists())
+
+    def test_permanent_err39_leaves_the_sandbox_alive_with_a_warning(self):
+        old_data = config.DATA_DIR
+        stderr = io.StringIO()
+        with mock.patch.object(tempfile.TemporaryDirectory, "cleanup",
+                               side_effect=OSError(39, "Directory not empty")),\
+                redirect_stderr(stderr):
+            with usage_sandbox() as (_usage, root):
+                pass
+        # no exception escaped the sandbox and the config was restored; the
+        # directory is warned about instead of being fatal
+        self.assertEqual(config.DATA_DIR, old_data)
+        self.assertIn(str(root), stderr.getvalue())
+        shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

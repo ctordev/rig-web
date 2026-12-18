@@ -60,6 +60,20 @@ def _env_positive_float(name: str, default: float) -> float:
     return v
 
 
+def _url_host(host: str) -> str:
+    """Host part of an engine URL, IPv6 wrapped in brackets.
+
+    http://::1:8080/... is not a valid URL — the port would parse as part
+    of the address — so RIG_WEB_ENGINE_HOST in IPv6 form must be bracketed
+    before it goes into STRATA_API / STRATA_TELEMETRY / STRATA_METRICS.
+    Empty falls back to the default loopback; an already-bracketed value
+    is left alone."""
+    host = (host or "").strip() or "127.0.0.1"
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]"
+    return host
+
+
 HOST = os.environ.get("RIG_WEB_HOST", "0.0.0.0")
 PORT = _env_int("RIG_WEB_PORT", 8090)
 # Identity of the deployed tree for health-checks: deploy renders the git
@@ -68,8 +82,11 @@ BUILD = os.environ.get("RIG_WEB_BUILD", "dev") or "dev"
 # Strata starters and configs live in the terminal directory. The default
 # follows the user's home, so the same tree works for any rig user
 # (<strata-dir>/terminal, where <strata-dir> is the Strata checkout root).
-STRATA_DIR = Path(os.environ.get("RIG_WEB_STRATA_DIR",
-                                 str(Path.home() / "Strata" / "terminal")))
+# `or` and not a plain default: an empty RIG_WEB_STRATA_DIR must fall back to
+# the home default, not collapse STRATA_DIR to Path("") == the CWD (same rule
+# as DATA_DIR below).
+STRATA_DIR = Path(os.environ.get("RIG_WEB_STRATA_DIR")
+                  or (Path.home() / "Strata" / "terminal"))
 FAKE = os.environ.get("RIG_WEB_FAKE", "") == "1"
 
 # Comma-separated CIDRs allowed to reach the app (plus loopback always).
@@ -92,27 +109,29 @@ ENGINE_PORT = _env_int("RIG_WEB_ENGINE_PORT", 8080)
 ENGINE_HOST = os.environ.get("RIG_WEB_ENGINE_HOST", "127.0.0.1")
 
 # Strata production API (read-only polling, never start it from here).
-STRATA_API = f"http://{ENGINE_HOST}:{ENGINE_PORT}/v1/models"
+STRATA_API = f"http://{_url_host(ENGINE_HOST)}:{ENGINE_PORT}/v1/models"
 
 # The engine's versioned telemetry endpoint (schema 1): the same snapshot
 # monitor.sh wraps (monitor.sh prefers this endpoint itself). A direct GET
 # replaces the ~0.16 s shell+python subprocess per sample.
-STRATA_TELEMETRY = f"http://{ENGINE_HOST}:{ENGINE_PORT}/v1/telemetry"
+STRATA_TELEMETRY = (f"http://{_url_host(ENGINE_HOST)}:{ENGINE_PORT}"
+                    f"/v1/telemetry")
 
 # Full engine metrics: totals, kept finished requests, hardware — the usage
 # ledger (collectors/usage.py) samples the request list from here.
-STRATA_METRICS = f"http://{ENGINE_HOST}:{ENGINE_PORT}/metrics"
+STRATA_METRICS = f"http://{_url_host(ENGINE_HOST)}:{ENGINE_PORT}/metrics"
 
 # Log file for a started model: <LOG_DIR>/rig-web-<id>.log. /tmp by default;
-# move it out of /tmp if the rig wipes /tmp on reboot.
-LOG_DIR = Path(os.environ.get("RIG_WEB_LOG_DIR", "/tmp"))
+# move it out of /tmp if the rig wipes /tmp on reboot. Empty means the default
+# (/tmp), not Path("") == the CWD.
+LOG_DIR = Path(os.environ.get("RIG_WEB_LOG_DIR") or "/tmp")
 
 
 def log_path_for(model_id: str) -> Path:
     """Log file a started model writes to (the live-log stream tails this).
 
-    ``model_id`` приходит из имени стартера/конфига и не должен превращаться
-    в путь: разделители, ``..`` и прочие спецсимволы заменяются на ``_``.
+    ``model_id`` comes from a starter/config name and must never turn into
+    a path: separators, ``..`` and other special characters become ``_``.
     """
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(model_id))
     return LOG_DIR / f"rig-web-{safe}.log"
@@ -120,7 +139,9 @@ def log_path_for(model_id: str) -> Path:
 
 # Usage & cost journal (SQLite) + editable price settings. The rsync in
 # deploy.sh excludes this directory, so the ledger survives every deploy.
-DATA_DIR = Path(os.environ.get("RIG_WEB_DATA_DIR", REPO_ROOT / "data"))
+# `or` and not a plain default: an empty RIG_WEB_DATA_DIR must fall back to
+# the repo default, not collapse DATA_DIR to Path("") == the CWD.
+DATA_DIR = Path(os.environ.get("RIG_WEB_DATA_DIR") or (REPO_ROOT / "data"))
 if FAKE and not os.environ.get("RIG_WEB_DATA_DIR"):
     # fake mode writes synthetic journal rows every ~15 s; without an explicit
     # dir they would land in the production journal the default points at
@@ -134,9 +155,9 @@ TICK_SEC = _env_positive_float("RIG_WEB_TICK_SEC", 0.5)
 # Seconds of chart history kept server-side. The ring buffer holds
 # HISTORY_SEC / TICK_SEC points (defaults: 1200 / 0.5 = 2400 points).
 HISTORY_SEC = _env_positive_float("RIG_WEB_HISTORY_SEC", 1200)
-# Даже конечные env могут дать бесконечный/неподъёмный размер ring при
-# делении (1e308 / 1e-308).  Лучше понятный fail-fast, чем OverflowError в
-# events.deque уже после старта.
+# Even finite env values can divide into an infinite/unsized ring (1e308 /
+# 1e-308). A clear fail-fast beats an OverflowError inside events.deque
+# after startup.
 _HISTORY_POINTS = HISTORY_SEC / TICK_SEC
 if not math.isfinite(_HISTORY_POINTS) or _HISTORY_POINTS > 1_000_000:
     raise SystemExit(
@@ -161,6 +182,10 @@ MAX_LOG_SESSIONS = _env_int_min("RIG_WEB_MAX_LOG_SESSIONS", 4, 1)
 # three threads and up to 2 MiB of replay output, so an unbounded registry is
 # a trivial local DoS.
 MAX_TERM_SESSIONS = _env_int_min("RIG_WEB_MAX_TERM_SESSIONS", 8, 1)
+# Concurrent WS windows per terminal session. MAX_TERM_SESSIONS bounds only
+# the session count, while every client holds its own bounded queue (up to
+# 2 MiB) and a sender task, so the window count per session is capped too.
+MAX_TERM_CLIENTS = _env_int_min("RIG_WEB_MAX_TERM_CLIENTS", 8, 1)
 
 # -- GPU collector backend ------------------------------------------------------
 
@@ -246,7 +271,7 @@ if TERM_ENABLED not in ("1", "0"):
     raise SystemExit(
         f"RIG_WEB_TERM_ENABLED: expected 1 or 0, got {TERM_ENABLED!r}")
 
-# Explicit reboot/shutdown commands. Empty = the defaults in app.py
+# Explicit reboot/shutdown commands. Empty = the defaults in power.py
 # (sudo -n /sbin/reboot and sudo -n /sbin/shutdown -h now).
 POWER_REBOOT_CMD = os.environ.get("RIG_WEB_POWER_REBOOT_CMD", "")
 POWER_SHUTDOWN_CMD = os.environ.get("RIG_WEB_POWER_SHUTDOWN_CMD", "")

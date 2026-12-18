@@ -1,8 +1,8 @@
-"""Общий хелпер audit-строк журнала.
+"""Shared helper for the journal's audit lines.
 
-``_client_host`` используют хендлеры app.py (stats reset, start/stop моделей,
-comfy, term) и power.py (POST /api/power), поэтому он живёт в отдельном
-микро-модуле без зависимости от app — циклического импорта нет.
+``_client_host`` is used by the app.py handlers (stats reset, model
+start/stop, comfy, term) and by power.py (POST /api/power), so it lives in
+its own micro-module without a dependency on app — no cyclic import.
 """
 
 

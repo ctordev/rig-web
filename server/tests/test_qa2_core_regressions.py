@@ -70,7 +70,8 @@ class StopDuringLoadTests(unittest.TestCase):
             import config
             import strata
         except Exception as exc:
-            self.skipTest(f"Wave 1: server modules are mid-refactor: {exc}")
+            # no silent skip: an import failure is a test failure, not a skip
+            self.fail(f"server modules failed to import: {exc}")
         self.config = config
         self.strata = strata
         self.tmp = tempfile.TemporaryDirectory(prefix="rig-web-qa-stop-")

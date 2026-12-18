@@ -8,9 +8,10 @@ WireGuard shows no control rather than a dead one.
 
 Every sudo invocation leaves a line in the journal (sudo logs itself), so
 the status poll is throttled two ways: the payload is cached for _TTL_SEC
-and `configured()` for _CONF_TTL_SEC, no matter how many tabs ask. The
-caches are single-flight (TTLCache.get_or_set): a wave of pollers meeting
-an expired entry runs the probe once, the rest wait on the key's lock. The
+and `configured()` for _CONF_TTL_SEC, no matter how many tabs ask. Both
+caches are single-flight — configured() via TTLCache.get_or_set, status()
+via _BUILD_LOCK (see status): a wave of pollers meeting an expired entry
+runs the probe once, the rest wait and reuse the result. The
 state is read from the PLAIN `wg show` text — this rig's wg-tools
 (v1.0.20250521) refuses the `json` argument outright. Handshake ages come
 from the machine-readable `wg show <iface> latest-handshakes` dump
@@ -30,10 +31,20 @@ import time
 import config
 from collectors._util import TTLCache
 
-# Вся toggle-операция целиком (чтение состояния -> wg-quick -> инвалидация
-# кэша -> сбор нового статуса) — под этим локом: без него два параллельных
-# toggle гонятся за состоянием и второй wg-quick падает «already exists».
+# The whole toggle operation (read state -> wg-quick -> invalidate the cache
+# -> build a fresh status) runs under this lock: without it two parallel
+# toggles race for the state and the second wg-quick fails with "already
+# exists".
 _ACTION_LOCK = threading.Lock()
+# Serializes status builds against status invalidation. TTLCache.invalidate
+# drops the key's lock, so a build already in flight would land its value
+# right after set_up invalidated — the next poll would then serve the
+# pre-toggle state for a whole TTL. Every build write and every invalidation
+# goes through this lock, so a stale build always finishes before the
+# invalidation acquires it and its value is discarded. Not _ACTION_LOCK:
+# set_up holds that one while calling status(), and reusing it would
+# deadlock the toggle against itself.
+_BUILD_LOCK = threading.Lock()
 _TTL_SEC = 15.0        # status cache; also caps the sudo spawns per minute
 _CONF_TTL_SEC = 60.0   # configured() changes on a human timescale
 
@@ -75,25 +86,25 @@ _CONF_KEY = "configured"
 
 _UNITS = {"B": 1.0, "KiB": 2**10, "MiB": 2**20, "GiB": 2**30}
 
-# Имя интерфейса перед уходом в wg/wg-quick: shell=False от инъекций
-# защищает, но имя, начинающееся с «-», wg разберёт как собственный флаг
-# (`wg show -x`), а пробелы и метасимволы wg не примет вовсе.  Проверяем
-# явно и с внятным текстом ошибки.
+# The interface name before it goes into wg/wg-quick: shell=False guards
+# against injection, but a name starting with «-» wg parses as one of its
+# own flags (`wg show -x`), and spaces/metacharacters wg refuses outright.
+# Checked explicitly, with a clear error message.
 _IFACE_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 
 def _checked_iface() -> str:
-    """config.VPN_IFACE, проверенное перед использованием в subprocess.
+    """config.VPN_IFACE, validated before it goes into a subprocess.
 
-    Допустимы только [A-Za-z0-9_.-]+ и имя не начинается с «-».  Ошибка —
-    с внятным текстом: set_up донесёт её до UI (502), а опрос статуса при
-    невалидном имени деградирует молча в «не сконфигурирован» (кнопка при
-    таком имени всё равно не появляется)."""
+    Only [A-Za-z0-9_.-]+ is allowed and the name must not start with «-».
+    The error carries a clear message: set_up delivers it to the UI (502),
+    while the status poll degrades silently to "not configured" on an
+    invalid name (the button does not appear for such a name anyway)."""
     iface = config.VPN_IFACE
     if not _IFACE_RE.fullmatch(iface) or iface.startswith("-"):
         raise RuntimeError(
-            f"недопустимое имя VPN-интерфейса {iface!r}: допустимы "
-            f"A-Z a-z 0-9 _ . -, имя не должно начинаться с '-'")
+            f"invalid VPN interface name {iface!r}: allowed characters are "
+            f"A-Z a-z 0-9 _ . - and the name must not start with '-'")
     return iface
 
 
@@ -112,19 +123,19 @@ def _mib(token: str) -> float | None:
         return None
 
 
-# Компоненты человекочитаемой длительности plain-вида: wg печатает их через
-# запятую («1 minute, 23 seconds ago»), нулевые компоненты опускает.
+# Components of the human-readable plain-view duration: wg prints them
+# comma-separated («1 minute, 23 seconds ago») and drops zero components.
 _HS_COMPONENT_RE = re.compile(r"(\d+)\s+(second|minute|hour|day)s?\b",
                               re.IGNORECASE)
 _HS_UNIT_SEC = {"second": 1.0, "minute": 60.0, "hour": 3600.0, "day": 86400.0}
 
 
 def _parse_handshake_age(text: str) -> float | None:
-    """Человекочитаемая длительность plain-вида -> возраст в секундах.
+    """Human-readable plain-view duration -> age in seconds.
 
-    «1 minute, 23 seconds ago» -> 83.0; «Never» (пир без рукопожатия) и
-    нераспознанный текст -> None.  Запасной путь: основной — dump-режим с
-    unix-epoch (_latest_handshakes_dump)."""
+    «1 minute, 23 seconds ago» -> 83.0; «Never» (a peer without a
+    handshake) and unrecognized text -> None. Fallback path: the primary
+    one is the dump mode with unix epochs (_latest_handshakes_dump)."""
     t = text.strip().rstrip(".")
     if not t or t.lower().startswith("never"):
         return None
@@ -137,13 +148,13 @@ def _parse_handshake_age(text: str) -> float | None:
 
 
 def _parse_handshakes_dump(text: str) -> dict[str, int] | None:
-    """Вывод `wg show <iface> latest-handshakes` -> {public_key: epoch}.
+    """Output of `wg show <iface> latest-handshakes` -> {public_key: epoch}.
 
-    Формат: `<public-key>\\t<unix-epoch>` на строку; 0 (или отсутствие
-    пира) = «никогда».  Битые строки пропускаются.  Вывод с текстом и нулём
-    разобранных строк — это не «нет пиров», а формат не тот (смена wg-tools):
-    None, и вызывающий уходит на запасной plain-парсинг.  Пустой вывод (пира
-    нет вовсе) — {}: ни одного рукопожатия."""
+    Format: `<public-key>\\t<unix-epoch>` per line; 0 (or a missing peer)
+    means "never". Broken lines are skipped. Output with text and zero
+    parsed lines is not "no peers" but the wrong format (a wg-tools
+    change): None, and the caller falls back to the plain parsing. Empty
+    output (no peer at all) is {}: no handshakes."""
     out: dict[str, int] = {}
     seen_text = False
     for line in text.splitlines():
@@ -162,12 +173,12 @@ def _parse_handshakes_dump(text: str) -> dict[str, int] | None:
 
 
 def _latest_handshakes_dump() -> dict[str, int] | None:
-    """Dump-режим рукопожатий: `<public-key>\\t<unix-epoch>` на пир.
+    """Handshake dump mode: `<public-key>\\t<unix-epoch>` per peer.
 
-    Этот вывод стабилен много лет и не зависит от человекочитаемого
-    форматирования plain-вида — основной путь для handshake_age_s.  None,
-    если интерфейс не поднят или wg недоступен: вызывающий уходит на
-    запасной plain-парсинг."""
+    This output has been stable for years and does not depend on the
+    plain view's human-readable formatting — the primary source for
+    handshake_age_s. None when the interface is down or wg is unavailable:
+    the caller falls back to the plain parsing."""
     try:
         name = _checked_iface()
     except RuntimeError:
@@ -189,13 +200,13 @@ def _show() -> dict | None:
     wg is unavailable (a missing interface and a down one answer the same
     way). This wg-tools build has no `json` argument, hence the text.
 
-    Рукопожатия здесь — только запасной путь: plain-вывод несёт
-    человекочитаемую длительность, её разбирает _parse_handshake_age;
-    основной путь (unix-epoch) — dump-режим в _latest_handshakes_dump()."""
+    Handshakes here are only the fallback: the plain output carries a
+    human-readable duration, parsed by _parse_handshake_age; the primary
+    source (unix epochs) is the dump mode in _latest_handshakes_dump()."""
     try:
         name = _checked_iface()
     except RuntimeError:
-        return None  # невалидное имя: опрашивать нечего, статус деградирует
+        return None  # invalid name: nothing to poll, the status degrades
     try:
         r = subprocess.run(
             ["sudo", "-n", "wg", "show", name],
@@ -265,12 +276,38 @@ def configured() -> bool:
 
 
 def status() -> dict:
-    """The channel state the button renders; cached for _TTL_SEC."""
-    # Single-flight: N parallel pollers on an expired cache run the whole
-    # build once; the ttl is read from the module global on every call so
-    # the knob stays patchable. Callers get their own copy.
-    out = _CACHE.get_or_set(_STATUS_KEY, _build_status, ttl=_TTL_SEC)
-    return dict(out)
+    """The channel state the button renders; cached for _TTL_SEC.
+
+    Serialized under _BUILD_LOCK rather than TTLCache.get_or_set: invalidate
+    drops the per-key lock, so a get_or_set build already in flight would
+    land its (pre-toggle) value right after set_up invalidated the entry, and
+    the next poll would serve that stale state for a whole TTL. The lock plus
+    the re-check below keep the single-flight property (a wave of cold-cache
+    pollers runs the build once; the rest re-check and reuse it) while making
+    an invalidation wait for the in-flight build instead of racing it. The ttl
+    is read from the module global on every call so the knob stays patchable.
+    Callers get their own copy."""
+    hit = _CACHE.get(_STATUS_KEY)
+    if hit is not None:
+        return dict(hit)
+    with _BUILD_LOCK:
+        hit = _CACHE.get(_STATUS_KEY)
+        if hit is not None:
+            return dict(hit)
+        out = _build_status()
+        _CACHE.set(_STATUS_KEY, out, ttl=_TTL_SEC)
+        return dict(out)
+
+
+def _invalidate_status() -> None:
+    """Drop the cached status, waiting for any in-flight build first.
+
+    Called from set_up right after wg-quick: taking _BUILD_LOCK guarantees a
+    concurrent status() build has already finished (and its value is about to
+    be discarded) rather than landing a stale pre-toggle value after this
+    invalidation."""
+    with _BUILD_LOCK:
+        _CACHE.invalidate(_STATUS_KEY)
 
 
 def _build_status() -> dict:
@@ -289,8 +326,8 @@ def _build_status() -> dict:
         if data is not None:
             peers = data["peers"]
             out["up"] = True
-            # Основной путь рукопожатий — dump-режим (unix-epoch, формат
-            # стабилен годами); plain-возраст пира — запасной.
+            # the primary handshake source is the dump mode (unix epochs,
+            # a format stable for years); the plain peer age is the fallback.
             dump = _latest_handshakes_dump()
             if dump is not None:
                 ages = [max(0.0, time.time() - epoch)
@@ -318,15 +355,16 @@ def set_up(up: bool) -> dict:
     «already exists» / «does not exist», and a failed toggle in the UI
     reads as a broken button.
 
-    Вся операция — под _ACTION_LOCK: кэш сам по себе параллельность не
-    исключает (single-flight дедуплицирует лишь промах одного ключа)."""
+    The whole operation runs under _ACTION_LOCK: the cache alone does not
+    exclude parallelism (single-flight deduplicates only a miss of one
+    key)."""
     iface = _checked_iface()
     with _ACTION_LOCK:
         if not configured():
-            raise RuntimeError(f"интерфейс {iface} не сконфигурирован")
+            raise RuntimeError(f"interface {iface} is not configured")
         already = _show() is not None
         if (up and already) or (not up and not already):
-            _CACHE.invalidate(_STATUS_KEY)
+            _invalidate_status()
             return status()
         r = subprocess.run(
             ["sudo", "-n", "wg-quick", "up" if up else "down", iface],
@@ -334,5 +372,5 @@ def set_up(up: bool) -> dict:
         )
         if r.returncode != 0:
             raise RuntimeError((r.stderr or r.stdout or "wg-quick failed").strip()[:300])
-        _CACHE.invalidate(_STATUS_KEY)
+        _invalidate_status()
         return status()

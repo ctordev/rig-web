@@ -24,6 +24,7 @@ else:
     _APP_IMPORT_ERROR = None
 import comfy  # noqa: E402
 import config  # noqa: E402
+import power  # noqa: E402
 from harness import AppProcess, http_asgi, http_scope  # noqa: E402
 
 
@@ -31,7 +32,8 @@ def needs_app(fn):
     @functools.wraps(fn)
     def wrapper(self, *args, **kwargs):
         if app_module is None:
-            self.skipTest(f"Wave 1: app.py is mid-refactor: {_APP_IMPORT_ERROR}")
+            # no silent skip: an import failure is a test failure, not a skip
+            self.fail(f"app failed to import: {_APP_IMPORT_ERROR}")
         return fn(self, *args, **kwargs)
     return wrapper
 
@@ -102,7 +104,8 @@ class StatsHttpValidationTests(unittest.TestCase):
         try:
             app.start()
         except Exception as exc:
-            self.skipTest(f"Wave 1: app.py is mid-refactor: {exc}")
+            # no silent skip: a start failure is a test failure
+            self.fail(f"app failed to start: {exc}")
         try:
             for query in (
                 "window=custom&from=1&to=inf",
@@ -184,6 +187,118 @@ class PowerAndConfigHardeningTests(unittest.TestCase):
         self.assertEqual(headers.get("x-frame-options"), "DENY")
         self.assertIn("frame-ancestors 'none'",
                       headers.get("content-security-policy", ""))
+
+
+class ConfigEngineUrlTests(unittest.TestCase):
+    """An IPv6 engine host must be bracketed in the engine URLs, and an
+    empty RIG_WEB_DATA_DIR must not collapse DATA_DIR to the CWD."""
+
+    def test_url_host_brackets_ipv6_and_keeps_ipv4(self):
+        self.assertEqual(config._url_host("::1"), "[::1]")
+        self.assertEqual(config._url_host("2001:db8::1"), "[2001:db8::1]")
+        self.assertEqual(config._url_host("127.0.0.1"), "127.0.0.1")
+        self.assertEqual(config._url_host("[::1]"), "[::1]")  # idempotent
+        self.assertEqual(config._url_host(""), "127.0.0.1")
+
+    def _import_config(self, env_overrides):
+        env = dict(os.environ)
+        env.update(env_overrides)
+        proc = subprocess.run(
+            [sys.executable, "-c",
+             "import config;"
+             " print(config.STRATA_API);"
+             " print(config.STRATA_TELEMETRY);"
+             " print(config.STRATA_METRICS);"
+             " print(config.DATA_DIR)"],
+            cwd=str(_bootstrap.SERVER_DIR), env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        return proc.stdout.splitlines()
+
+    def test_ipv6_engine_host_is_bracketed_in_all_engine_urls(self):
+        lines = self._import_config({
+            "RIG_WEB_ENGINE_HOST": "fd00::1",
+            "RIG_WEB_ENGINE_PORT": "8080",
+            "RIG_WEB_FAKE": "1",
+            "RIG_WEB_DATA_DIR": "/tmp/rig-web-cfg-url-test",
+        })
+        self.assertEqual(lines[0], "http://[fd00::1]:8080/v1/models")
+        self.assertEqual(lines[1], "http://[fd00::1]:8080/v1/telemetry")
+        self.assertEqual(lines[2], "http://[fd00::1]:8080/metrics")
+
+    def test_empty_data_dir_env_falls_back_to_the_repo_default(self):
+        # an empty env var means unset: without the `or` fallback Path("")
+        # would make DATA_DIR the CWD (here: the tests' own directory)
+        lines = self._import_config({
+            "RIG_WEB_DATA_DIR": "",
+            "RIG_WEB_FAKE": "0",
+        })
+        self.assertEqual(Path(lines[3]),
+                         _bootstrap.SERVER_DIR.parent / "data")
+
+
+class PowerActionIsolationTests(unittest.TestCase):
+    """Per-action override resolution (a broken override of one action must
+    not break the other), raw shell-line execution and reaping of the
+    detached child."""
+
+    @needs_app
+    def _run(self, action, *, reboot_cmd="", shutdown_cmd=""):
+        """Drive api_power with subprocess faked out; returns
+        (response, run_mock, popen_mock, proc_mock, thread_mock)."""
+        pre = mock.Mock(returncode=0, stderr="")
+        proc = mock.Mock()
+        with mock.patch.object(config, "POWER_ENABLED", "1"), \
+                mock.patch.object(config, "POWER_REBOOT_CMD", reboot_cmd), \
+                mock.patch.object(config, "POWER_SHUTDOWN_CMD", shutdown_cmd), \
+                mock.patch.object(config, "FAKE", False), \
+                mock.patch.object(subprocess, "run", return_value=pre) as run, \
+                mock.patch.object(subprocess, "Popen",
+                                  return_value=proc) as popen, \
+                mock.patch.object(power.threading, "Thread") as thread:
+            response = app_module.api_power(
+                app_module.PowerRequest(action=action))
+        return response, run, popen, proc, thread
+
+    def test_default_reboot_preflights_sudo_and_reaps_the_child(self):
+        response, run, popen, proc, thread = self._run("reboot")
+        self.assertEqual(json.loads(response.body).get("ok"), True)
+        run.assert_called_once()  # sudo preflight
+        self.assertEqual(popen.call_args.args[0],
+                         ["/bin/sh", "-c", "sleep 1; sudo -n /sbin/reboot"])
+        thread.assert_called_once_with(target=proc.wait, daemon=True)
+
+    def test_broken_shutdown_override_does_not_break_reboot(self):
+        response, _run, popen, _proc, _thread = self._run(
+            "reboot", shutdown_cmd='"')
+        self.assertEqual(json.loads(response.body).get("ok"), True)
+        self.assertIn("sudo -n /sbin/reboot", popen.call_args.args[0][2])
+
+    def test_broken_override_of_the_selected_action_names_the_variable(self):
+        response, _run, _popen, _proc, _thread = self._run(
+            "reboot", reboot_cmd='"')
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("RIG_WEB_POWER_REBOOT_CMD",
+                      json.loads(response.body)["error"])
+
+    def test_override_runs_as_a_shell_line_without_requoting(self):
+        # the override is a shell command line: shlex.split must not become
+        # a lossy parse-and-rejoin round trip
+        response, run, popen, _proc, _thread = self._run(
+            "reboot", reboot_cmd="echo a; reboot")
+        self.assertEqual(json.loads(response.body).get("ok"), True)
+        run.assert_not_called()  # argv[0] is not sudo -> no preflight
+        self.assertEqual(popen.call_args.args[0][2],
+                         "sleep 1; echo a; reboot")
+
+    def test_whitespace_only_override_keeps_the_default(self):
+        response, run, popen, _proc, _thread = self._run(
+            "reboot", reboot_cmd="   ")
+        self.assertEqual(json.loads(response.body).get("ok"), True)
+        run.assert_called_once()
+        self.assertEqual(popen.call_args.args[0][2],
+                         "sleep 1; sudo -n /sbin/reboot")
 
 
 class ComfySystemctlStubTests(unittest.TestCase):

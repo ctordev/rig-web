@@ -14,6 +14,7 @@ import collectors
 import config
 import strata as models_ctl
 
+from collectors import usage
 from collectors._util import Throttled
 
 _log = logging.getLogger("rig-web.hub")
@@ -144,8 +145,8 @@ def _compact(snap: dict) -> dict:
     if mon:
         work = mon.get("work") or {}
         rates = mon.get("rates") or {}
-        # the frontend sums pcie io over the GPUs the engine runs (the
-        # «Устройства движка» set); the compact history must carry the same
+        # the frontend sums PCIe io over the GPUs the engine runs (its
+        # "engine devices" set); the compact history must carry the same
         # set per point, or the series changes meaning at the history/live
         # boundary: a history point without the set falls back to the whole
         # host while a live point falls back to the engine's devices. Same
@@ -230,20 +231,40 @@ def _sse_frame(event: str, data) -> str:
     return f"event: {event}\ndata: {payload}\n\n"
 
 
+def models_payload() -> dict:
+    """The /api/models body: the model list plus its rolling speed windows.
+
+    One serializer for the REST endpoint and the hub's models event, so the
+    two can never drift apart. A journal failure degrades the speeds to []
+    (the chips stay silent), never the whole payload; a broken model list
+    propagates — the REST handler answers the empty shape, the poller logs
+    through its own gate."""
+    body = models_ctl.list_models()
+    try:
+        body["speeds"] = usage.get_speeds()
+    except Exception:
+        body["speeds"] = []
+    return body
+
+
 class Hub:
     def __init__(self):
         self._subscribers: list[asyncio.Queue] = []
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock = threading.Lock()
+        # the models list view drives change detection (the event contract is
+        # «when the list changes»); the payload adds the speeds, which move
+        # on every poll and must not re-fire the event
         self._last_models = None
+        self._last_models_payload = None
         self._thread: threading.Thread | None = None
         self._models_thread: threading.Thread | None = None
         self._last_snap = None
-        # per-thread stop events: перезапуск не должен оставить выживший поток
-        # сиротой со старым event — каждый поток получает свой.
+        # per-thread stop events: a restart must not leave a surviving thread
+        # orphaned on the old event — every thread gets its own.
         self._tick_stop: threading.Event | None = None
         self._models_stop: threading.Event | None = None
-        # legacy/совместимость: выставляется в stop() для внешнего наблюдателя
+        # legacy hook: set by stop() for an external observer
         self._stop: threading.Event | None = None
 
     # -- last snapshot ---------------------------------------------------
@@ -263,11 +284,11 @@ class Hub:
         with self._lock:
             self._subscribers.append(q)
             seeds = (("snapshot", self._last_snap),
-                     ("models", self._last_models))
+                     ("models", self._last_models_payload))
         # seed a fresh subscriber with the newest snapshot and the latest model
-        # dump: the snapshot so the UI does not sit on "подключение…" for half
-        # a second until the next tick, the models dump so clients do not have
-        # to wait for the next change event
+        # payload: the snapshot so the UI does not sit on its "connecting"
+        # placeholder for half a second until the next tick, the models payload
+        # so clients do not have to wait for the next change event
         for event, data in seeds:
             if data is None:
                 continue
@@ -350,6 +371,7 @@ class Hub:
             self._subscribers.clear()
             self._last_snap = None
             self._last_models = None
+            self._last_models_payload = None
             self._thread = None
             self._models_thread = None
         if legacy is not None:
@@ -405,12 +427,18 @@ class Hub:
         poll_every = config.MODELS_POLL_SEC  # seconds between model-list polls
         while not stop.is_set():
             try:
-                dump = models_ctl.list_models()
+                payload = models_payload()
                 if stop.is_set():
                     break
-                if dump != self._last_models:
-                    self._last_models = dump
-                    self._broadcast("models", dump)
+                # change detection stays on the list view: speeds move on
+                # every poll and the event contract is «when the list
+                # changes» — comparing the full payload would fire an event
+                # on every poll
+                view = {k: v for k, v in payload.items() if k != "speeds"}
+                if view != self._last_models:
+                    self._last_models = view
+                    self._last_models_payload = payload
+                    self._broadcast("models", payload)
             except Exception:
                 # same throttle as the snapshot errors, but a separate gate:
                 # a shared timer would let a snapshot error mask a poll error

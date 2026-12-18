@@ -17,6 +17,7 @@ import _bootstrap
 
 _bootstrap.ensure_test_env()
 
+import events  # noqa: E402
 import middleware  # noqa: E402
 from collectors import usage_stats  # noqa: E402
 from collectors._util import Throttled  # noqa: E402
@@ -148,6 +149,8 @@ class ModelsSpeedsTests(unittest.TestCase):
         self.assertEqual(body["current"], "m1")
         self.assertEqual(body["items"], self._ITEMS)
         self.assertEqual(body["speeds"], speeds)
+        # the `error` marker is failure-only: a successful body stays clean
+        self.assertNotIn("error", body)
 
     def test_list_failure_fallback_shape(self):
         gate = Throttled(0.0)  # always allows: no dependence on a prior window
@@ -157,8 +160,14 @@ class ModelsSpeedsTests(unittest.TestCase):
             with self.assertLogs("rig-web.app", level="ERROR") as captured:
                 resp = app_module.api_models()
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(json.loads(resp.body),
-                         {"current": "", "items": [], "speeds": []})
+        # the TASK.md shape (200 + empty list, not a 500) plus the `error`
+        # marker with the reason: the UI can tell "the list could not be
+        # read" apart from "there are no starters at all"
+        body = json.loads(resp.body)
+        self.assertEqual(body["current"], "")
+        self.assertEqual(body["items"], [])
+        self.assertEqual(body["speeds"], [])
+        self.assertEqual(body["error"], "starter dir gone")
         self.assertTrue(any("model list failed" in line
                             for line in captured.output))
 
@@ -227,6 +236,328 @@ class ModelsSpeedsTests(unittest.TestCase):
             self.assertFalse(by_model["gone-model"]["active"])
             self.assertTrue(by_model[""]["active"])
             self.assertEqual(by_model[""]["tps_stream"], 40.0)
+
+
+# ------------------------------------------------------- stats/reset body
+class StatsResetBodyTests(unittest.TestCase):
+    """The reset body must be a JSON object: null/list/str/number are a
+    client error (400), never a silent full reset; an empty body stays the
+    documented full-reset form for local scripts."""
+
+    def _post(self, raw: bytes):
+        calls = []
+
+        def fake_reset(model=None):
+            calls.append(model)
+            return {"deleted": 0}
+
+        scope = http_scope("/api/stats/reset", "POST",
+                           headers={"Content-Type": "application/json"})
+        incoming = [{"type": "http.request", "body": raw,
+                     "more_body": False}]
+        with mock.patch.object(app_module.usage, "reset", fake_reset):
+            status, _headers, body = http_asgi(app_module.app, scope,
+                                               incoming)
+        return status, json.loads(body), calls
+
+    def test_non_object_bodies_are_400_and_never_reach_the_journal(self):
+        for raw in (b"null", b"[1, 2]", b'"m1"', b"42", b"true"):
+            with self.subTest(body=raw):
+                status, body, calls = self._post(raw)
+                self.assertEqual(status, 400)
+                self.assertFalse(body["ok"])
+                self.assertEqual(calls, [])  # no wipe happened
+
+    def test_object_bodies_reach_the_reset(self):
+        status, body, calls = self._post(b'{"model": "m1"}')
+        self.assertEqual(status, 200)
+        self.assertEqual(calls, ["m1"])
+        # the empty body stays the full reset (model=None)
+        status, body, calls = self._post(b"")
+        self.assertEqual(status, 200)
+        self.assertEqual(calls, [None])
+
+    def test_non_string_model_is_400(self):
+        status, body, calls = self._post(b'{"model": 5}')
+        self.assertEqual(status, 400)
+        self.assertEqual(calls, [])
+
+
+# ------------------------------------------------------------- vpn audit
+class VpnActionAuditTests(unittest.TestCase):
+    """vpn/action answers like every other privileged action: the audit line
+    names who asked, the failure keeps the {ok:false, error} 502 shape."""
+
+    def test_success_is_audited(self):
+        state = {"up": True, "iface": "wg0", "configured": True}
+        with mock.patch.object(app_module.vpn, "set_up",
+                               return_value=state), \
+                self.assertLogs("rig-web.app", level="INFO") as captured:
+            resp = app_module.api_vpn_action(app_module.VpnAction(up=True))
+        self.assertEqual(resp, {"ok": True, "status": state})
+        self.assertTrue(any("audit: vpn up from" in line
+                            for line in captured.output))
+
+    def test_failure_keeps_the_502_shape(self):
+        with mock.patch.object(app_module.vpn, "set_up",
+                               _raise(RuntimeError("wg-quick: exit 1"))):
+            resp = app_module.api_vpn_action(app_module.VpnAction(up=False))
+        self.assertEqual(resp.status_code, 502)
+        self.assertEqual(json.loads(resp.body),
+                         {"ok": False, "error": "wg-quick: exit 1"})
+
+
+# ------------------------------------------------------ models event payload
+class ModelsPayloadTests(unittest.TestCase):
+    """One serializer for the REST body and the SSE models event: speeds
+    attached, a journal failure degrades the speeds only, a broken list
+    propagates to both consumers."""
+
+    def test_payload_attaches_speeds(self):
+        body = {"current": "m1", "items": [{"id": "m1"}]}
+        speeds = [{"model": "m1", "tps": 5.0}]
+        with mock.patch.object(events.models_ctl, "list_models",
+                               lambda: dict(body)), \
+                mock.patch.object(usage_stats, "get_speeds", lambda: speeds):
+            payload = events.models_payload()
+        self.assertEqual(payload, {"current": "m1",
+                                   "items": [{"id": "m1"}],
+                                   "speeds": speeds})
+
+    def test_speed_failure_degrades_to_empty_list(self):
+        with mock.patch.object(events.models_ctl, "list_models",
+                               lambda: {"current": "", "items": []}), \
+                mock.patch.object(usage_stats, "get_speeds",
+                                  _raise(RuntimeError("journal locked"))):
+            payload = events.models_payload()
+        # the list itself survives: only the speeds degrade
+        self.assertEqual(payload, {"current": "", "items": [], "speeds": []})
+
+    def test_list_failure_propagates(self):
+        with mock.patch.object(events.models_ctl, "list_models",
+                               _raise(RuntimeError("starter dir gone"))):
+            with self.assertRaises(RuntimeError):
+                events.models_payload()
+
+
+class ModelsEventGateTests(unittest.TestCase):
+    """The SSE models event fires «when the list changes»: speeds move on
+    every poll and must not re-fire it. The event body is the full payload
+    (list + speeds), and a fresh subscriber is seeded with it."""
+
+    def test_gate_compares_the_list_view_not_the_speeds(self):
+        payloads = [
+            {"current": "m1", "items": [{"id": "m1"}],
+             "speeds": [{"model": "m1", "tps": 1.0}]},  # new list -> event
+            {"current": "m1", "items": [{"id": "m1"}],
+             "speeds": [{"model": "m1", "tps": 2.0}]},  # speeds only
+            {"current": "m1", "items": [{"id": "m1"}],
+             "speeds": [{"model": "m1", "tps": 3.0}]},  # speeds only
+            {"current": "m1",
+             "items": [{"id": "m1"}, {"id": "m2"}],
+             "speeds": [{"model": "m1", "tps": 4.0}]},  # list changed
+        ]
+        idx = {"n": 0}
+
+        def next_payload():
+            p = payloads[idx["n"]]
+            idx["n"] += 1
+            return p
+
+        class _Stop:
+            """Set once every payload has been waited on. The poller checks
+            the event after each fetch too (a stop during the poll discards
+            the payload — correct shutdown behaviour), so the last payload
+            must survive a full compare+broadcast cycle before the stop
+            lands: the counter advances in wait(), not in the fetch."""
+
+            def __init__(self):
+                self.waits = 0
+
+            def is_set(self):
+                return self.waits >= len(payloads)
+
+            def wait(self, timeout=None):
+                self.waits += 1
+                return True
+
+        hub = events.Hub()
+        seen = []
+        hub._broadcast = lambda event, data: seen.append((event, data))
+        with mock.patch.object(events, "models_payload", next_payload):
+            hub._run_models(_Stop())
+        models = [data for event, data in seen if event == "models"]
+        self.assertEqual(len(models), 2)  # first poll + the list change
+        self.assertEqual(models[0]["speeds"], [{"model": "m1", "tps": 1.0}])
+        # the change event carries the full payload, latest speeds included
+        self.assertEqual(models[1]["items"][1]["id"], "m2")
+        self.assertEqual(models[1]["speeds"], [{"model": "m1", "tps": 4.0}])
+
+    def test_subscribe_seeds_the_latest_models_payload(self):
+        hub = events.Hub()
+        payload = {"current": "m1", "items": [{"id": "m1"}],
+                   "speeds": [{"model": "m1", "tps": 7.0}]}
+        hub._last_models_payload = payload
+        q = hub.subscribe()
+        frames = []
+        while not q.empty():
+            frames.append(q.get_nowait())
+        self.assertEqual(len(frames), 1)  # no snapshot seed, models only
+        self.assertTrue(frames[0].startswith("event: models\n"))
+        data = json.loads(frames[0].split("data: ", 1)[1])
+        self.assertEqual(data, payload)
+
+
+# ---------------------------------------------------------- lifespan teardown
+class LifespanTeardownTests(unittest.TestCase):
+    """Teardown must not block the event loop: hub.stop joins the collector
+    threads (up to 2 s) and stop_resume_thread ends the detached auto-start
+    pass with a bound — both run in the threadpool, so SSE clients keep
+    getting frames during shutdown."""
+
+    def _run_lifespan_on_side_loop(self):
+        """Run the lifespan on a dedicated loop thread; return (loop, t, fut).
+        The caller drives the assertions while the lifespan is suspended."""
+        loops = []
+        ready = threading.Event()
+
+        def run_loop():
+            lp = asyncio.new_event_loop()
+            loops.append(lp)
+            ready.set()
+            lp.run_forever()
+            lp.close()  # stopped above: release it, do not leak the loop
+
+        async def scenario():
+            async with app_module.lifespan(app_module.app):
+                pass
+
+        t = threading.Thread(target=run_loop, daemon=True,
+                             name="rig-web-test-loop")
+        t.start()
+        self.assertTrue(ready.wait(timeout=5))
+        fut = asyncio.run_coroutine_threadsafe(scenario(), loops[0])
+        return loops[0], t, fut
+
+    def test_blocking_hub_stop_keeps_the_loop_responsive(self):
+        release = threading.Event()
+        blocked = threading.Event()
+
+        def slow_stop():
+            blocked.set()
+            release.wait(timeout=5)
+
+        with mock.patch.object(app_module.hub, "start"), \
+                mock.patch.object(app_module.hub, "stop", slow_stop), \
+                mock.patch.object(app_module.usage, "start_worker"), \
+                mock.patch.object(app_module.usage, "stop_worker"), \
+                mock.patch.object(app_module, "_gpus", lambda: None), \
+                mock.patch.object(
+                    app_module.comfy, "start_progress",
+                    lambda: asyncio.get_running_loop().create_future()), \
+                mock.patch.object(app_module.models_ctl,
+                                  "start_resume_thread"), \
+                mock.patch.object(app_module.models_ctl,
+                                  "stop_resume_thread"), \
+                mock.patch.object(app_module.term, "close_all"):
+            loop, t, fut = self._run_lifespan_on_side_loop()
+            try:
+                self.assertTrue(blocked.wait(timeout=5),
+                                "teardown never reached hub.stop")
+                # the loop is still alive: hub.stop blocks in the threadpool,
+                # not on the loop — a ping scheduled during shutdown must
+                # complete (an on-loop stop() would freeze it)
+                ping = asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop)
+                ping.result(timeout=2)
+                release.set()
+                fut.result(timeout=5)
+            finally:
+                release.set()
+                loop.call_soon_threadsafe(loop.stop)
+                t.join(timeout=5)
+
+    def test_wedged_resume_thread_cannot_pin_the_teardown(self):
+        # the bound lives in the facade now: stop_resume_thread joins the
+        # detached thread with a timeout, so a resume pass stuck on the
+        # engine poll delays the shutdown by at most that timeout, never
+        # forever. The real facade runs here — the end-to-end contract.
+        wedged = threading.Event()  # never set before the join gives up
+        stuck = threading.Thread(target=wedged.wait, daemon=True,
+                                 name="rig-web-resume")
+        stuck.start()
+        # the real stop_resume_thread signals the global resume event; keep
+        # the process state clean for the tests that follow
+        self.addCleanup(app_module.models_ctl._resume_stop.clear)
+        try:
+            with mock.patch.object(app_module.hub, "start"), \
+                    mock.patch.object(app_module.usage, "start_worker"), \
+                    mock.patch.object(app_module.usage, "stop_worker"), \
+                    mock.patch.object(app_module, "_gpus", lambda: None), \
+                    mock.patch.object(
+                        app_module.comfy, "start_progress",
+                        lambda: asyncio.get_running_loop().create_future()), \
+                    mock.patch.object(app_module.models_ctl,
+                                      "start_resume_thread"), \
+                    mock.patch.object(app_module.term, "close_all"):
+                loop, t, fut = self._run_lifespan_on_side_loop()
+                try:
+                    started = time.monotonic()
+                    fut.result(timeout=8)
+                    # the bounded join gives up after ~2 s instead of
+                    # waiting for the wedged thread forever
+                    self.assertLess(time.monotonic() - started, 6.0)
+                finally:
+                    loop.call_soon_threadsafe(loop.stop)
+                    t.join(timeout=5)
+        finally:
+            wedged.set()
+            stuck.join(timeout=5)
+
+    def test_teardown_calls_stop_resume_thread_off_loop(self):
+        # the facade call replaces the manual name-based join: the teardown
+        # must call it once, off the event loop — a blocking call there
+        # freezes every SSE client, so the loop stays responsive meanwhile
+        release = threading.Event()
+        blocked = threading.Event()
+        calls = []
+
+        def slow_stop(*args):
+            calls.append((threading.current_thread(), args))
+            blocked.set()
+            release.wait(timeout=5)
+
+        with mock.patch.object(app_module.hub, "start"), \
+                mock.patch.object(app_module.hub, "stop"), \
+                mock.patch.object(app_module.usage, "start_worker"), \
+                mock.patch.object(app_module.usage, "stop_worker"), \
+                mock.patch.object(app_module, "_gpus", lambda: None), \
+                mock.patch.object(
+                    app_module.comfy, "start_progress",
+                    lambda: asyncio.get_running_loop().create_future()), \
+                mock.patch.object(app_module.models_ctl,
+                                  "start_resume_thread"), \
+                mock.patch.object(app_module.models_ctl,
+                                  "stop_resume_thread", slow_stop), \
+                mock.patch.object(app_module.term, "close_all"):
+            loop, t, fut = self._run_lifespan_on_side_loop()
+            try:
+                self.assertTrue(blocked.wait(timeout=5),
+                                "teardown never reached stop_resume_thread")
+                self.assertEqual(len(calls), 1, calls)
+                # the call ran in a threadpool thread, not on the loop, and
+                # without arguments — the timeout bound lives in the facade
+                self.assertIsNot(calls[0][0], t)
+                self.assertEqual(calls[0][1], ())
+                # the loop is still alive while the call blocks: a ping
+                # scheduled during shutdown must complete
+                ping = asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop)
+                ping.result(timeout=2)
+                release.set()
+                fut.result(timeout=5)
+            finally:
+                release.set()
+                loop.call_soon_threadsafe(loop.stop)
+                t.join(timeout=5)
 
 
 # ------------------------------------------------------- ws log queue budget

@@ -24,12 +24,14 @@ from harness import AppProcess, wait_for  # noqa: E402
 
 @contextmanager
 def running_app(**kwargs):
-    """Start a temp app, or skip while app.py is unimportable."""
+    """Start a temp app; a start failure fails the test — no silent skips."""
     app = AppProcess(**kwargs)
     try:
         app.start()
     except Exception as exc:
-        raise unittest.SkipTest(f"Wave 1: app.py is mid-refactor: {exc}") from exc
+        # no silent skip: a start failure is a test failure — skips used to
+        # hide real regressions behind "the module is mid-edit"
+        raise AssertionError(f"app failed to start: {exc}") from exc
     try:
         yield app
     finally:
@@ -139,6 +141,88 @@ class EngineLogRestTests(unittest.TestCase):
             self.assertEqual(body["text"], "NEW-FILE-CONTENT")
             self.assertEqual(body["offset"], len(b"NEW-FILE-CONTENT"))
 
+    def test_ident_echo_replacement_detection_is_per_client(self):
+        # the response carries the file ident ("dev:ino"); a client echoing
+        # a stale ident gets the replaced file's tail. Clients that do not
+        # send ident keep the legacy last-seen fallback — and an echo poll
+        # must not consume that fallback signal for them
+        with running_app(fake=True) as app:
+            model_id = fakes._FAKE_CURRENT
+            log_path = app.log_dir / f"rig-web-{model_id}.log"
+            quoted = urllib.parse.quote(model_id, safe="")
+            log_path.write_bytes(b"first-content")
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=-1&max_bytes=1024")
+            self.assertEqual(status, 200, body)
+            st = log_path.stat()
+            self.assertEqual(body["ident"], f"{st.st_dev}:{st.st_ino}")
+            old_ident = body["ident"]
+
+            replacement = app.log_dir / "rig-web-replacement.tmp"
+            replacement.write_bytes(b"SECOND-FILE-LONGER")
+            os.replace(replacement, log_path)  # new inode, bigger file
+
+            # stale ident echoed back -> replaced: tail of the new file,
+            # not the middle of a different one
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=0&max_bytes=1024"
+                f"&ident={urllib.parse.quote(old_ident)}")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["text"], "SECOND-FILE-LONGER")
+            new_ident = body["ident"]
+            self.assertNotEqual(new_ident, old_ident)
+
+            # current ident echoed -> plain delta, no replacement jump
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=0&max_bytes=1024"
+                f"&ident={urllib.parse.quote(new_ident)}")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["text"], "SECOND-FILE-LONGER")
+            self.assertEqual(body["offset"], len(b"SECOND-FILE-LONGER"))
+
+            # a client that never sent ident still gets the legacy signal:
+            # the echo polls above did not touch the shared last-seen map
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=0&max_bytes=1024")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["text"], "SECOND-FILE-LONGER")
+            self.assertEqual(body["offset"], len(b"SECOND-FILE-LONGER"))
+
+    def test_utf8_head_and_tail_are_aligned(self):
+        # a window that starts mid-character must not open with U+FFFD, and
+        # an incomplete trailing sequence must stay unserved until complete
+        with running_app(fake=True) as app:
+            model_id = fakes._FAKE_CURRENT
+            log_path = app.log_dir / f"rig-web-{model_id}.log"
+            quoted = urllib.parse.quote(model_id, safe="")
+            # window start = size - 1024 lands exactly on the continuation
+            # byte of the U+0410 pair: the head trim must skip it
+            content = b"z" * 10 + b"\xd0\x90" + b"y" * 1023
+            log_path.write_bytes(content)
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=-1&max_bytes=1024")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["text"], "y" * 1023)
+            self.assertNotIn("\ufffd", body["text"])
+            self.assertEqual(body["offset"], len(content))
+
+            # writer stopped mid-character: the partial byte is held back
+            # (offset before it) instead of being served as U+FFFD
+            log_path.write_bytes(b"hello \xd0")
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=0&max_bytes=1024")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["text"], "hello ")
+            self.assertNotIn("\ufffd", body["text"])
+            self.assertEqual(body["offset"], 6)
+            with log_path.open("ab") as fh:
+                fh.write(b"\x90")  # completes the character
+            status, body = app.get(
+                f"/api/models/{quoted}/log?offset=6&max_bytes=1024")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["text"], "\u0410")
+            self.assertEqual(body["offset"], 8)
+
 
 class EngineStreamUnitTests(unittest.TestCase):
     def test_detach_stops_callback(self):
@@ -161,6 +245,78 @@ class EngineStreamUnitTests(unittest.TestCase):
                 fh.write(b"third\n")
             time.sleep(0.7)
             self.assertEqual(len(seen), count)
+
+    def test_backlog_read_is_bounded_when_the_file_grows_mid_read(self):
+        # the tail read is capped at BACKLOG_BYTES: the file may grow
+        # between tell() and read() (a writer appending during the read);
+        # an unbounded read() would hand a fresh subscriber more than the
+        # backlog budget
+        import engine_stream
+
+        with tempfile.TemporaryDirectory(prefix="rig-web-qa-tail-") as td:
+            real = Path(td) / "engine.log"
+            original = bytes(range(20))
+            real.write_bytes(original)
+            grown = bytes(range(100, 120))
+
+            def grow():
+                with real.open("ab") as fh:
+                    fh.write(grown)
+
+            class _RacingFile:
+                """File wrapper: the first read() appends to the real file
+                first, so the read spans the growth (the race the cap has
+                to absorb)."""
+
+                def __init__(self, fh, grow_fn):
+                    self._fh = fh
+                    self._grow = grow_fn
+                    self._grown = False
+
+                def seek(self, *args):
+                    return self._fh.seek(*args)
+
+                def tell(self):
+                    return self._fh.tell()
+
+                def read(self, *args):
+                    if not self._grown:
+                        self._grown = True
+                        self._grow()
+                    return self._fh.read(*args)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return self._fh.__exit__(*exc)
+
+            class _RacingPath:
+                """Path stand-in: the first open() hands out the racing
+                wrapper, later opens (the pump's) are plain."""
+                name = "engine.log"
+
+                def __init__(self):
+                    self._raced = False
+
+                def stat(self):
+                    return real.stat()
+
+                def open(self, mode):
+                    if not self._raced:
+                        self._raced = True
+                        return _RacingFile(real.open(mode), grow)
+                    return real.open(mode)
+
+            stream = engine_stream.EngineStream()
+            with mock.patch.object(engine_stream, "BACKLOG_BYTES", 8):
+                backlog, detach = stream.attach(
+                    "m", _RacingPath(), lambda data: None)
+                detach()
+            # tell() saw 20 bytes: the read starts at 20-8=12 and the file
+            # grows to 40 mid-read — the backlog is capped at the 8 bytes
+            # the budget allows (an unbounded read() would return 28)
+            self.assertEqual(backlog, original[12:20])
 
 
 class EngineStreamPumpFailureTests(unittest.TestCase):
@@ -200,7 +356,8 @@ class WsLogCancellationTests(unittest.TestCase):
         try:
             import app as app_module
         except Exception as exc:
-            raise unittest.SkipTest(f"app.py is mid-edit: {exc}") from exc
+            # no silent skip: an import failure is a test failure, not a skip
+            raise AssertionError(f"app failed to import: {exc}") from exc
 
         started = threading.Event()
         release = threading.Event()

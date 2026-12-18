@@ -28,16 +28,18 @@ from harness import call_asgi, http_asgi, http_scope, ws_scope  # noqa: E402
 
 
 def _load_middleware_namespace():
-    """Execute the middleware definitions from app.py without its imports.
+    """Execute the middleware definitions from middleware.py without its
+    imports.
 
-    app.py imports every collector at module import; extracting just the two
-    ASGI classes avoids depending on unrelated, concurrently edited collectors.
+    app.py imports every collector at module import; extracting just the ASGI
+    classes avoids depending on unrelated, concurrently edited collectors.
     """
-    path = _bootstrap.SERVER_DIR / "app.py"
+    path = _bootstrap.SERVER_DIR / "middleware.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     keep_funcs = {
         "_normalize_ip", "_host_and_port", "_is_loopback_host",
-        "_static_allowed_hosts", "_allowed_hosts", "_allowed_nets",
+        "_iface_host", "_static_allowed_hosts", "_allowed_hosts",
+        "_host_allowed", "_allowed_nets",
     }
     keep_classes = {"LocalNetOnly", "SameOriginWrites"}
     keep_assign = {
@@ -172,6 +174,54 @@ class AllowedHostsConfigTests(unittest.TestCase):
         # the static core is always there
         self.assertIn("localhost", hosts)
         self.assertIn("127.0.0.1", hosts)
+
+
+def _saddr(family, address):
+    return types.SimpleNamespace(family=family, address=address)
+
+
+class HostAllowlistRegressionTests(unittest.TestCase):
+    """The Host allowlist must not be narrower than the network check:
+    interface addresses of both families and the whole loopback."""
+
+    def setUp(self):
+        self.mw = app_module.SameOriginWrites(_ok_app)
+        self._globals = app_module._allowed_hosts.__globals__
+        saved = self._globals["_IFACE_ALLOWED_HOSTS"]
+        self.addCleanup(lambda: self._globals.__setitem__(
+            "_IFACE_ALLOWED_HOSTS", saved))
+
+    def _stub_ifaces(self, entries):
+        """Force the dynamic cache to rebuild from a stubbed interface list."""
+        self._globals["_IFACE_ALLOWED_HOSTS"] = (0.0, frozenset())
+        return mock.patch.object(psutil, "net_if_addrs",
+                                 return_value={"eth0": list(entries)})
+
+    def _get(self, host):
+        return http_asgi(self.mw, http_scope("/api/state", host=host))[0]
+
+    def test_ipv6_interface_address_passes_host_check(self):
+        with self._stub_ifaces([_saddr(socket.AF_INET6, "2001:db8::10")]):
+            self.assertEqual(self._get("[2001:db8::10]"), 204)
+
+    def test_ipv6_scope_id_is_stripped_from_the_allowlist(self):
+        with self._stub_ifaces([_saddr(socket.AF_INET6, "fe80::1%eth0")]):
+            self.assertIn("fe80::1", app_module._allowed_hosts())
+            self.assertEqual(self._get("[fe80::1]"), 204)
+
+    def test_loopback_beyond_dot_one_passes(self):
+        # LocalNetOnly passes the whole 127.0.0.0/8, so the Host check must
+        # not reject 127.0.0.2 either
+        for host in ("127.0.0.2", "127.42.7.9"):
+            with self.subTest(host=host):
+                self.assertEqual(self._get(host), 204)
+        # IPv4-mapped loopback normalises to plain IPv4 before the check
+        self.assertTrue(app_module._host_allowed("::ffff:127.0.0.7"))
+
+    def test_unknown_non_loopback_ip_is_refused(self):
+        with self._stub_ifaces([_saddr(socket.AF_INET, "192.168.1.50")]):
+            self.assertEqual(self._get("203.0.113.9"), 403)
+            self.assertEqual(self._get("192.168.1.50"), 204)
 
 
 if __name__ == "__main__":

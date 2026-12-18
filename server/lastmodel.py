@@ -1,19 +1,18 @@
-"""Журнал «последней модели» для автозапуска при старте демона.
+"""Journal of the "last model" for the auto-start at daemon boot.
 
-Один маленький JSON-файл ``<DATA_DIR>/last_model.json`` вида
-``{"model": "<id>", "running": true|false}``.  DATA_DIR rsync при деплое не
-трогает и перезагрузка рига его не стирает — ровно то, что нужно автозапуску:
+One small JSON file ``<DATA_DIR>/last_model.json`` shaped
+``{"model": "<id>", "running": true|false}``. DATA_DIR is untouched by the
+deploy rsync and survives a rig reboot — exactly what the auto-start needs:
 
-- start/stop модели пишут сюда (strata.py), поэтому «модель, запущенная
-  последней до выключения сервера» — это состояние журнала на момент
-  выключения;
-- при старте демона (lifespan -> strata.start_resume_thread) журнал
-  сверяется с движком: модель, уже стоящая на порту, принимается в журнал и
-  НЕ запускается повторно; запомненная running-модель (ре)запускается;
-  остановленная — нет.
+- model start/stop write here (strata.py), so "the model started last
+  before the server went down" is the journal's state at shutdown time;
+- at daemon start (lifespan -> strata.start_resume_thread) the journal is
+  checked against the engine: a model already on the port is accepted into
+  the journal and NOT started again; a remembered running model is
+  (re)started; a stopped one is not.
 
-Запись атомарная (tmp + os.replace + fsync каталога) под замком: поток
-автозапуска и start/stop-запросы пишут в файл параллельно.
+Writes are atomic (tmp + os.replace + directory fsync) under a lock: the
+auto-start thread and the start/stop requests write the file in parallel.
 """
 import json
 import threading
@@ -25,12 +24,12 @@ _LOCK = threading.Lock()
 
 
 def path():
-    """Файл журнала в DATA_DIR (переживает деплой и перезагрузку)."""
+    """The journal file in DATA_DIR (survives deploys and reboots)."""
     return config.DATA_DIR / "last_model.json"
 
 
 def read():
-    """``{"model": str, "running": bool}`` либо None (журнала нет или мусор)."""
+    """``{"model": str, "running": bool}`` or None (no journal or garbage)."""
     try:
         data = json.loads(path().read_text())
     except (OSError, json.JSONDecodeError):
@@ -63,16 +62,17 @@ def _write(model_id, running):
             # can leave the journal empty or torn after a reboot
             atomic_write(target, payload, mode=mode)
         except OSError:
-            # Журнал вспомогательный: полный диск или чужой каталог не должны
-            # ронять start/stop — автозапуск просто пойдёт по пустому журналу.
+            # the journal is auxiliary: a full disk or a foreign directory
+            # must not break start/stop — the auto-start simply proceeds on
+            # an empty journal.
             pass
 
 
 def mark_started(model_id):
-    """Start принят: эта модель — кандидат на автозапуск после перезагрузки."""
+    """Start accepted: this model is the auto-start candidate after a reboot."""
     _write(model_id, True)
 
 
 def mark_stopped(model_id):
-    """Stop прошёл: после перезагрузки ничего запускать не надо."""
+    """Stop done: nothing has to be started after a reboot."""
     _write(model_id, False)

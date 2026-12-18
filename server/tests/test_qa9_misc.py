@@ -111,7 +111,7 @@ class ModelSettingsAtomicWriteTests(unittest.TestCase):
             resp = model_settings.write_settings("alpha", self._body())
         # the OSError wrapper is intact: a failed write is a 500, not a crash
         self.assertEqual(getattr(resp, "status_code", 200), 500, resp)
-        self.assertIn("не записать", resp.body.decode("utf-8"))
+        self.assertIn("cannot write", resp.body.decode("utf-8"))
         # the config is untouched and the backup holds the pre-write text
         self.assertEqual(cfg.read_text(encoding="utf-8"), old_text)
         self.assertEqual(bak.read_text(encoding="utf-8"), old_text)
@@ -370,6 +370,75 @@ class VpnCacheTests(unittest.TestCase):
         self.assertTrue(second["up"])
         # both calls rebuilt: an expired entry is never served
         self.assertEqual(len(plain_calls), 2, plain_calls)
+
+    def test_toggle_does_not_keep_a_stale_in_flight_build(self):
+        # A status build that started before a toggle must not be able to
+        # land its pre-toggle value after the toggle's invalidation:
+        # TTLCache.invalidate drops the key's lock, so a get_or_set build
+        # in flight would write its stale value right after the invalidation
+        # and the next poll would serve it for a whole TTL.
+        state = {"up": False}
+        plain_shows: list = []
+        build_started = threading.Event()
+        release_build = threading.Event()
+        results: list = []
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:3] == ["sudo", "-n", "wg-quick"]:
+                state["up"] = cmd[3] == "up"
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if cmd[:4] == ["sudo", "-n", "wg", "show"]:
+                if "latest-handshakes" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, f"peerkey==\t{int(time.time())}\n", "")
+                plain_shows.append(list(cmd))
+                if len(plain_shows) == 1:
+                    # the pre-toggle build: hold it open, then always answer
+                    # "down" no matter what happened while it was held
+                    build_started.set()
+                    self.assertTrue(release_build.wait(timeout=10))
+                    return subprocess.CompletedProcess(
+                        cmd, 1, "", "Interface wg0 is not running")
+                if not state["up"]:
+                    return subprocess.CompletedProcess(
+                        cmd, 1, "", "Interface wg0 is not running")
+                return subprocess.CompletedProcess(cmd, 0, _PLAIN_UP, "")
+            raise AssertionError(f"unexpected subprocess call: {cmd}")
+
+        def build():
+            results.append(("build", vpn.status()))
+
+        def toggle():
+            results.append(("toggle", vpn.set_up(True)))
+
+        with mock.patch.object(vpn, "configured", lambda: True), \
+                mock.patch.object(vpn.subprocess, "run", fake_run):
+            builder = threading.Thread(target=build)
+            builder.start()
+            self.assertTrue(build_started.wait(timeout=10),
+                            "the status build never started")
+            toggler = threading.Thread(target=toggle)
+            toggler.start()
+            # the toggle's invalidation must wait for the in-flight build
+            # instead of landing beside it (a moment is enough for set_up to
+            # reach wg-quick and the invalidation with fakes this fast)
+            time.sleep(0.3)
+            self.assertTrue(toggler.is_alive(),
+                            "set_up raced past the in-flight build")
+            release_build.set()
+            builder.join(timeout=10)
+            toggler.join(timeout=10)
+            self.assertFalse(builder.is_alive())
+            self.assertFalse(toggler.is_alive())
+            by_kind = dict(results)
+            # the toggle's own answer reflects the new state...
+            self.assertTrue(by_kind["toggle"]["up"], by_kind)
+            # ...and the stale pre-toggle build did not survive the
+            # invalidation: the cache (and every later poll) sees up
+            self.assertTrue(vpn.status()["up"])
+            cached = vpn._CACHE.get(vpn._STATUS_KEY)
+            self.assertIsNotNone(cached)
+            self.assertTrue(cached["up"])
 
 
 if __name__ == "__main__":
