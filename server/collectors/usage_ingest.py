@@ -1,7 +1,6 @@
 """The ledger worker: metrics sampling, energy integration, journaling.
 
-Split out of collectors/usage.py (pure refactoring, zero behavior change):
-the 5 s tick that samples the engine's finished-request history and the
+The 5 s tick that samples the engine's finished-request history and the
 power collectors, journals requests (dedup, reset guard, rollup deltas),
 integrates GPU/CPU energy, prunes old rows and keeps the starter-scan
 caches (parallel slots, model aliases) the speed split depends on.
@@ -126,13 +125,9 @@ def _add_energy(hour_ts: int, gpu_wh: float = 0.0, cpu_wh: float = 0.0,
 
 
 # configs change rarely; the worker must not walk the starter dir every 5 s
-# tick. A failed scan (unreadable starter dir / engine poll) is not an empty
-# alias list, and an empty successful one must not be rescanned every tick
-# either: the old truthiness cache check (`if _ALIAS_CACHE["map"] and …`)
-# never hit on an empty map, so an unreadable starter directory made every
-# tick rescan and re-poll the engine through list_models(). Same shape as
-# _PAR_MAP: failures cache for _ALIAS_FAIL_TTL_SEC only, successes
-# (including an empty list) for the full TTL.
+# tick. Same shape as _PAR_MAP: failures cache for _ALIAS_FAIL_TTL_SEC only,
+# successes (including an empty list) for the full TTL — an empty successful
+# scan must not be rescanned every tick either.
 _ALIAS_TTL_SEC = 300.0
 _ALIAS_CACHE: dict = {"ts": None, "map": {}, "ok": True}
 _ALIAS_FAIL_TTL_SEC = 5.0
@@ -211,12 +206,11 @@ def _resolve_model(name: str) -> str:
 
 
 def _migrate_model_names() -> None:
-    """Rename journal rows written under an engine file spelling (before the
-    alias resolver existed) to the starter-list id, so the existing history
-    — the setup engines' benchmark runs — joins in the Models tab too.
-    Idempotent: once renamed, the old spelling has no rows left to match.
-    requests.id remains the dedup key, so engine ids re-offered after the
-    rename still no-op.
+    """Rename journal rows written under an engine file spelling to the
+    starter-list id, so the existing history — the setup engines' benchmark
+    runs — joins in the Models tab too. Idempotent: once renamed, the old
+    spelling has no rows left to match. requests.id remains the dedup key, so
+    engine ids re-offered after the rename still no-op.
 
     agg_model/agg_speed are keyed by model, so a plain UPDATE OR REPLACE would
     replace the destination row and lose its counters when both spellings
@@ -456,11 +450,11 @@ def _rebuild_agg(con, par_map=None, refresh_speed: bool = True) -> None:
 
 # a reset must outlive the poll that follows it: the engine keeps a deque of
 # finished requests (maxlen 500) and re-offers every id in it, so rows a reset
-# deleted came straight back on the next tick. The guard is persistent
+# deleted would come straight back on the next tick. The guard is persistent
 # (reset_guard table) and every reset MERGES its ids into it — two resets in a
 # row must not resurrect the first one's rows. It is cleaned only by age
-# (retention), never by a reset. The cap is only a historical bound on the
-# fast-path memory: the guard table itself carries every id a reset deleted.
+# (retention), never by a reset. The cap is only a bound on the fast-path
+# memory: the guard table itself carries every id a reset deleted.
 _RESET_IDS_CAP = 10000
 _RESET_IDS: set = set()
 
@@ -684,15 +678,13 @@ def _fetch_metrics():
     """The engine's finished-request history.
 
     `?requests=all` asks for the engine's whole history deque (maxlen 500,
-    server.py `self.history`); the default answer exposes only the last 12.
-    The worker ticks every 5 s and the journal's busiest measured 5 s window
-    held 11 completions — one record under the default ring's cap, so a
-    slightly heavier burst would rotate unfinished records out of sight for
-    good. With the full deque, losing a record needs 500+ completions inside
-    one 5 s tick (100 req/s sustained) — far beyond what a 16-slot engine
-    produced. Re-fetching records already journaled is harmless: the insert
-    is an upsert keyed by the engine's request id (a re-fetched row only
-    backfills its slot proof via COALESCE)."""
+    server.py `self.history`); the default answer exposes only the last 12,
+    which a 5 s tick's completions can overflow — losing records for good.
+    With the full deque, losing a record needs 500+ completions inside one
+    5 s tick, far beyond what a 16-slot engine produced. Re-fetching records
+    already journaled is harmless: the insert is an upsert keyed by the
+    engine's request id (a re-fetched row only backfills its slot proof via
+    COALESCE)."""
     import urllib.request
     try:
         req = urllib.request.Request(config.STRATA_METRICS + "?requests=all",
@@ -710,8 +702,8 @@ def _cpu_power_w(now: float):
     RIG_WEB_CPU_POWER_CMD replaces the whole command: another machine may
     read package power through a different tool or without sudo. Contract
     for a replacement: the LAST non-empty line of stdout carries the reading
-    as a single number. The parser reads that line and nothing else — the
-    old «last number anywhere in stdout» could pick up a numeric header, a
+    as a single number. The parser reads that line and nothing else — a
+    «last number anywhere in stdout» could pick up a numeric header, a
     trailing average or another column instead of the data row.
     """
     if config.FAKE:
@@ -798,13 +790,11 @@ def _prune_old_rows(par_map=None) -> int:
             break
     # the speed windows follow the raw journal's models (see above), and the
     # reset guard is cleaned only by age, never by a reset. The guard's cut
-    # is 2× the raw retention on purpose: an engine idle longer than the
-    # retention with a short deque used to have its guard ids removed at the
-    # very moment its raw rows went — and a rig-web restart (empty in-memory
-    # _RESET_IDS) then let the engine's deque re-offer those ids straight
-    # back into the journal. The table stays small (one row per deleted id,
-    # bounded by the journal size per reset), so the extra lifetime costs
-    # nothing worth protecting.
+    # is 2× the raw retention on purpose: if the guard ids were removed at the
+    # very moment the raw rows went, a rig-web restart (empty in-memory
+    # _RESET_IDS) would let the engine's deque re-offer those ids straight
+    # back into the journal. The table stays small (one row per deleted id),
+    # so the extra lifetime costs nothing worth protecting.
     guard_cut = time.time() - 2 * _RETENTION_DAYS * 86400
     with _db_lock, _db(par_map) as con:
         con.execute(
@@ -862,29 +852,24 @@ def _worker_loop(stop_event=None):
                 power = sum(g["power_w"] for g in measured)
                 if last_gpu is not None and 0 < now - last_gpu < 4 * _TICK_SEC:
                     # attribute the whole interval to the hour it started in:
-                    # the old code put a span crossing an hour boundary into
-                    # the later bucket, systematically shifting energy
+                    # a span crossing an hour boundary must not land in the
+                    # later bucket
                     _add_energy(_hour_start(last_gpu),
                                 gpu_wh=power * (now - last_gpu) / 3600.0,
                                 gpu_s=now - last_gpu)
                 last_gpu = now
-            # 3. CPU energy — every second tick. Two clocks: the hold window is
-            #    measured from the last REAL sample (a held value must not
-            #    extend its own validity — updating the origin on skipped
-            #    ticks made the 30 s hold never expire and a runtime
-            #    turbostat/sudo failure integrate stale watts indefinitely),
-            #    and the cursor advances only when energy was actually added,
-            #    so a longer outage integrates nothing instead of last_cpu*Δt
-            #    forever
+            # 3. CPU energy — every second tick. Two clocks: the hold window
+            #    is measured from the last REAL sample (a held value must not
+            #    extend its own validity), and the cursor advances only when
+            #    energy was actually added, so a longer outage integrates
+            #    nothing instead of last_cpu*Δt forever.
             #
-            # The step is isolated on purpose: a malformed RIG_WEB_CPU_POWER_CMD
-            # makes shlex.split raise ValueError OUTSIDE _cpu_power_w's own
-            # try, and the exception used to escape to the tick's generic
-            # handler — every tick died here, skipping the prune and the
-            # dirty-speed refresh at the end of the tick, so retention silently
-            # stopped while the log stayed quiet (the 10 s throttle hides a
-            # per-tick failure). Only the CPU energy step is skipped now; the
-            # cursor simply restarts once the command is fixed.
+            # The step is isolated on purpose: a malformed
+            # RIG_WEB_CPU_POWER_CMD makes shlex.split raise ValueError
+            # OUTSIDE _cpu_power_w's own try; letting that escape to the
+            # tick's generic handler would skip the prune and the dirty-speed
+            # refresh at the end of the tick. Only the CPU energy step is
+            # skipped; the cursor restarts once the command is fixed.
             if tick % _CPU_EVERY == 0:
                 try:
                     w = _cpu_power_w(now)
@@ -925,9 +910,9 @@ def _worker_loop(stop_event=None):
             _migrate_dirty_names()
         except Exception:
             # never let one bad tick kill the ledger thread — but never
-            # swallow it either: a bare `pass` here cost a silent hole in the
-            # journal (a whole tick's requests gone with no trace at all).
-            # One traceback per _LOG_EVERY seconds, the events.py throttle.
+            # swallow it either: a bare `pass` would leave a silent hole in
+            # the journal. One traceback per _LOG_EVERY seconds, the
+            # events.py throttle.
             err_now = time.monotonic()
             if err_now - _last_err_log > _LOG_EVERY:
                 _last_err_log = err_now

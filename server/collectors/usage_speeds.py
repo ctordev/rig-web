@@ -1,16 +1,15 @@
 """The GEN/slot speed windows: span recovery, path split, agg_speed refresh.
 
-Split out of collectors/usage.py (pure refactoring, zero behavior change):
-the rolling per-path windows the Models tab quotes. Everything here is a
+The rolling per-path windows the Models tab quotes. Everything here is a
 function of (connection, rows, starter-declared slots) — no db state, no
 locks: the caller holds _db_lock and resolves `pars` before it.
 """
 import math
 
 
-# the speed window is the task's, per path: the last 1000 GEN uses AND the
-# last 1000 slot uses of each model, counted independently — two indexed
-# queries fetch each path's own window, no shared row budget
+# the speed window is per path: the last 1000 GEN uses AND the last 1000
+# slot uses of each model, counted independently — two indexed queries
+# fetch each path's own window, no shared row budget
 _WINDOW_USES = 1000
 # a finite but absurd timing (1e308 and friends) is a broken record, not a
 # real measurement: keeping it would let a few rows overflow the rollups to
@@ -43,15 +42,11 @@ def _spans(rows) -> list:
     The engine's `time` is the admission instant and the phases run in order:
     the prompt is read in [ts, ts + prompt_ms], then the tokens stream — that
     second interval is the span. `decode_ms` makes it exact. Some engines
-    leave `decode_ms` null (or 0) on requests they end by `length`: 5 of the
-    336k run's 34 uses, 286 of inkling's 294. Only `duration_s` (the whole
-    request's wall time) and `prompt_ms` remain there, so the span is
-    recovered as [ts + prompt_ms, ts + duration_s]. Verified on the rig's
-    /metrics?requests=all: `duration_s` equals (prompt_ms + decode_ms)/1000 on
-    every row that carries both (27.9 s == 1.448 + 26.450 s and so on), i.e.
-    the same interval to the 0.1 s `duration_s` is rounded to. A row with
-    neither number cannot be placed in time and stays out of the window; its
-    tokens are still in the ledger."""
+    leave `decode_ms` null (or 0) on requests they end by `length`; only
+    `duration_s` (the whole request's wall time) and `prompt_ms` remain
+    there, so the span is recovered as [ts + prompt_ms, ts + duration_s].
+    A row with neither number cannot be placed in time and stays out of the
+    window; its tokens are still in the ledger."""
     out = []
     for row in rows:
         try:
@@ -163,17 +158,11 @@ def _refresh_speed(con, model: str, par: int | None) -> None:
     the slot path even when its decode interval happens not to overlap
     another's.
 
-    The window is the task's, per path: the last 1000 GEN uses AND the last
-    1000 slot uses of this model, each counted on its own. Two indexed
-    queries fetch them (requests_gen_ts / requests_slot_ts), so the window is
-    1000 uses of THAT path whatever the traffic mix is — one 2000-row fetch
-    of the model used to starve the slot window on GEN-heavy traffic (1500
-    GEN + 500 slot uses left the slot path with 500 of the 1000 it deserves).
-    Rows with no journaled slot keep the time split inside the GEN pool: an
-    unsampled slot-path request still overlaps another, a lone one did go
-    through GEN. Models with no slot journaled at all (history from before
-    the column, telemetry that never caught a request) keep the plain
-    component split over their newest rows.
+    The window is per path: the last 1000 GEN uses AND the last 1000 slot
+    uses of this model, each counted on its own; two indexed queries fetch
+    them (requests_gen_ts / requests_slot_ts). Rows with no journaled slot
+    keep the time split inside the GEN pool. Models with no slot journaled
+    at all keep the plain component split over their newest rows.
 
     A starter that declares 0/1 slots cannot decode two requests at once, so
     for it the whole window is one GEN path (multi stays empty) — its
@@ -304,9 +293,7 @@ def _refresh_all_speeds(con, pars: dict) -> None:
 
     `pars` (the starter-declared slot counts) is resolved by the caller: the
     lookup walks the run-*.sh directory and may poll the engine, which has no
-    business happening under the db lock. The four call sites (the migration's
-    speed chain, its rebuilt-agg branch, _refresh_dirty_speeds and
-    _rebuild_agg's refresh) all did this loop inline; one helper keeps them
-    from drifting apart."""
+    business happening under the db lock. One helper for every call site
+    keeps them from drifting apart."""
     for (mo,) in con.execute("SELECT DISTINCT model FROM requests"):
         _refresh_speed(con, mo, pars.get(mo))

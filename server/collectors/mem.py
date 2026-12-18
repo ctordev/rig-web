@@ -47,8 +47,7 @@ def _hugepages_mib(info: dict) -> int | None:
 
     AnonHugePages alone only counts THP-backed anonymous memory; on the rig the
     engine maps its weights into the explicit hugetlbfs pool
-    (HugePages_Total × Hugepagesize), which that counter does not see — so the
-    card read ~0 exactly while the model was resident in huge pages.
+    (HugePages_Total × Hugepagesize), which that counter does not see.
 
     ``None`` when the kernel exports neither counter: no reading is not zero.
     """
@@ -82,8 +81,8 @@ def collect() -> dict:
         # never the synthetic profile the fake collector would return
         return {"total_gib": 0.0, "used_gib": 0.0, "avail_gib": 0.0,
                 "swap_used_gib": 0.0,
-                # null, not 0: a missing reading is a gap, and the int here
-                # floated against the float contract of every other branch
+                # null, not 0: a missing reading is a gap, and None keeps the
+                # block's float contract
                 "hugepages_mib": None}
     total_kb = info.get("MemTotal", 0)
     avail_kb = info.get("MemAvailable")
@@ -92,7 +91,7 @@ def collect() -> dict:
     swap_total = info.get("SwapTotal", 0)
     swap_free = info.get("SwapFree", 0)
     # each field stands on its own: a missing counter zeroes that number, not
-    # the whole block (the old catch-all also swallowed total_gib)
+    # the whole block
     return {
         "total_gib": _gib(total_kb),
         "used_gib": _gib(max(0, total_kb - avail_kb)),

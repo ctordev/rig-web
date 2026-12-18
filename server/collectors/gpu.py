@@ -29,13 +29,12 @@ from ._util import read_int, run_tool, which_cached, which_forget
 
 _log = logging.getLogger("rig-web.gpu")
 
-# nvidia-smi costs a fork + NVML init per call (measured: ~25 ms wall, most
-# of it in the child); the amdgpu sysfs walk is cheap but still hits several
-# files per card. The hub asks at 2 Hz and the usage worker at 0.2 Hz — with-
-# out a shared cache that is ~2.2 child processes per second, forever. A 1 s
-# TTL collapses them to ~1/s; GPU power moves far slower than that. The lock
-# guards only the cache slots: detection runs without it, so a hung
-# nvidia-smi delays its own caller, not every GPU reader.
+# nvidia-smi costs a fork + NVML init per call (~25 ms wall); the amdgpu
+# sysfs walk is cheap but hits several files per card. The hub asks at 2 Hz
+# and the usage worker at 0.2 Hz, so a 1 s shared TTL collapses them to ~1/s;
+# GPU power moves far slower than that. The lock guards only the cache slots:
+# detection runs without it, so a hung nvidia-smi delays its own caller, not
+# every GPU reader.
 _GPU_LOCK = threading.Lock()
 _GPU_CACHE_SEC = 1.0
 _GPU_CACHE: dict = {"ts": 0.0, "data": None}
@@ -47,17 +46,11 @@ _SMI_WHICH_SEC = 60.0
 _SMI: dict = {"path": None, "checked": float("-inf")}
 
 # PCIe link throughput (rx/tx) comes from NVML in-process: nvidia-smi
-# --query-gpu has no throughput field, and a dmon call would be a second
-# fork on every tick. ctypes keeps the venv dependency-free — the pynvml
-# package wraps the same calls. Counter ids from nvml.h:
+# --query-gpu has no throughput field. Counter ids from nvml.h:
 # NVML_PCIE_UTIL_TX_BYTES = 0, NVML_PCIE_UTIL_RX_BYTES = 1; the answer is
-# KB/s. Consumer cards may not support the counters: that reads as a null
-# field, not as zero (the same rule as a missing temperature sensor).
-# Verified against the NVML docs (nvmlDeviceGetPcieThroughput): the unit is
-# KB per second, so the /1024.0 below yields MiB/s — matching the rest of
-# the card's MiB fields. Had the unit been 1000-byte KB, the values would
-# be off by ≤2.4%, not by 1024×; the rig's busy-decode numbers (rx≈210 MiB/s)
-# line up with the docs, so the divisor stays.
+# KB/s, so the /1024.0 below yields MiB/s. Consumer cards may not support
+# the counters: that reads as a null field, not as zero (the same rule as a
+# missing temperature sensor).
 _NVML_LOCK = threading.Lock()
 _NVML: dict = {"lib": None, "tried": False, "fail_at": 0.0}
 # a failed nvmlInit is not necessarily permanent (driver reload, module
@@ -129,10 +122,8 @@ def _nvml():
 
 # A card's PCIe throughput source exists when its counters answered at least
 # once (NVML for NVIDIA, RSMI for AMD). Sticky on purpose: a busy driver can
-# miss one read, but the CHART must not blink in and out — once a card
-# answered, the chart stays. A card that never answers keeps False and its
-# PCIe charts are hidden in the UI (a missing source is not an empty reading,
-# which is what the user asked for).
+# miss one read, but the chart must not blink in and out. A card that never
+# answers keeps False and its PCIe charts are hidden in the UI.
 _PCIE_OK: dict[str, bool] = {}
 
 # RSMI (librocm_smi64) is the AMD source of PCIe traffic — the one btop uses
@@ -212,7 +203,7 @@ def _bdfid(slot: str) -> int | None:
     """`0000:81:00.0` -> RSMI's bdfid (domain<<32 | bus<<8 | dev<<3 | fn).
 
     Returns None for an unparseable slot; 0 is a valid bdfid and must not be
-    confused with a failure (the old ``_bdfid(...) or -1`` did exactly that).
+    confused with a failure.
     """
     try:
         parts = str(slot).split(":")
@@ -274,11 +265,8 @@ def _pcie_counters(lib, cards: list[dict]) -> None:
 
     rx = host -> GPU (the engine streams experts from RAM over the link),
     tx = GPU -> host. Best effort per card: a card that does not answer NVML
-    keeps nulls, and so does the whole list when NVML is unavailable —
-    rx=215917, tx=31396 KB/s is what a busy decode looks like on a V100
-    (rx dominates: the expert cache streams over the link).
-
-    The handle lookup uses nvmlDeviceGetHandleByIndex_v2 with explicit ctypes
+    keeps nulls, and so does the whole list when NVML is unavailable. The
+    handle lookup uses nvmlDeviceGetHandleByIndex_v2 with explicit ctypes
     signatures; a missing symbol or a bad call is contained per card.
     """
     for g in cards:
@@ -317,13 +305,10 @@ _NAME_CACHE: dict = {}
 _LSPCI = config.LSPCI or None
 
 # nvidia-smi is the one collector that can wedge: a driver hiccup makes it
-# exit non-zero, a wedged one hangs until the timeout expires. Both used to
-# read as "no cards", so the GPU cards vanished on exactly the ticks the rig
-# is watched under load, and a hang re-paid its 2 s timeout every tick inside
-# the sequential snapshot pipeline. So a failure keeps the last good answer
-# for a grace window and blocks the next launch for a backoff period.  The
-# topology (idx/name/vendor_idx) is kept indefinitely; after the grace window
-# only the dynamic readings become null.
+# exit non-zero, a wedged one hangs until the timeout expires. So a failure
+# keeps the last good answer for a grace window and blocks the next launch
+# for a backoff period. The topology (idx/name/vendor_idx) is kept
+# indefinitely; after the grace window only the dynamic readings become null.
 _NV_LOCK = threading.Lock()
 _NV_GRACE_SEC = 10.0   # serve the last good card list this long after a failure
 _NV_BACKOFF_SEC = 5.0  # ... and re-launch nvidia-smi no sooner than this

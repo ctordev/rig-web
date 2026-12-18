@@ -3,8 +3,7 @@
 REGISTRY is the dispatch the events loop runs on every tick: one
 (collect, extract, fallback) triple per /api/state block. A collector that
 raises — or a payload missing a field — degrades to that block's neutral
-fallback instead of killing the whole snapshot: the hub keeps ticking and
-/api/state keeps its full shape.
+fallback: the hub keeps ticking and /api/state keeps its full shape.
 """
 import copy
 import logging
@@ -17,11 +16,9 @@ from ._util import Throttled
 
 _log = logging.getLogger("rig-web.collectors")
 
-# Serialises a whole tick. The hub thread collects at 2 Hz and /api/state's
-# startup fallback (or a test) may collect at the same moment; most collectors
-# keep deltas in module state, so two interleaved passes read each other's
-# baseline and one of them divides a tiny interval — a wild rate spike plus a
-# corrupted baseline for the next tick.
+# Serialises a whole tick: the hub thread and a /api/state fallback (or a test)
+# may collect at the same moment, and interleaved passes would read each
+# other's delta baselines — a wild rate spike plus a corrupted baseline.
 _SNAPSHOT_LOCK = threading.Lock()
 
 # A failing collector is logged once a minute, not on every tick: one dead
@@ -87,10 +84,8 @@ def _comfy(d: dict) -> dict:
     return {"comfy": {"progress": d["progress"]}}
 
 
-# The fallback blocks use exactly the same shape as the normal extractors.
-# They live in one place so a new field cannot be added to a collector (and
-# the frontend contract) while the degraded snapshot silently keeps the old
-# shape.
+# The fallback blocks share the extractors' shape; keeping them in one place
+# stops a new collector field from silently missing from the degraded snapshot.
 _BLOCKS = {
     "cpu": {"load1": 0.0, "load5": 0.0, "load15": 0.0,
             "cores_pct": [], "temp_c": None},
@@ -113,15 +108,13 @@ _BLOCKS = {
             "port": config.ENGINE_PORT,
             # the degraded path cannot know the daemon's guards: a null here
             # is the honest reading, and the hub stamps the live guard onto
-            # every snapshot it builds (G4 — the collectors no longer see
-            # the control plane)
+            # every snapshot it builds
             "loading": None,
         },
         "monitor": None,
     },
-    # the fallback must carry every key comfy.progress_snapshot() emits —
-    # `status_updated` (the last /ws status frame) was missing here, so a
-    # degraded snapshot differed in shape from a live one
+    # the fallback must carry every key comfy.progress_snapshot() emits: a
+    # degraded snapshot must not differ in shape from a live one
     "comfy": {"progress": {
         "state": "idle", "prompt_id": None, "node": None, "value": 0,
         "max": 0, "pct": None, "updated": 0.0, "status_updated": 0.0,
@@ -158,8 +151,8 @@ def fallbacks() -> dict:
     """A deep copy of the neutral blocks, keyed like ``collect_snapshot()``.
 
     The app's degraded state and the registry fallbacks share this single
-    source of truth, so e.g. ``disk.fs``, ``procs`` and ``comfy.progress.
-    node_class`` cannot go missing from one of the two paths.
+    source of truth, so no block field can go missing from one of the two
+    paths.
     """
     blocks = copy.deepcopy(_BLOCKS)
     # config is static in production, but keeping the port live makes the
@@ -169,7 +162,7 @@ def fallbacks() -> dict:
 
 
 def collect_snapshot() -> dict:
-    """Collect all collectors into the /api/state payload shape (TASK.md).
+    """Collect all collectors into the /api/state payload shape.
 
     Serialised: see _SNAPSHOT_LOCK.
     """

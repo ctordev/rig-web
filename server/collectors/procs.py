@@ -34,8 +34,7 @@ def _read_process_table() -> tuple[list[dict], int]:
     attrs = ["pid", "name", "cpu_percent", "memory_percent", "memory_info",
              "create_time"]
     # Note (known, kept as is): a process seen for the first time has no
-    # cpu_percent baseline yet, so the very first walk can read 0.0 for it;
-    # every later walk measures the real delta against it.
+    # cpu_percent baseline yet, so the very first walk can read 0.0 for it.
     for p in psutil.process_iter(attrs):
         total += 1
         try:

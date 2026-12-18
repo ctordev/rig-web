@@ -18,11 +18,9 @@ from . import procs
 from ._util import RateTracker, TTLCache
 
 # Shared state; collectors.collect_snapshot() holds one lock around the whole
-# tick, so the hub thread and the /api/state fallback never interleave here
-# (a double sample would divide one interval by the other's timestamp).
+# tick, so the hub thread and the /api/state fallback never interleave here.
 # Only the per-process table state lives here: the disk rates are keyed per
-# device in _DISK_RATE (a vanished disk must not subtract from a sum), and
-# the aggregate ts/r/w/io keys this dict used to carry were never read.
+# device in _DISK_RATE (a vanished disk must not subtract from a sum).
 _PREV = {"proc_ts": 0.0, "proc_ready": False, "proc": {}, "top": []}
 _MIB = 2048.0  # 512-byte sectors per MiB (diskstats fields 5/9 are sectors)
 _TOP_N = 5
@@ -40,9 +38,9 @@ _PROC_SNAP_TS = 0.0
 # question — which processes move data — and on an idle disk the answer is
 # nobody (measured: one walk over this host's ~600 processes costs 30-45 ms)
 _IDLE_MIB_S = 1.0
-# ... and while the disk IS busy the walk still runs at most once a second:
-# at 2 Hz it was 5-9 % of a core, permanently, in the most IO-heavy phase.
-# Rates are divided by the real gap between two walks, never by the tick.
+# ... and while the disk IS busy the walk still runs at most once a second
+# (at 2 Hz the walk cost 5-9 % of a core permanently). Rates are divided by
+# the real gap between two walks, never by the tick.
 _PROC_MIN_SEC = 1.0
 # Stacked/virtual devices sit on a physical disk and their IO is already
 # counted on it (and in the parent disk's aggregate): summing them next to
@@ -62,7 +60,7 @@ _PSEUDO_FS = {"squashfs", "tmpfs", "devtmpfs", "efivarfs", "proc", "sysfs",
               "securityfs", "pstore", "bpf", "tracefs", "fusectl",
               "mqueue", "hugetlbfs", "configfs", "devpts", "binfmt_misc"}
 # The boot partitions are system furniture, not storage a model lives on:
-# the card lists data disks only (the user asked /boot/efi away)
+# the card lists data disks only.
 _BOOT_MOUNTS = {"/boot", "/boot/efi", "/efi"}
 # statvfs is cheap but not free, and capacity changes on a seconds/minutes
 # scale; 8 s keeps the card fresh without calling it twice per SSE tick.
@@ -233,8 +231,7 @@ def _process_rates_from_snapshot(now, prev_proc):
                      "write_mib_s": round(w_rate, 1)})
     rows.sort(key=lambda x: -(x["read_mib_s"] + x["write_mib_s"]))
     # the busiest readers/writers, whatever their name: the table is about
-    # the disk, not about the engine (the UI still highlights strata rows,
-    # but the ranking is honest and a backup/rsync gets its place)
+    # the disk, not about the engine
     return rows[:_TOP_N], proc_map, sample_ts
 
 
@@ -248,7 +245,7 @@ def _refresh_top(now: float, result: dict, total_rate: float) -> None:
     """Fill result["top"] with per-process rates, at most once per _PROC_MIN_SEC.
 
     A skipped tick keeps the previous table: it is under a second old, and
-    blanking it twice a second made the load readout blink.
+    blanking it twice a second makes the load readout blink.
     """
     prev = _PREV
     if total_rate < _IDLE_MIB_S:

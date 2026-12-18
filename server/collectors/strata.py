@@ -47,15 +47,12 @@ _SLOT_MAP: dict = {}
 _SLOT_MAP_LOCK = threading.Lock()
 _SLOT_MAP_CAP = 4000      # bound the map: drop the oldest entries past it
 # The engine wrapper gates rates.answer_tok_s (= live.tok_s) on the state of
-# the MOST RECENTLY started request: while that request is still reading its
-# prompt the field is null even when every other slot decodes at full speed,
-# and the chart zero-fills the null — the speed line stands still exactly
-# when several streams run at once (the 2026-12-17 report). Strata's own TUI
-# does not use the gated field: it derives the aggregate from the delta of
-# rates.output_tokens_server_counter between consecutive samples
-# (terminal/strata_cli/monitor.py, with_aggregate_rate). Same trick here:
-# _RATE_PREV holds the previous sample, _note_answer_rate() folds each new
-# telemetry snapshot into rates.answer_tok_s.
+# the MOST RECENTLY started request: while it is still reading its prompt the
+# field is null even when every other slot decodes at full speed, and the
+# chart zero-fills the null. Strata's own TUI derives the aggregate instead
+# from the delta of rates.output_tokens_server_counter between consecutive
+# samples; same trick here: _RATE_PREV holds the previous sample,
+# _note_answer_rate() folds each new telemetry snapshot into rates.answer_tok_s.
 _RATE_PREV: dict | None = None
 _RATE_MAX_DT_S = 30.0
 # /metrics `live` fields the progress card shows: the operation's phase, its
@@ -69,43 +66,36 @@ _threads_lock = threading.Lock()
 _threads_started = False
 # the hub ticks at 2 Hz: one engine poll per second is plenty
 _ENGINE_CACHE_SEC = 1.0
-# The engine cache used to have no age check of its own: the poller thread
-# refreshed it every second, and a poller that died (or a machine-wide stall)
-# froze the engine block in the UI forever — a stale «up» kept feeding
-# start/stop decisions with an answer that stopped being real. The monitor
-# cache has the same protection (_MONITOR_STALE_SEC); the engine gets one
-# too: past this age the tick reports the state as unknown (known=False)
-# instead of the frozen answer. Generous on purpose — a healthy poller
-# refreshes at least every _ENGINE_CACHE_SEC + one 1 s poll timeout.
+# Without an age check a dead poller (or a machine-wide stall) would freeze
+# the engine block in the UI forever — a stale «up» feeding start/stop
+# decisions. Past this age the tick reports the state as unknown (known=False),
+# like the monitor cache's _MONITOR_STALE_SEC. Generous on purpose: a healthy
+# poller refreshes at least every _ENGINE_CACHE_SEC + one 1 s poll timeout.
 _ENGINE_STALE_SEC = 5.0
 # a failing poller must leave a trace but not flood the log (the usage.py
 # throttle): one traceback per _ENGINE_LOG_SEC
 _ENGINE_LOG_SEC = 30.0
 _last_engine_err_log = 0.0
 _last_engine_stale_log = 0.0
-# C12: the telemetry worker's failures used to be swallowed silently
-# (`except Exception: pass`) — a dead monitor left no trace in the journal.
-# Same throttle as the engine poller: one traceback per _ENGINE_LOG_SEC.
+# One traceback per _ENGINE_LOG_SEC, the same throttle as the engine poller:
+# a dead monitor must leave a trace, not flood the log.
 _last_worker_err_log = 0.0
 # guards the engine/parallel caches; never held across network or file I/O
 _ENGINE_LOCK = threading.Lock()
 _ENGINE_CACHE = {"ts": 0.0, "data": None}
 # `parallel` the model's starter config declares, keyed by model id:
-# /v1/models does not report it for slot-less models and the config JSON
-# sits on disk, so it is resolved once per model, not once per collect.
-# The entries expire though: a config edited on the rig (a new parallel,
-# a rewritten starter) must reach the Strata tab without a service restart —
-# the model list rescans every 3 s, this cache must not lag it forever.
+# /v1/models does not report it for slot-less models. Resolved once per
+# model, but the entries expire: a config edited on the rig must reach the
+# Strata tab without a service restart.
 _PARALLEL_CACHE: dict = {}
 _PARALLEL_CACHE_SEC = 30.0
 
 
 def _fake():
-    # The engine snapshot is derived from the shared fake fixtures
-    # (fakes.py), so it cannot drift from the model list any more —
-    # the two used to be copies kept in sync by hand.  The monitor block
-    # mirrors the full MonitorSnapshot shape (types in web/src/api.ts): the
-    # fake UI exercises the same fields the real /v1/telemetry carries.
+    # The engine snapshot is derived from the shared fake fixtures (fakes.py)
+    # so it cannot drift from the model list. The monitor block mirrors the
+    # full MonitorSnapshot shape (types in web/src/api.ts): the fake UI
+    # exercises the same fields the real /v1/telemetry carries.
     t = time.time()
     util = 60.0 + 30.0 * math.sin(t / 7.0)
     cur = fakes.fake_current()
@@ -216,9 +206,7 @@ def _fake():
             },
             "devices": [
                 {"index": i, "name": "V100-SXM2-32GB",
-                 # MonitorDevice.mem_* are bytes (the UI formats GiB);
-                 # the fake used to carry MiB, so the Strata tab read
-                 # "0.0 / 0 ГиБ" on every card.
+                 # MonitorDevice.mem_* are bytes (the UI formats GiB)
                  "mem_used": int((16000 + 8000 * (0.5 + 0.5 * math.sin(t / 23.0 + i))) * 2**20),
                  "mem_total": 32768 * 2**20,
                  "util": round(max(0.0, 50.0 + 40.0 * math.sin(t / 9.0 + i * 1.3)), 1),
@@ -259,7 +247,7 @@ def _fake():
 def _engine_result(*, up: bool, known: bool, reason: str,
                    model_id: str = "", state: str = "down",
                    context: int = 0, parallel: int = 0) -> dict:
-    """K1 engine state: every answer carries up/known/reason and identity."""
+    """Engine state: every answer carries up/known/reason and identity."""
     return {
         "up": bool(up),
         "known": bool(known),
@@ -274,8 +262,8 @@ def _engine_result(*, up: bool, known: bool, reason: str,
 
 def _engine_failure(reason: str) -> dict:
     # known=False means "do not make a destructive decision on this answer":
-    # only ECONNREFUSED proves that nothing is listening on the port.  `state`
-    # stays the old coarse value; `known`/`reason` carry the distinction.
+    # only ECONNREFUSED proves that nothing is listening on the port. `state`
+    # stays coarse; `known`/`reason` carry the distinction.
     return _engine_result(up=False, known=False, reason=reason, state="down")
 
 
@@ -328,9 +316,9 @@ def _poll_engine():
     """GET /v1/models with a short timeout, cached for 1 s. Engine dict.
 
     Returns a copy on both the hit and the miss: the cached object is shared
-    by every caller, so no consumer may patch it in place.  The cache stamp is
-    taken *after* the HTTP request finishes — stamping before it made a slow
-    answer look fresher than it was.
+    by every caller, so no consumer may patch it in place. The cache stamp is
+    taken *after* the HTTP request finishes (stamping before it would make a
+    slow answer look fresher than it was).
     """
     now = time.monotonic()
     with _ENGINE_LOCK:
@@ -346,7 +334,7 @@ def _poll_engine():
 
 
 def _poll_engine_fresh():
-    """Uncached /v1/models poll implementing the K1 known/reason contract.
+    """Uncached /v1/models poll implementing the known/reason contract.
 
     The cache's age check lives in the cache readers (_engine_snapshot /
     _poll_engine): this path never serves cached data, so it cannot go stale
@@ -411,19 +399,15 @@ def _poll_engine_fresh():
 def _engine_snapshot() -> dict:
     """The engine block for the hub tick: the cache only, never inline I/O.
 
-    The poll used to run in the tick thread itself: a silent engine (model
-    load, restart, a machine paging under RAM pressure) then cost the full
-    1.0 s timeout on nearly every tick — the 2 Hz cadence dropped to ~1 Hz
-    and every chart on every tab lost points while the load ran. The poller
-    thread pays that timeout instead; the tick takes whatever the cache
-    holds, at most one poll-cycle stale (the inline poll capped it the same
-    way via _ENGINE_CACHE_SEC). Only the very first call fetches inline so
-    the first frame is not empty — a stopped engine refuses instantly.
+    A poll in the tick thread would cost the full 1.0 s timeout on nearly
+    every tick whenever the engine is silent (model load, restart, RAM
+    pressure), so the poller thread pays that timeout instead; the tick takes
+    whatever the cache holds, at most one poll-cycle stale. Only the very
+    first call fetches inline so the first frame is not empty — a stopped
+    engine refuses instantly.
 
-    The cache is age-checked (_ENGINE_STALE_SEC): a poller that stopped
-    answering must not leave the UI showing a frozen engine state forever —
-    past the age the block reports the state as unknown (known=False), the
-    same degradation the fresh poll path makes for a timeout/garbled answer.
+    The cache is age-checked (_ENGINE_STALE_SEC): past the age the block
+    reports the state as unknown (known=False) instead of a frozen answer.
     """
     _ensure_threads()
     global _last_engine_stale_log
@@ -436,10 +420,9 @@ def _engine_snapshot() -> dict:
             # the poller has been silent too long: the cached answer is no
             # longer evidence of anything. Report unknown rather than a
             # confident down — only a live ECONNREFUSED proves the engine is
-            # stopped (TASK.md, K1) — and rather than the frozen state. No
-            # inline poll here: that is exactly what _engine_snapshot must
-            # never do (see above); the poller's recovery refreshes the
-            # cache and the block goes known again on its own.
+            # stopped. No inline poll here (see the docstring); the poller's
+            # recovery refreshes the cache and the block goes known again on
+            # its own.
             now = time.monotonic()
             if now - _last_engine_stale_log > _ENGINE_LOG_SEC:
                 _last_engine_stale_log = now
@@ -464,8 +447,8 @@ def _engine_loop() -> None:
                 if _ENGINE_CACHE["data"] is None or finished >= _ENGINE_CACHE["ts"]:
                     _ENGINE_CACHE.update(ts=finished, data=result)
         except Exception:
-            # never swallow a poller failure silently: a dead thread used to
-            # freeze the engine block with no trace at all (the age check in
+            # never swallow a poller failure silently: a dead thread would
+            # freeze the engine block with no trace (the age check in
             # _engine_snapshot is the second line of defence). One traceback
             # per _ENGINE_LOG_SEC, the usual throttle.
             now = time.monotonic()
@@ -482,7 +465,7 @@ def _conf_for_model(model_id):
     through a shell variable), so the search goes through strata_scan.find_model,
     which resolves model_name/config properly. strata_scan is the data plane — it
     reads the starter directory and knows nothing about the control plane's
-    guards (G4). The import stays lazy so a broken scan degrades to no
+    guards. The import stays lazy so a broken scan degrades to no
     parallel hint instead of breaking the collector's import."""
     if not model_id:
         return None
@@ -587,12 +570,10 @@ def _note_slots(data):
             return
         with _SLOT_MAP_LOCK:
             # pop+reinsert, not a plain update: dict.update keeps the key at
-            # its FIRST-seen position, so a request in flight for a long time
-            # (re-sampled every second) sat at the head of the map and was
-            # truncated first — the slot evidence of exactly the long requests
-            # it matters for was dropped while fresh ids survived. Reinserting
-            # makes the map least-recently-seen ordered, which is what the
-            # truncation below assumes.
+            # its FIRST-seen position, so a long-lived request would sit at
+            # the head of the map and be truncated first. Reinserting makes
+            # the map least-recently-seen ordered, which the truncation below
+            # assumes.
             for rid, sl in fresh.items():
                 _SLOT_MAP.pop(rid, None)
                 _SLOT_MAP[rid] = sl
@@ -692,8 +673,8 @@ def _worker_loop():
                 live = _fetch_live() if up else None
                 _store_monitor(data, live)
         except Exception:
-            # C12: never swallow a worker failure silently (the engine
-            # poller's rule): one traceback per _ENGINE_LOG_SEC.
+            # never swallow a worker failure silently (the engine poller's
+            # rule): one traceback per _ENGINE_LOG_SEC.
             now = time.monotonic()
             if now - _last_worker_err_log > _ENGINE_LOG_SEC:
                 _last_worker_err_log = now
@@ -758,13 +739,13 @@ def collect() -> dict:
     # whole hub whenever the engine went silent (model load) — see
     # _engine_snapshot
     engine = _engine_snapshot()
-    # G4: the collector no longer knows the daemon's load guards — the key
-    # stays for shape parity with a null reading, and the hub (events.py)
-    # stamps the live guard onto every snapshot it broadcasts, serves via
-    # /api/state and feeds to history: the hub is the only place that knows
-    # both sides. The UI still draws its pending row from this field, so
-    # «отменить» (which clears the tab-local wait only) can never hide a
-    # load the backend still guards.
+    # the collector does not know the daemon's load guards — the key stays
+    # for shape parity with a null reading, and the hub (events.py) stamps
+    # the live guard onto every snapshot it broadcasts, serves via /api/state
+    # and feeds to history: the hub is the only place that knows both sides.
+    # The UI still draws its pending row from this field, so «отменить»
+    # (which clears the tab-local wait only) can never hide a load the
+    # backend still guards.
     engine["loading"] = None
     monitor = None
     if engine["up"]:

@@ -1,12 +1,11 @@
 """Small shared helpers, originally for the metric collectors.
 
 The collectors are imported by the SSE loop, the usage worker and a few
-request-time fallbacks.  They must therefore stay cheap and, above all, must
-never let a missing binary, a sysfs file or one bad sample take down a whole
-snapshot.  This module holds the primitives that used to be re-implemented in
-several collectors: a tiny TTL cache, a non-throwing subprocess wrapper, a
-cached ``which`` and a per-key rate tracker — plus the shared components the
-server proper builds on: ``atomic_write`` (durable tmp+replace), ``Throttled``
+request-time fallbacks: they must stay cheap and never let a missing binary,
+a sysfs file or one bad sample take down a whole snapshot. This module holds
+the shared primitives — a tiny TTL cache, a non-throwing subprocess wrapper, a
+cached ``which``, a per-key rate tracker — plus the components the server
+proper builds on: ``atomic_write`` (durable tmp+replace), ``Throttled``
 (log cadence) and ``BoundedQueue`` (drop-oldest byte budget).
 """
 from __future__ import annotations

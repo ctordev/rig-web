@@ -2,46 +2,12 @@
 
 The engine keeps the finished requests in a bounded deque (maxlen 500) and
 zeroes its counters on every restart; «Статистика» needs more than that.
-This module samples, every 5 s:
+A 5 s worker samples the engine's history and the GPU/CPU power collectors
+into SQLite at data/usage.db (rsync-excluded: the journal survives deploys);
+API-equivalent cost is derived on read from the meta-table prices, so editing
+a price recomputes the whole history retroactively.
 
-  * GET /metrics?requests=all — the engine's whole history deque (the
-                                default answer exposes only the last 12);
-                                deduped by engine request id
-  * the strata collector  — samples /v1/telemetry at 1 Hz and accumulates the
-                            slot each in-flight request runs on; the ledger
-                            reads that map when a finished request lands, so
-                            the journal carries the engine's own proof which
-                            execution path the request took
-  * the gpu collector     — summed GPU power draw (nvidia-smi), integrated to Wh
-  * turbostat (sudo -n)   — CPU package power (PkgWatt via MSR; RAPL domains are
-                            dead on this EPYC kernel, so turbostat is the only
-                            reader), integrated to Wh
-
-into SQLite at data/usage.db (rsync-excluded: the journal survives deploys).
-API-equivalent cost is derived on read from the prices stored in the meta
-table, so editing a price recomputes the whole history retroactively.
-
-Everything degrades quietly: engine down -> no new requests, GPU/CPU energy
-keeps flowing; turbostat unavailable -> cpu_wh stays 0 (the UI shows "—").
-A turbostat sample that starts failing at runtime is bridged with the last
-real wattage for at most _CPU_HOLD_SEC (30 s); during a longer outage nothing
-is measured, but the integration cursor survives up to _CPU_MAX_GAP_SEC
-(80 s), so a sample that recovers within that window integrates the whole
-gap at the recovered wattage and a longer one is discarded — stale wattage
-must not pile up as fictitious energy over an unbounded outage.
-
-Two details of the journal that the speed window depends on:
-
-  * the request's whole wall time is journaled too (`duration_s`): the setup
-    engines leave `decode_ms` null on requests they end by `length` (5 of 34
-    uses on the 336k run, 286 of 294 on inkling), and the window recovers
-    their decode span from the wall time instead of dropping the rows;
-  * raw rows older than 90 days are pruned by the worker in chunks — the hour
-    and model rollups are the long history and are never pruned.
-
-The implementation was split out of this file into four sibling modules
-(pure refactoring, zero behavior change); this facade keeps the historical
-``collectors.usage`` import path and the whole pre-split name set working:
+The implementation lives in four sibling modules:
 
   * usage_store  — the SQLite schema, the migration chain behind _connect(),
                    _db(), the hour-bucket helpers and the meta primitives;
@@ -53,24 +19,20 @@ The implementation was split out of this file into four sibling modules
   * usage_stats  — the public API surface: prices, get_stats(), reset()
                    and the persisted ComfyUI stage times.
 
-Two kinds of names are resolved here. Most are plain re-exports (the
-``from .usage_* import`` blocks below): functions, locks and state that
-callers read or call but never rebind. The ``_FORWARD`` map holds the names
-that tests and smoke checks DO rebind on the module (``usage.time = clock``,
-``usage._parallel_map = ...``, ``usage._SCHEMA_READY = False``, …); those
-are deliberately kept OUT of this namespace, so a read or a write on the
-facade goes to the owning module live — a patch on the facade is a patch on
-the implementation, exactly as it was before the split.
+This facade keeps the ``collectors.usage`` import path and the pre-split
+name set working: plain re-exports for names callers only read, and the
+``_FORWARD`` map for the names tests and smoke checks rebind on the module
+(writes fan out to the owning modules live — a patch on the facade is a
+patch on the implementation). Facade contract: a new public name must be
+re-exported or added to _FORWARD, or consumers of the facade never see it.
 """
 import sys
 import types
 
 from . import usage_ingest, usage_speeds, usage_stats, usage_store
 
-# name -> the module(s) owning it. Mirrors the pre-split namespace (the
-# stdlib and collector imports the old single file carried, for dir() and
-# read parity) plus the injection seams the QA tests and smoke patch on
-# the module object.
+# name -> the module(s) owning it: the pre-split namespace plus the seams
+# tests and smoke checks rebind on the module object.
 _FORWARD = {
     # namespace mirrors (read-only from outside)
     "collections": [usage_ingest],
@@ -103,9 +65,8 @@ _FORWARD = {
     "_find_turbostat": [usage_ingest],
     "_parallel_map": [usage_ingest],
     "_refresh_speed": [usage_speeds],
-    # D5: /api/models carries the rolling speeds — a new public name must
-    # resolve on the facade too (K26: a name missing from the forwarding
-    # dies silently)
+    # facade contract: a new public name must resolve here too — a name
+    # missing from the forwarding dies silently
     "get_speeds": [usage_stats],
 }
 

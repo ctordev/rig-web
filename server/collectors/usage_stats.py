@@ -1,6 +1,5 @@
 """The public API surface: prices, /api/stats assembly, reset, stage times.
 
-Split out of collectors/usage.py (pure refactoring, zero behavior change):
 get_prices()/set_prices() over the meta table, get_stats() (window buckets,
 totals, speeds, by-model), the journal reset and the persisted ComfyUI
 stage-time helpers.
@@ -18,9 +17,9 @@ from .usage_store import _db, _db_lock, _set_meta
 
 # $ per 1M tokens + money conversions — editable via the UI, applied
 # retroactively on read. Reused (cache-hit) tokens carry their own price:
-# hosted APIs bill cached input separately, so «кэш ×» became an explicit
-# $/M field; older stored settings carried a cached_factor multiplier and are
-# migrated on read.
+# hosted APIs bill cached input separately, so it is an explicit $/M field;
+# older stored settings carrying a cached_factor multiplier are migrated on
+# read.
 DEFAULT_PRICES = {
     "label": "deepseek-v3",
     "price_in_usd": 0.27,
@@ -213,9 +212,9 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
                 raise ValueError("custom window needs finite bounds")
             if f <= 0 or t <= 0:
                 raise ValueError("custom window needs positive bounds")
-            # clamp both ends to now first, then cap the span: doing it in the
-            # old order let a far-future `to` push `from` past `to` (and
-            # time.localtime() then overflowed on 1e308)
+            # clamp both ends to now first, then cap the span: the other order
+            # lets a far-future `to` push `from` past `to` (and localtime
+            # overflow on 1e308)
             t = min(t, now)
             f = min(f, now)
             f = max(f, t - 366 * 86400)
@@ -277,9 +276,8 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
             " COALESCE(SUM(gpu_meas_s),0), COALESCE(SUM(cpu_meas_s),0) FROM energy"
             " WHERE hour>=? AND hour<?", (start, stop)).fetchone()
         # GROUP BY/SUM like the energy query below: one daily bucket holds up
-        # to 24 hour rows, and a plain SELECT fed them into a dict keyed by
-        # bucket — the repeats overwrote each other and a single hour survived
-        # (prod 2026-12-17: the bar sums came out many times below the totals)
+        # to 24 hour rows; a plain SELECT would let the repeats overwrite each
+        # other and a single hour survive
         rows = con.execute(
             "SELECT CAST((hour - ?) / ? AS INT) b, SUM(requests),"
             " SUM(prompt), SUM(reused), SUM(output)"
@@ -311,7 +309,7 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
     buckets = []
     # the response caps at 400 buckets; a window spanning more (window=all
     # over an old journal) keeps the NEWEST 400 — totals above still cover
-    # the whole range, and it was the fresh end the old cap was cutting off
+    # the whole range
     n_all = max(1, int((stop - start) // bucket))
     first_b = n_all - 400 if n_all > 400 else 0
     for i in range(first_b, n_all):
@@ -379,9 +377,9 @@ def get_stats(window: str = "week", from_ts=None, to_ts=None) -> dict:
 
 def get_speeds() -> list[dict]:
     """The rolling speed windows on their own — the /api/models `speeds`
-    field (D5): the same agg_speed rows and active flag the /api/stats
-    speeds carry, on their own rolling windows (the last 1000 uses of each
-    path per model) and independent of any report window.
+    field: the same agg_speed rows and active flag the /api/stats speeds
+    carry, on their own rolling windows (the last 1000 uses of each path per
+    model) and independent of any report window.
 
     A SQLite failure raises: «no journal yet» and «journal unreadable» must
     not look the same to the caller — the /api/models route degrades the
@@ -421,9 +419,7 @@ def reset(model: str | None = None) -> dict:
                 "SELECT hour, requests, prompt, reused, output, prompt_ms,"
                 " decode_ms FROM agg_model WHERE model=?", (model,)).fetchall()
             for hour, rq, p, ru, out, pms, dms in rows:
-                # MAX(0, …): the subtraction is exact while the rollups agree,
-                # but a hypothetical divergence (an agg_hour row older than
-                # the agg_model breakdown, a hand-edited db) would otherwise
+                # MAX(0, …): a divergence between the rollups would otherwise
                 # push the hour's counters negative and every read downstream
                 # would carry the bogus number
                 con.execute(

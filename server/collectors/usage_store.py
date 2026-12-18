@@ -1,7 +1,6 @@
 """The journal's storage core: schema, migrations, connections, meta.
 
-Split out of collectors/usage.py (pure refactoring, zero behavior change):
-the SQLite schema and the one-time migration chain behind _connect(), the
+The SQLite schema and the one-time migration chain behind _connect(), the
 _db() context manager, the hour-bucket helpers and the meta-table
 primitives shared by the ingest, speeds and stats modules.
 """
@@ -166,21 +165,18 @@ _UPSERT_AGG_MODEL = (
 _db_lock = threading.Lock()
 # the first connect runs the schema/migrations; _SCHEMA_READY is published
 # only after their explicit commit. A separate lock keeps a second connection
-# from running the same DDL concurrently (the stage/meta helpers used to
-# bypass _db_lock entirely).
+# from running the same DDL concurrently.
 _schema_lock = threading.Lock()
 
 
 # ------------------------------------------------------------------ storage
 # the schema and the one-time migrations run once per process, not per
 # connection: _db() opens a connection for every stats poll and every
-# energy/request write, and each connect used to re-run ~16 DDL statements,
-# two ALTERs that always fail, and two full scans of the energy table
+# energy/request write
 _SCHEMA_READY = False
-# The database the ready schema belongs to. One process can point
-# config.USAGE_DB at another file (the smoke ledger check does), and a global
-# boolean made the second database skip its schema entirely — the first query
-# then died with "no such table". The key also carries the file identity, so a
+# The database the ready schema belongs to: one process can point
+# config.USAGE_DB at another file (the smoke ledger check does), so the flag
+# must be per-database. The key also carries the file identity, so a
 # deleted/recreated journal at the same path is migrated again.
 _SCHEMA_READY_KEY = None
 
@@ -218,16 +214,10 @@ def _migrate_stage_storage(con) -> None:
     """Bring comfy_stage_times to the per-model shape, recovering a leftover
     comfy_stage_times_old from an interrupted migration.
 
-    The old code renamed the table, copied it and dropped it in one go; a crash
-    between the rename and the copy left the data in ``*_old`` while the next
-    start saw the meta key (or the new shape) and never looked there. Now both
-    tables are read and merged, old rows first so a newer row in the live table
-    wins the same (model, stage) key.
-
-    The merge carries every column of the replacement table, ``samples``
-    included: an interrupted migration used to find the live table already on
-    the samples shape, rebuild it WITHOUT the column and drop it — the rolling
-    windows of the last ≤25 durations went with it.
+    Both tables are read and merged, old rows first so a newer row in the
+    live table wins the same (model, stage) key. The merge carries every
+    column of the replacement table, ``samples`` included — dropping it would
+    lose the rolling windows of the last ≤25 durations.
 
     The replacement is built in a temp table and swapped in with plain SQL (no
     executescript, which would commit the drops): a failure before the final
@@ -340,7 +330,7 @@ def _connect(par_map=None) -> sqlite3.Connection:
         # _parallel_map() and the one-time rollup rebuild) live in
         # usage_ingest, which imports this module for _db()/_db_lock: the
         # import is resolved here at call time so the import graph stays
-        # acyclic (the scan/rebuild code itself is unchanged)
+        # acyclic
         from . import usage_ingest
         try:
             # WAL is a property of the database file, not of the connection: it
@@ -385,17 +375,11 @@ def _connect(par_map=None) -> sqlite3.Connection:
                 con.execute("DROP INDEX IF EXISTS requests_ts")
                 _set_meta(con, "requests_v3", "1")
             # one-time: the non-partial (model, ts, id) index. The speed-window
-            # query over a model's whole history (no slot predicate:
-            # WHERE model=? AND <usable> ORDER BY ts DESC, id DESC) ran under
-            # _db_lock on EVERY ingest tick and sorted all of the model's rows:
-            # EXPLAIN QUERY PLAN on the rig showed «SEARCH requests USING
-            # INDEX requests_model_ts + USE TEMP B-TREE FOR LAST TERM OF ORDER
-            # BY» — the (model, ts) index carries no id tie-break, and the
-            # partial per-path indexes cannot serve the query (their predicates
-            # exclude rows). (model, ts, id) serves the ORDER BY from the index
-            # itself; the queries are unchanged, the id tie-break semantics with
-            # them. The prune subquery still scans (its bare-ts range is covered
-            # by requests_model_ts) — once an hour, deliberately left alone.
+            # query over a model's whole history (no slot predicate,
+            # ORDER BY ts DESC, id DESC) needs an id tie-break the (model, ts)
+            # index lacks, and the partial per-path indexes cannot serve it
+            # (their predicates exclude rows); (model, ts, id) serves the
+            # ORDER BY from the index itself.
             if not con.execute("SELECT 1 FROM meta WHERE key='model_ts_id_v1'").fetchone():
                 con.execute("CREATE INDEX IF NOT EXISTS requests_model_ts_id"
                             " ON requests(model, ts, id)")
@@ -411,15 +395,11 @@ def _connect(par_map=None) -> sqlite3.Connection:
                 _set_meta(con, "energy_meas_v1", "1")
             # -- stage 1 durable: schema objects and the legacy data fixes above.
             # The migration runs as explicit stages, each committed on its own:
-            # executescript() commits the pending transaction implicitly (it
-            # used to do that twice — here and hidden inside the speed_v6
-            # branch below), so a mid-chain failure rolled back an arbitrary
-            # tail and left the meta keys and the data in a half-state whose
-            # only recovery was "hope the whole chain is idempotent". It is —
-            # every statement above is CREATE IF NOT EXISTS / ALTER-by-failure
-            # / meta-keyed — so the durable points are made deliberate here:
-            # a crash re-runs the chain on the next connect and the stages
-            # below pick up exactly where the meta keys say.
+            # executescript() commits the pending transaction implicitly, so a
+            # mid-chain failure would otherwise roll back an arbitrary tail.
+            # Every statement is CREATE IF NOT EXISTS / ALTER-by-failure /
+            # meta-keyed, so a crash re-runs the chain on the next connect and
+            # the stages below pick up exactly where the meta keys say.
             con.commit()
             # -- stage 2: the hour/model rollups, seeded from the journals
             # that predate them. The speed windows are rebuilt in stage 3 (or
@@ -427,10 +407,9 @@ def _connect(par_map=None) -> sqlite3.Connection:
             need_agg = not con.execute(
                 "SELECT 1 FROM meta WHERE key='agg_v1'").fetchone()
             # -- stage 3: the speed windows. One-time speed migrations v6..v9:
-            # each step used to recompute the windows from scratch; on a
-            # fresh/upgrading journal the whole chain is one recompute now: v6
-            # is the only step that changes the table shape, v7..v9 only
-            # recompute with the current code.
+            # v6 is the only step that changes the table shape, v7..v9 only
+            # recompute with the current code — the whole chain is one
+            # recompute.
             missing_speed = [v for v in (6, 7, 8, 9)
                              if not con.execute(
                                  "SELECT 1 FROM meta WHERE key=?",

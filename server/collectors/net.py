@@ -28,9 +28,9 @@ _MIN_DT = 0.05
 # negative/huge delta when the aggregate is compared.
 _RATE = RateTracker(min_dt=_MIN_DT)
 
-# Fallback filter, prefix matched: `br0` is a bridge (a literal "br-" never
-# matched it), `bond0` aggregates slaves that are already counted, `wg0` is a
-# tunnel over the physical NIC, `vnet9` is a VM tap, `tap*`/`tun*` are tunnels.
+# Fallback filter, prefix matched: `br0` is a bridge, `bond0` aggregates
+# slaves that are already counted, `wg0` is a tunnel over the physical NIC,
+# `vnet9` is a VM tap, `tap*`/`tun*` are tunnels.
 _SKIP = re.compile(
     r"^(?:lo|veth|br[-0-9]|docker|virbr|tap|tun|vnet|wg\d+|bond|vpn|cni|kube|"
     r"ifb|dummy|nb-)")
@@ -82,15 +82,12 @@ def _selected_ifaces(rows: list[tuple[str, int, int]], path: str) -> list[str]:
     # sum container traffic into the link
     physical = [iface for iface, _, _ in rows
                 if _is_physical(iface) and not _SKIP.match(iface)]
-    # no device link at all (container, unmounted sysfs): fall back to the
-    # name filter, which is then the only signal left
+    # no device link at all (container, unmounted sysfs): fall back to the name
+    # filter, the only signal left.
     #
-    # Portability note (known, left as is): a VLAN sub-interface (eth0.100)
-    # ALSO carries a device link to the parent NIC and matches no _SKIP
-    # prefix, so on a VLAN-tagged host the parent and its VLANs are counted
-    # together and the link traffic is double-counted. The rig has no VLANs;
-    # filtering "<iface>.<vlan-id>" by name would risk dropping legitimate
-    # interface names, so the trade stays here until a real host needs it.
+    # Known limit: a VLAN sub-interface (eth0.100) also carries a device link
+    # and matches no _SKIP prefix, so on a VLAN-tagged host the parent and its
+    # VLANs are double-counted; the rig has no VLANs.
     kept = physical or [iface for iface, _, _ in rows if not _SKIP.match(iface)]
     _IFACE_CACHE.set(key, kept)
     return list(kept)

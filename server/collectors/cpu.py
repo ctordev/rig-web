@@ -11,14 +11,12 @@ from ._util import TTLCache
 # (AMD k10temp with Tctl/Tdie first, then Intel coretemp Package id, then the
 # generic ones); a chip's unlabelled reading is the last resort.
 # acpitz is deliberately NOT in the list: on this board class its "CPU zone"
-# reports a fictional 27-30 °C from a dead sensor and used to win whenever
-# k10temp was missing, so the dashboard showed a cool CPU under load.
+# reports a fictional 27-30 °C from a dead sensor.
 _TEMP_CHIPS = ("k10temp", "zenpower", "coretemp", "cpu_thermal")
 _TEMP_LABELS = ("Tctl", "Tctl/Tdie", "Tdie", "Package id 0", "Physical id 0")
 
 # The rig is an EPYC 7413: 24 cores / 48 threads. Fake mode draws a grid of
-# rig cores, not of whatever machine renders the UI (a 16-thread workstation
-# made the fake dashboard look nothing like production).
+# rig cores, not of whatever machine renders the UI.
 _FAKE_CORES = 48
 
 # sensors_temperatures() walks hwmon and can be comparatively expensive; the
@@ -89,8 +87,6 @@ def collect() -> dict:
     if config.FAKE:
         return _fake()  # synthetic: dev/CI only
     # three independent readings: one failing must not blank the other two.
-    # The single try block around all of them turned a missing /proc/loadavg
-    # or a dead hwmon into "no CPU at all": zero load and an empty core grid.
     try:
         load1, load5, load15 = _read_loadavg()
     except (OSError, ValueError, IndexError):
