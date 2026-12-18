@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QA-2: Comfy mirror replay and quoted starter args."""
+"""Comfy mirror replay and quoted starter args."""
 import json
 import time
 import unittest
@@ -81,8 +81,7 @@ class _ComfyMirrorCase(unittest.TestCase):
         self.prompt_seen = set(comfy._PROMPT_SEEN)
         self.stage_log = list(comfy._STAGE_LOG)
         self.stage_open = dict(comfy._STAGE_OPEN)
-        # the prompt resolver lives in comfy_http after the split; _note_stage
-        # (comfy_stages) resolves _ensure_prompt there
+        # the prompt resolver lives in comfy_http; _note_stage resolves it there
         self.ensure_patch = mock.patch.object(comfy_http, "_ensure_prompt",
                                               lambda _pid: None)
         self.ensure_patch.start()

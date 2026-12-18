@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Run the QA suite, one test file per fresh Python process.
 
-Why one process per file: config.py binds DATA_DIR, STRATA_DIR, engine and
-feature flags at import time.  Isolating files makes an imported app module or
-a patched module global unable to leak into the next group.
+One process per file: config.py binds dirs and flags at import time, so
+isolation prevents module globals from leaking between groups.
 
 Usage:
     python server/tests/run_qa.py              # all QA groups

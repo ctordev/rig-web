@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QA-5: import the ComfyUI mirror node with a fake PromptServer."""
+"""Import the ComfyUI mirror node with a fake PromptServer."""
 import importlib.util
 import json
 import os

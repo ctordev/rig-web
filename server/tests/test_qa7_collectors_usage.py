@@ -1,22 +1,5 @@
 #!/usr/bin/env python3
-"""QA-7: regressions for the audit fixes in collectors (usage/strata/gpu).
-
-Covers the items the lead verified read-only on the rig (2026-12-15):
-
-  * B8  — a malformed RIG_WEB_CPU_POWER_CMD must cost the CPU energy step,
-          not the whole tick (prune/speeds/retention keep running);
-  * B9  — the non-partial (model, ts, id) index: the speed-window query must
-          lose its TEMP B-TREE sort, the migration must be idempotent;
-  * B10 — a driver without enforced.power.limit: one 8-field retry instead of
-          null topology after the grace window;
-  * B11 — a dead engine poller: a too-old cache reports known=False instead
-          of a frozen state, poller exceptions leave a trace;
-  * the ledger's own contracts: energy integration gaps/hold windows with an
-          injected clock, prune chunks, speed-window cleanup, the reset guard's
-          2× retention, the MAX(0, …) clamp, the duration_s span fallback,
-          the stage-storage merge keeping ``samples``, the alias negative
-          cache, the slot map's recency order and a light writer/reader
-          concurrency stress on one db.
+"""Regressions for the collectors (usage/strata/gpu).
 
 Nothing here touches the production engine (8080), the live UI (8090) or the
 repository journal: every db is a usage_sandbox temporary, every external
@@ -56,7 +39,7 @@ def _insert_request(con, rid: str, ts: float, model: str = "m") -> None:
 
 
 # the window query _refresh_speed issues for a model with no slot ever
-# journaled (the B9 EXPLAIN target), verbatim from usage._WIN_COLS/_WIN_USABLE
+# journaled, verbatim from usage._WIN_COLS/_WIN_USABLE
 _WINDOW_QUERY = (
     "SELECT ts, output_tokens, decode_ms, prompt_ms, duration_s, finish, slot"
     " FROM requests WHERE model='m' AND (decode_ms>0 OR duration_s>0)"
@@ -70,7 +53,7 @@ def _plan(con, query: str) -> str:
 
 
 class ModelTsIdIndexMigrationTests(unittest.TestCase):
-    """B9: the (model, ts, id) index migration on an old journal."""
+    """The (model, ts, id) index migration on an old journal."""
 
     def test_old_journal_migrates_and_plan_loses_the_temp_btree(self):
         with usage_sandbox() as (usage, root):
@@ -124,8 +107,8 @@ class ModelTsIdIndexMigrationTests(unittest.TestCase):
 
 
 class BrokenCpuPowerCmdTests(unittest.TestCase):
-    """B8: the CPU energy step is isolated — a broken command costs that
-    step only, prune and the rest of the tick keep running."""
+    """The CPU energy step is isolated — a broken command costs that step
+    only, prune and the rest of the tick keep running."""
 
     def test_tick_survives_and_prune_runs(self):
         with usage_sandbox() as (usage, _root):
@@ -133,7 +116,7 @@ class BrokenCpuPowerCmdTests(unittest.TestCase):
             old_fake, old_cmd = config.FAKE, config.CPU_POWER_CMD
             config.FAKE = False
             # an unbalanced quote: shlex.split raises ValueError OUTSIDE
-            # _cpu_power_w's own try (the incident's exact shape)
+            # _cpu_power_w's own try
             config.CPU_POWER_CMD = 'echo "unbalanced'
             self.addCleanup(setattr, config, "FAKE", old_fake)
             self.addCleanup(setattr, config, "CPU_POWER_CMD", old_cmd)
@@ -154,9 +137,8 @@ class BrokenCpuPowerCmdTests(unittest.TestCase):
             usage._last_cpu_err_log = -1e9   # log deterministically
             usage._TICK_SEC = 0.05
             usage._CPU_EVERY = 1
-            # the tick counter increments BEFORE the prune check, so the
-            # first tick is tick=1: make every tick prune, or the test would
-            # wait an hour for the first retention run
+            # the tick counter increments BEFORE the prune check: make every
+            # tick prune, or the test would wait an hour for the first run
             usage._PRUNE_EVERY = 1
             stop = threading.Event()
             thread = threading.Thread(target=usage._worker_loop, args=(stop,),
@@ -209,8 +191,8 @@ class _FakeClock:
 
 def _tick_at(clock: _FakeClock, value: float, timeout: float = 5.0) -> bool:
     """Move the clock to `value`; wait until one full worker tick has run
-    with it. The loop is sequential, so one more time() read after the first
-    read of `value` proves the tick that read it finished every step."""
+    with it (the loop is sequential, so one more read proves the tick
+    finished every step)."""
     clock.t = value
     deadline = time.monotonic() + timeout
     idx = None
@@ -227,10 +209,9 @@ def _tick_at(clock: _FakeClock, value: float, timeout: float = 5.0) -> bool:
 
 
 class EnergyWorkerTests(unittest.TestCase):
-    """The worker's energy integration with an injected clock (audit 6a):
-    the gap rules (GPU 4×tick, CPU hold 30 s, CPU max gap 80 s) and the
-    degradation without nvidia-smi/turbostat — exercised without waiting
-    real seconds."""
+    """The worker's energy integration with an injected clock: the gap rules
+    (GPU 4×tick, CPU hold 30 s, CPU max gap 80 s) and the degradation without
+    nvidia-smi/turbostat — exercised without waiting real seconds."""
 
     def _run_worker(self, usage, clock, gpu_w, cpu_w):
         usage.time = clock
@@ -271,11 +252,9 @@ class EnergyWorkerTests(unittest.TestCase):
             t0 = clock.t
             self.assertTrue(_tick_at(clock, t0))       # settle the first tick
             # the GPU gap cap is 4 × _TICK_SEC, read at call time: the
-            # patched fast period scales it to 0.08 s (production: 4 × 5 s =
-            # the audit's «> 20 s resets the cursor»). Same code path, the
-            # gaps below straddle the cap. Expected energy is derived from
-            # the clock values with the worker's own arithmetic so the
-            # comparison is exact.
+            # patched fast period scales it to 0.08 s; the gaps below
+            # straddle the cap. Expected energy is derived from the clock
+            # values so the comparison is exact.
             g1 = t0 + 0.04          # inside the cap: integrates
             g2 = t0 + 0.16          # 0.12 s since g1: past the cap, discarded
             g3 = t0 + 0.20          # 0.04 s since g2: integrates again
@@ -385,7 +364,7 @@ class EnergyWorkerTests(unittest.TestCase):
 
 
 class EngineStaleCacheTests(unittest.TestCase):
-    """B11: a dead engine poller must not freeze the UI's engine state — a
+    """A dead engine poller must not freeze the UI's engine state: a
     too-old cache reports the state as unknown (known=False), and the
     poller's exceptions leave a trace instead of vanishing."""
 
@@ -451,16 +430,14 @@ class EngineStaleCacheTests(unittest.TestCase):
         # boom stays patched for the rest of the process on purpose: the
         # production loop has no stop event, and restoring the real poller
         # would make the abandoned daemon re-write the engine cache after
-        # cleanup. boom never returns, so the cache keeps whatever the test
-        # left in it; its failures are throttled to one line per 30 s.
+        # cleanup (boom never returns, so the cache keeps what the test left)
         sc._poll_engine_fresh = boom
         try:
             thread.start()
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline and len(calls) < 3:
                 time.sleep(0.01)
-            # the loop keeps running after an exception (it did before —
-            # silently); the difference is the trace and the age check
+            # the loop must keep running after an exception
             self.assertGreaterEqual(
                 len(calls), 2, "the loop must keep running")
             self.assertTrue(
@@ -473,9 +450,9 @@ class EngineStaleCacheTests(unittest.TestCase):
 
 
 class NvidiaFallbackTests(unittest.TestCase):
-    """B10: a driver without enforced.power.limit rejects the 9-field query;
-    the collector must retry once with 8 fields instead of dropping the cards
-    to null topology after the grace window."""
+    """A driver without enforced.power.limit rejects the 9-field query; the
+    collector must retry once with 8 fields instead of dropping the cards to
+    null topology after the grace window."""
 
     def setUp(self):
         from collectors import gpu
@@ -581,8 +558,7 @@ class NvidiaFallbackTests(unittest.TestCase):
 
 class ComfyFallbackShapeTests(unittest.TestCase):
     """The degraded comfy.progress block must carry every key the live
-    snapshot does — `status_updated` was missing, so a fallback snapshot
-    differed in shape from a real idle state."""
+    snapshot does."""
 
     def test_fallback_matches_live_shape(self):
         import collectors
@@ -597,10 +573,9 @@ class ComfyFallbackShapeTests(unittest.TestCase):
 
 
 class SlotMapOrderTests(unittest.TestCase):
-    """The slot map must be least-recently-seen ordered: a request in flight
-    for a long time (re-sampled every telemetry tick) used to keep its
-    first-seen position and be truncated first — losing exactly the slot
-    evidence of the long requests."""
+    """The slot map must be least-recently-seen ordered: a long-lived
+    request (re-sampled every telemetry tick) must not keep its first-seen
+    position and be truncated first."""
 
     def setUp(self):
         from collectors import strata as sc
@@ -641,7 +616,7 @@ class AnswerRateDerivationTests(unittest.TestCase):
     """The aggregate answer rate is derived from the output counter's delta,
     not from the engine's state-gated live.tok_s: while the most recently
     started request reads its prompt the gated field is null even when other
-    slots decode, and the speed chart stands still (2026-12-17 report)."""
+    slots decode."""
 
     def setUp(self):
         from collectors import strata as sc
@@ -676,9 +651,9 @@ class AnswerRateDerivationTests(unittest.TestCase):
         self.assertEqual(d["rates"]["answer_window_s"], 1.0)
 
     def test_derivation_stands_when_the_gate_nulls_out(self):
-        # the whole point of the fix: the engine reports answer_tok_s=null
-        # while the last request reads its prompt; the derived rate must
-        # stand in its place (and over any stale non-null value)
+        # the engine reports answer_tok_s=null while the last request reads
+        # its prompt; the derived rate must stand in its place (and over any
+        # stale non-null value)
         self.sc._note_answer_rate(self._sample(1000, 100.0))
         d = self._sample(1150, 101.0, answer=999.0)
         self.sc._note_answer_rate(d)
@@ -889,7 +864,7 @@ class StageStorageSamplesTests(unittest.TestCase):
 
 class ModelAliasesNegativeCacheTests(unittest.TestCase):
     """A failed (or empty) alias scan must be cached briefly, not rescanned
-    on every 5 s tick: the old truthiness check never hit on an empty map."""
+    on every 5 s tick."""
 
     def test_failed_scan_is_cached_briefly(self):
         with usage_sandbox() as (usage, _root):
@@ -972,15 +947,14 @@ class ConcurrencyTests(unittest.TestCase):
 
 
 class ResetGuardCoverageTests(unittest.TestCase):
-    """The reset guard must cover every id the DELETE touches: the old top-N
-    cap ordered by admission time let a long request that was still in the
-    engine's deque come back after a restart (the in-memory fast path is
-    empty then)."""
+    """The reset guard must cover every id the DELETE touches: a top-N cap
+    would let a long request still in the engine's deque come back after a
+    restart (the in-memory fast path is empty then)."""
 
     def test_guard_covers_all_deleted_ids_not_only_the_newest(self):
         with usage_sandbox() as (usage, _root):
             now = time.time()
-            n = 10002   # more than the old 10 000-id cap
+            n = 10002   # more than a 10 000-id cap
             with usage._db_lock, usage._db({}) as con:
                 con.executemany(
                     "INSERT INTO requests(id, ts, model, prompt_tokens,"
@@ -999,7 +973,7 @@ class ResetGuardCoverageTests(unittest.TestCase):
                 if hasattr(obj, "clear"):
                     obj.clear()
             # the engine's deque re-offers the OLDEST id: its admission time
-            # is older than any top-N window the guard used to cover
+            # is older than any top-N window
             usage._record_requests("m", [_request("r0", now - n)])
             with usage._db_lock, usage._db({}) as con:
                 self.assertEqual(con.execute(
@@ -1052,8 +1026,7 @@ class StopWorkerTimeoutTests(unittest.TestCase):
 
 class AliasRecoveryMigrationTests(unittest.TestCase):
     """Rows journaled under the raw engine spelling while the alias scan was
-    failing must be migrated when the scan recovers — the one-time migration
-    at worker start only ever saw a healthy scan."""
+    failing must be migrated when the scan recovers."""
 
     def test_recovery_reruns_the_name_migration(self):
         import json as _json
@@ -1125,7 +1098,7 @@ class TurbostatRecheckTests(unittest.TestCase):
 class CpuPowerParsingTests(unittest.TestCase):
     """The reading is the LAST non-empty line of stdout as a single number:
     a numeric header, a trailing average or a second column must not win
-    over the data row (the old vals[-1] picked up whatever came last)."""
+    over the data row."""
 
     def test_last_nonempty_line_single_number_is_the_reading(self):
         import config

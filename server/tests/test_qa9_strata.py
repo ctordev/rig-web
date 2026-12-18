@@ -1,18 +1,11 @@
 #!/usr/bin/env python3
-"""QA-9: the strata facade, the single-flight model list, the G4 seam.
+"""The strata facade, the single-flight model-list cache, collector/hub separation.
 
-Phase 2 wave 2, the strata side of the control-plane review:
-- G3: strata.py is now a facade over strata_scan / strata_ctl /
-  strata_resume — every name app.py, the collectors and the QA suite used
-  keeps resolving, the private names the tests patch included;
-- F1/K11: the model-list cache is a TTLCache read through get_or_set —
-  a wave of misses at expiry runs the starter-dir scan once (the old
-  plain-dict cache let every arriving thread scan together);
-- G4: the collector no longer imports the control plane (source-level
-  check + runtime attributes), its engine block carries a null `loading`
-  and the hub (events._stamp_loading) stamps the live guard onto it;
-- F5: the hub's three error timers are separate Throttled gates (one per
-  failure source), same 10 s cadence as the timestamps they replace.
+strata.py re-exports the scan/ctl/resume planes — every name app.py, the
+collectors and the QA suite used keeps resolving.  The model-list cache is
+a single-flight TTLCache; the collector does not import the control plane;
+the hub stamps the live load guard; the hub's error timers are separate
+Throttled gates.
 
 Stdlib unittest only, no network; thread boundaries are synchronised with
 Barrier/Event and an injected clock, never with sleep races.
@@ -61,16 +54,14 @@ def _engine_down():
             "parallel": 0, "port": config.ENGINE_PORT}
 
 
-# ------------------------------------------------------------------- G3 facade
+# ---------------------------------------------------------------------- facade
 class FacadeTests(unittest.TestCase):
     """strata.py is the facade: every old name still resolves, and the
     names are the planes' implementations, not copies."""
 
     # every name the single-file module exposed and the tree still uses:
-    # app.py (start/stop/list/find/resume), events.py (list/loading),
-    # model_settings + usage_ingest (list_models), the QA suite's mocks
-    # and direct private access (find_model, _engine_state_fresh,
-    # _run_capped, threading, the registries, the TTLs, the regexes, ...)
+    # app.py, events.py, model_settings, usage_ingest, the QA suite's mocks
+    # and direct private access
     _NAMES = [
         # scan plane
         "_CONFIG_RE", "_CONFIG_RE_QUOTED", "_LIST_CACHE", "_LIST_CACHE_SEC",
@@ -140,7 +131,7 @@ class FacadeTests(unittest.TestCase):
             self.assertIn(f"from {plane} import", src)
 
 
-# ------------------------------------------------------- F1/K11 model list cache
+# -------------------------------------------------------------- model list cache
 class ListScanSingleFlightTests(unittest.TestCase):
     """The model-list cache is single-flight: a wave of misses at expiry
     runs the starter-dir scan once, the waiters share the value."""
@@ -164,14 +155,7 @@ class ListScanSingleFlightTests(unittest.TestCase):
         return factory
 
     def test_miss_wave_at_expiry_runs_the_scan_once(self):
-        """K11: N threads arriving at an expired entry get one scan.
-
-        The legacy dict is seeded with a payload (no thread takes the
-        invalidation branch — a concurrent data=None would clear the TTL
-        mid-wave and the single-flight guarantee goes with it), the
-        injected clock then expires the entry and a barrier-released wave
-        hits list_models: the factory runs exactly once for the whole wave.
-        """
+        """N threads arriving at an expired entry get exactly one scan."""
         workers = 8
         clock = _FakeClock()
         ttl = TTLCache(strata_scan._LIST_CACHE_SEC, clock=clock)
@@ -247,8 +231,8 @@ class ListScanSingleFlightTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
     def test_legacy_dict_invalidation_forces_a_rescan(self):
-        # the invalidation surface the QA suite pokes (StoredContextTests):
-        # data=None drops the cache even while the TTL entry is still fresh
+        # the invalidation surface the QA suite pokes: data=None drops the
+        # cache even while the TTL entry is still fresh
         clock = _FakeClock()
         calls: list = []
         with mock.patch.object(strata_scan, "_LIST_TTL",
@@ -298,9 +282,9 @@ class ListScanSingleFlightTests(unittest.TestCase):
                          [fakes._FAKE_CURRENT])
 
 
-# ------------------------------------------------------------- G4 collector side
+# ---------------------------------------------------------------- collector side
 class CollectorSeparationTests(unittest.TestCase):
-    """The collector plugin no longer knows the control plane."""
+    """The collector plugin knows nothing of the control plane."""
 
     def test_collector_source_has_no_strata_import(self):
         src = Path(sc.__file__).read_text(encoding="utf-8")
@@ -332,7 +316,7 @@ class CollectorSeparationTests(unittest.TestCase):
 
     def test_collect_ignores_the_load_guards(self):
         # a load in flight must not change the collector's output — only
-        # the hub stamps it (G4)
+        # the hub stamps it
         with strata._ctl_lock:
             strata._starting.clear()
             strata._starting["m1"] = time.monotonic()
@@ -345,7 +329,7 @@ class CollectorSeparationTests(unittest.TestCase):
         self.assertIsNone(snap["strata"]["engine"]["loading"])
 
 
-# -------------------------------------------------------------- G4 hub side
+# ----------------------------------------------------------------- hub side
 class HubLoadingStampTests(unittest.TestCase):
     """The hub stamps the live load guard onto every snapshot it builds."""
 
@@ -375,8 +359,8 @@ class HubLoadingStampTests(unittest.TestCase):
         self.assertIsNone(snap["strata"]["engine"]["loading"])
 
     def test_stamp_overwrites_the_collector_null(self):
-        # the collector's block carries null (G4); with a load in flight the
-        # hub must replace it — the two sides compose into the UI contract
+        # the collector's block carries null; with a load in flight the hub
+        # must replace it — the two sides compose into the UI contract
         with mock.patch.object(config, "FAKE", False), \
              mock.patch.object(sc, "_threads_started", True), \
              mock.patch.object(sc, "_engine_snapshot", lambda: _engine_down()):
@@ -398,10 +382,9 @@ class HubLoadingStampTests(unittest.TestCase):
         events._stamp_loading({"strata": {"engine": None}})
 
 
-# ------------------------------------------------------------------ F5 gates
+# --------------------------------------------------------------- error gates
 class HubErrorGateTests(unittest.TestCase):
-    """Three separate error gates: one per failure source, same 10 s cadence
-    as the timestamps they replace."""
+    """Three separate error gates: one per failure source, same 10 s cadence."""
 
     def setUp(self):
         # the hub's stamp path reads the load guards: keep them empty
@@ -428,9 +411,8 @@ class HubErrorGateTests(unittest.TestCase):
     def _run_loop(self, target, *args):
         """Run target(stop) in a daemon thread; returns (thread, stop).
 
-        The test stops the loop itself (so the join assertion below is
-        meaningful); the cleanups are the safety net — registered
-        join-first so teardown sets stop before joining."""
+        The test stops the loop itself; the cleanups are the safety net.
+        """
         stop = threading.Event()
         thread = threading.Thread(target=target, args=(stop, *args),
                                   daemon=True)

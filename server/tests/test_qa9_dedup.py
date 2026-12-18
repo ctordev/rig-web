@@ -1,18 +1,6 @@
 #!/usr/bin/env python3
-"""QA-9 dedup wave: the F13/K13 single-source structure must stay single.
-
-Each check pins one dedup, so a future edit cannot silently re-introduce a
-second copy of the logic it replaced:
-
-- F13(б): the marker rig-stop.sh text lives once, in _bootstrap;
-- F13(г): smoke's usage checks go through the harness usage_sandbox;
-- F13(д): the local venv bootstrap lives once, in scripts/ensure-venv.sh;
-- F13(е): the rsync excludes live once, in deploy/rsync-excludes.txt;
-- F13(з): the backend gates live behind one entry point, scripts/gates.sh
-  (the rig-side post-deploy smoke in deploy.sh is a different thing);
-- K13: model_settings answers with dicts — a failure carries its HTTP
-  code under "code" — and the app.py settings handlers wrap via
-  _action_response like every other action.
+"""Dedup structure: each check pins one single-source invariant so a future
+edit cannot silently re-introduce a second copy of the logic it replaced.
 
 Stdlib unittest only; no network, no prod, no git writes.
 """
@@ -38,7 +26,7 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-# ------------------------------------------------------------------ F13(б)
+# ------------------------------------------------------------- marker stop
 class MarkerStopSingleSourceTests(unittest.TestCase):
     """One marker-script text, every writer uses it, output byte-identical."""
 
@@ -69,7 +57,7 @@ class MarkerStopSingleSourceTests(unittest.TestCase):
         self.assertEqual(hits, ["_bootstrap.py"])
 
 
-# ------------------------------------------------------------------ F13(г)
+# ----------------------------------------------------- smoke usage sandbox
 class SmokeUsageSandboxTests(unittest.TestCase):
     """smoke reuses the QA suite's usage fixture instead of hand patches."""
 
@@ -88,7 +76,7 @@ class SmokeUsageSandboxTests(unittest.TestCase):
         self.assertNotIn("config.DATA_DIR = Path(tmp)", self.smoke)
 
 
-# ------------------------------------------------------------------ F13(д)
+# ---------------------------------------------------------- venv bootstrap
 class VenvBootstrapSingleSourceTests(unittest.TestCase):
     """The local venv bootstrap lives once, in scripts/ensure-venv.sh."""
 
@@ -108,14 +96,14 @@ class VenvBootstrapSingleSourceTests(unittest.TestCase):
         self.assertNotIn("-m venv", makefile)
 
     def test_deploy_sh_documents_the_shared_criterion(self):
-        # the rig branch keeps its own staged rebuild (E3) but points at the
+        # the rig branch keeps its own staged rebuild but points at the
         # local single source and uses the same stamp
         deploy = _read(ROOT / "deploy" / "deploy.sh")
         self.assertIn("scripts/ensure-venv.sh", deploy)
         self.assertIn(".rigweb-python", deploy)
 
 
-# ------------------------------------------------------------------ F13(е)
+# ---------------------------------------------------------- rsync excludes
 class RsyncExcludesSingleSourceTests(unittest.TestCase):
     """One exclude list, read by deploy.sh and check.sh alike."""
 
@@ -140,13 +128,13 @@ class RsyncExcludesSingleSourceTests(unittest.TestCase):
         self.assertIn("deploy/rsync-excludes.txt", self.check)
 
     def test_no_inline_pattern_chain_left(self):
-        # the old inline --exclude chain is gone (the K39 tar fallback keeps
-        # its own differently-shaped escapes — those are --exclude=NAME)
+        # the tar fallback keeps its own --exclude=NAME escapes; only the
+        # inline --exclude chain must be gone
         self.assertNotIn("--exclude .git", self.deploy)
         self.assertNotIn("--exclude /data/", self.deploy)
 
 
-# ------------------------------------------------------------------ F13(з)
+# -------------------------------------------------------- gates entrypoint
 class GatesSingleEntryPointTests(unittest.TestCase):
     """deploy.sh, check.sh and `make test` share scripts/gates.sh."""
 
@@ -172,7 +160,7 @@ class GatesSingleEntryPointTests(unittest.TestCase):
         self.assertNotIn('"$HERE/server/tests/smoke.py"', self.deploy)
 
 
-# --------------------------------------------------------------------- K13
+# ------------------------------------------------------- settings contract
 class SettingsContractK13Tests(unittest.TestCase):
     """model_settings answers with dicts; failures carry the HTTP code."""
 
@@ -214,7 +202,7 @@ class SettingsContractK13Tests(unittest.TestCase):
         self.assertIsInstance(resp, dict, resp)
         self.assertFalse(resp.get("ok"))
         self.assertEqual(resp.get("code"), 400)
-        # the legacy HTTP face for direct callers (qa7/qa9 read it)
+        # the legacy HTTP face for direct callers
         self.assertEqual(getattr(resp, "status_code", 200), 400)
         self.assertIn("роль", resp.body.decode("utf-8"))
 

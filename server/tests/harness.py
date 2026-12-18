@@ -85,9 +85,8 @@ class _EngineHandler(BaseHTTPRequestHandler):
         if route.get("delay"):
             time.sleep(float(route["delay"]))
         if mode == "silent":
-            # Accept the TCP connection, then leave the caller waiting past
-            # its timeout.  Closing without a response is what the collector
-            # sees as a timeout/reset.
+            # Accept the connection, then leave the caller waiting past its
+            # timeout; closing without a response reads as timeout/reset.
             time.sleep(float(route.get("silent_seconds", 2.0)))
             self.close_connection = True
             return
@@ -246,7 +245,7 @@ class TempStrata:
         self.close()
 
     def _write_stop(self):
-        # the marker script text lives in _bootstrap (single source, F13(б))
+        # the marker script text lives in _bootstrap (single source)
         write_marker_stop(self.root)
 
     def add_model(self, model_id: str = "alpha", *,
@@ -301,9 +300,8 @@ class TempStrata:
 class AppProcess:
     """Run ``server/app.py`` in a throwaway environment on a free port.
 
-    stdout/stderr go to a file in the temporary directory.  A PIPE that the
-    parent never drains deadlocks as soon as uvicorn logs enough, so this
-    harness never uses one for a long-running server.
+    stdout/stderr go to a file: an undrained PIPE deadlocks once uvicorn
+    logs enough.
     """
 
     def __init__(self, *, fake: bool = True, strata: TempStrata | None = None,
@@ -523,10 +521,8 @@ _USAGE_SEQ = 0
 def _load_usage_isolated():
     """Load collectors/usage.py without executing collectors/__init__.py.
 
-    The usage tests should not depend on unrelated collector imports (GPU
-    detection in particular).  The two package-relative imports usage.py
-    needs are supplied as small stubs; the module under test is the real
-    file, loaded under a private package name.
+    Unrelated collector imports (GPU detection) must not leak in; the two
+    package-relative imports usage.py needs are supplied as stubs.
     """
     global _USAGE_SEQ
     import importlib.util
@@ -566,15 +562,14 @@ def usage_sandbox(strata_dir: str | Path | None = None):
     """Redirect ``collectors.usage`` to a temporary SQLite journal.
 
     ``config.USAGE_DB`` is bound at import time, so patching only the
-    environment is not enough.  All in-memory dedup/reset state is isolated
-    and restored as well.
+    environment is not enough; in-memory dedup/reset state is restored too.
     """
     import config
 
     usage, pkg_name = _load_usage_isolated()
-    # The real module may already be imported by production code under test
-    # (comfy.py lazily does ``from collectors import usage``).  Its schema-ready
-    # flag is process-global, so it must not leak across temporary databases.
+    # Production code under test may have already imported the real module;
+    # its schema-ready flag is process-global and must not leak across
+    # temporary databases.
     real_usage = sys.modules.get("collectors.usage")
     if real_usage is not None:
         real_usage._SCHEMA_READY = False

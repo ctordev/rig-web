@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QA-2: CORE-1/CORE-2 P0 regressions (no real engine, no production)."""
+"""Core regressions: unknown engine state, stop during load (no real engine)."""
 import tempfile
 import time
 import unittest
@@ -24,12 +24,9 @@ class UnknownEngineStateTests(unittest.TestCase):
                         "/api/models/alpha/start", timeout=8)
                     stop_status, stop_body = app.post(
                         "/api/models/alpha/stop", timeout=8)
-                    # Neither destructive action may reach the fake scripts.
-                    # The calls are synchronous inside the request handler,
-                    # so the 503 answers already prove nothing was launched;
-                    # K43: a fixed sleep only masked false passes on slow
-                    # filesystems — wait for a positive liveness signal
-                    # instead (the app survived both requests).
+                    # The synchronous 503 answers already prove nothing
+                    # reached the fake scripts; then wait for a positive
+                    # liveness signal instead of a fixed sleep.
                     self.assertTrue(
                         wait_for(lambda: app.get("/api/state")[0] == 200,
                                  timeout=5),
@@ -97,9 +94,8 @@ class StopDuringLoadTests(unittest.TestCase):
         self.patches = [
             mock.patch.object(strata, "find_model",
                               lambda mid: {"id": mid, "starter": "run-x.sh"}),
-            # K3: the stop script runs through the bounded runner now; the
-            # stub keeps this test at the stop_model wiring level (the cap
-            # logic itself is covered in qa7).
+            # the stop script runs through the bounded runner; the stub keeps
+            # this test at the stop_model wiring level
             mock.patch.object(strata, "_run_capped", fake_capped),
             mock.patch.object(strata.subprocess, "Popen",
                               lambda *a, **k: self.popen_calls.append((a, k))),

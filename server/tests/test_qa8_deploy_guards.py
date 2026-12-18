@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""QA-8: deploy.sh guard tests for the review fixes (B1, E1, E5а-в, E6, K40).
+"""deploy.sh guard tests.
 
-The tests never deploy and never touch the rig. They either extract the
-functions from deploy.sh and run them in a bash subprocess against stub conf
-files, or run `deploy.sh --check` — read-only by design — with
-RIG_DEPLOY_CONF pointed at a stub and RIG_CHECK_LOCAL=1 (no ssh anywhere).
+The tests never deploy and never touch the rig: they extract functions from
+deploy.sh and run them in a bash subprocess against stub conf files, or run
+`deploy.sh --check` — read-only by design — with RIG_DEPLOY_CONF pointed at
+a stub and RIG_CHECK_LOCAL=1 (no ssh anywhere).
 
 No server module is imported, so _bootstrap.ensure_test_env() is not needed.
 """
@@ -68,8 +68,8 @@ def _run_bash(script: str, overrides: dict | None = None):
 
 
 class ConfLoadingTests(unittest.TestCase):
-    """B1/K40: deploy.conf fills only what the environment leaves unset, and
-    --check unsets everything the conf introduced (arbitrary names too)."""
+    """deploy.conf fills only what the environment leaves unset, and --check
+    unsets everything the conf introduced (arbitrary names too)."""
 
     @classmethod
     def setUpClass(cls):
@@ -127,7 +127,7 @@ class ConfLoadingTests(unittest.TestCase):
         return added, values
 
     def test_env_wins_over_conf(self):
-        # B1: the exported variable survives; the conf fills the rest
+        # the exported variable survives; the conf fills the rest
         added, vals = self._load(
             "RIG_HOST=conf-host\nRIG_WEB_PORT=9090\n",
             env_overrides={"RIG_HOST": "env-host"},
@@ -171,7 +171,7 @@ class ConfLoadingTests(unittest.TestCase):
         self.assertIn("QUOTED", added)
 
     def test_restore_unsets_conf_vars_only(self):
-        # K40: --check must not inherit ANY variable from the machine file —
+        # --check must not inherit ANY variable from the machine file —
         # arbitrary names included — while environment variables stay
         added, vals = self._load(
             "RIG_HOST=conf-host\nARBITRARY_VAR=\"x y z\"\n",
@@ -194,8 +194,8 @@ class ConfLoadingTests(unittest.TestCase):
 
 
 class UnitRenderTests(unittest.TestCase):
-    """E5а/б: the rendered unit's ExecStart and the nohup fallback must match
-    the pkill pattern and the _remote_process_ok case patterns, and every
+    """The rendered unit's ExecStart and the nohup fallback must match the
+    pkill pattern and the _remote_process_ok case patterns, and every
     template placeholder must be substituted by _render_unit."""
 
     RIG_DIR = "/home/rigrig/rig-web.v2"  # the dot guards _ere_escape
@@ -257,8 +257,8 @@ class UnitRenderTests(unittest.TestCase):
             self.assertIn(frag, self.unit)
 
     def test_placeholders_subset_of_render_names(self):
-        # E5б: every @NAME@ in the template must have a sed line in
-        # _render_unit, or the unit installs with a literal placeholder
+        # every @NAME@ in the template must have a sed line in _render_unit,
+        # or the unit installs with a literal placeholder
         tpl = UNIT_TEMPLATE.read_text(encoding="utf-8")
         placeholders = set(re.findall(r"@[A-Z][A-Z0-9_]*@", tpl))
         sed_names = {"@" + n + "@" for n in
@@ -268,9 +268,9 @@ class UnitRenderTests(unittest.TestCase):
         self.assertLessEqual(placeholders, sed_names)
 
     def test_execstart_matches_pkill_pattern(self):
-        # E5а: systemd execs through /usr/bin/env, which disappears from
-        # cmdline after exec — the live process cmdline is what the cleanup
-        # step must recognize (and what E1's cgroup filter must spare)
+        # systemd execs through /usr/bin/env, which disappears from cmdline
+        # after exec — the live process cmdline is what the cleanup step
+        # must recognize
         execstart = next(l for l in self.unit.splitlines()
                          if l.startswith("ExecStart="))
         parts = execstart[len("ExecStart="):].split()
@@ -307,8 +307,8 @@ class UnitRenderTests(unittest.TestCase):
                               f"pattern wrongly matched: {cmdline}")
 
     def test_case_patterns_of_remote_process_ok(self):
-        # E5а: the health probe's case globs must recognize both launch
-        # shapes of THIS deploy and ignore other checkouts
+        # the health probe's case globs must recognize both launch shapes of
+        # THIS deploy and ignore other checkouts
         fn = _extract_func(_deploy_text(), "_remote_process_ok")
         self.assertIn('*"server/app.py"*', fn)
         case_line = next(l for l in fn.splitlines()
@@ -343,7 +343,7 @@ class UnitRenderTests(unittest.TestCase):
 
 
 class CheckModeTests(unittest.TestCase):
-    """E5в/B1/K40/E6 end-to-end through `deploy.sh --check` (read-only)."""
+    """End-to-end through `deploy.sh --check` (read-only)."""
 
     def _check(self, env_overrides: dict, conf_text: str | None = None):
         with tempfile.TemporaryDirectory(prefix="rigweb-qa8-check-") as tmp:
@@ -365,14 +365,13 @@ class CheckModeTests(unittest.TestCase):
         """A deploy-dir-looking path that must never exist: --check only
         realpath's it, never creates anything. Deliberately not repo-
         relative — a checkout under a forbidden prefix (e.g. a worktree
-        under /tmp) would make --check reject the path before the
-        behaviour under test. Two segments under $HOME pass the guard
-        everywhere: not the /home/<user> home-root ban, no system prefix."""
+        under /tmp) would make --check reject the path before the behaviour
+        under test. Two segments under $HOME pass the guard everywhere."""
         return str(Path.home() / "rig-web-qa8" / "nonexistent")
 
     def test_env_port_beats_conf_port(self):
-        # B1 observable through --check: the env value reaches validation
-        # even in check mode; the conf value must not have replaced it
+        # the env value reaches validation even in check mode; the conf
+        # value must not have replaced it
         proc = self._check(
             {"RIG_HOST": "localhost", "RIG_DIR": self._safe_dir(),
              "RIG_WEB_PORT": "abc"},
@@ -381,7 +380,7 @@ class CheckModeTests(unittest.TestCase):
         self.assertIn("RIG_WEB_PORT='abc'", proc.stderr)
 
     def test_check_fails_fast_without_host(self):
-        # E6: no built-in default — an unset RIG_HOST stops with a pointer
+        # no built-in default — an unset RIG_HOST stops with a pointer
         proc = self._check({})
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("RIG_HOST не задан", proc.stderr)
@@ -392,8 +391,8 @@ class CheckModeTests(unittest.TestCase):
         self.assertIn("RIG_DIR не задан", proc.stderr)
 
     def test_conf_rig_dir_does_not_leak_into_check(self):
-        # K40: the machine file's RIG_DIR must not feed --check — a guard
-        # run without an explicit RIG_DIR fails instead of inheriting it
+        # the machine file's RIG_DIR must not feed --check — a guard run
+        # without an explicit RIG_DIR fails instead of inheriting it
         proc = self._check({"RIG_HOST": "localhost"},
                            conf_text="RIG_DIR=/home/rigrig/leak\n")
         self.assertNotEqual(proc.returncode, 0)
@@ -407,7 +406,7 @@ class CheckModeTests(unittest.TestCase):
         self.assertEqual(proc.stdout.strip(), os.path.realpath(rig_dir))
 
     def test_comfy_dir_whitespace_rejected(self):
-        # K45: COMFY_DIR ends up in remote targets — whitespace is refused
+        # COMFY_DIR ends up in remote targets — whitespace is refused
         proc = self._check({"RIG_HOST": "localhost",
                             "RIG_DIR": self._safe_dir(),
                             "COMFY_DIR": "/opt/my comfy"})

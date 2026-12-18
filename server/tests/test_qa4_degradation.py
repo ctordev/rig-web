@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QA-4: API validation, finite JSON and graceful degradation."""
+"""API validation, finite JSON and graceful degradation."""
 import functools
 import json
 import math
@@ -17,7 +17,7 @@ _bootstrap.ensure_test_env()
 
 try:
     import app as app_module  # noqa: E402
-except Exception as _app_exc:  # Wave 1 edits app.py/collectors concurrently
+except Exception as _app_exc:  # app.py/collectors may be edited concurrently
     app_module = None
     _APP_IMPORT_ERROR = _app_exc
 else:

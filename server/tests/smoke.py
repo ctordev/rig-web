@@ -20,10 +20,10 @@ from pathlib import Path
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
 
-# F13(г): the QA suite's usage fixture — it redirects collectors.usage to a
-# throwaway SQLite journal. smoke stays standalone: harness and _bootstrap
-# are stdlib-only, and running this file puts server/tests on sys.path by
-# itself, so the import needs no path surgery.
+# usage_sandbox redirects collectors.usage to a throwaway SQLite journal.
+# smoke stays standalone: harness and _bootstrap are stdlib-only, and running
+# this file puts server/tests on sys.path by itself, so the import needs no
+# path surgery.
 from harness import usage_sandbox  # noqa: E402
 
 
@@ -80,10 +80,10 @@ def http(method: str, path: str, body=None, headers=None, base=None):
 
 def _clean_env() -> dict:
     """Environment for a spawned app instance: strip every caller-side
-    RIG_WEB_* (and the ComfyUI progress mirror path) first, like the QA
-    harness does. A developer shell exporting e.g. RIG_WEB_TICK_SEC=2 would
-    otherwise leak into the spawned app and make the checks below flaky
-    (E4). The checks then set exactly the variables they need."""
+    RIG_WEB_* (and the ComfyUI progress mirror path) first — a developer
+    shell exporting e.g. RIG_WEB_TICK_SEC=2 would otherwise leak into the
+    spawned app and make the checks flaky. The checks then set exactly the
+    variables they need."""
     return {k: v for k, v in os.environ.items()
             if not k.startswith("RIG_WEB_") and k != "RIGWEB_COMFY_PROGRESS"}
 
@@ -116,11 +116,10 @@ def check_state():
     report("state has 'comfy.progress' (idle by default)",
            isinstance(cprog, dict) and cprog.get("state") == "idle",
            f"comfy={body.get('comfy')}")
-    # the fallback is indistinguishable from a real idle state by value — the
-    # one shape bug this block ever had (a wrapped collect() output) survived
-    # a green smoke on exactly that. Guard the contract at the source: the
-    # collector's flat block must feed the registry's extractor without a
-    # KeyError, and the snapshot must carry that very block
+    # the fallback is indistinguishable from a real idle state by value, so
+    # guard the shape contract at the source: the collector's flat block must
+    # feed the registry's extractor without a KeyError, and the snapshot must
+    # carry that very block
     sys.path.insert(0, str(SERVER_DIR))
     try:
         import collectors
@@ -216,11 +215,9 @@ def check_state():
 
 
 def check_compact_nulls():
-    """events._compact must keep a missing sensor reading None, not 0: the
-    `or 0` flattening once painted «0 °C / 0 W» over a collector that had no
-    answer (a card without a power sensor, a CPU without a temp sensor), and
-    the rule is contract (TASK.md). An in-process guard on a synthetic
-    snapshot costs nothing and catches the regression at the source."""
+    """events._compact must keep a missing sensor reading None, not 0 — a
+    card without a power sensor or a CPU without a temp sensor must not paint
+    as «0 °C / 0 W»."""
     sys.path.insert(0, str(SERVER_DIR))
     import events
     snap = {"ts": 1.0,
@@ -283,8 +280,7 @@ def check_starter_parser():
 
     The setup-generated starters quote every exec argument on its own
     ("--config" "path"), and the .strata builds spell the context flag
-    --max-ctx — both used to leave context/parallel at 0, so the model
-    list showed no slots and the Strata tab dropped its slot cards."""
+    --max-ctx; both spellings must parse, or context/parallel stay at 0."""
     sys.path.insert(0, str(SERVER_DIR))
     import strata as ctl
     forms = [
@@ -404,7 +400,7 @@ def check_history():
            all(b > a for a, b in zip(ts, ts[1:])), f"first={ts[:1]} last={ts[-1:]}")
     # the ring keeps growing while the hub collects: poll instead of a fixed
     # sleep, so a loaded box (or a slower-than-2 Hz tick) does not fail the
-    # check spuriously (K43) — the old fixed 1.2 s sleep raced the hub
+    # check spuriously
     deadline = time.time() + 10
     grew = False
     pts2 = []
@@ -492,12 +488,12 @@ def check_term_registry():
 
 
 def check_engine_down():
-    """The task's core rule: engine down -> /api/state 200, engine.up=false.
+    """Core rule: engine down -> /api/state 200, engine.up=false.
 
     A second instance of the app in real (non-fake) mode, pointed at a closed
-    engine port (9, nothing listens) and a nonexistent Strata dir. The
-    collectors must report "engine stopped" instead of raising a 500 — that is
-    exactly what a stopped 8080 looks like on the rig.
+    engine port (9, nothing listens) and a nonexistent Strata dir: the
+    collectors must report "engine stopped" instead of raising a 500 — that
+    is exactly what a stopped 8080 looks like on the rig.
     """
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
@@ -857,8 +853,8 @@ def check_stats():
     status, body = http("GET", "/api/stats?window=custom")
     report("stats: custom without range falls back to week",
            status == 200 and isinstance(body, dict) and body.get("window") == "week")
-    # a float-typed signature answered 422 here before usage.get_stats could
-    # fall back; TASK.md promises week for broken from/to
+    # a float-typed signature: broken from/to must fall back to week, never
+    # answer 422
     status, body = http("GET", "/api/stats?window=custom&from=abc&to=def")
     report("stats: broken custom from/to falls back to week",
            status == 200 and isinstance(body, dict) and body.get("window") == "week",
@@ -891,10 +887,9 @@ def check_stats():
 def check_write_protection():
     """Mutating routes must not be drivable from a foreign page.
 
-    A cross-site HTML form posts with no body and no preflight: it wiped the
-    journal (POST /api/stats/reset) and could start/stop models. The server
-    now requires JSON on reset (415 otherwise) and refuses an Origin that does
-    not match Host or a cross-site Sec-Fetch-Site; header-less local callers
+    A cross-site HTML form posts with no body and no preflight, so the server
+    requires JSON on reset (415 otherwise) and refuses an Origin that does not
+    match Host or a cross-site Sec-Fetch-Site; header-less local callers
     (this smoke, curl) keep working.
     """
     status, body = http("POST", "/api/stats/reset", {"model": None},
@@ -921,10 +916,10 @@ def check_write_protection():
     report("reset with an empty JSON body -> 200 ({} is assumed)",
            status == 200 and isinstance(body, dict) and body.get("ok") is True,
            f"status={status} body={body}")
-    # the DNS-rebinding guard must keep this machine's own LAN addresses: an
-    # interface that came up after the service started (or one psutil hiccup
-    # at import) used to leave them out, and every UI button 403'd when the
-    # page was opened by IP instead of by hostname
+    # the DNS-rebinding guard must keep this machine's own LAN addresses (an
+    # interface that came up after the service started, or a psutil hiccup at
+    # import): without them every UI button 403s when the page is opened by
+    # IP instead of by hostname
     import psutil  # noqa: E402  (the app's own dependency)
     import socket as _socket
     lan = [a.address for ifs in psutil.net_if_addrs().values() for a in ifs
@@ -954,14 +949,11 @@ def check_root():
 def check_usage_ledger():
     """In-process unit check of the journal aggregation (collectors/usage.py)
     against a throwaway db: synthetic requests must land in the right buckets
-    with the right fields — a regression guard for the bucket tuple once
-    shifted by the join key (requests showed the bucket index, costs the
-    neighbouring column)."""
-    # F13(г): usage_sandbox — the QA suite's fixture, the same redirection
-    # this check used to do by hand: config.DATA_DIR / USAGE_DB / STRATA_DIR
-    # point at a throwaway dir (STRATA_DIR at a nonexistent path so the
-    # starter scan never touches the host's ~/Strata), and the in-memory
-    # dedup/reset state is isolated and restored.
+    with the right fields."""
+    # usage_sandbox redirects config.DATA_DIR / USAGE_DB / STRATA_DIR at a
+    # throwaway dir (STRATA_DIR nonexistent so the starter scan never touches
+    # the host's ~/Strata); the in-memory dedup/reset state is isolated and
+    # restored.
     with usage_sandbox("/nonexistent-rig-web-smoke") as (usage, _root):
         now = time.time()
         # b and c carry the slots the telemetry showed them on: the journaled
@@ -1015,7 +1007,7 @@ def check_usage_ledger():
         report("usage ledger: the slot a request ran on is journaled",
                slots.get("b") == 3 and slots.get("c") == 4 and slots.get("a") is None,
                f"slots={slots}")
-        # the task's window has no cuts: every slot-path use in the 1000-use pool
+        # the window has no cuts: every slot-path use in the 1000-use pool
         # counts — p+q overlap into one 15 s run ([now-100,now-90] ∪ [now-95,now-85]),
         # r ran alone on a slot (a second 6 s run); the union counts each run
         # once: 900 tok / 21 s ≈ 42.9 t/s
@@ -1146,7 +1138,7 @@ def check_progress_mirror():
                    snap["node_class"] == "UNETLoader", f"state={snap}")
             # the writer process restarted: its counter began again, and a
             # high-water mark from the old process would ignore every event
-            # of the new run (the tab sat at «простой» through a live run)
+            # of the new run
             write(2, "executing", {"node": "76:8", "prompt_id": "p2"})
             comfy.poll_progress_file()
             snap = comfy.progress_snapshot()
@@ -1239,13 +1231,11 @@ def check_progress_mirror():
                    and rows5.get(("—", "UNETLoader"), {})
                    .get("avg_sec", 0) >= 0.4,
                    f"rows={ {k: (v['runs'], v['avg_sec']) for k, v in rows5.items()} }")
-            # regression: flush_stages() persists the focused model under the
-            # same `global` declaration as the stage aggregates — reading
-            # _LAST_MODEL_SAVED without declaring it global raised
-            # UnboundLocalError on every status() poll once a run had been
-            # seen (500 on /api/comfy/status, and the ComfyUI tab vanished
-            # with it). The journal calls are faked: the check is the
-            # scoping, not sqlite.
+            # flush_stages() persists the focused model under the same
+            # `global` declaration as the stage aggregates: reading
+            # _LAST_MODEL_SAVED without it raises UnboundLocalError on every
+            # status() poll once a run has been seen. The journal calls are
+            # faked: the check is the scoping, not sqlite.
             from collectors import usage as usage_mod
             meta_box: dict = {}
             stage_box: list = []
@@ -1303,13 +1293,11 @@ def check_stage_window():
     comfy._STAGE_SAVED = []
     comfy._STAGE_LOG.clear()
     try:
-        # F13(г): usage_sandbox — the same throwaway journal redirection
-        # this check used to do by hand: config.DATA_DIR / USAGE_DB /
-        # STRATA_DIR point at a temp dir (STRATA_DIR nonexistent so the
-        # starter scan never touches the host's ~/Strata). comfy.py lazily
-        # imports the real collectors.usage, which reads config.USAGE_DB
-        # dynamically, so the comfy stage calls and the usage reads below
-        # share one database.
+        # usage_sandbox redirects config.DATA_DIR / USAGE_DB / STRATA_DIR at
+        # a temp dir (STRATA_DIR nonexistent so the starter scan never
+        # touches the host's ~/Strata). comfy.py lazily imports the real
+        # collectors.usage, which reads config.USAGE_DB dynamically, so the
+        # comfy stage calls and the usage reads below share one database.
         with usage_sandbox("/nonexistent-rig-web-smoke") as (usage, _root):
             now = time.time()
             # 30 runs of one stage: the window keeps the last 25, «runs» 30
@@ -1370,11 +1358,9 @@ def check_stage_window():
 
 def check_engine_offtick():
     """The hub tick must never do engine I/O inline: the /v1/models poll
-    lives on its own thread. A silent engine (model load) used to cost the
-    full 1 s timeout on nearly every tick — the 2 Hz cadence halved and
-    every chart lost points while the load ran. In-process: warm both
-    caches, hang the poller, and the collect() call must still return
-    instantly from the cache."""
+    lives on its own thread, so a silent engine (model load) cannot stall
+    the 2 Hz cadence. In-process: warm both caches, hang the poller, and
+    collect() must still return instantly from the cache."""
     sys.path.insert(0, str(SERVER_DIR))
     import config
     import collectors.strata as cs
@@ -1398,8 +1384,8 @@ def check_engine_offtick():
         t0 = time.monotonic()
         blk = cs.collect()["strata"]
         dt = time.monotonic() - t0
-        # K43: the threshold stays far below the 2 s inline-poll hang the
-        # check exists for, but is loose enough not to trip on a loaded box
+        # the threshold stays far below the 2 s inline-poll hang the check
+        # exists for, but is loose enough not to trip on a loaded box
         report("hub tick takes the engine block from the cache, no inline HTTP",
                dt < 0.5 and isinstance(blk.get("engine"), dict),
                f"dt={dt * 1000:.1f} ms engine={blk.get('engine')}")
@@ -1418,8 +1404,8 @@ def check_engine_offtick():
 
 
 def check_vpn():
-    """VPN toggle guard (E5г): a throwaway instance pointing at an empty wg
-    conf dir and an interface that does not exist there. The dashboard must
+    """VPN toggle guard: a throwaway instance pointing at an empty wg conf
+    dir and an interface that does not exist there. The dashboard must
     see "not configured" (GET 200, configured=false — no button there), and
     an action against it must degrade to 502 {ok:false, error} like every
     other privileged failure — never a traceback, and never a wg-quick call
@@ -1430,7 +1416,7 @@ def check_vpn():
     base = f"http://127.0.0.1:{port}"
     data_dir = tempfile.mkdtemp(prefix="rigweb-smoke-vpn-")
     conf_dir = tempfile.mkdtemp(prefix="rigweb-smoke-vpn-conf-")
-    env = _clean_env()  # E4: no caller-side RIG_WEB_* leaks into the app
+    env = _clean_env()  # no caller-side RIG_WEB_* leaks into the app
     env.update({
         "RIG_WEB_FAKE": "1",
         "RIG_WEB_HOST": "127.0.0.1",
@@ -1490,7 +1476,7 @@ def main():
     # POST /api/stats/reset — without this they would write into (and wipe)
     # the repository's shared data/usage.db
     data_dir = tempfile.mkdtemp(prefix="rigweb-smoke-")
-    env = _clean_env()  # E4: caller-side RIG_WEB_* must not leak into the app
+    env = _clean_env()  # caller-side RIG_WEB_* must not leak into the app
     env.update({"RIG_WEB_FAKE": "1", "RIG_WEB_PORT": str(PORT),
                 "RIG_WEB_HOST": "127.0.0.1",
                 "RIG_WEB_DATA_DIR": data_dir})

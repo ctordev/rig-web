@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""QA-9: the shared util components (phase 1 wave 2).
+"""The shared util components: TTLCache, atomic_write, Throttled, BoundedQueue.
 
-TTLCache single-flight (one computation per miss wave, per-key isolation),
-atomic_write (tmp + replace + directory fsync), Throttled (log cadence) and
-BoundedQueue (drop-oldest byte budget), plus the collectors _log_failure
-throttle migrated onto Throttled and the dead-alias removal.  Stdlib unittest
-only, no network; thread boundary cases are synchronised with Barrier/Event,
-never with sleep races.
+Stdlib unittest only, no network; thread boundary cases are synchronised
+with Barrier/Event, never with sleep races.
 """
 import logging
 import os
@@ -100,12 +96,8 @@ class TTLCacheTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
     def test_single_flight_one_computation_for_concurrent_misses(self):
-        """A wave of misses on one key runs the factory exactly once.
-
-        The first thread's factory holds its flight open until every waiter
-        has entered get_or_set, so each waiter either queues on the key lock
-        or finds the landed value — never computes.
-        """
+        """A wave of misses on one key runs the factory exactly once; each
+        waiter queues on the key lock or finds the landed value."""
         cache = TTLCache(60.0, clock=_FakeClock())
         workers = 8
         calls = []
@@ -147,9 +139,8 @@ class TTLCacheTest(unittest.TestCase):
         for t in threads:
             t.start()
         go.set()
-        # every waiter is now inside get_or_set with an empty cache and a
-        # factory held open: none of them may finish (or compute) before the
-        # first flight lands
+        # every waiter is inside get_or_set with the factory held open:
+        # none may finish (or compute) before the first flight lands
         for evt in about:
             self.assertTrue(evt.wait(timeout=10))
         for t in threads:
@@ -306,9 +297,8 @@ class AtomicWriteTest(unittest.TestCase):
             self.assertEqual(fh.read(), new)
 
     def test_fsync_order_file_replace_dir(self):
-        """Structural check of the durability sequence: fsync(file) before the
-        replace, fsync(directory) after it (the rename is what must become
-        durable, K7)."""
+        """Structural check of the durability sequence: fsync(file) before
+        the replace, fsync(directory) after it."""
         events: list = []
         real_fsync = os.fsync
         real_replace = os.replace
@@ -490,7 +480,7 @@ class BoundedQueueTest(unittest.TestCase):
         q.push("huge", 50)
         self.assertEqual(q.snapshot(), ["huge"])
         self.assertEqual(q.bytes, 50)
-        q.push("x", 1)  # 51 > 10 with two items -> the old qsize()>1 guard drops
+        q.push("x", 1)  # 51 > 10: two items, so keep_last steps aside
         self.assertEqual(q.snapshot(), ["x"])
         self.assertEqual(q.bytes, 1)
 

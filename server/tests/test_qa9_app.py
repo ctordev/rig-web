@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
-"""QA-9: the app-zone wave-2 changes (phase 2, wave 2).
+"""App-zone checks: middleware re-export, throttled model-list fail log,
+/api/models speeds, /ws/log offer-queue budget.
 
-G1: the middleware stack moved verbatim to server/middleware.py — app.py
-re-exports the same classes and the foreign-peer / cross-site / Host
-allowlist behaviour is unchanged through the real ASGI stack.  F5: the
-model-list failure log rides Throttled with the 30 s cadence preserved.
-D5: /api/models carries the rolling speeds — success shape, list-failure
-fallback and journal-unavailable -> [] (degradation, never a 500).  F3:
-the /ws/log offer queue is a BoundedQueue — the first drop is logged once
-with the eviction count and keep_last guards a lone oversized chunk.
-Stdlib unittest only, no network, no prod; the async cases are driven by
-events and bounded polls, never sleep races.
+Stdlib unittest only, no network, no prod; async cases are driven by events
+and bounded polls, never sleep races.
 """
 import asyncio
 import json
@@ -58,11 +51,11 @@ def _raise(exc):
     return call
 
 
-# ------------------------------------------------------- G1: middleware move
+# ------------------------------------------------------ middleware re-export
 class MiddlewareMoveTests(unittest.TestCase):
     def test_app_reexports_the_middleware_names(self):
         # the classes and helpers are the middleware module's own objects:
-        # a re-export, not a copy — qa3-style imports keep working
+        # a re-export, not a copy — old-style imports keep working
         for name in ("LocalNetOnly", "SecurityHeaders", "SameOriginWrites",
                      "_allowed_nets", "_allowed_hosts", "_host_and_port",
                      "_is_loopback_host", "_normalize_ip",
@@ -71,9 +64,8 @@ class MiddlewareMoveTests(unittest.TestCase):
                           f"app.{name} is not middleware.{name}")
 
     def test_foreign_http_peer_gets_403_with_security_headers(self):
-        # through the real stack (SecurityHeaders -> SameOriginWrites ->
-        # LocalNetOnly): the 403 still carries the security headers, so the
-        # stack order survived the move
+        # through the real stack: the 403 still carries the security
+        # headers, so the stack order is right
         status, headers, body = http_asgi(
             app_module.app,
             http_scope("/api/state", peer=("203.0.113.9", 5555)))
@@ -112,7 +104,7 @@ class MiddlewareMoveTests(unittest.TestCase):
         self.assertIn("not-a-cidr", str(caught.exception))
 
 
-# ------------------------------------------------- F5: throttled fail log
+# ----------------------------------------------------- throttled fail log
 class ModelListThrottleTests(unittest.TestCase):
     def test_cadence_constant_preserved(self):
         self.assertEqual(app_module._MODEL_LIST_ERR_SEC, 30.0)
@@ -136,7 +128,7 @@ class ModelListThrottleTests(unittest.TestCase):
             self.assertEqual(len(captured.records), 1)
 
 
-# ------------------------------------------------------ D5: models speeds
+# ---------------------------------------------------------- models speeds
 class ModelsSpeedsTests(unittest.TestCase):
     _ITEMS = [{"id": "m1", "running": True}]
 
@@ -184,14 +176,14 @@ class ModelsSpeedsTests(unittest.TestCase):
 
     def test_facade_resolves_get_speeds(self):
         from collectors import usage as facade
-        # K26: a new public name must resolve on the usage facade too
+        # a new public name must resolve on the usage facade too
         self.assertIs(facade.get_speeds, usage_stats.get_speeds)
         self.assertIn("get_speeds", dir(facade))
 
     def test_get_speeds_rows_shape_and_active_flag(self):
-        # the real get_speeds against a throwaway journal: the row shape is
-        # the /api/stats speeds element, the active flag comes from the
-        # starter map (the _parallel_map seam proves the facade forwarding)
+        # the real get_speeds against a throwaway journal: the active flag
+        # comes from the starter map (the _parallel_map seam proves the
+        # facade forwarding)
         with usage_sandbox() as (usage, root):
             self.assertTrue(hasattr(usage, "get_speeds"))
             usage.get_prices()  # the first connect creates the schema
@@ -211,9 +203,9 @@ class ModelsSpeedsTests(unittest.TestCase):
                     " solo_output, solo_ms, multi_requests, multi_output,"
                     " multi_union_ms) VALUES(?,?,?,?,?,?,?,?)",
                     ("", 2, 2, 40, 1000.0, 0, 0, 0.0))
-            # the facade's documented rebinding seam: a plain assignment
-            # fans out to the owner module (mock.patch.object cannot be used
-            # here — its exit delattr() fails on a _FORWARD-only name)
+            # a plain assignment fans out to the owner module
+            # (mock.patch.object's exit delattr() fails on a _FORWARD-only
+            # name)
             old_parallel_map = usage._parallel_map
             usage._parallel_map = lambda: {"known-model": 16}
             try:
@@ -237,7 +229,7 @@ class ModelsSpeedsTests(unittest.TestCase):
             self.assertEqual(by_model[""]["tps_stream"], 40.0)
 
 
-# --------------------------------------------------- F3: ws log queue budget
+# ------------------------------------------------------- ws log queue budget
 class _FakeStream:
     """attach() records the callback and returns a backlog frame; the
     backlog parks the pump so the test controls when the queue drains."""
@@ -289,10 +281,9 @@ class WsLogBudgetTests(unittest.TestCase):
     """The /ws/log offer queue is a BoundedQueue: the first drop is logged
     once with the eviction count, keep_last guards a lone oversized chunk.
 
-    The handler runs against fakes: attach returns a backlog frame whose
-    send parks the pump on an event, so every offered chunk is accounted
-    for while the pump cannot consume — the eviction counts are exact and
-    no timing race decides them."""
+    The handler runs against fakes whose backlog send parks the pump, so
+    the eviction counts are exact and no timing race decides them.
+    """
 
     BUDGET = 64
 
@@ -340,8 +331,8 @@ class WsLogBudgetTests(unittest.TestCase):
     def test_first_drop_is_logged_once_with_the_count(self):
         async def scenario():
             # 40 + 40 + 40 over a 64 B budget: the second push evicts the
-            # first (logged), the third evicts the second (silent — the
-            # drop is logged once); the survivor stays queued, unsent
+            # first (logged), the third the second (silent); the survivor
+            # stays queued
             await self._drive((b"a" * 40, b"b" * 40, b"c" * 40))
 
         with self.assertLogs("rig-web.app", level="WARNING") as captured:
@@ -365,8 +356,7 @@ class WsLogBudgetTests(unittest.TestCase):
         chunk = b"X" * 100  # over the 64 B budget on its own
 
         async def release(ws, fake):
-            # the old qsize() > 1 guard kept a lone chunk: keep_last does the
-            # same — nothing was evicted, so releasing the pump must deliver
+            # nothing was evicted, so releasing the pump must deliver
             # exactly the guarded chunk
             ws.send_release.set()
             deadline = time.monotonic() + 5

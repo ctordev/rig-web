@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
-"""QA-8: bucket aggregation regressions (review plan B2, prod bug confirmed
-2026-12-17).
+"""Bucket aggregation regressions.
 
-The bucket query used to SELECT raw agg_hour rows without GROUP BY/SUM: with
-bucket=86400 (week/month/all) the per-bucket dict overwrote the hours of one
-day and a single hour survived, so the bar sums came out many times below the
-totals (the energy query next to it always had GROUP BY and was correct).
-The regression: for a day spanning several hours, every bucket must equal the
-sum of its own hours and the bucket sums must equal the totals.
-
-Nothing here touches the production engine, the live UI or the repository
-journal: the db is a usage_sandbox temporary.
+Every bucket must equal the sum of its own hours, and the bucket sums must
+equal the totals.  The db is a usage_sandbox temporary; nothing touches
+production.
 """
 import time
 import unittest
@@ -31,9 +24,7 @@ _FIELD_MAP = (("requests", "requests"), ("prompt", "prompt_tokens"),
 class BucketAggregationTests(unittest.TestCase):
     def _seed_day(self, usage) -> dict:
         """Five consecutive hours ending at the current one, keyed by the
-        hour rollup timestamp. At most one hour can fall into the previous
-        day, so one bucket always holds at least four of them — exactly the
-        shape the old query collapsed to a single hour."""
+        hour rollup timestamp."""
         now = time.time()
         seeds = {}
         for i in range(5):
@@ -62,8 +53,7 @@ class BucketAggregationTests(unittest.TestCase):
             stats = usage.get_stats("week")
             self.assertEqual(stats["bucket_sec"], 86400)
 
-            # the shape that broke the old query must exist, or this test
-            # would pass even with the bug back
+            # a multi-hour bucket must exist, or this test would be vacuous
             multi = 0
             for b in stats["buckets"]:
                 lo, hi = b["t"], b["t"] + stats["bucket_sec"]
@@ -105,8 +95,7 @@ class BucketAggregationTests(unittest.TestCase):
                 self.assertEqual(seed_sum, totals[total_field])
 
     def test_hourly_buckets_still_match_totals(self):
-        # bucket=3600: one row per bucket, SUM is the identity — the fix must
-        # not change the day view
+        # bucket=3600: one row per bucket, SUM is the identity — the day view
         with usage_sandbox() as (usage, _root):
             seeds = self._seed_day(usage)
             stats = usage.get_stats("day")

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""QA-6: автозапуск последней модели при старте демона.
+"""Автозапуск последней модели при старте демона.
 
 Журнал lastmodel (DATA_DIR/last_model.json) пишут start/stop; поток
-автозапуска при старте демона сверяет журнал с движком: модель на порту
-принимается и НЕ запускается, запомненная running-модель запускается,
-остановленная — нет.  Движок и стартеры — заглушки, как в qa2.
+автозапуска сверяет журнал с движком: модель на порту принимается и НЕ
+запускается, запомненная running-модель запускается, остановленная — нет.
+Движок и стартеры — заглушки.
 """
 import subprocess
 import tempfile
@@ -22,7 +22,7 @@ import strata  # noqa: E402
 
 
 def _engine(model_id="", up=True):
-    """Нормализованный K1-ответ движка (как _engine_state_fresh)."""
+    """Нормализованный ответ движка (как _engine_state_fresh)."""
     return {"up": up, "known": True, "reason": "ok" if up else "down",
             "model_id": model_id, "state": "loaded" if up else "down",
             "context": 1, "parallel": 1, "port": 8080}
@@ -155,7 +155,7 @@ class ResumeDecisionTests(unittest.TestCase):
 
 
 class StartStopJournalTests(unittest.TestCase):
-    """start/stop пишут журнал: Popen/run заглушены, как в qa2."""
+    """start/stop пишут журнал: Popen/run заглушены."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="rig-web-qa-journal-")

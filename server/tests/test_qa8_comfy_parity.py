@@ -1,15 +1,8 @@
 #!/usr/bin/env python3
-"""QA-8: the backend and the progress node keep their event lists in sync.
+"""Backend and progress node keep independent copies of the event-type lists.
 
-F8: server/comfy_progress.py (_RUN_EVENTS/_TERMINAL) and
-deploy/comfyui-progress-node/__init__.py (_TYPES/_TERMINAL) carry two
-independent copies of the event-type lists — the node mirrors exactly what
-the backend folds, and the sync is held together by comments only
-("change the two together"). This test parses both files (the node is never
-imported by the backend: it needs ComfyUI's ``server`` module at import
-time) and compares the sets. A divergence silently loses event types on one
-side — the progress/stage aggregates would come out incomplete without any
-error on either side.
+Parsed, not imported: the node needs ComfyUI's ``server`` module at import
+time.  A divergence silently loses event types on one side.
 """
 import ast
 import unittest
@@ -23,10 +16,8 @@ NODE_PATH = (SERVER_DIR.parent / "deploy" / "comfyui-progress-node"
 def _frozenset_literal(path: Path, name: str) -> set:
     """The string set of a ``NAME = frozenset({...})`` assignment in a file.
 
-    Parsed, not imported: both definitions are plain literals, and importing
-    the node would drag in ComfyUI's server module. Assignments whose value
-    is not a bare frozenset literal (``_IMPORTANT = _TERMINAL | frozenset``)
-    are skipped, so only the plain copies are compared.
+    Parsed, not imported: importing the node would drag in ComfyUI's server
+    module.  Non-literal assignments are skipped.
     """
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     for node in ast.walk(tree):

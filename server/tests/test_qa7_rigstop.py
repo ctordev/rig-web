@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""QA-7: встроенная остановка движка (rigstop) — rig-stop.sh, перенесённый
-в сервис.
+"""Встроенная остановка движка (rigstop) — rig-stop.sh, перенесённый в сервис.
 
 Ни один тест здесь не имеет права посигналить настоящий процесс движка:
-юнит-тесты патчат psutil/os.kill на швах rigstop, обвязка strata.stop_model
-едет с застабленным rigstop.stop_engine. Единственный сквозной случай
-сигналит только dummy-listener, которого сам же поднял тест, на эфемерном
-порту, с застабленным в пустой паттерн-сканом — QA-гейт на риге работает при
-запрод-движке, и его трогать нельзя.
+юнит-тесты патчат psutil/os.kill на швах rigstop; единственный сквозной
+случай сигналит только dummy-listener на эфемерном порту с застабленным
+паттерн-сканом — QA-гейт на риге работает при запрод-движке.
 """
 import os
 import signal
@@ -256,7 +253,7 @@ class StopEngineTests(unittest.TestCase):
 
 class NativeStopWiringTests(unittest.TestCase):
     """stop_model по встроенному пути — _run_capped/Popen и зонд движка
-    полностью застаблены (дисциплина StopDuringLoadTests из qa2)."""
+    полностью застаблены."""
 
     def setUp(self):
         self.old = {"FAKE": config.FAKE, "STRATA_DIR": config.STRATA_DIR,
@@ -281,8 +278,8 @@ class NativeStopWiringTests(unittest.TestCase):
             mock.patch.object(strata, "find_model",
                               lambda mid: {"id": mid, "starter": "run-x.sh"}),
             mock.patch.object(strata.rigstop, "stop_engine", self._fake_native),
-            # K3: the stop script runs through the bounded runner now; the
-            # stub keeps this test at the stop_model wiring level.
+            # the stop script runs through the bounded runner; the stub keeps
+            # this test at the stop_model wiring level
             mock.patch.object(strata, "_run_capped", self._fake_capped),
             mock.patch.object(strata, "_engine_state_fresh",
                               lambda: dict(self.engine_state)),

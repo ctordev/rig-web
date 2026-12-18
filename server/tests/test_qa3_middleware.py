@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""QA-3: LocalNetOnly / SameOriginWrites via custom ASGI scopes.
+"""LocalNetOnly / SameOriginWrites via custom ASGI scopes.
 
-No socket is opened: scope/client/headers are constructed directly, so a
-foreign peer and an IPv4-mapped IPv6 peer are deterministic.
+No socket is opened: scopes are constructed directly, so a foreign peer and
+an IPv4-mapped IPv6 peer are deterministic.
 """
 import ast
 import ipaddress
@@ -30,10 +30,8 @@ from harness import call_asgi, http_asgi, http_scope, ws_scope  # noqa: E402
 def _load_middleware_namespace():
     """Execute the middleware definitions from app.py without its imports.
 
-    app.py imports every collector at module import.  QA-3 is about the two
-    ASGI classes, so the test extracts their real source (and the small
-    helpers they call) instead of depending on unrelated, concurrently edited
-    collectors.  This is still an in-process ASGI call with custom scopes.
+    app.py imports every collector at module import; extracting just the two
+    ASGI classes avoids depending on unrelated, concurrently edited collectors.
     """
     path = _bootstrap.SERVER_DIR / "app.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -76,8 +74,8 @@ def _load_middleware_namespace():
 try:
     import app as app_module  # noqa: E402,F811
 except Exception:
-    # Mid-refactor fallback: exercise the real class source without importing
-    # unrelated collectors.  Once app.py imports, the normal module is used.
+    # Fallback: exercise the real class source without importing unrelated
+    # collectors (app.py may be mid-edit by concurrent work).
     app_module = _load_middleware_namespace()
 
 

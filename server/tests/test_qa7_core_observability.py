@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-"""QA-7: audit-правки ядра наблюдаемости (агент A).
+"""Ядро наблюдаемости: PollFilter, _compact, цены, comfy device, audit.
 
-PollFilter читает реальный формат записей uvicorn (5-tuple в record.args,
-не status_code — тот появляется только на копии record внутри форматтера);
-_compact переживает мусор в топологии монитора и не глушит живой SSE-кадр;
-цены RIG_WEB_USD_RUB/RIG_WEB_TARIFF_RUB_KWH деградируют в None с WARNING
-вместо отрицательных чисел в базе цен и SystemExit на импорте;
-POST /api/comfy/device принимает пустой список карт (кнопка «все карты»
-и контракт comfy.set_devices: пустой выбор снимает пин); деструктивные
-операции пишут audit-строки.
+PollFilter читает record.args uvicorn (status_code появляется только в
+форматтере); _compact переживает мусор в топологии и не глушит живой
+SSE-кадр; цены деградируют в None с WARNING; пустой список карт снимает
+пин; деструктивные операции пишут audit-строки.
 """
 import asyncio
 import functools
@@ -72,9 +68,8 @@ class PollFilterTests(unittest.TestCase):
         return self.f.filter(rec)
 
     def test_poll_get_with_uvicorn_args_is_dropped(self):
-        # status_code существует только на копии record внутри
-        # AccessFormatter.formatMessage — фильтры логгера работают раньше,
-        # поэтому фильтр обязан разбирать record.args
+        # status_code существует только на копии record внутри форматтера,
+        # а фильтры работают раньше — фильтр обязан разбирать record.args
         self.assertFalse(self._kept("GET", "/api/state", 200))
         self.assertFalse(self._kept("GET", "/api/models", 200))
         self.assertFalse(self._kept("GET", "/api/stats?window=day", 200))
@@ -100,9 +95,8 @@ class PollFilterTests(unittest.TestCase):
         self.assertTrue(self._kept("GET", "/api/state", 500))
 
     def test_subpaths_of_poll_endpoints_are_kept(self):
-        # matching is exact: a prefix match used to swallow these
-        # low-frequency GETs together with the polls (/api/stats/prices,
-        # /api/models/<id>/log, /api/models/<id>/settings)
+        # matching is exact: a prefix match would swallow these low-frequency
+        # GETs together with the polls
         self.assertTrue(self._kept("GET", "/api/stats/prices", 200))
         self.assertTrue(self._kept("GET", "/api/models/alpha/log", 200))
         self.assertTrue(self._kept(
@@ -128,9 +122,8 @@ class PollFilterTests(unittest.TestCase):
         self.assertTrue(self.f.filter(put))
 
     def test_websocket_records_are_kept(self):
-        # WS-строки uvicorn («WebSocket <path>» [accepted]/403/код) не
-        # содержат HTTP-шаблон: фолбэк не должен их ломать и тем более
-        # дропать — фильтр не парсит их как опрос
+        # WS-строки uvicorn не содержат HTTP-шаблон: фолбэк не должен их
+        # ломать и тем более дропать — фильтр не парсит их как опрос
         accepted = _record('127.0.0.1:52344 - "WebSocket /ws/log?model=a" [accepted]')
         refused = _record('127.0.0.1:52344 - "WebSocket /ws/term" 403')
         closed = _record('127.0.0.1:52344 - "WebSocket /ws/term" 1011')
@@ -160,8 +153,8 @@ def _snapshot_with_monitor(monitor):
 
 class CompactProjectionTests(unittest.TestCase):
     def test_junk_device_indices_are_skipped_not_raised(self):
-        # незащищённые int(d) на топологии роняли _compact, а тот тянул за
-        # собой и точку истории, и живой кадр SSE
+        # мусор в топологии не должен ронять _compact: за ним и точка
+        # истории, и живой кадр SSE
         monitor = {
             "sampled_at": 1.0,
             "topology": {
@@ -244,9 +237,9 @@ class HubTickTests(unittest.TestCase):
 
 # ------------------------------------------------------------------- config
 class PriceEnvTests(unittest.TestCase):
-    """RIG_WEB_USD_RUB / RIG_WEB_TARIFF_RUB_KWH: None = дефолт usage.py;
-    невалидное или <= 0 — WARNING и дефолт, а не SystemExit и не минус
-    в базе цен. Проверяется импортом config в дочернем процессе."""
+    """RIG_WEB_USD_RUB / RIG_WEB_TARIFF_RUB_KWH: невалидное или <= 0 —
+    WARNING и дефолт (None), а не SystemExit и не минус в базе цен.
+    Проверка импортом config в дочернем процессе."""
 
     def _import_config_with(self, **price_env):
         with tempfile.TemporaryDirectory(prefix="rig-web-qa7-cfg-") as td:
@@ -445,8 +438,8 @@ class AuditLogTests(unittest.TestCase):
 
     @needs_app
     def test_term_disabled_dependency_keeps_the_403_body(self):
-        # проверка выключателя ушла в dependency + exception handler:
-        # тело ответа обязано остаться прежним {ok:false, error:...}
+        # выключатель проверяется в dependency + exception handler: тело
+        # ответа обязано остаться {ok:false, error:...}
         with mock.patch.object(config, "TERM_ENABLED", "0"):
             status, _headers, body = http_asgi(
                 app_module.app, http_scope("/api/term/sessions"))

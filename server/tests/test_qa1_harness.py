@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QA-1: the harness itself must be trustworthy before it tests the app."""
+"""The harness itself must be trustworthy before it tests the app."""
 import json
 import socket
 import subprocess

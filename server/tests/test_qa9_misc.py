@@ -1,16 +1,10 @@
 #!/usr/bin/env python3
-"""QA-9 misc: the wave-2 migrations onto the shared components (F2/K7/F1).
+"""Migrations onto the shared components: atomic_write and TTLCache.
 
-- model_settings writes the run config through atomic_write: the file mode
-  is preserved by an explicit stat at the caller, the .bak copy and the
-  OSError -> 500 wrapper are unchanged;
-- lastmodel writes the journal through atomic_write too: the mode decision
-  is deliberate (an existing journal keeps its own mode, a fresh file gets
-  0644 — the journal is auxiliary and must not silently tighten to the
-  mkstemp 0600), and a failed write still degrades to a pass;
-- vpn: configured()/status() caches are single-flight TTLCache — a wave of
-  cold-cache callers runs the sudo probe exactly once — with the old
-  configured()/status() shapes and the TTL knobs intact.
+model_settings and lastmodel write through atomic_write (mode rules are
+deliberate; a failed write degrades to a pass); vpn's configured()/status()
+caches are single-flight TTLCache — a wave of cold-cache callers runs the
+sudo probe exactly once.
 
 Stdlib unittest only; no network, no real sudo (subprocess.run mocked).
 Thread boundaries are synchronised with Barrier/Event, never sleep races.
@@ -56,7 +50,7 @@ peer: peerkey==
 
 
 class ModelSettingsAtomicWriteTests(unittest.TestCase):
-    """F2/K7: the settings writer goes through the shared atomic_write."""
+    """The settings writer goes through the shared atomic_write."""
 
     def setUp(self):
         self._old_dir = config.STRATA_DIR
@@ -87,7 +81,7 @@ class ModelSettingsAtomicWriteTests(unittest.TestCase):
         # the explicit stat at the caller keeps the pre-existing mode —
         # not mkstemp's private 0600, and not the umask either
         self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o640)
-        # .bak still holds the pre-write text (copy2 untouched by K7)
+        # .bak still holds the pre-write text (copy2)
         bak = self.ts.root / "strata-alpha.json.bak"
         self.assertEqual(bak.read_text(encoding="utf-8"), old_text)
         raw = json.loads(cfg.read_text(encoding="utf-8"))
@@ -127,7 +121,7 @@ class ModelSettingsAtomicWriteTests(unittest.TestCase):
 
 
 class LastmodelWriteTests(unittest.TestCase):
-    """F2: the journal goes through atomic_write with a deliberate mode rule."""
+    """The journal goes through atomic_write with a deliberate mode rule."""
 
     def setUp(self):
         self._old_dir = config.DATA_DIR
@@ -167,7 +161,7 @@ class LastmodelWriteTests(unittest.TestCase):
 
 
 class VpnCacheTests(unittest.TestCase):
-    """F1: configured()/status() caches are single-flight TTLCache."""
+    """configured()/status() caches are single-flight TTLCache."""
 
     def setUp(self):
         self._old = {name: getattr(config, name)
@@ -195,7 +189,7 @@ class VpnCacheTests(unittest.TestCase):
         vpn._CONF_CACHE.clear()
 
     def test_caches_are_ttl_cache_instances(self):
-        # the migration pin: single-flight caches, not the old plain dicts
+        # single-flight caches, not plain dicts
         self.assertIsInstance(vpn._CACHE, TTLCache)
         self.assertIsInstance(vpn._CONF_CACHE, TTLCache)
 
@@ -240,7 +234,7 @@ class VpnCacheTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(len(results), workers)
         self.assertTrue(all(results), results)
-        # exactly one sudo probe for the whole wave (F1)
+        # exactly one sudo probe for the whole wave
         self.assertEqual(len(calls), 1, calls)
         self.assertEqual(calls[0][:4], ["sudo", "-n", "test", "-f"])
 
@@ -288,7 +282,7 @@ class VpnCacheTests(unittest.TestCase):
         for st in results:
             self.assertTrue(st["up"], st)
             self.assertEqual(st["iface"], "wg0")
-        # the whole build (wg show + dump) ran once for the wave (F1)
+        # the whole build (wg show + dump) ran once for the wave
         self.assertEqual(len(plain_calls), 1, plain_calls)
 
     def test_status_shape_and_copy_semantics(self):
@@ -335,7 +329,7 @@ class VpnCacheTests(unittest.TestCase):
             self.assertTrue(vpn.configured())
             self.assertTrue(vpn.configured())
         self.assertEqual(probe.call_count, 1)
-        # a negative answer is cached too — as before the migration
+        # a negative answer is cached too
         vpn._CONF_CACHE.clear()
         probe = mock.Mock(return_value=subprocess.CompletedProcess(None, 1, "", ""))
         with mock.patch.object(vpn.subprocess, "run", probe):

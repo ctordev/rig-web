@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QA-3: /ws/log and /ws/term integration on loopback-only temp apps."""
+"""/ws/log and /ws/term integration on loopback-only temp apps."""
 import asyncio
 import json
 import os
@@ -24,7 +24,7 @@ from harness import AppProcess, wait_for  # noqa: E402
 
 @contextmanager
 def running_app(**kwargs):
-    """Start a temp app, or skip while Wave 1 leaves app.py unimportable."""
+    """Start a temp app, or skip while app.py is unimportable."""
     app = AppProcess(**kwargs)
     try:
         app.start()
@@ -119,9 +119,8 @@ class EngineLogRestTests(unittest.TestCase):
             self.assertEqual(status, 404, body)
 
     def test_replaced_larger_file_does_not_serve_its_middle(self):
-        # a replaced log file (new inode) invalidates the client's old
-        # offset even when the new file is bigger: the answer must be the
-        # tail of the new file, not a fragment of its middle
+        # a replaced log file (new inode) invalidates the old offset even
+        # when the new file is bigger: the answer must be its tail
         with running_app(fake=True) as app:
             model_id = fakes._FAKE_CURRENT
             log_path = app.log_dir / f"rig-web-{model_id}.log"
@@ -165,9 +164,8 @@ class EngineStreamUnitTests(unittest.TestCase):
 
 
 class EngineStreamPumpFailureTests(unittest.TestCase):
-    """C14 path 2: the cb is registered BEFORE the pump starts; if the pump
-    cannot start (thread exhaustion), the exception must not leave the
-    subscription in the registry."""
+    """If the pump cannot start (thread exhaustion), the exception must not
+    leave the subscription in the registry."""
 
     def test_attach_unregisters_when_the_pump_cannot_start(self):
         import engine_stream
@@ -194,10 +192,9 @@ class EngineStreamPumpFailureTests(unittest.TestCase):
 
 
 class WsLogCancellationTests(unittest.TestCase):
-    """C14 path 1: uvicorn cancels the handler task while the attach await
-    is in flight (shutdown, timeout_graceful_shutdown). The threadpool
-    thread cannot be cancelled — it lands later and registers on_chunk;
-    the subscription must not outlive the handler."""
+    """A cancelled attach must not leak the subscription: the threadpool
+    thread lands later and registers on_chunk; the subscription must not
+    outlive the handler."""
 
     def test_cancelled_attach_does_not_leak_the_subscription(self):
         try:
@@ -267,8 +264,8 @@ class WsLogCancellationTests(unittest.TestCase):
 
 
 class TermCreateOffLoopTests(unittest.TestCase):
-    """K6: create_session (pty.fork) must not run on the event loop — the
-    WS path goes through the threadpool, like the REST path already did."""
+    """create_session (pty.fork) must not run on the event loop: the WS path
+    goes through the threadpool."""
 
     def test_run_session_creates_the_session_in_threadpool(self):
         import term

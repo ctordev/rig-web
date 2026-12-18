@@ -1,27 +1,11 @@
 #!/usr/bin/env python3
-"""QA-7: ComfyUI unit rewrite safety, scheduled stage flush, mirror writer ids.
+"""ComfyUI: unit rewrite safety, scheduled stage flush, mirror writer ids.
 
-Covers the audit fixes (B3/B4/COMFY-6) and the 2026-12-17 review items
-(C5/C6/C7/C8, K23/K26/K27/K30):
-* set_devices() backs the unit up before rewriting it, checks daemon-reload
-  and rolls back from the backup when the change cannot be completed — the
-  restart rollback retries the restart and reports what actually happened
-  (C5); the whole operation is serialized (C7); the --cuda-device addition
-  lands on the main.py ExecStart line only, and a hand-edited «0, 1» list is
-  read and replaced whole (K23).
-* The stage log flushes on a schedule from the mirror poll (the tab may be
-  closed while the runs go on), and an interval evicted from _STAGE_OPEN is
-  logged instead of vanishing without a trace. status() never waits on the
-  journal (K27).
-* The progress node's writer id carries a random token (a pid reused within
-  the same second must not read as "the same writer"), and a mirror write
-  failure is counted and logged throttled instead of passing silently.
-* The poll warns (throttled) about a seq gap between rings of the same
-  writer — events the ring evicted before rig-web read them. A broken event
-  is skipped with the high-water moved past it instead of blocking the fold
-  forever (C6); the writer/seq pair persists in one transaction (K26).
-* A bare WS disconnect keeps the mirror-fed run state (C8); WS frames are
-  deduplicated by seq (K30).
+set_devices() backs the unit up before rewriting it and rolls back when the
+change cannot be completed; the whole operation is serialized; the stage log
+flushes on a schedule from the mirror poll; the progress node's writer id
+carries a random token; the poll warns about seq gaps and skips broken
+events; WS frames are deduplicated by seq.
 
 No real systemd, no real sudo, no real nvidia-smi: UNIT_PATH points at a
 temporary file, _systemctl/action/_gpu_info are mocked, and the journal is
@@ -155,11 +139,10 @@ Description=ComfyUI daemon
                 return subprocess.CompletedProcess(cmd, 0, "", "")
             raise AssertionError(f"unexpected subprocess command: {cmd}")
 
-        # comfy_unit owns the unit logic after the split: _systemctl/action/
-        # _gpu_info are resolved in comfy_unit's namespace (set_devices and
-        # _rollback_unit call them there). UNIT_PATH and subprocess.run keep
-        # their targets: the facade owns UNIT_PATH, and comfy.subprocess is
-        # the subprocess module itself (the patch is global to it).
+        # comfy_unit owns the unit logic: patch _systemctl/action/_gpu_info
+        # in comfy_unit's namespace; UNIT_PATH stays on the facade, and
+        # comfy.subprocess is the subprocess module itself (the patch is
+        # global to it)
         for patch in (
             mock.patch.object(comfy, "UNIT_PATH", self.unit),
             mock.patch.object(comfy_unit, "_systemctl", fake_systemctl),
@@ -177,14 +160,14 @@ Description=ComfyUI daemon
                          if l.startswith("ExecStart="))
         self.assertTrue(exec_line.endswith("--listen 0.0.0.0 --cuda-device all"),
                         exec_line)
-        # B3: the comment mentioning main.py must survive untouched — the
-        # old bare "main.py" search would have extended it instead
+        # the comment mentioning main.py must survive untouched — a bare
+        # "main.py" search would extend it instead
         comment = next(l for l in text.splitlines() if l.startswith("#"))
         self.assertEqual(comment,
                          "# a comment mentioning main.py must never be rewritten")
         self.assertEqual(self.action_calls, ["restart"])
         self.assertEqual(self.systemctl_calls, [["daemon-reload"]])
-        # B3: the previous text is kept next to the file
+        # the previous text is kept next to the file
         self.assertEqual(self.bak.read_text(encoding="utf-8"), self.UNIT)
 
     def test_existing_cuda_device_and_default_device_converge(self):
@@ -235,7 +218,7 @@ Description=ComfyUI daemon
         msg = str(ctx.exception)
         self.assertIn("reload boom", msg)
         self.assertIn("восстановлен из бэкапа", msg)
-        # B3: the unit is back to its previous text
+        # the unit is back to its previous text
         self.assertEqual(self.unit.read_text(encoding="utf-8"), self.UNIT)
         # the rollback reloaded systemd once more
         self.assertEqual(self.systemctl_calls,
@@ -243,9 +226,8 @@ Description=ComfyUI daemon
         self.assertEqual(self.action_calls, [])
 
     def test_restart_failure_rolls_back_from_the_backup(self):
-        # C5: the failed restart left the daemon down, so the rollback must
-        # retry the restart; when even the retry fails the message says so —
-        # an honest «still down, manual help needed» beats a false «running».
+        # the failed restart left the daemon down: the rollback retries the
+        # restart, and when even the retry fails the message says so
         self.action_fail = "restart boom"
         with self.assertRaises(RuntimeError) as ctx:
             self.comfy.set_devices([], None)
@@ -261,9 +243,9 @@ Description=ComfyUI daemon
                          [["daemon-reload"], ["daemon-reload"]])
 
     def test_restart_failure_rollback_recovers_when_the_retry_works(self):
-        # C5: restore + daemon-reload + restart retry; when the retry brings
-        # the daemon up, the message reports the actual outcome (the device
-        # change itself still failed — the operation stays an error).
+        # restore + daemon-reload + restart retry; when the retry brings the
+        # daemon up, the message reports the actual outcome (the device
+        # change itself still failed — the operation stays an error)
         self.action_fail_once = "restart boom"
         with self.assertRaises(RuntimeError) as ctx:
             self.comfy.set_devices([], None)
@@ -275,10 +257,9 @@ Description=ComfyUI daemon
         self.assertEqual(self.action_calls, ["restart", "restart"])
 
     def test_concurrent_set_devices_is_serialized(self):
-        # C7: two concurrent POSTs must not interleave their read-modify-write
-        # (the backup would capture the intermediate state and one rollback
-        # would erase the other's change): the whole operation runs under
-        # _device_lock, so only one call is inside the critical section.
+        # two concurrent POSTs must not interleave their read-modify-write:
+        # the whole operation runs under _device_lock, so only one call is
+        # inside the critical section
         import comfy_unit
         real_backup = comfy_unit._backup_unit
         guard = threading.Lock()
@@ -315,16 +296,16 @@ Description=ComfyUI daemon
         self.assertEqual(state["peak"], 1)
 
     def test_spaced_cuda_device_list_is_read_whole(self):
-        # K23: a hand-edited unit may spell the list «0, 1»; the reader must
-        # not stop at the first comma and silently lose the second card
+        # a hand-edited unit may spell the list «0, 1»; the reader must not
+        # stop at the first comma and silently lose the second card
         import comfy_unit
         self.unit.write_text(self.UNIT_SPACED_CUDA, encoding="utf-8")
         self.assertEqual(comfy_unit.unit_devices(), [0, 1])
         self.assertEqual(comfy_unit.unit_default_device(), 1)
 
     def test_spaced_cuda_device_list_is_replaced_whole(self):
-        # K23: the rewrite must consume the whole list — a partial match
-        # would leave the tail behind («--cuda-device all 1»)
+        # the rewrite must consume the whole list — a partial match would
+        # leave the tail behind («--cuda-device all 1»)
         self.unit.write_text(self.UNIT_SPACED_CUDA, encoding="utf-8")
         self.comfy.set_devices([], None)
         text = self.unit.read_text(encoding="utf-8")
@@ -386,8 +367,7 @@ class _ComfySandboxCase(unittest.TestCase):
         self.saved_nodes = dict(comfy._NODE_CLASSES)
         self.saved_models = dict(comfy._RUN_MODELS)
         self.saved_seen = set(comfy._PROMPT_SEEN)
-        # the prompt resolver lives in comfy_http after the split; _note_stage
-        # (comfy_stages) resolves _ensure_prompt there
+        # the prompt resolver lives in comfy_http; _note_stage resolves it there
         self.ensure_patch = mock.patch.object(comfy_http, "_ensure_prompt",
                                               lambda _pid: None)
         self.ensure_patch.start()
@@ -468,7 +448,7 @@ class _ComfySandboxCase(unittest.TestCase):
         """The full patch set for one status() call against a faked daemon:
         systemd, HTTP and nvidia-smi never run, the journal is the sandbox's.
         The stale-while-revalidate caches are pre-stamped so the background
-        refreshers stay quiet (they would only spawn threads anyway)."""
+        refreshers stay quiet."""
         import comfy_http
         unit = self.root / "comfyui.service"
         unit.write_text("[Service]\nExecStart=/opt/x main.py\n",
@@ -546,7 +526,7 @@ class StageFlushTests(_ComfySandboxCase):
         c = self.comfy
         now = time.time()
         # the cap keeps only the most recent prompts open; the oldest must
-        # not vanish without a trace (a silent pop used to swallow it)
+        # not vanish without a trace
         for i in range(9):
             c._STAGE_OPEN[f"old{i}"] = {"node": "1", "stage": "KSampler",
                                         "model": "m-old",
@@ -638,9 +618,9 @@ class MirrorSeqGapTests(_ComfySandboxCase):
         self.assertEqual(c._mirror_writer, "w2")
 
     def test_token_only_writer_change_is_a_new_writer(self):
-        # pid reuse within the same second: the old "<pid>-<epoch>" writer id
-        # would collide; the token makes the fresh process a new writer whose
-        # seq starts from zero instead of being blocked by the old high-water
+        # pid reuse within the same second: a "<pid>-<epoch>" writer id would
+        # collide; the token makes the fresh process a new writer whose seq
+        # starts from zero instead of being blocked by the old high-water
         c = self.comfy
         self._write(self._events("1-100-aaaa1111", "p1"))
         c.poll_progress_file()
@@ -670,14 +650,14 @@ class MirrorSeqGapTests(_ComfySandboxCase):
 
 
 class BrokenEventTests(_ComfySandboxCase):
-    """C6: one broken mirror event must not freeze the fold forever."""
+    """One broken mirror event must not freeze the fold forever."""
 
     def test_broken_event_is_skipped_and_the_high_water_moves_on(self):
         c = self.comfy
         import comfy_progress
-        # the full run shape (start → executing → progress → success) with
-        # the middle event broken: the fold must skip it, move the
-        # high-water past it and still log the run's stage interval
+        # the full run shape with the middle event broken: the fold must
+        # skip it, move the high-water past it and still log the run's stage
+        # interval
         payload = self._events("w1", "p1")
         self._write(payload)
         real_apply = comfy_progress._apply_event
@@ -751,7 +731,7 @@ class BrokenEventTests(_ComfySandboxCase):
 
 
 class WsDisconnectTests(_ComfySandboxCase):
-    """C8: a bare WS disconnect must not wipe the mirror-fed run state."""
+    """A bare WS disconnect must not wipe the mirror-fed run state."""
 
     def test_disconnect_keeps_the_run_state_and_the_open_stages(self):
         c = self.comfy
@@ -779,7 +759,7 @@ class WsDisconnectTests(_ComfySandboxCase):
 
 
 class MirrorPersistTests(_ComfySandboxCase):
-    """K26: the writer/seq high-water pair persists in ONE transaction."""
+    """The writer/seq high-water pair persists in ONE transaction."""
 
     def test_both_meta_keys_land_in_one_transaction(self):
         import comfy_progress
@@ -817,7 +797,7 @@ class MirrorPersistTests(_ComfySandboxCase):
 
 
 class StageFlushAsyncTests(_ComfySandboxCase):
-    """K27: the status poll must never wait on the journal."""
+    """The status poll must never wait on the journal."""
 
     def test_status_returns_while_the_stage_flush_is_stuck(self):
         c = self.comfy
@@ -888,7 +868,7 @@ class StageFlushAsyncTests(_ComfySandboxCase):
 
 
 class StatusDeviceMatchTests(_ComfySandboxCase):
-    """C9: daemon device → host GPU matching (UUID first, name fallback)."""
+    """daemon device → host GPU matching (UUID first, name fallback)."""
 
     GPU_MAP = {0: {"uuid": "GPU-aaa", "name": "NVIDIA GeForce RTX 3090"},
                1: {"uuid": "GPU-bbb", "name": "Quadro P106"}}
@@ -898,7 +878,7 @@ class StatusDeviceMatchTests(_ComfySandboxCase):
         # ComfyUI 0.48 does not report UUIDs in /system_stats — the field is
         # read when present (forward compatibility). When it is there it
         # must match even if the name formats differ beyond substring
-        # matching (the old name-only match would have missed it).
+        # matching.
         devices = [
             {"name": "3090 [1a6f]", "type": "cuda", "index": 0,
              "uuid": "GPU-bbb", "vram_total": 24 << 30,
@@ -929,7 +909,7 @@ class StatusDeviceMatchTests(_ComfySandboxCase):
 
 
 class QueueRowTests(unittest.TestCase):
-    """F14: one row builder for the «Runs» table (running vs pending)."""
+    """One row builder for the «Runs» table (running vs pending)."""
 
     def test_pending_rows_carry_no_time_anchor(self):
         import comfy
@@ -940,8 +920,8 @@ class QueueRowTests(unittest.TestCase):
         running = comfy._queue_row(job, "running")
         pending = comfy._queue_row(job, "pending")
         # only the anchor and the status label differ: a pending job has no
-        # elapsed-time clock yet (COMFY-5), a running row carries it for the
-        # UI — every other field comes from the same job identically
+        # elapsed-time clock yet, a running row carries it for the UI —
+        # every other field comes from the same job identically
         self.assertEqual(running["at"], 1234.5)
         self.assertIsNone(pending["at"])
         self.assertEqual(running["status"], "running")
@@ -954,7 +934,7 @@ class QueueRowTests(unittest.TestCase):
 
 
 class WsFrameDedupTests(unittest.TestCase):
-    """K30: WS frames carrying an already-folded seq are skipped."""
+    """WS frames carrying an already-folded seq are skipped."""
 
     def test_dedup_by_seq(self):
         import comfy_progress

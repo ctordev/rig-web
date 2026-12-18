@@ -1,20 +1,11 @@
 #!/usr/bin/env python3
-"""QA-7: control-plane audit fixes (B5/B6/B7 + P2 + план 2026-12-17).
+"""Control plane: term.close_all, vpn, strata guards, engine_stream pump.
 
-- term.close_all(): разбор реестра сессий при остановке сервера — фоновые
-  job'ы shell-сессии переживали `systemctl restart` rig-web (KillMode=process,
-  SIGHUP уходит только foreground-группе);
-- vpn: парсинг рукопожатия (dump-режим как основной путь, plain-длительности
-  как запасной), лок на всю toggle-операцию, валидация имени интерфейса;
-- strata: TTL-истечение guard'ов _starting/_stopping через один
-  параметризованный хелпер и пожинание Popen стартера в _watch_start;
-- engine_stream: draining pump'а за тик (было 400 КиБ на 0.25 с).
-- регрессии плана 2026-12-17: C1 (смерть стартера), C2 (убой группы
-  стартера при stop), C3 (prefill против сохранённого контекста), C4
-  (формат dump-рукопожатий), K1 (regex --config), K2 (ответ запуска при
-  сбое публикации лога), K3 (ограниченный раннер stop-скрипта), K4 (опрос
-  движка вне _ctl_lock), K9 (метка кэша configured() после sudo), K10
-  (дедупликация id), K12 (отрицательные значения флагов).
+close_all() разбирает реестр сессий при остановке сервера; vpn парсит
+рукопожатия, берёт лок на всю toggle-операцию и валидирует имя
+интерфейса; strata истекает guard'ами _starting/_stopping через один
+параметризованный хелпер и пожинает Popen стартера; pump engine_stream
+выгребает прирост за тик до TICK_MAX_BYTES.
 
 Только stdlib unittest; сети, настоящего wg и настоящих стартеров нет:
 subprocess.run под моком, дети — тривиальные процессы-маркеры.
@@ -61,7 +52,7 @@ peer: peerkey==
 
 
 class HandshakeParsingTests(unittest.TestCase):
-    """B6: разбор dump-вывода и plain-длительностей «N unit(s) ago»."""
+    """Разбор dump-вывода и plain-длительностей «N unit(s) ago»."""
 
     def test_parse_handshake_age_plain_durations(self):
         cases = {
@@ -96,7 +87,7 @@ class HandshakeParsingTests(unittest.TestCase):
         self.assertEqual(vpn._parse_handshakes_dump(""), {})
 
     def test_parse_handshakes_dump_format_mismatch(self):
-        # C4: вывод с текстом и нулём разобранных строк — формат не тот, а не
+        # вывод с текстом и нулём разобранных строк — формат не тот, а не
         # «нет пиров»: None отправляет status() на запасной plain-разбор
         self.assertIsNone(
             vpn._parse_handshakes_dump("peerkey== not-an-epoch\n"))
@@ -106,7 +97,7 @@ class HandshakeParsingTests(unittest.TestCase):
 
 
 class StatusHandshakeTests(unittest.TestCase):
-    """B6: status() берёт возраст из dump-режима, plain — запасной путь."""
+    """status() берёт возраст из dump-режима, plain — запасной путь."""
 
     def setUp(self):
         vpn._CACHE.update(ts=0.0, data=None)
@@ -149,8 +140,8 @@ class StatusHandshakeTests(unittest.TestCase):
         self.assertIsNone(st["handshake_age_s"])
 
     def test_format_mismatch_falls_back_to_plain(self):
-        # C4: dump вернул текст, но разобрать нечего (формат сменился) —
-        # возраст должен прийти из plain-пути, а не застрять в None
+        # dump вернул текст, но разобрать нечего (формат сменился) — возраст
+        # должен прийти из plain-пути, а не застрять в None
         st = self._status(_PLAIN_UP, "peerkey== не-so-epoch\n")
         self.assertTrue(st["up"])
         self.assertAlmostEqual(st["handshake_age_s"], 5.0, delta=1)
@@ -185,7 +176,7 @@ class _FakeWg:
 
 
 class SetUpToggleTests(unittest.TestCase):
-    """B7: вся toggle-операция под _ACTION_LOCK; идемпотентность сохранена."""
+    """Вся toggle-операция под _ACTION_LOCK; идемпотентность сохранена."""
 
     def setUp(self):
         vpn._CACHE.update(ts=0.0, data=None)
@@ -240,7 +231,7 @@ class SetUpToggleTests(unittest.TestCase):
 
 
 class IfaceValidationTests(unittest.TestCase):
-    """P2: имя интерфейса проверяется до ухода в wg/wg-quick."""
+    """Имя интерфейса проверяется до ухода в wg/wg-quick."""
 
     def setUp(self):
         self._old = config.VPN_IFACE
@@ -278,7 +269,7 @@ class IfaceValidationTests(unittest.TestCase):
 
 
 class CloseAllTests(unittest.TestCase):
-    """B5: close_all() — teardown реестра сессий при остановке сервера."""
+    """close_all() — teardown реестра сессий при остановке сервера."""
 
     class _FakeSession:
         def __init__(self, sid: int, fail: bool = False):
@@ -346,7 +337,7 @@ class CloseAllTests(unittest.TestCase):
 
 
 class GuardExpiryTests(unittest.TestCase):
-    """P2: истечение _starting/_stopping через один параметризованный хелпер."""
+    """Истечение _starting/_stopping через один параметризованный хелпер."""
 
     def setUp(self):
         self._clear()
@@ -390,7 +381,7 @@ class GuardExpiryTests(unittest.TestCase):
 
 
 class StartProcReapTests(unittest.TestCase):
-    """P2: _watch_start пожинать Popen стартера (зомби висеть не должен)."""
+    """_watch_start пожинать Popen стартера (зомби висеть не должен)."""
 
     def setUp(self):
         with strata._ctl_lock:
@@ -438,12 +429,12 @@ class StartProcReapTests(unittest.TestCase):
 
 
 class PumpDrainTests(unittest.TestCase):
-    """P2: pump выгребает прирост за тик до TICK_MAX_BYTES (было 400 КиБ)."""
+    """Pump выгребает прирост за тик до TICK_MAX_BYTES."""
 
     def test_drain_reads_whole_growth_under_cap(self):
         with tempfile.TemporaryDirectory(prefix="rig-web-qa-drain-") as td:
             path = Path(td) / "engine.log"
-            payload = b"x" * 2_500_000  # > 6 старых порций за тик (400 КиБ)
+            payload = b"x" * 2_500_000  # > 6 прежних порций за тик (400 КиБ)
             path.write_bytes(payload)
             tailer = engine_stream._Tailer(path)
             with tailer._lock:
@@ -508,7 +499,7 @@ class LoadingStateTests(unittest.TestCase):
 
 
 class ConfigRegexTests(unittest.TestCase):
-    """K1: --config regex — граница флага, кавычки, пробелы в пути."""
+    """--config regex — граница флага, кавычки, пробелы в пути."""
 
     def _path(self, text):
         m = (strata._CONFIG_RE_QUOTED.search(text)
@@ -552,7 +543,7 @@ class ConfigRegexTests(unittest.TestCase):
 
 
 class ConfCacheStampTests(unittest.TestCase):
-    """K9: метка кэша configured() ставится ПОСЛЕ sudo-зонда."""
+    """Метка кэша configured() ставится ПОСЛЕ sudo-зонда."""
 
     def setUp(self):
         vpn._CONF_CACHE.update(ts=0.0, val=None)
@@ -561,7 +552,7 @@ class ConfCacheStampTests(unittest.TestCase):
 
         def slow_run(cmd, **kwargs):
             self.calls += 1
-            time.sleep(0.4)  # дольше TTL: до правки метка была бы просрочена
+            time.sleep(0.4)  # дольше TTL
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         patchers = [
@@ -576,8 +567,7 @@ class ConfCacheStampTests(unittest.TestCase):
     def test_stamp_is_fresh_after_a_slow_probe(self):
         self.assertTrue(vpn.configured())
         self.assertEqual(self.calls, 1)
-        # зонд шёл 0.4 с, TTL — 0.2 с: метка ДО вызова (старый код) была бы
-        # уже протухша в момент записи
+        # зонд шёл 0.4 с, TTL — 0.2 с: метка ДО вызова была бы уже протухша
         self.assertLess(time.monotonic() - vpn._CONF_CACHE["ts"], 0.2)
         # следующий вызов обслуживается из свежего кэша, без sudo
         self.assertTrue(vpn.configured())
@@ -585,7 +575,7 @@ class ConfCacheStampTests(unittest.TestCase):
 
 
 class NegativeFlagValueTests(unittest.TestCase):
-    """K12: отрицательное значение флага читается как отсутствие."""
+    """Отрицательное значение флага читается как отсутствие."""
 
     def test_positional_and_equals_forms(self):
         self.assertIsNone(
@@ -618,8 +608,8 @@ class NegativeFlagValueTests(unittest.TestCase):
 
 
 class StoredContextTests(unittest.TestCase):
-    """C3: граница prefill берётся из сохранённого контекста, если PUT
-    пропустил поле context."""
+    """Граница prefill берётся из сохранённого контекста, если PUT пропустил
+    поле context."""
 
     def setUp(self):
         self._old_dir = config.STRATA_DIR
@@ -664,8 +654,8 @@ class StoredContextTests(unittest.TestCase):
                 context=None, prefill=2000,
                 gpus=[model_settings.SettingsGpu(index=0, role="main")])
             resp = model_settings.write_settings("alpha", body)
-            # JSONResponse = отказ; dict = запись прошла. Раньше пропущенный
-            # context снимал cross-check вовсе и prefill 2000 > 1000 записался.
+            # JSONResponse = отказ; dict = запись прошла: пропущенный
+            # context не снимает cross-check
             self.assertEqual(getattr(resp, "status_code", 200), 400,
                              f"prefill 2000 при сохранённом 1000 принят: {resp}")
 
@@ -708,7 +698,7 @@ class _FakeStarterProc:
 
 
 class StartLaunchTests(unittest.TestCase):
-    """K2: ответ запуска должен соответствовать тому, что произошло."""
+    """Ответ запуска должен соответствовать тому, что произошло."""
 
     def setUp(self):
         self._old = {k: getattr(config, k)
@@ -759,12 +749,12 @@ class StartLaunchTests(unittest.TestCase):
         return strata.start_model("x")
 
     def test_publish_failure_is_a_warning_not_a_500(self):
-        # K2: стартер ЗАПУЩЕН и загрузка под guard'ом — голое 500 говорило
+        # стартер ЗАПУЩЕН и загрузка под guard'ом: голое 500 сказало бы
         # пользователю «не удалось», хотя загрузка шла
         res = self._launch(replace_exc=OSError(30, "read-only file system"))
         self.assertIs(res.get("ok"), True, res)
         self.assertIn("warning", res)
-        # staged .tmp не должен течь в LOG_DIR (уборка K2)
+        # staged .tmp не должен течь в LOG_DIR
         self.assertEqual(self._tmp_files(), [])
         # публикация не прошла — самого файла лога нет
         self.assertFalse((self.root / "rig-web-x.log").exists())
@@ -784,8 +774,8 @@ class StartLaunchTests(unittest.TestCase):
 
 
 class StartPollOutsideLockTests(unittest.TestCase):
-    """K4: свежий опрос движка не должен держать _ctl_lock (тик SSE 2 Гц
-    виснет на время опроса)."""
+    """Свежий опрос движка не должен держать _ctl_lock (тик SSE 2 Гц виснет
+    на время опроса)."""
 
     def setUp(self):
         self._old = {k: getattr(config, k)
@@ -845,7 +835,7 @@ class StartPollOutsideLockTests(unittest.TestCase):
             self.assertTrue(entered.wait(timeout=5),
                             "опрос движка так и не начался")
             # пока опрос в полёте, лок обязан быть свободен: loading_state()
-            # (SSE-тик) его берёт. Старый код держал лок поверх опроса.
+            # (SSE-тик) его берёт
             acquired = strata._ctl_lock.acquire(timeout=1.0)
             if acquired:
                 strata._ctl_lock.release()
@@ -859,8 +849,8 @@ class StartPollOutsideLockTests(unittest.TestCase):
 
 
 class StarterDeathWatchTests(unittest.TestCase):
-    """C1: смерть стартера с ошибкой снимает guard сразу, а не держит его
-    полный TTL."""
+    """Смерть стартера с ошибкой снимает guard сразу, а не держит его полный
+    TTL."""
 
     def setUp(self):
         self._clear()
@@ -951,7 +941,7 @@ class StarterDeathWatchTests(unittest.TestCase):
 
 
 class StopKillsStarterTests(unittest.TestCase):
-    """C2: stop убивает процесс-группу стартера, а не только движок."""
+    """stop убивает процесс-группу стартера, а не только движок."""
 
     def setUp(self):
         self._old = {k: getattr(config, k) for k in
@@ -1053,8 +1043,8 @@ class StopKillsStarterTests(unittest.TestCase):
 
 
 class CappedStopRunnerTests(unittest.TestCase):
-    """K3: раннер stop-скрипта ограничивает буферы, но не блокирует
-    болтливый скрипт и соблюдает таймаут."""
+    """Раннер stop-скрипта ограничивает буферы, но не блокирует болтливый
+    скрипт и соблюдает таймаут."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="rig-web-qa-capped-")
@@ -1101,7 +1091,7 @@ class CappedStopRunnerTests(unittest.TestCase):
 
 
 class DuplicateModelIdTests(unittest.TestCase):
-    """K10: два стартера с одним model_name — остаётся первый, шумит
+    """Два стартера с одним model_name — остаётся первый, шумит
     предупреждение один раз на id."""
 
     def setUp(self):

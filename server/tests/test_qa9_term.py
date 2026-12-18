@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
-"""QA-9: the term split (G2) and the client window on BoundedQueue (F3).
+"""The term facade and the client output window on BoundedQueue.
 
-- the term.py facade keeps every public name app.py and the tests use
-  (TermSession, the errors, create/get/list/kill/restart, close_all,
-  run_session) and resolves create_session through its OWN namespace — the
-  K6 threadpool test in test_qa3 patches term.create_session and depends
-  on it;
-- the session lifecycle is unchanged: close_all() closes and sweeps every
-  registered session, tolerates a single failure and is idempotent (the
-  _FakeSession pattern of test_qa7_control.py::CloseAllTests), one real
-  create/get/kill cycle runs through the facade;
-- the _Client output window keeps its behaviour on BoundedQueue: the byte
-  budget drops the oldest data (logged once), oversized pushes are
-  truncated before the queue, the chunk cap keeps the frame count down,
-  control frames and the close sentinel ride pinned, frame order survives.
+The term.py facade keeps every public name app.py and the tests use and
+resolves create_session through its OWN namespace; the session lifecycle
+is unchanged (close_all: close + sweep, one failure tolerated,
+idempotent); the _Client window drops the oldest data on budget overrun,
+truncates oversized pushes, pins control frames and the close sentinel.
 
-Только stdlib unittest; сети нет. Реальный pty — один короткий живой прогон
-(create/get/kill), остальное на фейках и без sleep-гонок: отправитель
-ждёт свой close-сентинел, фейковый транспорт не зависает.
+Только stdlib unittest; сети нет. Реальный pty — один короткий живой
+прогон (create/get/kill), остальное на фейках и без sleep-гонок.
 """
 import asyncio
 import json
@@ -58,18 +49,16 @@ class FacadeTests(unittest.TestCase):
         self.assertTrue(issubclass(term.TermError, RuntimeError))
 
     def test_facade_shares_the_registry_objects(self):
-        # the tests and app.py mutate term._SESSIONS in place and the app
-        # patches term.kill_session/restart_session: the facade must expose
-        # the VERY objects the registry modules use, not copies
+        # the tests and app.py mutate these in place: the facade must
+        # expose the VERY objects the registry modules use, not copies
         self.assertIs(term._SESSIONS, term_session._SESSIONS)
         self.assertIs(term._session_lock, term_session._session_lock)
         self.assertIs(term.create_session, term_registry.create_session)
         self.assertIs(term.close_all, term_registry.close_all)
 
     def test_run_session_creates_the_session_through_the_facade_namespace(self):
-        # the K6 contract: run_session resolves create_session in term.py's
-        # namespace, so patching term.create_session replaces it (the qa3
-        # threadpool test depends on that) — and the creation runs off the
+        # run_session resolves create_session in term.py's namespace, so
+        # patching term.create_session replaces it; creation runs off the
         # event loop, in the threadpool
         main_thread = threading.current_thread()
         seen = []
@@ -143,9 +132,9 @@ class ClientWindowTests(unittest.TestCase):
     def _client(self):
         """One _Client on the current loop with a fresh fake transport.
 
-        Budget constants are patched by the caller around asyncio.run: the
-        queue is built from _OUT_MAX_BYTES in __init__ and push() re-reads
-        them on every call."""
+        Budget constants are patched by the caller around asyncio.run:
+        push() re-reads them on every call.
+        """
         ws = _RecordingWS()
         return term_client._Client(ws, asyncio.get_running_loop()), ws
 
@@ -227,7 +216,7 @@ class ClientWindowTests(unittest.TestCase):
             for i in range(10):
                 client.push(bytes([i]))
                 self.assertLessEqual(len(client._outq), 3)
-            # the chunk cap never sets the dropped flag (as before)
+            # the chunk cap never sets the dropped flag
             self.assertFalse(client.dropped)
             self.assertEqual(client._outq.snapshot(),
                              [bytes([7]), bytes([8]), bytes([9])])
@@ -314,8 +303,7 @@ class ClientWindowTests(unittest.TestCase):
 
 # ------------------------------------------------------- the session table
 class _FakeSession:
-    """The CloseAllTests pattern from test_qa7_control.py: a session
-    stand-in that unregisters itself under the shared lock."""
+    """A session stand-in that unregisters itself under the shared lock."""
 
     def __init__(self, sid: int, fail: bool = False):
         self.sid = sid
@@ -339,8 +327,8 @@ class _FakeSession:
 
 
 class RegistryLifecycleTests(unittest.TestCase):
-    """create/close/sweep through the facade must behave exactly as before
-    the split (the qa7_control CloseAllTests semantics, re-covered here)."""
+    """create/close/sweep through the facade: close_all closes and sweeps,
+    tolerates a single failure, is idempotent."""
 
     def setUp(self):
         self._saved = dict(term._SESSIONS)
@@ -418,8 +406,7 @@ class RegistryLifecycleTests(unittest.TestCase):
 
 
 class RealSessionTests(unittest.TestCase):
-    """One real create/get/kill cycle through the facade: the split must
-    not change the session lifecycle (qa3 covers the full WS path on top)."""
+    """One real create/get/kill cycle through the facade."""
 
     def setUp(self):
         self._saved = dict(term._SESSIONS)
@@ -435,7 +422,7 @@ class RealSessionTests(unittest.TestCase):
         async def scenario():
             loop = asyncio.get_running_loop()
             # pty.fork + threads — блокирующая работа: как в проде, из
-            # threadpool (SHELL=/bin/sh, как в qa3 — без профильных скриптов)
+            # threadpool (SHELL=/bin/sh — без профильных скриптов)
             with mock.patch.dict(os.environ, {"SHELL": "/bin/sh"}):
                 sid = await run_in_threadpool(term.create_session, loop)
                 session = term.get_session(sid)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QA-2: STAT-1..STAT-4 and STAT-6 P0/P1 regressions."""
+"""Usage stats regressions: per-model reset, seen rollback, reset guard."""
 import time
 import unittest
 
