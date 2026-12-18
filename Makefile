@@ -6,7 +6,7 @@ REQ := $(CURDIR)/server/requirements.txt
 .PHONY: dev build test check deploy clean venv FORCE
 
 # Явная цель по умолчанию: добавленный ниже служебный FORCE не должен стать
-# первым target'ом (раньше им был venv).
+# первым target'ом.
 .DEFAULT_GOAL := venv
 
 # Объявление FORCE как prerequisite заставляет make зайти в рецепт проверки,
@@ -19,7 +19,7 @@ FORCE:
 # requirements.txt mtime). scripts/check.sh calls the same script — no
 # duplicated logic. The rig side of deploy.sh (_sync_venv) uses the same
 # criterion but runs over ssh and rebuilds via the staged .venv.new/.venv.old
-# swap (fix E3) — see its comments.
+# swap — see its comments.
 #
 # The stamp file is make's "nothing to do" marker: bin/python itself cannot
 # serve (it is a symlink to the system python — make's mtime comparison
@@ -49,10 +49,9 @@ dev: $(VENV_STAMP)
 build:
 	cd web && npm ci && npm run build
 
-# B14: the QA suite was outside the gates. The backend gates (QA + smoke)
-# live in scripts/gates.sh — the single place a new gate is added (deploy.sh
-# and scripts/check.sh call it too); run_qa.py isolates the files and raises
-# the environment itself.
+# The backend gates (QA + smoke) live in scripts/gates.sh — the single place
+# a new gate is added (deploy.sh and scripts/check.sh call it too);
+# run_qa.py isolates the files and raises the environment itself.
 test: $(VENV_STAMP)
 	@bash scripts/gates.sh
 
