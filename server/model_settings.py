@@ -1,19 +1,15 @@
-"""GET/PUT /api/models/{id}/settings: форма настроек запуска моделей (R3).
+"""GET/PUT /api/models/{id}/settings: форма настроек запуска моделей.
 
-Чистый рефакторинг, поведение не меняется: весь блок переехал сюда —
-хелперы (_model_row, _editable_config, _config_args, _arg_get/_arg_set/
+Хелперы (_model_row, _editable_config, _config_args, _arg_get/_arg_set/
 _arg_drop, _gpus и т.п.), запись под _SETTINGS_WRITE_LOCK, .bak, валидация
-и pydantic-модели.  В app.py остаются тонкие хендлеры api_model_settings /
-api_model_settings_write, зарегистрированные теми же декораторами @api.get /
-@api.put, поэтому список маршрутов и OpenAPI-схема прежние (include_router
-не используется намеренно: FastAPI 0.165 кладёт в app.routes ленивую
-заглушку _IncludedRouter вместо конкретных маршрутов).  Модуль не импортирует
-app (циклических импортов нет).
+и pydantic-модели.  В app.py — тонкие хендлеры api_model_settings /
+api_model_settings_write (include_router не используется намеренно:
+FastAPI 0.165 кладёт в app.routes ленивую заглушку _IncludedRouter вместо
+конкретных маршрутов).  Модуль не импортирует app (циклических импортов нет).
 
-K13: read/write_settings answer with dicts only — a failure carries its
-HTTP code under "code" (the strata_ctl convention) and the thin app.py
-handlers turn it into a response via _action_response; the module no
-longer builds HTTP responses itself.
+read/write_settings отвечают dict'ами: ошибка несёт HTTP-код под "code"
+(convention strata_ctl), тонкие хендлеры app.py превращают её в ответ
+через _action_response; модуль сам HTTP-ответы не строит.
 """
 import fnmatch
 import json
@@ -30,9 +26,8 @@ import starter_args
 import strata as models_ctl
 from collectors._util import atomic_write
 
-# Имя логгера намеренно «rig-web.app»: строка «settings: GPUs at start» в
-# журнале не должна менять вид после выноса блока в модуль (ноль
-# изменения поведения).
+# Имя логгера намеренно «rig-web.app»: журнал settings не должен менять
+# свой вид из-за расположения блока в модулях.
 _log = logging.getLogger("rig-web.app")
 
 # The starter knobs live in the run config's JSON: the GPU list and roles and
@@ -63,12 +58,10 @@ _SETTINGS_WRITE_LOCK = threading.Lock()
 
 def _write_config_atomic(path: Path, text: str) -> None:
     """Атомарно записать конфиг, сохранив mode исходника."""
-    # K7: the shared helper fsyncs the directory after os.replace, so the
-    # rename itself is durable — the old hand-rolled write stopped at the
-    # replace and a power cut could leave the config missing or stale.  The
-    # mode is stat'ed here, explicitly: the helper keeps mkstemp's private
-    # 0600 when mode is not given, and a run config must keep the mode the
-    # setup wrote it with.
+    # The shared helper fsyncs the directory after os.replace, so the rename
+    # is durable.  The mode is stat'ed here, explicitly: the helper keeps
+    # mkstemp's private 0600 when mode is not given, and a run config must
+    # keep the mode the setup wrote it with.
     atomic_write(path, text, mode=path.stat().st_mode & 0o7777)
 
 
@@ -106,17 +99,14 @@ _GPUS_AT_START: list[dict] | None = None
 def _gpus() -> list[dict]:
     """GPU indices and names for the settings form, fixed at daemon start.
 
-    The list comes from the GPU collector — the same vendor-agnostic
-    detection the dashboard uses (NVIDIA through nvidia-smi, AMD through the
-    amdgpu sysfs interface, fake cards in fake mode), so a Radeon-only or a
-    mixed host configures its roles exactly like a V100 one. It is taken
-    ONCE, when the daemon starts, together with the first read of the run
-    configs: a hardware change (a card swapped, indices shifted) is followed
-    by a daemon restart, and the form then shows the new list against the
-    old configs so the roles can be reassigned instead of a stale list being
-    kept. The indices are the collector's (NVIDIA: nvidia-smi numbers, the
-    same CUDA_VISIBLE_DEVICES uses; AMD: the sysfs card order, a pure-AMD
-    rig's HIP order — a mixed rig needs the AMD part checked by hand)."""
+    The list comes from the GPU collector (NVIDIA through nvidia-smi, AMD
+    through the amdgpu sysfs interface, fake cards in fake mode) and is taken
+    ONCE at daemon start: a hardware change (a card swapped, indices shifted)
+    is followed by a daemon restart, and the form then shows the new list
+    against the old configs so the roles can be reassigned. The indices are
+    the collector's (NVIDIA: nvidia-smi numbers, the same CUDA_VISIBLE_DEVICES
+    uses; AMD: the sysfs card order — a mixed rig needs the AMD part checked
+    by hand)."""
     global _GPUS_AT_START
     if _GPUS_AT_START is None:
         try:
@@ -188,15 +178,14 @@ def _cfg_int(raw: dict, *keys: str) -> int | None:
 
 
 def _stored_context(path: Path) -> int:
-    """The context the config currently stores; 0 when unknown (C3).
+    """The context the config currently stores; 0 when unknown.
 
     The prefill-vs-context cross-check needs a bound even when the request
-    omits context: a partial PUT {prefill: 8192} against a stored 4096 used
-    to pass validation and only fail when the engine refused to start — the
-    worst possible moment. The flag spellings are read first (the same table
-    read_settings uses), then the top-level fields setup sometimes wrote; an
-    unreadable or odd config yields 0, which means "no bound stored" and
-    leaves the check at the absolute range only."""
+    omits context: a partial PUT {prefill: 8192} against a stored 4096 must
+    not pass validation and only fail when the engine refuses to start. The
+    flag spellings are read first (the same table read_settings uses), then
+    the top-level fields setup sometimes wrote; an unreadable or odd config
+    yields 0 ("no bound stored", range-only check)."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
@@ -216,9 +205,8 @@ class SettingsGpu(BaseModel):
 
 class ModelSettingsBody(BaseModel):
     # the form sends only filled fields: an omitted numeric field leaves the
-    # config key untouched. Before, an empty field travelled as 0 and silently
-    # overwrote the stored value (0 = the engine's default), losing the user's
-    # previous setting without a trace.
+    # config key untouched (an omitted field must not travel as 0 and silently
+    # overwrite the stored value — 0 = the engine's default)
     context: int | None = None
     parallel: int | None = None
     prefill: int | None = None
@@ -229,13 +217,11 @@ class ModelSettingsBody(BaseModel):
 class SettingsResult(dict):
     """A dict answer that also carries the HTTP face of a failure.
 
-    K13: read/write_settings answer with dicts only — like every other
-    action in the app (the strata_ctl convention), a failure is
-    ``{"ok": False, "error": ..., "code": <http status>}`` and the thin
-    app.py handlers turn it into a response via _action_response.  The
-    status_code/body attributes mirror the pre-K13 JSONResponse for the
-    callers that used to receive one directly, so a failure still reads
-    as a failure to them (getattr(resp, "status_code", 200), resp.body).
+    A failure is ``{"ok": False, "error": ..., "code": <http status>}`` (the
+    strata_ctl convention) and the thin app.py handlers turn it into a
+    response via _action_response.  The status_code/body attributes mirror a
+    JSONResponse, so callers reading resp.status_code/resp.body still see a
+    failure (getattr(resp, "status_code", 200), resp.body).
     """
 
     def __init__(self, payload: dict):
@@ -249,7 +235,7 @@ class SettingsResult(dict):
 
 
 def _settings_error(message: str, code: int) -> SettingsResult:
-    """One failure shape for the whole block (K13)."""
+    """One failure shape for the whole block."""
     return SettingsResult({"ok": False, "error": message, "code": code})
 
 
@@ -346,11 +332,11 @@ def write_settings(model_id: str, req: ModelSettingsBody):
         return _settings_error("контекст: 0 … 4 194 304 (0 — умолчание)", 400)
     if req.parallel is not None and not (0 <= req.parallel <= 256):
         return _settings_error("слотов: 0 … 256 (0 — умолчание)", 400)
-    # the prefill-vs-context cross-check needs both fields. C3: when the
-    # request omits context, the bound is the one the config stores — an
-    # omitted context used to leave prefill bounded by the absolute range
-    # only, so a partial PUT could write prefill > context and the engine
-    # would refuse to start much later. 0 means "no bound known": range only.
+    # the prefill-vs-context cross-check needs both fields: when the request
+    # omits context, the bound is the one the config stores — an omitted
+    # context must not leave prefill bounded by the absolute range only, or a
+    # partial PUT could write prefill > context. 0 means "no bound known":
+    # range only.
     eff_context = req.context
     if eff_context is None and req.prefill is not None:
         eff_context = _stored_context(path)

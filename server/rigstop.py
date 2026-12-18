@@ -1,29 +1,26 @@
-"""Native engine stop — rig-stop.sh, moved into the service.
+"""Native engine stop — the rig-stop.sh steps, in-process.
 
-Why: stopping used to shell out to a script that lives in the Strata tree
-(machine-specific path, a hardcoded ``D=``, patterns of families the rig no
-longer has). ``RIG_WEB_STOP_SCRIPT`` still overrides it when set; the empty
-default now stops in-process.
+``RIG_WEB_STOP_SCRIPT`` overrides it with an external script when set; the
+empty default stops in-process.
 
-The steps mirror rig-stop.sh one for one — the order and the pauses matter
-(supervisor first, then an early TERM of the serving process, then whoever
-holds the engine ports, then the orphans, then the port-free wait):
+The steps mirror rig-stop.sh — the order and the pauses matter (supervisor
+first, then an early TERM of the serving process, then whoever holds the
+engine ports, then the orphans, then the port-free wait):
 
-  1) ``<STRATA_DIR>/bin/strata launch --stop`` — best effort, as in the
-     script (a missing supervisor or a failing call is not an error: the
-     engine may never have been supervisor-launched);
+  1) ``<STRATA_DIR>/bin/strata launch --stop`` — best effort (a missing
+     supervisor or a failing call is not an error: the engine may never have
+     been supervisor-launched);
   2) SIGTERM of «serve/server.py --engine strata», pause 2 s;
-  3) per port (the engine port, then the script's second 8081): SIGTERM in
-     up to 6 one-second rounds, then SIGKILL of whoever still holds it;
+  3) per port (the engine port, then the vision port 8081): SIGTERM in up to
+     6 one-second rounds, then SIGKILL of whoever still holds it;
   4) orphans (ENGINE_PATTERNS): a TERM round and a KILL round, pause 3 s;
   5) wait up to 30 s for the ports to free.
 
 Safety: only the CURRENT user's processes are signalled (``pkill`` without
-root behaves exactly the same way), only those matching the patterns or
-holding the ports, and never this process. A pid whose owner cannot be
-verified is left alone. The script always exited 0; this returns an honest
-``ok=False`` when the ports are still held after the budget — strata.py
-surfaces that through its existing failure reply.
+root behaves the same way), only those matching the patterns or holding the
+ports, and never this process; a pid whose owner cannot be verified is left
+alone. Returns ``ok=False`` when the ports are still held after the budget —
+strata.py surfaces that through its failure reply.
 """
 import logging
 import os
@@ -37,7 +34,8 @@ import psutil
 _log = logging.getLogger("rig-web.rigstop")
 
 # cmdline substrings from rig-stop.sh, in its order. strata-hy4 is kept for
-# parity: the family was removed from the rig, the pattern is harmless.
+# parity with the script: the family is gone from the rig, the pattern is
+# harmless.
 ENGINE_PATTERNS = (
     "serve/server.py --engine strata",
     "engine-cuda12/strata --serve",

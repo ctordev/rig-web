@@ -1,10 +1,8 @@
 """The ASGI middleware stack: network bound, security headers, same-origin.
 
-Split out of app.py (pure move — the code below is carried over block for
-block): these classes are self-contained ASGI middleware that depend on no
-routes, so they live on their own while the routes stay in app.py.  app.py
-re-exports the names, so existing imports and tests keep resolving them from
-the app namespace unchanged.
+These classes are self-contained ASGI middleware that depend on no routes;
+the routes stay in app.py, which re-exports the names here so existing
+imports keep resolving them from the app namespace.
 """
 import ipaddress
 import socket
@@ -26,9 +24,9 @@ def _allowed_nets():
             try:
                 nets.append(ipaddress.ip_network(part, strict=False))
             except ValueError:
-                # fail fast, but name the variable and the bad value — a
-                # bare ValueError at import time was an unreadable traceback
-                # in the systemd restart loop
+                # fail fast, but name the variable and the bad value: a bare
+                # ValueError at import time is an unreadable traceback in the
+                # systemd restart loop
                 raise SystemExit(
                     f"RIG_WEB_ALLOWED_NET: invalid CIDR: {part!r}") from None
     # loopback always allowed: health-checks and local tooling
@@ -165,10 +163,8 @@ def _static_allowed_hosts() -> set:
 _STATIC_ALLOWED_HOSTS = _static_allowed_hosts()
 # Interface addresses change under a running service (a LAN that came up
 # after boot, DHCP), and one psutil hiccup at import must not leave every
-# LAN-IP write a 403 for the life of the process — the router refused the
-# UI's own buttons from http://<lan-ip>:8090 after such a start. The
-# dynamic half is rebuilt at most this often; a failed refresh keeps the
-# last known set.
+# LAN-IP write a 403 for the life of the process. The dynamic half is
+# rebuilt at most this often; a failed refresh keeps the last known set.
 _IFACE_ALLOWED_HOSTS: tuple[float, frozenset] = (0.0, frozenset())
 _IFACE_ALLOWED_TTL_SEC = 30.0
 
@@ -200,22 +196,19 @@ class SameOriginWrites:
 
     LocalNetOnly only proves the TCP peer is on the LAN, and the browser is
     the LAN's own client — a page fetched from anywhere can post to
-    http://<rig-host>:8090 from that browser. A plain HTML form needs
-    neither a preflight nor a body: `POST /api/stats/reset` with no fields
-    wiped the journal, start/stop killed the model. Browsers label such
-    requests, so for POST/PUT/PATCH/DELETE:
+    http://<rig-host>:8090 from that browser; a plain HTML form needs neither
+    a preflight nor a body. Browsers label such requests, so for
+    POST/PUT/PATCH/DELETE:
 
       * an `Origin` whose host differs from the request `Host` -> 403;
       * a `Sec-Fetch-Site` outside {same-origin, none} -> 403.
 
-    No such headers at all (curl, smoke, local scripts) pass: they are not
-    browsers, the peer check already covers them, and requiring an Origin
-    would break every script in the repo.
+    Requests with no such headers (curl, smoke, local scripts) pass: they are
+    not browsers, the peer check already covers them.
 
     A DNS-rebinding page reaches us under its OWN host name (Host and Origin
-    match), so the Origin check alone would not stop it either: the Host
-    allowlist enforced below — for every request, GET included — closes that
-    hole. The LAN bound stays as LocalNetOnly sets it.
+    match), so the Host allowlist enforced below — for every request, GET
+    included — closes that hole.
 
     A loopback Origin is allowed on purpose: the Vite dev server (localhost:
     5173) proxies /api with changeOrigin=true, so Host is rewritten to the

@@ -15,10 +15,8 @@ from pathlib import Path
 
 BACKLOG_BYTES = 400_000  # tail sent to a fresh subscriber so the screen fills up
 POLL_SEC = 0.25          # file growth poll
-# Потолок выгребания за один тик (4 МиБ при 0.25 с = 16 МиБ/с).  Раньше
-# pump делал один read на 400 КиБ за тик — предел 1.6 МиБ/с: при более
-# быстром росте лога подписчики отстали всё сильнее, и задержка росла
-# неограниченно (данные не терялись, но догоняли бесконечно долго).
+# Потолок выгребания за один тик (4 МиБ при 0.25 с = 16 МиБ/с): при более
+# быстром росте лога подписчики без потолка отставали бы неограниченно.
 # Потолок нужен, чтобы вечный писатель не голодил остальных подписчиков и
 # другие tailer'ы: pump держит общий _lock на всё чтение.
 TICK_MAX_BYTES = 4 * 1024 * 1024
@@ -51,9 +49,9 @@ class _Tailer:
                 self._ensure_pump_locked()
             except BaseException:
                 # a pump that never started would never drain cb: unregister
-                # before the exception leaves (a RuntimeError from thread
-                # exhaustion used to leave the subscription in the registry
-                # for the life of the process — stat-polling a dead file)
+                # before the exception leaves, or a RuntimeError from thread
+                # exhaustion leaves the subscription stat-polling a dead file
+                # for the life of the process
                 self._subs.pop(key, None)
                 raise
 
@@ -119,8 +117,7 @@ class _Tailer:
         Цикл читает порциями BACKLOG_BYTES, пока есть данные или пока не
         выбран TICK_MAX_BYTES: остаток придёт на следующем тике, поэтому
         задержка подписчиков ограничена, а чужие tailer'ы и отправители не
-        голодают.  Семантика offset/limit-сессий (RIG_WEB_MAX_LOG_SESSIONS)
-        не меняется — это внутренний путь WS-хвоста."""
+        голодают."""
         out = bytearray()
         while len(out) < TICK_MAX_BYTES:
             chunk = self._read_new_locked()
@@ -159,10 +156,10 @@ class _Tailer:
 
     def retire(self) -> None:
         """The file was replaced by a newer output (see EngineStream.attach):
-        no new subscriber can arrive — the registry now points elsewhere —
-        but the current subscribers must keep receiving chunks until the
-        last one detaches; stopping the pump right here left their sockets
-        alive but silent forever, with no frame and no close."""
+        no new subscriber can arrive — the registry points elsewhere — but the
+        current subscribers must keep receiving chunks until the last one
+        detaches; stopping the pump right here would leave their sockets alive
+        but silent forever."""
         with self._lock:
             self._retired = True
             if not self._subs:

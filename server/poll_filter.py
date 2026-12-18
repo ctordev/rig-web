@@ -1,29 +1,24 @@
 """uvicorn access-log filter for the dashboard's poll endpoints.
 
 Every open tab polls a handful of status endpoints a few times per second;
-uvicorn's access log turns each hit into a journald + syslog line, so the
-rig would spend the journal journaling its own polling. High-frequency
-status GETs are dropped from the access log — errors (4xx/5xx) on them and
-every action, login and page load stay logged.
+uvicorn's access log turns each hit into a journald + syslog line. High-
+frequency status GETs are dropped from the access log — errors (4xx/5xx)
+on them and every action, login and page load stay logged.
 
 The records arrive from uvicorn's HTTP protocols still unformatted:
 h11_impl/httptools_impl/zttp_h2 call
 ``access_logger.info('%s - "%s %s HTTP/%s" %d', client_addr, method, path,
-http_version, status)``, so method/path/status live in ``record.args``.
-The old filter read a ``status_code`` attribute that only AccessFormatter
-creates — on a COPY of the record inside formatMessage (uvicorn/logging.py),
-which runs after Logger.handle(), i.e. after the filters; getattr on the
-original record was always None and nothing was ever dropped. Records
+http_version, status)``, so method/path/status live in ``record.args`` (a
+``status_code`` attribute does not exist yet at filter time). Records
 without the 5-tuple args fall back to the formatted message; anything that
 matches neither (uvicorn's WebSocket lines, foreign loggers) is kept."""
 import logging
 import re
 
 # The exact endpoints the UI polls, compared against the path with the query
-# string stripped.  Exact matching on purpose: a prefix match used to swallow
+# string stripped.  Exact matching on purpose: a prefix match would swallow
 # the low-frequency GETs that share a prefix (/api/stats/prices,
-# /api/models/<id>/log, /api/models/<id>/settings) and hide them from the
-# access log for no reason.
+# /api/models/<id>/log, /api/models/<id>/settings).
 _SKIP = (
     "/api/state",
     "/api/vpn/status",

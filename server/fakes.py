@@ -1,11 +1,8 @@
 """Fake-mode fixtures: the single source of truth for RIG_WEB_FAKE=1.
 
-server/strata.py (the model list) and server/collectors/strata.py (the
-engine snapshot) used to carry their own copy of the fake model list and
-had to be kept in sync by hand — a rename on one side silently made the
-model list and the dashboard contradict each other. Both import from here
-now, and the smoke tests read the ids from the same place, so the fake
-data changes in exactly one file.
+server/strata.py (the model list), server/collectors/strata.py (the engine
+snapshot) and the smoke tests all read the fake data from here, so it
+changes in exactly one file and the sides cannot contradict each other.
 
 This module must stay dependency-free (no config, no strata): the smoke
 tests import it before anything can bind config.DATA_DIR, and both

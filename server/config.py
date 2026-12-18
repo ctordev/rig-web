@@ -1,4 +1,4 @@
-"""Configuration from environment variables (see TASK.md, "Переменные окружения")."""
+"""Configuration from environment variables."""
 import logging
 import math
 import os
@@ -15,8 +15,8 @@ _price_log = logging.getLogger("rig-web.config")
 
 def _env_int(name: str, default: int) -> int:
     """int() over an env var, with a message that names the variable: a bare
-    ValueError at import time sent systemd into a restart loop with a
-    traceback nobody could act on. Fail-fast itself stays."""
+    ValueError at import time would send systemd into a restart loop with an
+    unreadable traceback. Fail-fast."""
     raw = os.environ.get(name, "")
     if not raw:
         return default
@@ -62,8 +62,8 @@ def _env_positive_float(name: str, default: float) -> float:
 
 HOST = os.environ.get("RIG_WEB_HOST", "0.0.0.0")
 PORT = _env_int("RIG_WEB_PORT", 8090)
-# Identity of the deployed tree for health-checks (K6).  Deploy renders the
-# git short sha; a plain source checkout answers "dev".
+# Identity of the deployed tree for health-checks: deploy renders the git
+# short sha; a plain source checkout answers "dev".
 BUILD = os.environ.get("RIG_WEB_BUILD", "dev") or "dev"
 # Strata starters and configs live in the terminal directory. The default
 # follows the user's home, so the same tree works for any rig user
@@ -78,8 +78,7 @@ ALLOWED_NETS = os.environ.get("RIG_WEB_ALLOWED_NET", "192.168.1.0/24")
 
 # Extra Host names that pass the DNS-rebinding guard (comma-separated; the
 # machine's own hostname, its interface addresses and loopback are always
-# allowed). Empty by default. Read here like every other env var: app.py used
-# to pull it straight from os.environ, which sidestepped this config layer.
+# allowed). Empty by default.
 ALLOWED_HOSTS = os.environ.get("RIG_WEB_ALLOWED_HOSTS", "")
 
 # The engine's HTTP port: where rig-web polls the production engine and the
@@ -104,8 +103,8 @@ STRATA_TELEMETRY = f"http://{ENGINE_HOST}:{ENGINE_PORT}/v1/telemetry"
 # ledger (collectors/usage.py) samples the request list from here.
 STRATA_METRICS = f"http://{ENGINE_HOST}:{ENGINE_PORT}/metrics"
 
-# Log file for a started model: <LOG_DIR>/rig-web-<id>.log. /tmp is the
-# historical default; move it out of /tmp if the rig wipes /tmp on reboot.
+# Log file for a started model: <LOG_DIR>/rig-web-<id>.log. /tmp by default;
+# move it out of /tmp if the rig wipes /tmp on reboot.
 LOG_DIR = Path(os.environ.get("RIG_WEB_LOG_DIR", "/tmp"))
 
 
@@ -124,12 +123,11 @@ def log_path_for(model_id: str) -> Path:
 DATA_DIR = Path(os.environ.get("RIG_WEB_DATA_DIR", REPO_ROOT / "data"))
 if FAKE and not os.environ.get("RIG_WEB_DATA_DIR"):
     # fake mode writes synthetic journal rows every ~15 s; without an explicit
-    # dir they would land in the production journal the default points at (the
-    # app.py run example used to imply exactly that)
+    # dir they would land in the production journal the default points at
     DATA_DIR = REPO_ROOT / "data-fake"
 USAGE_DB = DATA_DIR / "usage.db"
 
-# -- timings and limits (defaults keep the historical behaviour) ------------
+# -- timings and limits ------------------------------------------------------
 
 # Seconds between collected snapshots (the SSE `snapshot` cadence, 2 Hz).
 TICK_SEC = _env_positive_float("RIG_WEB_TICK_SEC", 0.5)
@@ -174,7 +172,7 @@ if GPU_BACKEND not in ("auto", "nvidia", "amd", "off"):
         f"RIG_WEB_GPU_BACKEND: expected auto|nvidia|amd|off, got {GPU_BACKEND!r}")
 
 # Explicit tool paths for the GPU collectors. Empty = find on PATH
-# (shutil.which), which is how it worked before these variables existed.
+# (shutil.which).
 NVIDIA_SMI = os.environ.get("RIG_WEB_NVIDIA_SMI", "")
 LSPCI = os.environ.get("RIG_WEB_LSPCI", "")
 
@@ -191,11 +189,9 @@ CPU_POWER_CMD = os.environ.get("RIG_WEB_CPU_POWER_CMD", "")
 def _env_positive_price(name: str) -> float | None:
     """Positive finite float from an env var, None when unset or invalid.
 
-    The old contract failed the whole import on a malformed value (a
-    SystemExit over one bad env var took the service down) and let negative
-    numbers through — a negative USD_RUB flowed into the price database and
-    made every cost negative. A price seed is not worth dying for: warn with
-    the variable and the value named, keep the default."""
+    A price seed is not worth failing the import over: warn with the variable
+    and the value named, keep the default — a bad value must not take the
+    service down or flow negatives into the price database."""
     raw = os.environ.get(name, "")
     if not raw.strip():
         return None
@@ -219,8 +215,7 @@ TARIFF_RUB_KWH = _env_positive_price("RIG_WEB_TARIFF_RUB_KWH")
 
 # Stop script and starter glob: a bare name is resolved against STRATA_DIR,
 # an absolute path is used as-is. Empty (the default) — the native stop in
-# the service (server/rigstop.py: the rig-stop.sh functionality moved into
-# it); a set value keeps the external-script path.
+# server/rigstop.py; a set value keeps the external-script path.
 STOP_SCRIPT = os.environ.get("RIG_WEB_STOP_SCRIPT", "")
 STARTER_GLOB = os.environ.get("RIG_WEB_STARTER_GLOB", "run-*.sh")
 

@@ -17,29 +17,25 @@ import strata as models_ctl
 from collectors._util import Throttled
 
 _log = logging.getLogger("rig-web.hub")
-# F5: one error gate per failure source — snapshot collection, model-list
-# polling, history projection. The three were separate timestamps with the
-# same 10 s shape; keeping them separate is the point (a shared timer let
-# one source's errors mask another's cadence), and Throttled makes it
-# explicit: a blocked call leaves the stamp alone, so the cadence is
-# measured from the last logged error, exactly as the timestamps did.
+# One error gate per failure source — snapshot collection, model-list
+# polling, history projection. Separate gates are the point: a shared timer
+# lets one source's errors mask another's cadence. Throttled measures from
+# the last logged error; a blocked call leaves the stamp alone.
 _snap_err_gate = Throttled(10.0)
 _models_err_gate = Throttled(10.0)
 _hist_err_gate = Throttled(10.0)
 
-# Subscriber queue depth. 30 slots at 2 Hz was a ~15 s backlog for a slow
-# client, i.e. a client that never reached the live edge again; snapshots
-# coalesce now (see Hub._offer), so a handful of slots is enough to ride out
-# one slow byte write and still leave room for edge events.
+# Subscriber queue depth: snapshots coalesce (see Hub._offer), so a handful
+# of slots is enough to ride out one slow byte write and still leave room
+# for edge events.
 _QUEUE_MAX = 4
 
 # server-side chart history: a compact projection of every snapshot, so a
-# freshly opened page draws full charts instead of waiting for the buffer to
-# fill. The window is time-based now: HISTORY_SEC seconds wide. The ring size
-# is config.HISTORY_POINTS — the single validated formula in config.py, so a
-# guard change there cannot diverge silently from this module. The client's
-# widest window is 15 min plus a left-edge lead, so the default 20-min window
-# keeps 15-min charts full on the left after a reload.
+# freshly opened page draws full charts. The window is HISTORY_SEC seconds
+# wide; the ring size is config.HISTORY_POINTS — the single validated formula
+# in config.py, so a guard change there cannot diverge silently from this
+# module. The client's widest window is 15 min plus a left-edge lead, so the
+# default 20-min window keeps 15-min charts full on the left after a reload.
 _HISTORY_MAX = config.HISTORY_POINTS
 _HISTORY: collections.deque = collections.deque(maxlen=_HISTORY_MAX)
 
@@ -50,10 +46,8 @@ _SNAPSHOT_PREFIX = "event: snapshot\n"
 
 def _safe_int(value):
     """int() that skips junk instead of raising: the monitor topology reaches
-    us from the engine, and a string/None among the device indices used to
-    raise ValueError/TypeError inside _compact — which took the history point
-    AND the live SSE frame down with it (REST kept serving fresh data while
-    the channel went dark)."""
+    us from the engine, and a string/None among the device indices would take
+    the history point and the live SSE frame down with it."""
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -84,11 +78,10 @@ def _compact(snap: dict) -> dict:
             {
                 "idx": g.get("idx") or 0,
                 "name": g.get("name") or "",
-                # a missing sensor reading stays None: `or 0` flattened the
-                # fields collected while nvidia-smi had no answer (engine
-                # loading, driver hiccup) into real zeroes, so the left half of
-                # the charts after a reload read "0 °C / 0 Вт" instead of a gap
-                # — the frontend already breaks the line on null
+                # a missing sensor reading stays None: `or 0` would flatten
+                # the fields collected while nvidia-smi had no answer (engine
+                # loading, driver hiccup) into real zeroes — the frontend
+                # breaks the line on null
                 "util_pct": g.get("util_pct"),
                 "mem_used_mib": g.get("mem_used_mib"),
                 "mem_total_mib": g.get("mem_total_mib"),
@@ -197,14 +190,14 @@ def _compact(snap: dict) -> dict:
 
 
 def _stamp_loading(snap: dict) -> None:
-    """G4: put the daemon's load guard onto the snapshot's engine block.
+    """Put the daemon's load guard onto the snapshot's engine block.
 
-    The collectors no longer import the control plane — collectors/strata.py
-    carries a null `loading` for shape parity — so the hub, the only place
-    that knows both sides, stamps the live guard state onto every snapshot
+    The collectors do not import the control plane (collectors/strata.py
+    carries a null `loading` for shape parity), so the hub — the only place
+    that knows both sides — stamps the live guard state onto every snapshot
     it builds: the one it broadcasts, stores for history and serves via
     /api/state. loading_state() takes the control lock only briefly (the
-    engine poll outside it is K4), so the 2 Hz tick pays almost nothing."""
+    engine poll runs outside it), so the 2 Hz tick pays almost nothing."""
     engine = (snap.get("strata") or {}).get("engine")
     if isinstance(engine, dict):
         engine["loading"] = models_ctl.loading_state()
@@ -246,10 +239,8 @@ class Hub:
         self._thread: threading.Thread | None = None
         self._models_thread: threading.Thread | None = None
         self._last_snap = None
-        # per-thread stop events.  Раньше оба потока делили один event: если tick
-        # умирал, start() подменял event, а выживший models-поток оставался
-        # сиротой со старым event и продолжал рассылать модели параллельно с
-        # новым.  Теперь перезапускается только мёртвый поток.
+        # per-thread stop events: перезапуск не должен оставить выживший поток
+        # сиротой со старым event — каждый поток получает свой.
         self._tick_stop: threading.Event | None = None
         self._models_stop: threading.Event | None = None
         # legacy/совместимость: выставляется в stop() для внешнего наблюдателя
@@ -298,9 +289,9 @@ class Hub:
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         """Start the collector threads; idempotent.
 
-        A second lifespan (a dev reload, a test that builds the app twice) used
-        to spawn a second collector thread: two nvidia-smi forks per tick and
-        every snapshot appended to _HISTORY twice."""
+        A second lifespan (a dev reload, a test that builds the app twice)
+        must not spawn a second collector thread: two nvidia-smi forks per
+        tick and every snapshot appended to _HISTORY twice."""
         to_start: list[threading.Thread] = []
         with self._lock:
             self._loop = loop
@@ -377,8 +368,8 @@ class Hub:
             try:
                 snap = collectors.collect_snapshot()
                 snap = {"ts": time.time(), **snap, "build": config.BUILD}
-                # G4: the hub is the only place that knows both sides — the
-                # collectors (which no longer see the control plane) and the
+                # the hub is the only place that knows both sides — the
+                # collectors (which do not see the control plane) and the
                 # load guards: it stamps the live guard onto the engine block
                 # before the snapshot is stored, broadcast and served.
                 _stamp_loading(snap)
@@ -386,9 +377,8 @@ class Hub:
                     break
                 self._last_snap = snap
                 # the history point is chart-only dressing: a projection that
-                # fails (a junk monitor topology used to) must cost the point,
-                # not the frame — inside the outer try it also swallowed the
-                # live SSE broadcast while REST kept serving fresh data
+                # fails must cost the point, not the frame — inside the outer
+                # try it would also swallow the live SSE broadcast
                 try:
                     _HISTORY.append(_compact(snap))
                 except Exception:
@@ -397,9 +387,8 @@ class Hub:
                 self._broadcast("snapshot", snap)
             except Exception:
                 # never kill the hub because of a bad collector, but never
-                # swallow it silently either: a swallowed failure left the
-                # history empty for minutes after a restart and the charts
-                # opened with empty left halves
+                # swallow it silently either: log it (throttled) so the
+                # failures stay visible
                 if _snap_err_gate.allow():
                     _log.exception("snapshot collection failed")
             # keep the tick cadence even if a collector was slow; waiting on
@@ -410,10 +399,8 @@ class Hub:
         """Model-list poller on its own thread.
 
         The poll is an HTTP call to the engine (~1 s timeout) plus a starter
-        directory scan; inline on the tick thread it punched holes into the
-        2 Hz snapshot row whenever the engine was slow or down, and the charts
-        showed the gap. The event shape is unchanged — only the cadence lives
-        in a thread of its own now.
+        directory scan; inline on the tick thread it would punch holes into
+        the 2 Hz snapshot row whenever the engine was slow or down.
         """
         poll_every = config.MODELS_POLL_SEC  # seconds between model-list polls
         while not stop.is_set():
@@ -426,7 +413,7 @@ class Hub:
                     self._broadcast("models", dump)
             except Exception:
                 # same throttle as the snapshot errors, but a separate gate:
-                # one shared timer let a snapshot error mask a poll error
+                # a shared timer would let a snapshot error mask a poll error
                 if _models_err_gate.allow():
                     _log.exception("model list poll failed")
             stop.wait(poll_every)
@@ -437,12 +424,8 @@ class Hub:
             return
         # call_soon_threadsafe instead of run_coroutine_threadsafe: _put has no
         # awaits, so it is handed to the loop directly — no coroutine object,
-        # no future. run_coroutine_threadsafe's future was dropped on the
-        # floor, so a broadcast piled up one more pending task per tick on a
-        # stalled loop, and on shutdown the never-awaited coroutine surfaced as
-        # a RuntimeWarning. FIFO order inside the loop is the same either way;
-        # a raising _put now reaches the loop's exception handler instead of
-        # vanishing.
+        # no future to pile up on a stalled loop, and a raising _put reaches
+        # the loop's exception handler instead of vanishing.
         try:
             loop.call_soon_threadsafe(self._put, event, data)
         except RuntimeError:

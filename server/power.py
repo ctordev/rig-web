@@ -1,13 +1,11 @@
-"""POST /api/power: reboot/shutdown рига (R3: вынос из app.py).
+"""POST /api/power: reboot/shutdown рига.
 
-Чистый рефакторинг, поведение не меняется: вся логика блока (дефолтные
-команды, разбор RIG_WEB_POWER_* оверрайдов, preflight sudo -n, запуск с
-задержкой, audit-строка) живёт здесь в handle_power; app.py оставляет
-тонкий хендлер api_power, зарегистрированный тем же декоратором @api.post,
-поэтому список маршрутов и OpenAPI-схема прежние.  Маршрут не подключается
-через include_router намеренно: FastAPI 0.165 кладёт в app.routes ленивую
-заглушку _IncludedRouter вместо конкретных маршрутов.  Модуль не импортирует
-app (циклических импортов нет).
+Вся логика блока (дефолтные команды, разбор RIG_WEB_POWER_* оверрайдов,
+preflight sudo -n, запуск с задержкой, audit-строка) живёт здесь в
+handle_power; app.py оставляет тонкий хендлер api_power (include_router не
+используется намеренно: FastAPI 0.165 кладёт в app.routes ленивую заглушку
+_IncludedRouter вместо конкретных маршрутов).  Модуль не импортирует app
+(циклических импортов нет).
 """
 import logging
 import shlex
@@ -21,7 +19,7 @@ import config
 from _audit import _client_host
 
 # Имя логгера намеренно «rig-web.app»: audit-строки журнала не должны менять
-# вид после выноса блока в модуль (ноль изменения поведения).
+# вид из-за расположения блока в модулях.
 _log = logging.getLogger("rig-web.app")
 
 # The defaults elevate through passwordless sudo (the rig's NOPASSWD rule);
@@ -40,7 +38,8 @@ def _split_power_cmd(name: str, raw: str) -> list[str]:
     try:
         return shlex.split(raw)
     except ValueError as exc:
-        # незакрытая кавычка и т.п.: раньше ValueError улетал в 500 без JSON
+        # незакрытая кавычка и т.п.: оборачиваем, чтобы в ответ попало имя
+        # переменной, а не голый ValueError
         raise ValueError(f"{name}: {exc}") from None
 
 
@@ -65,7 +64,7 @@ class PowerRequest(BaseModel):
 
 
 def handle_power(req: PowerRequest, request: Request = None):
-    # request с дефолтом: qa4 дёргает обработчик напрямую без ASGI-скоупа
+    # request с дефолтом: тесты дёргают обработчик напрямую без ASGI-скоупа
     if config.POWER_ENABLED != "1":
         return JSONResponse(
             {"ok": False, "error": "действия питания отключены (RIG_WEB_POWER_ENABLED=0)"},
@@ -85,10 +84,10 @@ def handle_power(req: PowerRequest, request: Request = None):
     if config.fake_flag():
         return JSONResponse({"ok": True, "fake": True, "action": req.action})
     # preflight only when the command itself elevates: an explicit
-    # RIG_WEB_POWER_*_CMD may run as root or through another mechanism, and
-    # a sudo probe would veto it for the wrong reason. Passwordless sudo
-    # must not prompt (the rig has NOPASSWD: ALL); a timeout too — a hung
-    # sudo (NSS/LDAP stall) used to pin this thread
+    # RIG_WEB_POWER_*_CMD may run as root or through another mechanism, and a
+    # sudo probe would veto it for the wrong reason. Passwordless sudo must
+    # not prompt (the rig has NOPASSWD: ALL); a timeout too — a hung sudo
+    # (NSS/LDAP stall) must not pin this thread
     if cmd and cmd[0] == "sudo":
         try:
             pre = subprocess.run(["sudo", "-n", "true"], capture_output=True,

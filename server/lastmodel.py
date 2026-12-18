@@ -51,17 +51,16 @@ def _write(model_id, running):
         try:
             target = path()
             target.parent.mkdir(parents=True, exist_ok=True)
-            # Mode, deliberately not tightened to mkstemp's private 0600:
-            # an existing journal keeps its own mode (a deploy or a hand
-            # chmod may have set it); a fresh file gets 0o644 — what the
-            # old open() under the usual umask produced.
+            # Mode, deliberately not tightened to mkstemp's private 0600: an
+            # existing journal keeps its own mode (a deploy or a hand chmod
+            # may have set it); a fresh file gets 0o644.
             try:
                 mode = target.stat().st_mode & 0o7777
             except OSError:
                 mode = 0o644
-            # tmp + replace + directory fsync in the shared helper (K7):
-            # without the directory fsync the rename is not durable, and a
-            # power cut can leave the journal empty or torn after a reboot
+            # tmp + replace + directory fsync in the shared helper: without
+            # the directory fsync the rename is not durable, and a power cut
+            # can leave the journal empty or torn after a reboot
             atomic_write(target, payload, mode=mode)
         except OSError:
             # Журнал вспомогательный: полный диск или чужой каталог не должны

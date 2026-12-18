@@ -1,4 +1,4 @@
-"""FastAPI entrypoint: API routes per TASK.md contract + static web/dist.
+"""FastAPI entrypoint: API routes + static web/dist.
 
 Run:  RIG_WEB_FAKE=1 RIG_WEB_PORT=18090 RIG_WEB_DATA_DIR=.dev-data python server/app.py
 """
@@ -31,9 +31,8 @@ from _audit import _client_host
 from collectors import usage
 from collectors._util import BoundedQueue, Throttled
 from events import _stamp_loading, finite_json, hub, history_points
-# The middleware stack lives in server/middleware.py (a pure move of the
-# self-contained ASGI classes); the names below are re-exported so existing
-# imports and tests (qa3 resolves them from the app namespace) keep working.
+# The middleware stack lives in server/middleware.py; the names below are
+# re-exported so existing imports and tests keep working.
 from middleware import (  # noqa: F401
     LocalNetOnly,
     SameOriginWrites,
@@ -45,18 +44,16 @@ from middleware import (  # noqa: F401
     _normalize_ip,
     _static_allowed_hosts,
 )
-# Фасады имён (R3): power- и settings-блоки переехали в отдельные модули, но
-# имена в пространстве app сохранены — прямые вызовы тестов (qa4:
-# app.PowerRequest, app._editable_config) и lifespan (app._gpus) не меняются.
-# ModelSettingsBody / PowerRequest / _gpus реально используются тонкими
-# хендлерами и lifespan этого файла; _editable_config — только фасад для qa4.
+# Фасады имён: power- и settings-блоки вынесены в отдельные модули, но имена
+# в пространстве app сохранены — прямые вызовы тестов (app.PowerRequest,
+# app._editable_config) и lifespan (app._gpus) не меняются.
 from model_settings import ModelSettingsBody, _editable_config, _gpus  # noqa: F401
 from power import PowerRequest
 
 # The rig-web loggers' INFO lines (the start-time GPU detection, terminal
-# sessions, collector failures) reach stderr and the journal: they carry no
-# handler of their own, and the root logger's default WARNING dropped them
-# silently. Scoped to the rig-web namespace so a library's INFO stays quiet.
+# sessions, collector failures) need their own handler: the root logger's
+# default WARNING would drop them. Scoped to the rig-web namespace so a
+# library's INFO stays quiet.
 _rig_log = logging.getLogger("rig-web")
 if not _rig_log.handlers:
     _rig_handler = logging.StreamHandler()
@@ -90,9 +87,9 @@ async def lifespan(app: FastAPI):
             await asyncio.gather(comfy_progress, return_exceptions=True)
         except Exception:
             pass
-        # WS3 добавляет stop_worker; до его появления и в старых сборках
-        # завершение остаётся безопасным.  join потока не должен блокировать
-        # event loop, поэтому синхронная функция уходит в threadpool.
+        # stop_worker может отсутствовать в старых сборках — завершение
+        # безопасно и без него.  join потока не должен блокировать event
+        # loop, поэтому синхронная функция уходит в threadpool.
         stop_usage = getattr(usage, "stop_worker", None)
         if callable(stop_usage):
             try:
@@ -113,26 +110,23 @@ async def lifespan(app: FastAPI):
             pass
         # Сироты фоновых job'ов при смерти сервера. KillMode=process: systemd
         # при рестарте не трогает cgroup, а закрытие pty-master шлёт SIGHUP
-        # только foreground-группе — фоновые job'ы shell-сессий (`cmd &`)
-        # переживали `systemctl restart`. close_all() идемпотентен и не
-        # бросает; проходы по /proc блокирующие, поэтому в threadpool.
+        # только foreground-группе — фоновые job'ы (`cmd &`) переживают
+        # `systemctl restart`. close_all() идемпотентен; проходы по /proc
+        # блокирующие, поэтому в threadpool.
         try:
             await run_in_threadpool(term.close_all)
         except Exception:
             _log.exception("term close_all failed")
 
 
-# Маршруты висят на ``api``; ``app`` ниже — уже обёрнутый ASGI-стек
-# (мидлварьи + api), то есть точка входа для uvicorn.run и тестов. Раньше
-# одно имя служило обоим, и после обёртки ``app`` переставал быть
-# FastAPI-инстансом.
+# Маршруты висят на ``api``; ``app`` ниже — обёрнутый ASGI-стек
+# (мидлварьи + api), точка входа для uvicorn.run и тестов.
 api = FastAPI(title="rig-web", lifespan=lifespan)
 
 _log = logging.getLogger("rig-web.app")
 _MODEL_LIST_ERR_SEC = 30.0
-# one shared gate for the model-list failure log (F5): the cadence is the
-# same 30 s the hand-rolled timestamp gave — Throttled keeps it per module
-# instead of a mutable global
+# One shared gate for the model-list failure log: the 30 s cadence lives in
+# Throttled instead of a mutable global timestamp
 _MODEL_LIST_ERR_GATE = Throttled(_MODEL_LIST_ERR_SEC)
 
 
@@ -147,31 +141,26 @@ def _log_model_list_failure(exc: BaseException) -> None:
 def _degraded_state() -> dict:
     """Contract-shaped empty snapshot for the cold-hub + failing-collectors
     fallback: the frontend reads state.strata.engine.up and the chart blocks
-    unconditionally, so a bare {} was a degradation-contract break exactly
-    when the box was hardest to reach.  collectors.fallbacks() is the single
-    source of the neutral blocks (the registry fallbacks share it), so the
-    degraded shape cannot drift from a live one — there is deliberately no
-    local literal to merge on top."""
+    unconditionally.  collectors.fallbacks() is the single source of the
+    neutral blocks, so the degraded shape cannot drift from a live one."""
     return {"ts": time.time(), "build": config.BUILD, **collectors.fallbacks()}
 
 
 @api.get("/api/state")
 def api_state():
     """The hub's newest snapshot — the same body as the SSE `snapshot` event,
-    at most one tick (0.5 s) old. Collecting fresh here duplicated the whole
-    collection on every poll (nvidia-smi fork, two /proc walks) and raced the
-    hub on the collectors' shared state; during a model load the UI polls
-    this every 2 s, doubling the work in the most IO-heavy phase. A fresh
-    collect remains as the fallback for when the hub has produced nothing
-    (startup race, test harness without the hub)."""
+    at most one tick (0.5 s) old; collecting fresh on every poll would
+    duplicate the whole collection and race the hub. A fresh collect remains
+    as the fallback for when the hub has produced nothing (startup race,
+    tests without the hub)."""
     snap = hub.last_snapshot()
     if snap is None:
         try:
             snap = {"ts": time.time(), **collectors.collect_snapshot()}
         except Exception:  # degrade, never 500 — but keep the contract shape
             snap = _degraded_state()
-        # the cold path builds the snapshot outside the hub, so it would
-        # miss the G4 stamp too — put the live load guard on it as well
+        # the cold path builds the snapshot outside the hub: put the live
+        # load guard on it as well
         _stamp_loading(snap)
     else:
         # не мутируем общий объект hub: добавление build не должно менять
@@ -192,9 +181,9 @@ def api_history():
 def _opt_float(value: str | None) -> float | None:
     """Epoch seconds from a query string, None when the value is garbage.
 
-    Parsed by hand on purpose: a `float` type in the route signature made
-    FastAPI answer 422 before usage.get_stats could see the value, while
-    TASK.md promises a fallback to week for broken from/to."""
+    Parsed by hand on purpose: a `float` type in the route signature would
+    make FastAPI answer 422 instead of falling back to the week window for
+    broken from/to."""
     try:
         parsed = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError, OverflowError):
@@ -246,13 +235,10 @@ async def api_stats_reset(request: Request):
     """Wipe the journal; the price settings stay. With {"model": "..."} only
     that model's requests are deleted (energy is whole-rig and stays).
 
-    The body is read by hand: FastAPI's optional BaseModel accepted a request
-    with NO body at all, and a body-less POST is exactly what a cross-site
-    HTML form produces (`<form action="http://rig:8090/api/stats/reset"
-    method=post>` needs no fields and no preflight) — the journal was wiped
-    by a single click on a foreign page. Requiring JSON also forces a
-    preflight from a browser. An empty body is still taken as {} for local
-    scripts (curl -X POST -H 'Content-Type: application/json')."""
+    The body is read by hand: FastAPI's optional BaseModel would accept a
+    body-less POST, which is exactly what a cross-site HTML form produces;
+    requiring JSON also forces a browser preflight. An empty body is still
+    taken as {} for local scripts (curl -X POST -H 'Content-Type: application/json')."""
     ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     if ctype != "application/json":
         return JSONResponse({"ok": False,
@@ -281,9 +267,7 @@ async def api_stats_reset(request: Request):
         result = await run_in_threadpool(usage.reset, model)
     except Exception as exc:
         return JSONResponse({"error": f"сброс не удался: {exc}"}, status_code=500)
-    # 2026-12-11: ручной POST /api/stats/reset стёр 3535 запросов журнала без
-    # следа о том, кто и что удалил — теперь деструктивные операции попадают
-    # в журнал rig-web с хостом и числом строк
+    # деструктивные операции попадают в журнал rig-web: хост и число строк
     _log.info("audit: stats reset (%s) from %s: deleted=%s",
               "full" if model is None else f"model={model!r}",
               _client_host(request), result.get("deleted"))
@@ -292,10 +276,10 @@ async def api_stats_reset(request: Request):
 
 # ------------------------------------------------------------------ models
 def _model_speeds() -> list:
-    """The rolling speed windows the Models tab renders its chips from (D5):
-    the same agg_speed rows /api/stats speeds carries, on their own rolling
-    windows and independent of any report window. A journal failure must not
-    break the model list — degrade to [] (the chips stay silent), never 500."""
+    """The rolling speed windows the Models tab renders its chips from: the
+    same agg_speed rows /api/stats speeds carries, on their own rolling
+    windows. A journal failure must not break the model list — degrade to []
+    (the chips stay silent), never 500."""
     try:
         return usage.get_speeds()
     except Exception:
@@ -323,8 +307,8 @@ def _model_action(fn, model_id: str, default_code: int):
     """Run a start/stop action, turning any surprise into a JSON 500.
 
     The action shells out to the starter scripts (setsid/nohup, engine
-    probes) — an unexpected OSError/Timeout there used to leave the client
-    with a bare traceback page instead of {ok:false,error}."""
+    probes) — an unexpected OSError/Timeout must not reach the client as a
+    bare traceback instead of {ok:false,error}."""
     try:
         return _action_response(fn(model_id), default_code)
     except Exception as exc:
@@ -361,11 +345,10 @@ def api_model_stop(model_id: str, request: Request = None):
 # -------------------------------------------------- engine log (REST tail)
 _LOG_MAX_BYTES = 262_144  # per poll: cap the delta so the UI never chokes
 # Last (dev, ino) seen per log path: a replaced log file (rotation, a restart
-# that recreates it) makes the client's old offset point into the middle of a
-# different file. The REST tail is stateless on the client side, so the
-# replacement is detected here — the same inode check the WS tailer does
-# (engine_stream._read_new_locked); on a replacement the read jumps to the
-# tail of the new file instead of serving its middle.
+# that recreates it) makes the client's old offset point into a different
+# file. The REST tail is stateless client-side, so the replacement is
+# detected here (the same inode check the WS tailer does); on a replacement
+# the read jumps to the tail of the new file.
 _LOG_FILE_IDENTS: dict[str, tuple[int, int]] = {}
 _LOG_FILE_IDENTS_LOCK = threading.Lock()
 
@@ -447,9 +430,9 @@ def api_model_log(model_id: str, offset: int = -1, max_bytes: int = _LOG_MAX_BYT
 # a leaked session can neither exhaust memory nor keep the tailers talking
 # (RIG_WEB_MAX_LOG_SESSIONS)
 _LOG_WS_MAX_SESSIONS = config.MAX_LOG_SESSIONS
-# per-connection budget for QUEUED output. The old queue held 2048 CHUNKS and
-# a chunk can be 400 KB (engine_stream.BACKLOG_BYTES) — up to ~800 MB pinned
-# by one stalled tab. Bytes are what costs memory, so the budget counts them.
+# per-connection budget for QUEUED output in bytes: a chunk can be 400 KB
+# (engine_stream.BACKLOG_BYTES), so a chunk-count budget would pin up to
+# ~800 MB in one stalled tab.
 _LOG_WS_BUDGET_BYTES = 2 * 1024 * 1024
 _log_ws_sessions = 0
 _log_ws_lock = threading.Lock()
@@ -499,13 +482,11 @@ async def ws_engine_log(ws: WebSocket):
         path = await run_in_threadpool(_resolve_engine_log, item)
         loop = asyncio.get_running_loop()
         # byte-budgeted FIFO of the not-yet-sent frames: a slow client loses
-        # the OLDEST chunks until the queue fits the budget; on reconnect it
-        # gets a fresh backlog anyway — the viewer must never block the
-        # tailer thread. keep_last mirrors the old qsize() > 1 guard: a lone
-        # oversized chunk survives instead of evicting itself. offer() runs
-        # on the loop (call_soon_threadsafe) and the pump on the same thread,
-        # so BoundedQueue needs no lock; the Event only wakes the pump
-        # (BoundedQueue has no await-get) — the term.py client does the same.
+        # the OLDEST chunks until the queue fits the budget — the viewer must
+        # never block the tailer thread. keep_last: a lone oversized chunk
+        # survives instead of evicting itself. offer() runs on the loop
+        # (call_soon_threadsafe) and the pump on the same thread, so
+        # BoundedQueue needs no lock; the Event only wakes the pump.
         queue = BoundedQueue(_LOG_WS_BUDGET_BYTES, keep_last=True)
         wake = asyncio.Event()
         drop_logged = False
@@ -528,11 +509,9 @@ async def ws_engine_log(ws: WebSocket):
                                        "path": str(path) if path else None}))
         # attach cannot be cancelled mid-flight: the threadpool thread finishes
         # it and registers on_chunk even when this handler task is cancelled
-        # (uvicorn shutdown, timeout_graceful_shutdown=3), and a plain
-        # `except Exception` misses CancelledError — the late subscription
-        # would stat the log file for the life of the process. The flag+box
-        # hands the detach to whichever side gets there first, so the
-        # subscription never outlives the handler.
+        # (uvicorn shutdown), and `except Exception` misses CancelledError.
+        # The flag+box hands the detach to whichever side gets there first, so
+        # the subscription never outlives the handler.
         attach_guard = threading.Lock()
         attach_state = {"detach": None, "abandoned": False}
 
@@ -581,11 +560,9 @@ async def ws_engine_log(ws: WebSocket):
 
         async def _drain_input() -> None:
             # the socket has no client->server protocol, but it must still be
-            # READ: a client that closes the tab on a quiet log sends nothing
-            # and the writer never fails (no frame to send), so the old
-            # write-only loop sat in queue.get() forever and the tailer
-            # subscription was never released. receive() turns that close into
-            # a websocket.disconnect frame right away.
+            # READ: on a quiet log the writer never fails (no frame to send),
+            # so only receive() turns a client close into a
+            # websocket.disconnect frame right away.
             while True:
                 msg = await ws.receive()
                 if msg["type"] == "websocket.disconnect":
@@ -614,15 +591,14 @@ async def ws_engine_log(ws: WebSocket):
 
 
 # ------------------------------------------------------------------- power
-# POST /api/power: команды reboot/shutdown, разбор RIG_WEB_POWER_* оверрайдов,
-# preflight sudo -n и запуск с задержкой живут в server/power.py; здесь
-# тонкий хендлер с прежним именем и сигнатурой (include_router не
-# используется: FastAPI 0.165 подключает роутеры лениво — _IncludedRouter
-# в api.routes вместо конкретных маршрутов — а список маршрутов должен
+# POST /api/power: логика reboot/shutdown (команды, оверрайды RIG_WEB_POWER_*,
+# preflight sudo -n, запуск с задержкой) живёт в server/power.py; здесь
+# тонкий хендлер (include_router не используется: FastAPI 0.165 подключает
+# роутеры лениво — _IncludedRouter в api.routes — а список маршрутов должен
 # остаться прежним).
 @api.post("/api/power")
 def api_power(req: PowerRequest, request: Request = None):
-    # request с дефолтом: qa4 дёргает обработчик напрямую без ASGI-скоупа
+    # request с дефолтом: тесты дёргают обработчик напрямую без ASGI-скоупа
     return power.handle_power(req, request)
 
 
@@ -749,9 +725,9 @@ _TERM_DISABLED = {"ok": False, "error": "терминал отключён (RIG_
 
 
 class TermDisabled(Exception):
-    """Выключатель RIG_WEB_TERM_ENABLED=0. Handler ниже превращает его в тот
-    же 403-ответ, что маршруты отдавали руками: HTTPException дал бы
-    {"detail": ...}, а UI читает {"ok": false, "error": ...}."""
+    """Выключатель RIG_WEB_TERM_ENABLED=0. Handler ниже превращает его в 403:
+    HTTPException дал бы {"detail": ...}, а UI читает {"ok": false,
+    "error": ...}."""
 
 
 @api.exception_handler(TermDisabled)
@@ -785,8 +761,7 @@ async def api_term_create(request: Request = None):
         return JSONResponse({"ok": False, "error": f"не удалось запустить shell: {exc}"},
                             status_code=500)
     # создание shell-сессии — самая чувствительная операция терминала: без
-    # строки в журнале не увидеть, кто и когда открыл сессию (kill/restart
-    # логируются, а «до» этого — нет)
+    # строки в журнале не увидеть, кто и когда открыл сессию
     _log.info("audit: term create sid=%s from %s: ok", sid, _client_host(request))
     return {"ok": True, "id": sid}
 
@@ -856,14 +831,10 @@ async def ws_term(ws: WebSocket):
 
 
 # ---------------------------------------------------------- model settings
-# GET/PUT /api/models/{id}/settings: чтение и запись формы (карты с ролями,
-# контекст/слоты/prefill/vram-reserve, валидация, запись под
-# _SETTINGS_WRITE_LOCK, .bak и хелперы блока) живут в
-# server/model_settings.py; здесь тонкие хендлеры с прежними именами и
-# сигнатурами (см. заметку про power выше — почему без include_router).
-# K13: the functions answer with dicts — a failure carries its HTTP code
-# under "code" (the strata_ctl convention) and _action_response wraps it,
-# like every other action here.
+# GET/PUT /api/models/{id}/settings: чтение и запись формы живут в
+# server/model_settings.py; здесь тонкие хендлеры (см. заметку про power
+# выше — почему без include_router). Функции отвечают dict'ами: ошибка несёт
+# HTTP-код под "code" (convention strata_ctl), _action_response их оборачивает.
 @api.get("/api/models/{model_id}/settings")
 def api_model_settings(model_id: str):
     return _action_response(model_settings.read_settings(model_id), 200)
@@ -879,10 +850,9 @@ def api_model_settings_write(model_id: str, req: ModelSettingsBody):
 async def api_events(request: Request):
     async def gen():
         # subscribe INSIDE the generator, so subscribe/unsubscribe are
-        # symmetric: a client that vanishes before the first iteration
-        # never runs the finally (aclose of an unstarted generator does
-        # not execute it) and its queue sat in the hub forever, filling
-        # up on every tick
+        # symmetric: a client that vanishes before the first iteration never
+        # runs the finally (aclose of an unstarted generator does not
+        # execute it) and its queue would stay in the hub forever
         q = hub.subscribe()
         try:
             yield b": connected\n\n"
@@ -906,13 +876,10 @@ async def api_events(request: Request):
 class NoCacheStaticFiles(StaticFiles):
     """Everything the mount serves revalidates on every navigation.
 
-    index.html is what binds the hashed asset bundle together, and the hashed
-    assets are what it points at. When either is cached heuristically without
-    revalidation, a stale or corrupted file sticks for good: once a zero-byte
-    asset (a power-event truncation) served a black screen while curl saw the
-    full file, because the browser kept the truncated body under the unchanged
-    hash name. Revalidating a handful of small files per navigation is nothing
-    on a LAN app; a conditional GET that comes back 304 costs one round trip.
+    index.html binds the hashed asset bundle together; without revalidation a
+    stale or truncated file sticks for good under the unchanged hash name.
+    Revalidating a handful of small files per navigation is nothing on a LAN
+    app; a conditional GET that comes back 304 costs one round trip.
     """
 
     async def get_response(self, path: str, scope):  # type: ignore[override]
@@ -931,9 +898,8 @@ else:
 
 
 # The ASGI middleware stack (LocalNetOnly / SecurityHeaders / SameOriginWrites
-# and their helpers) moved verbatim to server/middleware.py: self-contained
-# ASGI code with no route dependency. app.py re-exports the names (see the
-# import block), so existing imports and tests keep working unchanged.
+# and their helpers) lives in server/middleware.py; app.py re-exports the
+# names (see the import block) so existing imports keep working.
 
 # ASGI-точка входа: сеть -> same-origin -> security-заголовки -> FastAPI.
 # Это имя (а не ``api``) использует uvicorn.run и тесты.
