@@ -446,7 +446,10 @@ def poll_progress_file() -> None:
     An event that throws while folding is skipped with the high-water moved
     past it: stopping at the gap would freeze the fold forever — the mtime
     guard would re-read the same file every tick, stumble on the same event
-    and log it without throttling.
+    and log it without throttling. Structurally broken events (a non-dict,
+    an ev_seq outside the file's range) follow the same rule: skipped,
+    logged throttled, the high-water moved to the file's seq — a permanently
+    broken ring must not make the poll re-read the same file every tick.
     """
     global _bad_event_log_at
     import comfy  # the facade owns the mirror scalars (tests/smoke rebind them)
@@ -585,21 +588,32 @@ def poll_progress_file() -> None:
             continue
         comfy._mirror_seq = ev["seq"]
         applied = True
+    # Structural garbage (a non-dict event, an ev_seq outside the file's
+    # seq range) is skipped like a throwing event: the foldable ones are
+    # folded above and the high-water still moves to the file's seq. The
+    # garbage can never become foldable, so retrying it would re-read and
+    # re-parse the same file every 2 Hz tick forever — one event is lost,
+    # the poll keeps moving.
+    if malformed:
+        if now - _bad_event_log_at >= _GAP_LOG_SEC:
+            _bad_event_log_at = now
+            _log.warning(
+                "comfy: mirror ring carries structurally broken event(s); "
+                "skipped, high-water moved to seq=%d", seq)
+        if seq > comfy._mirror_seq:
+            comfy._mirror_seq = seq
+            applied = True
     if batch_ok and seq > comfy._mirror_seq:
         comfy._mirror_seq = seq
     if (applied or (batch_ok and writer_changed)
             or (batch_ok and comfy._mirror_persisted != (comfy._mirror_writer, comfy._mirror_seq)
                 and (comfy._mirror_writer is not None or comfy._mirror_seq))):
         _persist_mirror_state(comfy._mirror_writer, comfy._mirror_seq)
-    if batch_ok:
-        comfy._mirror_mtime_ns = st.st_mtime_ns
-        comfy._mirror_present = True
-    elif not fresh and (not malformed or seq <= comfy._mirror_seq):
-        # Nothing applicable left: remember the mtime so an already-folded
-        # ring does not make every tick re-read the file. A malformed event
-        # above the high-water keeps the old mtime so it is retried.
-        comfy._mirror_mtime_ns = st.st_mtime_ns
-        comfy._mirror_present = True
+    # Remember the mtime in every case: every foldable event is folded or
+    # skipped past, and structural garbage never becomes foldable — an
+    # already-processed file must not make every tick re-read it.
+    comfy._mirror_mtime_ns = st.st_mtime_ns
+    comfy._mirror_present = True
 
 
 def _ws_disconnected() -> None:
@@ -639,6 +653,15 @@ def _ws_frame_dup(msg: dict) -> bool:
     return False
 
 
+def _ws_reset_seq_window() -> None:
+    """Forget the dedup high-water. Called on every new connection: the
+    writer's seq restarts with the daemon it belongs to, and the old window
+    would drop every frame of the restarted stream until rig-web itself
+    restarts."""
+    global _ws_last_seq
+    _ws_last_seq = 0
+
+
 async def progress_loop() -> None:
     """Keep a ComfyUI WebSocket open for the app's lifetime.
 
@@ -661,6 +684,10 @@ async def progress_loop() -> None:
         try:
             async with websockets.connect(url, open_timeout=3,
                                           max_size=2 ** 22) as ws:
+                # A fresh connection carries a fresh writer: ComfyUI's seq
+                # counter restarts with the daemon, and the old window
+                # would drop the restarted stream's frames as duplicates.
+                _ws_reset_seq_window()
                 with _progress_lock:
                     _PROGRESS["link"] = "up"
                 _log.info("comfy: progress stream up")

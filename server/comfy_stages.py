@@ -8,15 +8,12 @@ state the tests and smoke rebind (``_STAGE_BASE``, ``_STAGE_LOADED``,
 ``import comfy`` so those rebinding stay live.
 """
 import collections
-import logging
 import math
 import threading
 import time
 
 import comfy_http  # the node-class/run-model maps and the resolver
 import comfy_progress  # _note_stage reads the live progress state
-
-_log = logging.getLogger("rig-web.comfy")
 
 # ---- stage timings ------------------------------------------------------------
 # In-memory log of how long each operation of a run lasted. A stage is the
@@ -44,9 +41,11 @@ _stage_io_lock = threading.Lock()  # serializes load/save without blocking folds
 # The stage log is flushed on its own schedule from the mirror poll, not
 # only from status(): the ComfyUI tab stops polling status() when it is
 # closed, while the runs on the rig go on — without the schedule a rig-web
-# restart dropped every unflushed estimate. The timer starts at import, not
-# at 0: a fresh process spends its first seconds on the lazy journal load
-# and the tab's status() flush covers the opening window anyway.
+# restart dropped every unflushed estimate. The flush itself runs on the
+# facade's background thread (the poll holds the collector's snapshot
+# lock): a busy journal must never stall the tick. The timer starts at
+# import, not at 0: a fresh process spends its first seconds on the lazy
+# journal load and the tab's status() flush covers the opening window anyway.
 _STAGE_FLUSH_SEC = 30.0
 # the timer itself lives in the facade (_last_stage_flush): smoke and the
 # tests rebind it through ``comfy._last_stage_flush``
@@ -261,9 +260,12 @@ def _maybe_flush_stages(now: float | None = None) -> None:
     the whole app lifetime, unlike ``status()`` which only runs while the
     ComfyUI tab polls it. Without this schedule, unflushed stage estimates
     of runs that finished with the tab closed would die with a rig-web
-    restart. The merge with the journal base is idempotent, so a flush with
-    nothing new is a cheap no-op; the timer only moves when there is
-    something to flush.
+    restart. The flush goes to the same background thread status() uses:
+    the tick runs under the collector's snapshot lock, and a busy journal
+    (``_stage_io_lock`` with its multi-second busy_timeout) must not stall
+    the whole snapshot — CPU/GPU/disk/network included. The merge with the
+    journal base is idempotent, so a flush with nothing new is a cheap
+    no-op; the timer only moves when there is something to flush.
     """
     import comfy  # the facade owns _last_stage_flush (the tests rebind it)
     now = time.time() if now is None else now
@@ -273,10 +275,10 @@ def _maybe_flush_stages(now: float | None = None) -> None:
         if now - comfy._last_stage_flush < _STAGE_FLUSH_SEC:
             return
         comfy._last_stage_flush = now
-    try:
-        flush_stages()
-    except Exception:  # noqa: BLE001 - the 2 Hz tick must not die on a flush
-        _log.exception("comfy: scheduled stage flush failed")
+    # Background, facade-coalesced: the tick never waits on the journal; a
+    # coalesced request loses nothing — the running flush picks the log up,
+    # the next window catches the rest.
+    comfy._flush_stages_later()
 
 
 def flush_stages() -> None:
@@ -311,6 +313,11 @@ def flush_stages() -> None:
             with _stages_lock:
                 comfy._STAGE_BASE = _stage_base_from_rows(base_rows)
                 comfy._STAGE_LOADED = True
+                # The journal already carries these rows: remember them as
+                # the saved state in the merged form the next flush
+                # computes, so a flush with nothing new is a true no-op
+                # instead of a full journal rewrite after every restart.
+                comfy._STAGE_SAVED = _merge_stages_locked([])
                 if last:
                     comfy._LAST_MODEL = last
                     comfy._LAST_MODEL_SAVED = last

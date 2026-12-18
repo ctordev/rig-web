@@ -489,10 +489,9 @@ def _resolve_prompt(pid: str) -> bool:
         elif "prompt" in one:
             entry = one
     if entry is None:
-        history = _http("/history", timeout=_QUEUE_RESOLVE_TIMEOUT)
-        if isinstance(history, dict) and isinstance(history.get(pid), dict):
-            entry = history[pid]
-    if entry is None:
+        # One fallback fetch, the bounded one (the same window the status
+        # poll reads): the unbounded /history would pull the daemon's
+        # whole history for the same chance of a hit.
         history = _http("/history?max_items=200",
                         timeout=_QUEUE_RESOLVE_TIMEOUT)
         if isinstance(history, dict) and isinstance(history.get(pid), dict):
@@ -580,6 +579,12 @@ def _ensure_prompt(pid) -> None:
         return
     now = time.monotonic()
     with _prompt_worker_lock:
+        # A cooldown that elapsed serves no purpose: drop it, or the dict
+        # grows with every failed prompt for the whole process lifetime
+        # (the worker adds one entry per failed resolve).
+        for old in [p for p, until in _PROMPT_RETRY_AFTER.items()
+                    if until <= now]:
+            del _PROMPT_RETRY_AFTER[old]
         if pid in _PROMPT_SEEN or pid in _PROMPT_QUEUED:
             return
         if _PROMPT_RETRY_AFTER.get(pid, 0.0) > now:

@@ -128,7 +128,26 @@ def unit_default_device(text: str | None = None) -> int | None:
 # UI speaks and the pinned list the unit carries.
 
 _GPU_TTL_SEC = 30.0
-_GPU: dict = {"info": {}, "ts": 0.0}
+# A failed launch (missing binary, wedged driver, timeout) is cached like a
+# success — briefly: an unpinned unit's status() poll would otherwise pay
+# the 5 s timeout on every poll while the driver is down (the same shape as
+# the GPU collector's nvidia-smi backoff).
+_GPU_FAIL_TTL_SEC = 5.0
+_GPU: dict = {"info": {}, "ts": 0.0, "fail_ts": None}
+
+
+def _smi_path() -> str:
+    """The nvidia-smi binary: the shared path the GPU collector resolves
+    (RIG_WEB_NVIDIA_SMI or its cached PATH probe); the bare name is the
+    fallback when the collectors plane cannot answer."""
+    try:
+        from collectors.gpu import _smi_path as shared_smi_path
+        path = shared_smi_path()
+        if path:
+            return path
+    except Exception:  # noqa: BLE001 - a broken collector import must not
+        pass            # take the unit plane down with it
+    return "nvidia-smi"
 
 
 def _gpu_info() -> dict[int, dict]:
@@ -137,12 +156,16 @@ def _gpu_info() -> dict[int, dict]:
     now = time.monotonic()
     if _GPU["info"] and now - _GPU["ts"] < _GPU_TTL_SEC:
         return _GPU["info"]
+    if _GPU["fail_ts"] is not None \
+            and now - _GPU["fail_ts"] < _GPU_FAIL_TTL_SEC:
+        return _GPU["info"]
     try:
         out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=index,uuid,name", "--format=csv,noheader"],
+            [_smi_path(), "--query-gpu=index,uuid,name", "--format=csv,noheader"],
             capture_output=True, text=True, timeout=5,
         )
     except Exception:  # noqa: BLE001 - a wedged driver must not raise here
+        _GPU["fail_ts"] = now
         return _GPU["info"]
     found: dict[int, dict] = {}
     if out.returncode == 0:
@@ -153,6 +176,11 @@ def _gpu_info() -> dict[int, dict]:
     if found:
         _GPU["info"] = found
         _GPU["ts"] = now
+        _GPU["fail_ts"] = None
+    else:
+        # A non-zero exit (or an unparseable answer) is a failure like a
+        # timeout: back off instead of launching nvidia-smi on every poll.
+        _GPU["fail_ts"] = now
     return found or _GPU["info"]
 
 
@@ -181,7 +209,7 @@ def unit_pinned_hosts() -> tuple[list[int], int | None]:
         # honestly needs a new API field (deferred as a feature).
         rev = {v["uuid"]: h for h, v in _gpu_info().items()}
         hosts = [rev[u] for u in uuids if u in rev]
-        # no --default-device is written any more: ComfyUI defaults to cuda:0,
+        # no --default-device is written: ComfyUI defaults to cuda:0,
         # i.e. the first card of the pin list
         return hosts, (hosts[0] if hosts else None)
     # the one read feeds both legacy lookups — status() polls this every
@@ -240,15 +268,15 @@ def _rollback_unit(bak: Path, backed_up: bool, *,
     """
     import comfy
     if not backed_up or not bak.is_file():
-        return "бэкапа юнита нет, откат невозможен"
+        return "no unit backup: rollback impossible"
     try:
         r = subprocess.run(["sudo", "-n", "cp", "--", str(bak), str(comfy.UNIT_PATH)],
                            capture_output=True, text=True, timeout=10)
         if r.returncode != 0:
-            return ("откат не удался: "
+            return ("rollback failed: "
                     + (r.stderr or r.stdout or "cp failed").strip()[:200])
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return f"откат не удался: {exc}"
+        return f"rollback failed: {exc}"
     try:
         _systemctl("daemon-reload")
     except Exception:  # noqa: BLE001 - the restore itself already happened
@@ -256,22 +284,22 @@ def _rollback_unit(bak: Path, backed_up: bool, *,
     if not bring_back:
         # The daemon never went down (the change failed before the restart):
         # it keeps running the previous configuration.
-        return ("юнит восстановлен из бэкапа, "
-                "ComfyUI работает на старой конфигурации карт")
+        return ("unit restored from backup, "
+                "ComfyUI still runs on the previous card configuration")
     # the failed restart left the daemon down — restoring the file alone
     # would not bring it back. Retry best effort and report the actual
     # outcome: an honest «still down» beats a false «running».
     try:
         state = action("restart")
     except Exception as exc:  # noqa: BLE001 - the retry failed too
-        return ("юнит восстановлен из бэкапа, но ComfyUI не поднялся после "
-                f"повторного рестарта ({exc}) — нужно ручное вмешательство")
+        return ("unit restored from backup, but ComfyUI did not come up "
+                f"after the retried restart ({exc}) — manual intervention "
+                "needed")
     if state == "active":
-        return ("юнит восстановлен из бэкапа, ComfyUI перезапущен на старой "
-                "конфигурации карт")
-    return ("юнит восстановлен из бэкапа, но ComfyUI не активен после "
-            f"повторного рестарта (состояние: {state}) — "
-            "нужно ручное вмешательство")
+        return ("unit restored from backup, ComfyUI restarted on the "
+                "previous card configuration")
+    return ("unit restored from backup, but ComfyUI is not active after the "
+            f"retried restart (state: {state}) — manual intervention needed")
 
 
 def set_devices(devices: list[int], default: int | None = None) -> None:
@@ -320,7 +348,8 @@ def set_devices(devices: list[int], default: int | None = None) -> None:
             umap = _gpu_info()
             missing = [int(d) for d in devices if int(d) not in umap]
             if missing:
-                raise RuntimeError(f"нет UUID для карт {missing}; пропинговать нельзя")
+                raise RuntimeError(f"no UUID for cards {missing}; "
+                                   "cannot pin them")
             # ComfyUI defaults to cuda:0, i.e. the first visible card, so the
             # default is ordered first in the pin list.
             order = ([default] + [d for d in devices if d != default]) \
@@ -369,10 +398,17 @@ def set_devices(devices: list[int], default: int | None = None) -> None:
             raise RuntimeError(
                 f"comfyui: {detail}; {_rollback_unit(bak, backed_up)}")
         try:
-            action("restart")
+            state = action("restart")
         except Exception as exc:  # noqa: BLE001 - any restart failure rolls back
             # the failed restart left the daemon down — the rollback must
             # bring it back (best effort) and say what actually happened.
             raise RuntimeError(
                 f"comfyui: restart failed ({exc}); "
                 f"{_rollback_unit(bak, backed_up, bring_back=True)}") from exc
+        if state != "active":
+            # systemctl accepted the restart (rc=0) but the daemon did not
+            # come up: reporting success would hide a down ComfyUI behind a
+            # changed unit — the same rollback as a failed restart.
+            raise RuntimeError(
+                f"comfyui: restart finished with the daemon {state}; "
+                f"{_rollback_unit(bak, backed_up, bring_back=True)}")

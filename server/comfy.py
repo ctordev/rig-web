@@ -213,6 +213,13 @@ def _flush_stages_later() -> None:
     """Hand the stage flush to a background thread: status() returns the
     merged in-memory state without paying the journal I/O."""
     global _stage_flush_pending
+    # An empty log with the journal base already loaded is a no-op flush:
+    # do not create a thread for it on every tab poll. An unloaded base
+    # must still load — the first poll after a restart fills stage_times
+    # from the journal.
+    with _stages_lock:
+        if not _STAGE_LOG and _STAGE_LOADED:
+            return
     with _stage_flush_lock:
         if _stage_flush_pending:
             return
@@ -289,8 +296,15 @@ def status() -> dict:
                 host_idx = next((h for h, v in gpu_info.items()
                                  if v["uuid"] == uuid), None)
             if host_idx is None:
+                # Both directions of the substring: the two sources spell
+                # the model differently («NVIDIA GeForce RTX 3090» from
+                # nvidia-smi vs the daemon's «GeForce RTX 3090»), and a
+                # one-direction check would send the card to the unmatched
+                # fallback although the two names do agree.
                 host_idx = next((h for h, v in gpu_info.items()
-                                 if v["name"] and v["name"] in name), None)
+                                 if v["name"] and name
+                                 and (v["name"] in name or name in v["name"])),
+                                None)
             if host_idx is None:
                 unmatched.append(name or f"index {d.get('index')}")
         devices.append({

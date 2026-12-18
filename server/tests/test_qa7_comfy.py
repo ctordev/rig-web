@@ -103,6 +103,8 @@ Description=ComfyUI daemon
         self.reload_fail = False
         self.action_fail = None
         self.action_fail_once = None
+        # what fake_action reports after a successful systemctl run
+        self.action_result = "active"
         self.fail_backup = False
         self.fail_write = False
 
@@ -121,7 +123,7 @@ Description=ComfyUI daemon
                 raise RuntimeError(msg)
             if self.action_fail:
                 raise RuntimeError(self.action_fail)
-            return "active"
+            return self.action_result
 
         def fake_run(cmd, *a, **kw):
             cmd = [str(c) for c in cmd]
@@ -198,7 +200,7 @@ Description=ComfyUI daemon
     def test_missing_uuid_raises_and_leaves_the_unit_alone(self):
         with self.assertRaises(RuntimeError) as ctx:
             self.comfy.set_devices([7])
-        self.assertIn("нет UUID", str(ctx.exception))
+        self.assertIn("no UUID", str(ctx.exception))
         self.assertEqual(self.unit.read_text(encoding="utf-8"), self.UNIT)
         self.assertEqual(self.cp_calls, [])
         self.assertEqual(self.action_calls, [])
@@ -217,7 +219,7 @@ Description=ComfyUI daemon
             self.comfy.set_devices([], None)
         msg = str(ctx.exception)
         self.assertIn("reload boom", msg)
-        self.assertIn("восстановлен из бэкапа", msg)
+        self.assertIn("restored from backup", msg)
         # the unit is back to its previous text
         self.assertEqual(self.unit.read_text(encoding="utf-8"), self.UNIT)
         # the rollback reloaded systemd once more
@@ -233,9 +235,9 @@ Description=ComfyUI daemon
             self.comfy.set_devices([], None)
         msg = str(ctx.exception)
         self.assertIn("restart boom", msg)
-        self.assertIn("юнит восстановлен из бэкапа, но ComfyUI не поднялся "
-                      "после повторного рестарта (restart boom) — нужно "
-                      "ручное вмешательство", msg)
+        self.assertIn("unit restored from backup, but ComfyUI did not come "
+                      "up after the retried restart (restart boom) — manual "
+                      "intervention needed", msg)
         self.assertEqual(self.unit.read_text(encoding="utf-8"), self.UNIT)
         # the rollback retried the restart once
         self.assertEqual(self.action_calls, ["restart", "restart"])
@@ -251,8 +253,8 @@ Description=ComfyUI daemon
             self.comfy.set_devices([], None)
         msg = str(ctx.exception)
         self.assertIn("restart boom", msg)
-        self.assertIn("юнит восстановлен из бэкапа, ComfyUI перезапущен на "
-                      "старой конфигурации карт", msg)
+        self.assertIn("unit restored from backup, ComfyUI restarted on the "
+                      "previous card configuration", msg)
         self.assertEqual(self.unit.read_text(encoding="utf-8"), self.UNIT)
         self.assertEqual(self.action_calls, ["restart", "restart"])
 
@@ -339,6 +341,24 @@ Description=ComfyUI daemon
         self.assertIn("--cuda-device all", self.unit.read_text(encoding="utf-8"))
         self.assertEqual(self.action_calls, ["restart"])
 
+    def test_restart_returning_inactive_rolls_back(self):
+        # systemctl restart accepted (rc=0) but the daemon did not come up:
+        # the API must not report success — the same rollback as a failed
+        # restart, and the message carries the actual state
+        self.action_result = "inactive"
+        with self.assertRaises(RuntimeError) as ctx:
+            self.comfy.set_devices([], None)
+        msg = str(ctx.exception)
+        self.assertIn("restart finished with the daemon inactive", msg)
+        self.assertIn("unit restored from backup", msg)
+        self.assertIn("manual intervention needed", msg)
+        # the unit is back to its previous text
+        self.assertEqual(self.unit.read_text(encoding="utf-8"), self.UNIT)
+        # the rollback retried the restart once (the daemon stayed down)
+        self.assertEqual(self.action_calls, ["restart", "restart"])
+        self.assertEqual(self.systemctl_calls,
+                         [["daemon-reload"], ["daemon-reload"]])
+
 
 class _ComfySandboxCase(unittest.TestCase):
     """comfy on a temporary journal: the mirror reader state is reset per
@@ -375,6 +395,11 @@ class _ComfySandboxCase(unittest.TestCase):
 
     def tearDown(self):
         c = self.comfy
+        # The status poll hands the stage flush to a daemon thread; it must
+        # be finished before the journal sandbox goes away — a write landing
+        # in the directory being deleted fails rmtree with ENOTEMPTY (and
+        # after the config restore it could even reach the real journal).
+        self._wait_flag_cleared()
         self.ensure_patch.stop()
         for key, value in self.saved.items():
             setattr(c, key, value)
@@ -492,8 +517,10 @@ class StageFlushTests(_ComfySandboxCase):
         # within the interval: the log waits
         c._maybe_flush_stages(now=now + 10)
         self.assertEqual(len(c._STAGE_LOG), 1)
-        # once the interval elapsed: merged into the journal
+        # once the interval elapsed: merged into the journal — the flush
+        # runs on the background thread, the wait joins it
         c._maybe_flush_stages(now=now + c._STAGE_FLUSH_SEC + 1)
+        self._wait_flag_cleared()
         self.assertEqual(len(c._STAGE_LOG), 0)
         rows = {(r["model"], r["stage"]): r
                 for r in self.usage.load_comfy_stage_times()}
@@ -513,14 +540,48 @@ class StageFlushTests(_ComfySandboxCase):
         c.poll_progress_file()
         self.assertEqual(len(c._STAGE_LOG), 1)  # still within the interval
         self.assertEqual(self.usage.load_comfy_stage_times(), [])
-        # the interval elapsed — the next tick persists the log even when the
-        # mirror file itself did not change
+        # the interval elapsed — the next tick persists the log even when
+        # the mirror file itself did not change (background flush)
         c._last_stage_flush = time.time() - c._STAGE_FLUSH_SEC - 1
         c.poll_progress_file()
+        self._wait_flag_cleared()
         self.assertEqual(len(c._STAGE_LOG), 0)
         rows = {(r["model"], r["stage"])
                 for r in self.usage.load_comfy_stage_times()}
         self.assertIn(("m-test", "KSampler"), rows)
+
+    def test_first_flush_after_a_restart_does_not_rewrite_the_journal(self):
+        # The journal already carries the rows: the loaded base is recorded
+        # as the saved state, so a flush with nothing new must not rewrite
+        # the journal — writes happen only on change (idempotency).
+        c = self.comfy
+        from collectors import usage as journal
+        now = time.time()
+        c._STAGE_LOG.append({"prompt_id": "r1", "node": "1",
+                             "model": "m-restart", "stage": "KSampler",
+                             "start": now - 5.0, "end": now, "dur": 5.0})
+        c.flush_stages()   # first session: the rows reach the journal
+        rows_before = journal.load_comfy_stage_times()
+        self.assertEqual(len(rows_before), 1)
+        # a rig-web restart: the in-memory state is cold again
+        c._STAGE_LOADED = False
+        c._STAGE_BASE = {}
+        c._STAGE_SAVED = []
+        c._LAST_MODEL = None
+        c._LAST_MODEL_SAVED = None
+        saves: list = []
+        real_save = journal.save_comfy_stage_times
+
+        def recording_save(rows):
+            saves.append(rows)
+            return real_save(rows)
+
+        with mock.patch.object(journal, "save_comfy_stage_times",
+                               recording_save):
+            c.flush_stages()   # empty log: the loaded base stays as it is
+        self.assertEqual(saves, [])
+        self.assertEqual(journal.load_comfy_stage_times(), rows_before)
+        self.assertTrue(c._STAGE_SAVED)
 
     def test_evicted_open_interval_is_logged_not_dropped(self):
         c = self.comfy
@@ -729,6 +790,53 @@ class BrokenEventTests(_ComfySandboxCase):
         c.poll_progress_file()  # must not raise
         self.assertEqual(c._mirror_seq, 1)
 
+    def test_structurally_broken_ring_does_not_freeze_the_poll(self):
+        c = self.comfy
+        import comfy_progress
+        # The high-water starts at 0, the file claims seq 5 but its only
+        # event is structurally broken (an ev_seq above the file's own
+        # seq). The poll must move the high-water to the file's seq and
+        # remember the mtime — otherwise the same file is re-read and
+        # re-parsed every 2 Hz tick forever, without a log.
+        self._write({"writer": "w1", "seq": 5,
+                     "events": [{"seq": 9, "type": "status", "data": {}}]})
+        with mock.patch.object(comfy_progress, "_bad_event_log_at", 0.0):
+            with self.assertLogs("rig-web.comfy", level="WARNING") as ctx:
+                c.poll_progress_file()
+        self.assertEqual(c._mirror_seq, 5)
+        self.assertTrue(any("broken" in m for m in ctx.output), ctx.output)
+        # the mtime is remembered: the next poll sees an unchanged file
+        self.assertEqual(c._mirror_mtime_ns, self.path.stat().st_mtime_ns)
+        with self.assertNoLogs("rig-web.comfy", level="WARNING"):
+            c.poll_progress_file()
+        self.assertEqual(c._mirror_seq, 5)
+
+    def test_structural_garbage_mixed_with_valid_still_folds(self):
+        c = self.comfy
+        import comfy_progress
+        now = time.time()
+        # a valid event plus a non-dict garbage entry: the valid one folds,
+        # the high-water moves to the file's seq, and the poll stays quiet
+        # on the same file afterwards
+        self._write({"writer": "w1", "seq": 6,
+                     "events": [
+                         {"seq": 5, "type": "progress", "ts": now,
+                          "data": {"prompt_id": "p1", "node": "1",
+                                   "value": 1, "max": 2}},
+                         "garbage",
+                     ]})
+        with mock.patch.object(comfy_progress, "_bad_event_log_at", 0.0):
+            with self.assertLogs("rig-web.comfy", level="WARNING") as ctx:
+                c.poll_progress_file()
+        self.assertTrue(any("broken" in m for m in ctx.output), ctx.output)
+        self.assertEqual(c._mirror_seq, 6)
+        snap = c.progress_snapshot()
+        self.assertEqual(snap["prompt_id"], "p1")
+        self.assertEqual(snap["value"], 1)
+        self.assertEqual(c._mirror_mtime_ns, self.path.stat().st_mtime_ns)
+        with self.assertNoLogs("rig-web.comfy", level="WARNING"):
+            c.poll_progress_file()
+
 
 class WsDisconnectTests(_ComfySandboxCase):
     """A bare WS disconnect must not wipe the mirror-fed run state."""
@@ -866,6 +974,83 @@ class StageFlushAsyncTests(_ComfySandboxCase):
             self._wait_flag_cleared()
         self.assertEqual(len(calls), 1)
 
+    def test_scheduled_flush_runs_in_the_background(self):
+        # The mirror poll runs under the collector's snapshot lock: a busy
+        # journal must not stall the whole tick. The scheduled flush goes
+        # to the background thread — the poll returns while it hangs.
+        c = self.comfy
+        gate = threading.Event()
+        started = threading.Event()
+
+        def hanging_flush():
+            started.set()
+            gate.wait(5.0)
+
+        c._STAGE_LOG.append({"prompt_id": "sched-1", "node": "1",
+                             "model": "m-test", "stage": "KSampler",
+                             "start": time.time() - 5.0, "end": time.time(),
+                             "dur": 5.0})
+        c._last_stage_flush = time.time() - c._STAGE_FLUSH_SEC - 1
+        with mock.patch.object(c, "flush_stages", hanging_flush):
+            t0 = time.monotonic()
+            c._maybe_flush_stages()
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 1.0)
+            self.assertTrue(started.wait(2.0),
+                            "the scheduled flush never started")
+            gate.set()
+            self._wait_flag_cleared()
+
+    def test_empty_log_with_a_loaded_base_spawns_no_thread(self):
+        # A poll must not spawn a thread when there is nothing to flush:
+        # with the base loaded and the log empty there is nothing to do.
+        c = self.comfy
+        c._STAGE_LOADED = True
+        started = threading.Event()
+        with mock.patch.object(c, "flush_stages", started.set):
+            c._flush_stages_later()
+            self.assertFalse(started.wait(0.3))
+            self.assertFalse(c._stage_flush_pending)
+        # An unloaded base must still load: the first poll after a restart
+        # fills stage_times from the journal.
+        c._STAGE_LOADED = False
+        ran = threading.Event()
+        with mock.patch.object(c, "flush_stages", lambda: ran.set()):
+            c._flush_stages_later()
+            self.assertTrue(ran.wait(2.0))
+            self._wait_flag_cleared()
+
+    def test_teardown_wait_joins_the_inflight_flush(self):
+        """The teardown wait must join the inflight flush: a write landing
+        in the journal sandbox after tearDown removed it fails cleanup
+        (ENOTEMPTY) and, after the config restore, could even reach the
+        real journal."""
+        c = self.comfy
+        c._STAGE_LOADED = False
+        gate = threading.Event()
+        started = threading.Event()
+        wrote: list = []
+
+        def gated_flush():
+            started.set()
+            gate.wait(2.0)
+            wrote.append(1)
+
+        releaser = threading.Timer(0.2, gate.set)
+        releaser.start()
+        self.addCleanup(releaser.cancel)
+        with mock.patch.object(c, "flush_stages", gated_flush):
+            c._flush_stages_later()
+            self.assertTrue(started.wait(2.0))
+            t0 = time.monotonic()
+            # the same wait tearDown does: it must block until the timer
+            # releases the worker (~0.2 s) and the pending flag clears —
+            # only then may the sandbox be torn down
+            self._wait_flag_cleared()
+            self.assertGreaterEqual(time.monotonic() - t0, 0.1)
+            # after the wait the worker is done: nothing writes anymore
+            self.assertEqual(wrote, [1])
+
 
 class StatusDeviceMatchTests(_ComfySandboxCase):
     """daemon device → host GPU matching (UUID first, name fallback)."""
@@ -906,6 +1091,177 @@ class StatusDeviceMatchTests(_ComfySandboxCase):
                 # throttled: the next poll within the window stays silent
                 with self.assertNoLogs("rig-web.comfy", level="WARNING"):
                     c.status()
+
+    def test_longer_host_name_matches_the_shorter_daemon_name(self):
+        c = self.comfy
+        # nvidia-smi spells the model longer than the daemon's
+        # /system_stats («NVIDIA GeForce RTX 3090» vs «GeForce RTX 3090»):
+        # a one-direction substring check would send the card to the
+        # unmatched fallback although the two names do agree
+        devices = [
+            {"name": "GeForce RTX 3090", "type": "cuda", "index": 0},
+        ]
+        with self._status_rig({"system": {}, "devices": devices},
+                              self.GPU_MAP):
+            snap = c.status()
+        self.assertEqual(snap["devices"][0]["host_idx"], 0)
+
+
+class ResolvePromptHistoryTests(_ComfySandboxCase):
+    """The history fallback in _resolve_prompt is one bounded fetch."""
+
+    def test_miss_falls_back_to_a_single_bounded_history(self):
+        import comfy_http
+        calls: list = []
+
+        def fake_http(path, **kw):
+            calls.append(path)
+            if path == "/queue":
+                return {"queue_running": [], "queue_pending": []}
+            return {}   # every history lookup misses
+
+        with mock.patch.object(comfy_http, "_http", fake_http):
+            self.assertFalse(comfy_http._resolve_prompt("p-gone"))
+        # one fallback, the bounded one — the unbounded /history would pull
+        # the daemon's whole history for the same chance of a hit
+        self.assertEqual(calls, ["/queue", "/history/p-gone",
+                                 "/history?max_items=200"])
+
+    def test_per_prompt_history_hit_skips_the_bulk_fetch(self):
+        import comfy_http
+        calls: list = []
+
+        def fake_http(path, **kw):
+            calls.append(path)
+            if path == "/queue":
+                return {"queue_running": [], "queue_pending": []}
+            if path == "/history/p-gone":
+                return {"p-gone": {"prompt": [
+                    None, None,
+                    {"7": {"class_type": "KSampler",
+                           "inputs": {"ckpt_name": "m.safetensors"}}}]}}
+            return {}
+
+        with mock.patch.object(comfy_http, "_http", fake_http):
+            self.assertTrue(comfy_http._resolve_prompt("p-gone"))
+        self.assertEqual(calls, ["/queue", "/history/p-gone"])
+
+    def test_queue_hit_never_touches_history(self):
+        import comfy_http
+        calls: list = []
+
+        def fake_http(path, **kw):
+            calls.append(path)
+            if path == "/queue":
+                return {"queue_running": [
+                    (1, "p-hit", {"7": {"class_type": "KSampler",
+                                        "inputs": {"ckpt_name":
+                                                   "m.safetensors"}}})],
+                    "queue_pending": []}
+            return {}
+
+        with mock.patch.object(comfy_http, "_http", fake_http):
+            self.assertTrue(comfy_http._resolve_prompt("p-hit"))
+        self.assertEqual(calls, ["/queue"])
+
+
+class PromptRetryAfterBoundTests(unittest.TestCase):
+    """_PROMPT_RETRY_AFTER must not grow for the whole process lifetime."""
+
+    def setUp(self):
+        import comfy_http
+        self.http = comfy_http
+        self.saved_retry = dict(comfy_http._PROMPT_RETRY_AFTER)
+        self.saved_queued = set(comfy_http._PROMPT_QUEUED)
+        comfy_http._PROMPT_RETRY_AFTER.clear()
+
+    def tearDown(self):
+        self.http._PROMPT_RETRY_AFTER.clear()
+        self.http._PROMPT_RETRY_AFTER.update(self.saved_retry)
+        self.http._PROMPT_QUEUED.clear()
+        self.http._PROMPT_QUEUED.update(self.saved_queued)
+
+    def test_expired_cooldowns_are_dropped(self):
+        now = time.monotonic()
+        with self.http._prompt_worker_lock:
+            self.http._PROMPT_RETRY_AFTER.update({
+                "old1": now - 1.0,
+                "old2": now - self.http._QUEUE_RETRY_COOLDOWN_SEC - 1.0,
+                "active": now + self.http._QUEUE_RETRY_COOLDOWN_SEC})
+            # an early-returning _ensure_prompt still prunes the dead ones
+            self.http._PROMPT_QUEUED.add("queued-pid")
+        self.http._ensure_prompt("queued-pid")
+        self.assertNotIn("old1", self.http._PROMPT_RETRY_AFTER)
+        self.assertNotIn("old2", self.http._PROMPT_RETRY_AFTER)
+        # a cooldown that has not elapsed stays: dropping it early would
+        # re-enqueue a doomed resolve — the request storm it prevents
+        self.assertIn("active", self.http._PROMPT_RETRY_AFTER)
+
+
+class GpuInfoTests(unittest.TestCase):
+    """_gpu_info: the shared smi path and the failure backoff."""
+
+    def setUp(self):
+        import comfy_unit
+        self.unit = comfy_unit
+        self.saved_gpu = dict(self.unit._GPU)
+
+    def tearDown(self):
+        self.unit._GPU.clear()
+        self.unit._GPU.update(self.saved_gpu)
+
+    def test_smi_path_prefers_the_shared_probe(self):
+        from collectors import gpu as gpu_collector
+        with mock.patch.object(gpu_collector, "_smi_path",
+                               lambda: "/opt/bin/nvidia-smi"):
+            self.assertEqual(self.unit._smi_path(), "/opt/bin/nvidia-smi")
+        # the probe found nothing: the bare name is the fallback
+        with mock.patch.object(gpu_collector, "_smi_path", lambda: None):
+            self.assertEqual(self.unit._smi_path(), "nvidia-smi")
+
+    def test_uses_the_shared_smi_path(self):
+        seen: list = []
+
+        def fake_run(cmd, *a, **kw):
+            seen.append([str(x) for x in cmd])
+            return subprocess.CompletedProcess(
+                cmd, 0, "0, GPU-aaa, NVIDIA GeForce RTX 3090\n", "")
+
+        # an elapsed failure backoff must not block the launch, and the
+        # success clears it
+        self.unit._GPU["fail_ts"] = (time.monotonic()
+                                     - self.unit._GPU_FAIL_TTL_SEC - 1)
+        with mock.patch.object(self.unit, "_smi_path",
+                               lambda: "/opt/bin/nvidia-smi"), \
+                mock.patch.object(self.unit.subprocess, "run", fake_run):
+            info = self.unit._gpu_info()
+        self.assertEqual(seen, [["/opt/bin/nvidia-smi",
+                                 "--query-gpu=index,uuid,name",
+                                 "--format=csv,noheader"]])
+        self.assertEqual(info[0]["uuid"], "GPU-aaa")
+        self.assertIsNone(self.unit._GPU["fail_ts"])
+
+    def test_failed_smi_call_is_cached_briefly(self):
+        calls: list = []
+
+        def fake_run(cmd, *a, **kw):
+            calls.append(1)
+            raise subprocess.TimeoutExpired(cmd, 5)
+
+        with mock.patch.object(self.unit, "_smi_path", lambda: "nvidia-smi"), \
+                mock.patch.object(self.unit.subprocess, "run", fake_run):
+            self.unit._gpu_info()
+            self.unit._gpu_info()
+            self.unit._gpu_info()
+        # one launch per failure backoff window, not one per status poll
+        self.assertEqual(len(calls), 1)
+        # once the backoff elapsed the next launch happens again
+        self.unit._GPU["fail_ts"] = (time.monotonic()
+                                     - self.unit._GPU_FAIL_TTL_SEC - 1)
+        with mock.patch.object(self.unit, "_smi_path", lambda: "nvidia-smi"), \
+                mock.patch.object(self.unit.subprocess, "run", fake_run):
+            self.unit._gpu_info()
+        self.assertEqual(len(calls), 2)
 
 
 class QueueRowTests(unittest.TestCase):
@@ -954,6 +1310,100 @@ class WsFrameDedupTests(unittest.TestCase):
             # a later seq moves the window on
             self.assertFalse(comfy_progress._ws_frame_dup({"seq": 6}))
             self.assertTrue(comfy_progress._ws_frame_dup({"seq": 6}))
+
+
+class WsReconnectDedupTests(unittest.TestCase):
+    """A reconnect forgets the seq window: the writer's seq restarts with
+    the daemon, and the old window would drop every frame of the restarted
+    stream until rig-web itself restarts."""
+
+    def setUp(self):
+        import comfy_progress
+        self.cp = comfy_progress
+        self.saved_seq = comfy_progress._ws_last_seq
+        self.saved_progress = dict(comfy_progress._PROGRESS)
+
+    def tearDown(self):
+        self.cp._ws_last_seq = self.saved_seq
+        self.cp._PROGRESS.clear()
+        self.cp._PROGRESS.update(self.saved_progress)
+
+    def test_reset_forgets_the_seq_window(self):
+        with mock.patch.object(self.cp, "_ws_last_seq", 0):
+            self.assertFalse(self.cp._ws_frame_dup({"seq": 5}))
+            self.assertTrue(self.cp._ws_frame_dup({"seq": 5}))
+            self.cp._ws_reset_seq_window()
+            # a fresh connection: the same seq is fresh again
+            self.assertFalse(self.cp._ws_frame_dup({"seq": 5}))
+
+    def test_reconnect_folds_the_restarted_streams_frames(self):
+        import asyncio
+        seen: list = []
+
+        class FakeWS:
+            def __init__(self, frames, final):
+                self._frames = frames
+                self._final = final
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def __aiter__(self):
+                for raw in self._frames:
+                    yield raw
+                raise self._final
+
+        def frame(seq):
+            # the reader skips binary frames: the fake must send text
+            return json.dumps({"type": "status", "seq": seq,
+                               "data": {}})
+
+        # connection 1: seq 1..2 then a clean close; connection 2 (the
+        # daemon restarted): the same seqs again, then the loop is stopped
+        conns = [
+            FakeWS([frame(1), frame(2)], ConnectionError("closed")),
+            FakeWS([frame(1), frame(2)], asyncio.CancelledError()),
+        ]
+
+        class RanOutOfConnections(BaseException):
+            pass
+
+        def connect(url, **kw):
+            if not conns:
+                # a third connection would mean a bug: fail loudly instead
+                # of retry-looping the test away
+                raise RanOutOfConnections()
+            return conns.pop(0)
+
+        fake_websockets = types.ModuleType("websockets")
+        fake_websockets.connect = connect
+
+        async def fast_sleep(_seconds):
+            return None
+
+        async def drive():
+            task = asyncio.ensure_future(self.cp.progress_loop())
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+        real_apply = self.cp._apply_event
+
+        def spy(msg):
+            seen.append(msg.get("seq"))
+            return real_apply(msg)
+
+        with mock.patch.dict(sys.modules, {"websockets": fake_websockets}), \
+                mock.patch.object(self.cp, "_apply_event", spy), \
+                mock.patch.object(asyncio, "sleep", fast_sleep):
+            asyncio.run(drive())
+        # all four frames reached the fold: the restarted daemon's seq
+        # began again and the old window would have dropped it all
+        self.assertEqual(seen, [1, 2, 1, 2])
 
 
 class FakePromptServer:
