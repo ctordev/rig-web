@@ -34,14 +34,13 @@ locally as well — the moment its id first shows up in ``queue_running``.
 
 Structure: this module is the facade and the status poll; the logic lives in
 four submodules, re-exported below so ``import comfy`` and every
-``comfy.<name>`` consumer (app.py, collectors.comfyui, smoke, the QA tests)
-keep working unchanged:
+``comfy.<name>`` consumer keep working:
 
 * ``comfy_unit`` — the systemd unit, the GPU UUID mapping, action/set_devices;
 * ``comfy_http`` — the HTTP layer (queue/history/inventory) with its
   stale-while-revalidate caches and the background prompt resolver;
 * ``comfy_progress`` — the progress state machine, the mirror-file poll, the
-  WS reader (and the lock-order contract, K4);
+  WS reader (and the lock-order contract);
 * ``comfy_stages`` — the stage log, the open intervals and the journal flush.
 
 The facade also owns the single storage of the scalars the tests and smoke
@@ -52,11 +51,9 @@ time, so a rebinding there stays live everywhere.
 """
 import logging
 import os
-# K29: the facade used to carry the pre-split module's whole stdlib import
-# surface for the tests' mock namespace. Only ``subprocess`` stays: the QA
-# tests patch ``comfy.subprocess.run`` (the patch is global to the module
-# either way, but the attribute must exist on the facade). ``threading`` is
-# used by the background stage flush (K27).
+# ``subprocess`` stays on the facade only because the tests patch
+# ``comfy.subprocess.run`` (the attribute must exist there); ``threading``
+# is used by the background stage flush.
 import subprocess  # noqa: F401
 import threading
 import time
@@ -113,22 +110,22 @@ _log = logging.getLogger("rig-web.comfy")
 # (comfy_http) are owned by their modules; the re-exports above keep the
 # facade namespace drop-in compatible.
 
-# K21: None until the first poll observes the queue — after a rig-web restart
-# the previous run state is unknown, and the drain edge in status() fires only
-# on an observed running -> empty transition. The unobserved first edge is
-# harmless: the history cache is cold at startup (ts=0), so the first poll
-# refreshes the history immediately anyway.
+# None until the first poll observes the queue — after a rig-web restart
+# the previous run state is unknown, and the drain edge in status() fires
+# only on an observed running -> empty transition. The unobserved first
+# edge is harmless: the history cache is cold at startup (ts=0), so the
+# first poll refreshes the history immediately anyway.
 _last_running: int | None = None
 
-# C9: throttled stamp of the «daemon device not matched to a host GPU»
+# throttled stamp of the «daemon device not matched to a host GPU»
 # warning (name formats of nvidia-smi and /system_stats may differ).
 _unmatched_log_at = 0.0
 
-# K27: the stage flush persists to the journal under _stage_io_lock, which the
-# 2 Hz mirror poll may hold (busy_timeout up to ~5 s): status() must not wait
-# for it. The flush goes to a thread; concurrent polls coalesce into one
-# pending flush — the merge is idempotent, a coalesced duplicate loses
-# nothing (the next poll or the 30 s schedule picks the log up).
+# the stage flush persists to the journal under _stage_io_lock, which the
+# 2 Hz mirror poll may hold (busy_timeout up to ~5 s): status() must not
+# wait for it. The flush goes to a thread; concurrent polls coalesce into
+# one pending flush — the merge is idempotent, a coalesced duplicate
+# loses nothing (the next poll or the 30 s schedule picks the log up).
 _stage_flush_lock = threading.Lock()
 _stage_flush_pending = False
 
@@ -137,8 +134,8 @@ _stage_flush_pending = False
 # execution events to the prompt's submitter only — see the module docstring).
 # Each mirror write is {"writer", "seq", "events": [...]}; writer identifies
 # the ComfyUI process lifetime, and seq is its per-process high-water mark.
-# Both are persisted in the journal, so a rig-web restart does not replay the
-# ring into the stage aggregates (COMFY-1).
+# Both are persisted in the journal, so a rig-web restart does not replay
+# the ring into the stage aggregates.
 # The reader itself (comfy_progress.poll_progress_file) and its locks live
 # there; the scalars below stay here because the tests and smoke rebind them
 # through ``comfy.<name>`` — the facade is their single storage.
@@ -175,14 +172,14 @@ _STAGE_SAVED: list = []
 _LAST_MODEL_SAVED: "str | None" = None  # what the journal already carries
 
 # the flush timer (comfy_stages._maybe_flush_stages reads/writes it through
-# the facade): starts at import, see the note there (COMFY-6).
+# the facade): starts at import, see the note there.
 _last_stage_flush = time.time()
 
 
 def _queue_row(job: dict, status: str) -> dict:
-    """One row of the «Runs» table for a queued job (F14): a running row
-    carries the elapsed-time anchor (``started_at``), a pending row has none
-    yet; every other field is identical."""
+    """One row of the «Runs» table for a queued job: a running row carries
+    the elapsed-time anchor (``started_at``), a pending row has none yet;
+    every other field is identical."""
     return {
         "id": job["id"],
         "at": job.get("started_at") if status == "running" else None,
@@ -213,8 +210,8 @@ def _flush_stages_work() -> None:
 
 
 def _flush_stages_later() -> None:
-    """Hand the stage flush to a background thread (K27): status() returns
-    the merged in-memory state without paying the journal I/O."""
+    """Hand the stage flush to a background thread: status() returns the
+    merged in-memory state without paying the journal I/O."""
     global _stage_flush_pending
     with _stage_flush_lock:
         if _stage_flush_pending:
@@ -261,8 +258,8 @@ def status() -> dict:
 
     now = time.time()
     props = _unit_props()
-    # `ActiveState` comes from the same `systemctl show`; calling active() on
-    # an empty value would run the whole subprocess a second time (COMFY-5).
+    # `ActiveState` comes from the same `systemctl show`; calling active()
+    # on an empty value would run the whole subprocess a second time.
     state = props.get("ActiveState") or ("inactive" if props else "unknown")
     is_active = state == "active"
 
@@ -277,9 +274,9 @@ def status() -> dict:
     # of name formats), by model name otherwise (the same model twice would
     # be ambiguous — rare enough to accept). Name formats differ between the
     # two sources (prefixes, truncations), so a device that matches nothing
-    # is logged throttled instead of failing silently (C9): the UI would
-    # otherwise fall back to the daemon index without any sign. When pinned,
-    # the UI's cfg mapping is exact by construction and stays used.
+    # is logged throttled instead of failing silently: the UI would fall
+    # back to the daemon index without any sign. When pinned, the UI's cfg
+    # mapping is exact by construction and stays used.
     gpu_info = _gpu_info() if not dev_hosts else {}
     devices = []
     unmatched: list[str] = []
@@ -307,7 +304,7 @@ def status() -> dict:
             "torch_free_gib": _gib(d.get("torch_vram_free")),
         })
     if unmatched and now - _unmatched_log_at >= _GAP_LOG_SEC:
-        # C9: make the silent fallback visible in the journal — the UI shows
+        # make the silent fallback visible in the journal — the UI shows
         # the daemon indices for these cards until the name formats agree.
         _unmatched_log_at = now
         _log.warning(
@@ -396,7 +393,7 @@ def status() -> dict:
 
     up = _uptime_sec(props.get("ExecMainStartTimestampMonotonic"))
     rss = _num(props.get("MemoryCurrent"))
-    # K27: persist the stage log in the background — a busy journal must not
+    # persist the stage log in the background — a busy journal must not
     # stall the tab's status poll; the response below carries the merged
     # in-memory state either way.
     _flush_stages_later()

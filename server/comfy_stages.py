@@ -1,9 +1,8 @@
 """ComfyUI stage timings: the in-memory log, the open intervals and the
 journal-backed per-(model, stage) estimates.
 
-Split out of the former single-module comfy.py (pure refactor — the logic is
-unchanged); ``import comfy`` re-exports everything here. The facade owns the
-journal state the tests and smoke rebind (``_STAGE_BASE``, ``_STAGE_LOADED``,
+``import comfy`` re-exports everything here. The facade owns the journal
+state the tests and smoke rebind (``_STAGE_BASE``, ``_STAGE_LOADED``,
 ``_STAGE_SAVED``, ``_LAST_MODEL``, ``_LAST_MODEL_SAVED``,
 ``_last_stage_flush``); the functions below reach it through a function-level
 ``import comfy`` so those rebinding stay live.
@@ -42,14 +41,14 @@ _STAGE_WINDOW = 25
 _stages_lock = threading.RLock()
 _stage_io_lock = threading.Lock()  # serializes load/save without blocking folds
 
-# The stage log is flushed on its own schedule from the mirror poll, not only
-# from status(): the ComfyUI tab stops polling status() when it is closed,
-# while the runs on the rig go on — without the schedule a rig-web restart
-# dropped every unflushed estimate (COMFY-6). The timer starts at import, not
-# at 0: a fresh process spends its first seconds on the lazy journal load and
-# the tab's status() flush covers the opening window anyway.
+# The stage log is flushed on its own schedule from the mirror poll, not
+# only from status(): the ComfyUI tab stops polling status() when it is
+# closed, while the runs on the rig go on — without the schedule a rig-web
+# restart dropped every unflushed estimate. The timer starts at import, not
+# at 0: a fresh process spends its first seconds on the lazy journal load
+# and the tab's status() flush covers the opening window anyway.
 _STAGE_FLUSH_SEC = 30.0
-# the timer itself lives in the facade (_last_stage_flush): smoke and the QA
+# the timer itself lives in the facade (_last_stage_flush): smoke and the
 # tests rebind it through ``comfy._last_stage_flush``
 
 
@@ -105,7 +104,7 @@ def _merge_stages_locked(entries=None) -> list:
     ``n`` counts every run ever seen (the table's «N×»); the estimate
     averages only the window — the last ``_STAGE_WINDOW`` durations, oldest
     first. Full precision inside: rounding here would be fed back into
-    _STAGE_BASE on the next flush and accumulate (COMFY-2/C7)."""
+    _STAGE_BASE on the next flush and accumulate."""
     import comfy  # the facade owns _STAGE_BASE (the tests rebind it there)
     agg: dict = {k: {"n": v["n"], "samples": list(v["samples"]),
                      "last": v["last"], "first": v.get("first")}
@@ -162,8 +161,7 @@ def _note_stage(ts: float | None = None) -> None:
     The class map arrives asynchronously (the resolver fetches the prompt),
     so an interval is keyed by node id and named later: when the resolver
     fills the map, ``_backfill_stages`` names every interval of that prompt
-    (and its model), so a slow /queue never costs a stage — a long diffusion
-    node used to lose the row the user was waiting for.
+    (and its model), so a slow /queue never costs a stage.
 
     Called after every run-event fold (mirror poll and /ws reader)."""
     with comfy_progress._progress_lock:
@@ -204,8 +202,7 @@ def _note_stage(ts: float | None = None) -> None:
         # a killed run never sends a terminal event: its open interval would
         # leak, so only the few most recent prompts stay open. An evicted
         # interval is closed at the eviction moment and logged exactly like
-        # the stale-timeout path (_close_all_stages): a bare pop used to
-        # swallow a measured stage without a trace.
+        # the stale-timeout path (_close_all_stages).
         while len(_STAGE_OPEN) > 8:
             old_pid, old = next(iter(_STAGE_OPEN.items()))
             _append_stage_locked(old_pid, old, now)
@@ -258,14 +255,15 @@ def _stage_base_from_rows(rows: list) -> dict:
 
 
 def _maybe_flush_stages(now: float | None = None) -> None:
-    """Flush the stage log on the mirror-poll schedule (COMFY-6).
+    """Flush the stage log on the mirror-poll schedule.
 
     Called from ``poll_progress_file()`` — the collector's 2 Hz tick runs for
     the whole app lifetime, unlike ``status()`` which only runs while the
-    ComfyUI tab polls it. Without this schedule, unflushed stage estimates of
-    runs that finished with the tab closed died with a rig-web restart. The
-    merge with the journal base is idempotent, so a flush with nothing new is
-    a cheap no-op; the timer only moves when there is something to flush.
+    ComfyUI tab polls it. Without this schedule, unflushed stage estimates
+    of runs that finished with the tab closed would die with a rig-web
+    restart. The merge with the journal base is idempotent, so a flush with
+    nothing new is a cheap no-op; the timer only moves when there is
+    something to flush.
     """
     import comfy  # the facade owns _last_stage_flush (the tests rebind it)
     now = time.time() if now is None else now
@@ -302,7 +300,7 @@ def flush_stages() -> None:
                 from collectors import usage
                 base_rows = usage.load_comfy_stage_times()
             except Exception:
-                # K3: a failed load is not an empty history. Leave the flag
+                # a failed load is not an empty history: leave the flag
                 # false and, crucially, do not overwrite the journal with a
                 # session-only aggregate.
                 return

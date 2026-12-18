@@ -1,10 +1,9 @@
 """ComfyUI HTTP layer: /queue, /history, /inventory and the prompt resolver.
 
-Split out of the former single-module comfy.py (pure refactor — the logic is
-unchanged); ``import comfy`` re-exports everything here. The daemon's URL base
+``import comfy`` re-exports everything here. The daemon's URL base
 (``BASE``) and the queue-drain edge (``_last_running``) live in the facade;
-``_store_prompt_graph`` writes the facade's ``_LAST_MODEL`` through it, so the
-rebind stays visible to ``status()`` and the stage journal.
+``_store_prompt_graph`` writes the facade's ``_LAST_MODEL`` through it, so
+the rebind stays visible to ``status()`` and the stage journal.
 """
 import json
 import queue as _queue
@@ -141,10 +140,8 @@ def _queue_items(queue: dict | None) -> tuple[list[dict], list[dict]]:
 def _remember(running: list[dict]) -> None:
     """Stamp the running transition (the elapsed-time anchor).
 
-    ``_seen`` is filled only from ``queue_running``. A pending job must not
-    start its clock while it waits behind another prompt (COMFY-5). The queue
-    summaries themselves are consumed by the same status() call that parses
-    them — the old ``_meta`` cache was never read back (dead code).
+    ``_seen`` is filled only from ``queue_running``: a pending job must not
+    start its clock while it waits behind another prompt.
     """
     now = time.time()
     with _lock:
@@ -237,8 +234,7 @@ def _history_all() -> dict:
         })
     items.sort(key=lambda r: r["at"] or 0, reverse=True)
     # The dict order of /history is not a recency order: the newest run is
-    # whichever one sorts first, and the headline numbers must come from it
-    # (COMFY-5).
+    # whichever one sorts first, and the headline numbers must come from it.
     latest = items[0] if items else {}
     return {
         "ts": time.time(),
@@ -271,7 +267,7 @@ def _maybe_history(now: float) -> None:
                 else:
                     # A dead daemon must not spawn one doomed thread per
                     # status poll: back off for the normal refresh interval
-                    # even though there is no fresh data (COMFY-5).
+                    # even though there is no fresh data.
                     _history["ts"] = time.time()
         except Exception:  # noqa: BLE001 - history is best-effort telemetry
             with _lock:
@@ -332,7 +328,7 @@ def _maybe_inventory(now: float) -> None:
         except Exception:  # noqa: BLE001 - inventory is best-effort telemetry
             # A dead daemon must not spawn one doomed thread per status
             # poll: back off for the refresh interval, as _maybe_history
-            # does (COMFY-5).
+            # does.
             with _lock:
                 _inventory["ts"] = time.time()
         finally:

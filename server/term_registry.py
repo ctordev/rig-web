@@ -98,14 +98,12 @@ def restart_session(sid: int, loop) -> int:
 def close_all() -> None:
     """Закрыть все сессии реестра — teardown при остановке сервера.
 
-    Инцидент: rig-web.service имеет KillMode=process — systemd при
-    `systemctl restart` не трогает cgroup, а закрытие pty-master шлёт
-    SIGHUP только foreground-группе.  Фоновые job'ы shell-сессии (`cmd &`)
-    переживали рестарт rig-web, а reaper/sweep работают лишь пока сервер
-    жив.  TASK.md обещает, что сессия умирает вместе с процессом сервера,
-    — close_all() делает это обещание правдивым: для каждой сессии
-    реестра — сигналы close() плюс немедленный SIGKILL-sweep её job'ов
-    (рейперу с его грейс-периодом при остановке уже не дождаться).
+    rig-web.service имеет KillMode=process: systemd при `systemctl
+    restart` не трогает cgroup, а закрытие pty-master шлёт SIGHUP только
+    foreground-группе — фоновые job'ы shell-сессии переживали бы рестарт.
+    close_all() делает это невозможным: для каждой сессии — сигналы
+    close() плюс немедленный SIGKILL-sweep её job'ов (рейперу с его
+    грейс-периодом при остановке уже не дождаться).
 
     Идемпотентна (повторный вызов видит пустой/закрытый реестр; close()
     сам снимает сессию с учёта) и не падает на ошибке отдельной сессии.

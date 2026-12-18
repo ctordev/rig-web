@@ -1,12 +1,11 @@
 """ComfyUI run progress: the state machine, the mirror-file poll, the WS reader.
 
-Split out of the former single-module comfy.py (pure refactor — the logic is
-unchanged); ``import comfy`` re-exports everything here. The facade owns the
-reader scalars the tests and smoke rebind (``_PROGRESS_FILE``, ``_mirror_*``,
-``_gap_log_at``, ``_LAST_PROMPT``); the functions below reach them through a
-function-level ``import comfy`` so those rebinding stay live.
+``import comfy`` re-exports everything here. The facade owns the reader
+scalars the tests and smoke rebind (``_PROGRESS_FILE``, ``_mirror_*``,
+``_gap_log_at``, ``_LAST_PROMPT``); the functions below reach them through
+a function-level ``import comfy`` so those rebinding stay live.
 
-Lock order (K4): ``_progress_lock`` -> ``_stages_lock``, never the reverse —
+Lock order: ``_progress_lock`` -> ``_stages_lock``, never the reverse —
 ``_expire_progress()`` closes the open stage intervals while holding the
 progress lock. The journal io lock (``_stage_io_lock``) is taken before
 ``_stages_lock`` inside ``flush_stages()`` and never the other way round.
@@ -61,7 +60,7 @@ _log = logging.getLogger("rig-web.comfy")
 # 2 Hz tick.
 _GAP_LOG_SEC = 60.0
 
-# C6: throttled logging of broken mirror events. The fold skips a broken
+# throttled logging of broken mirror events. The fold skips a broken
 # event and advances the high-water past it, so the poll never re-reads the
 # same file — but the operator must still see that an event was lost.
 _bad_event_log_at = 0.0
@@ -127,8 +126,9 @@ def _progress_state_node(nodes: dict, current) -> str | None:
 def _expire_progress(now: float | None = None) -> None:
     """Drop a frozen running state after the staleness timeout.
 
-    Lock order is progress -> stages (K4). ``updated`` stays the timestamp of
-    the last real run event; the state becoming idle is what stops the timer.
+    Lock order is progress -> stages. ``updated`` stays the timestamp of
+    the last real run event; the state becoming idle is what stops the
+    timer.
     """
     now = time.time() if now is None else now
     with _progress_lock:
@@ -169,9 +169,8 @@ def _apply_event(msg: dict) -> None:
     the run's stage interval with it. Every event of a batch drain is folded
     with its own timestamp: a batch that hides two class transitions (a
     loader finishing between two poll ticks) logs both stages with their
-    real durations — the old «only the last event» rule dropped every stage
-    that fitted inside one tick, and the table fell far short of the run's
-    wall time.
+    real durations — a «only the last event» rule would drop every stage
+    that fitted inside one tick.
 
     Broadcast ``status`` frames only refresh ``status_updated``: they say
     nothing about the run and must not move ``updated`` or the stage machine.
@@ -209,9 +208,8 @@ def _apply_event(msg: dict) -> None:
                 comfy._LAST_PROMPT = pid
             if node is None:
                 # ComfyUI's end-of-execution marker. It often arrives right
-                # after execution_success, and folding it as a running node
-                # left the bar stuck at "генерация: …" (empty node class)
-                # for the whole stale window.
+                # after execution_success; folding it as a running node
+                # would leave the bar stuck for the whole stale window.
                 _PROGRESS.update(state="idle", prompt_id=None, node=None,
                                  value=0, max=0, pct=None, updated=now)
             else:
@@ -278,9 +276,8 @@ def _apply_event(msg: dict) -> None:
                              max=0, pct=None, updated=now)
     elif typ == "execution_error":
         # NOTE: unlike "running", the "error" state does not stale-expire —
-        # it lives until the next run event. That is kept deliberately: the
-        # tab should keep showing the failure instead of silently going back
-        # to idle. Whether to clear it on a schedule is a separate decision.
+        # it lives until the next run event, so the tab keeps showing the
+        # failure instead of silently going back to idle.
         with _progress_lock:
             if pid:
                 comfy._LAST_PROMPT = pid
@@ -303,7 +300,7 @@ def _apply_event(msg: dict) -> None:
             if not math.isfinite(float(ts)):
                 ts = time.time()
         except (OverflowError, ValueError):
-            # C6: a gigantic int (corrupt or hand-written payload) has no
+            # a gigantic int (corrupt or hand-written payload) has no
             # float representation — treat it as «no usable timestamp»
             # instead of letting the exception block the whole fold.
             ts = time.time()
@@ -381,11 +378,11 @@ def _restore_mirror_high_water() -> None:
 def _persist_mirror_state(writer: str | None, seq: int) -> None:
     """Persist the high-water after a successful fold (best effort).
 
-    Both keys land in ONE transaction (K26): a crash between two separate
-    commits would leave the new seq with the old writer (or the reverse),
-    and the next process would misread the pair — the writer mismatch would
-    re-read the ring (or a stale seq would silence fresh events). Written
-    through the journal's own primitives so the pair is atomic on the file.
+    Both keys land in ONE transaction: a crash between two separate commits
+    would leave the new seq with the old writer (or the reverse), and the
+    next process would misread the pair — the writer mismatch would re-read
+    the ring (or a stale seq would silence fresh events). Written through
+    the journal's own primitives so the pair is atomic on the file.
     """
     import comfy  # the facade owns the mirror scalars (tests/smoke rebind them)
     seq = int(seq)
@@ -447,9 +444,9 @@ def poll_progress_file() -> None:
     aggregates. A malformed event is isolated: the rest of the batch still
     folds and the high-water only advances past events that were processed.
     An event that throws while folding is skipped with the high-water moved
-    past it (C6): stopping at the gap would freeze the fold forever — the
-    mtime guard would re-read the same file every tick, stumble on the same
-    event and log it without throttling.
+    past it: stopping at the gap would freeze the fold forever — the mtime
+    guard would re-read the same file every tick, stumble on the same event
+    and log it without throttling.
     """
     global _bad_event_log_at
     import comfy  # the facade owns the mirror scalars (tests/smoke rebind them)
@@ -457,8 +454,7 @@ def poll_progress_file() -> None:
     _expire_progress(now)
     # The stage log has its own flush schedule here: the tab's status() poll
     # stops when the ComfyUI tab is closed, and the estimates of runs that
-    # finished in the meantime must not die with a rig-web restart
-    # (COMFY-6).
+    # finished in the meantime must not die with a rig-web restart.
     comfy_stages._maybe_flush_stages(now)
     if not _load_mirror_meta():
         # The durable high-water is unknown (SQLite busy/unavailable). Folding
@@ -575,7 +571,7 @@ def poll_progress_file() -> None:
         try:
             _apply_event(ev)
         except Exception:  # noqa: BLE001 - one bad event must not lose the batch
-            # C6: skip the broken event and move the high-water past it —
+            # skip the broken event and move the high-water past it —
             # stopping here would freeze the fold forever (the mtime guard
             # would re-read the same file every 2 Hz tick, trip over the
             # same event and log it without throttling). One event is lost;
@@ -607,33 +603,32 @@ def poll_progress_file() -> None:
 
 
 def _ws_disconnected() -> None:
-    """Mark the status socket down; the run state itself survives (C8).
+    """Mark the status socket down; the run state itself survives.
 
-    The mirror file is the progress source now, and a WS disconnect says
-    nothing about the run: resetting here showed a false «idle» in the
+    The mirror file is the progress source, and a WS disconnect says
+    nothing about the run: resetting here would show a false «idle» in the
     middle of a live run — during a long model load the mirror does not
     change, so the mtime guard would not re-fold it and the tab would keep
     showing the lie. The run state is reset only where it is provably dead:
     mirror loss / unreadable file (_mirror_unreadable), a writer change or
     daemon restart (poll_progress_file), or the staleness timeout
-    (_expire_progress). COMFY-4 (never show a dead run's prompt id on an
-    idle link) stays covered by those paths.
+    (_expire_progress).
     """
     with _progress_lock:
         _PROGRESS["link"] = "down"
 
 
-# K30: the WS branch folds whatever ComfyUI broadcasts; today that is only
+# The WS branch folds whatever ComfyUI broadcasts; today that is only
 # `status` frames (execution events go to the submitter's socket), so a
 # double fold cannot happen. If broadcast execution events ever arrive, a
 # frame carrying a seq must not be folded twice: frames at or below the last
 # seq folded from this socket are skipped. Frames without a seq cannot be
-# deduplicated — they pass through (the current behaviour).
+# deduplicated — they pass through.
 _ws_last_seq = 0
 
 
 def _ws_frame_dup(msg: dict) -> bool:
-    """True when a WS frame's seq was already folded (K30)."""
+    """True when a WS frame's seq was already folded."""
     global _ws_last_seq
     seq = msg.get("seq")
     if not isinstance(seq, int) or isinstance(seq, bool):

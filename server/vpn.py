@@ -9,18 +9,13 @@ WireGuard shows no control rather than a dead one.
 Every sudo invocation leaves a line in the journal (sudo logs itself), so
 the status poll is throttled two ways: the payload is cached for _TTL_SEC
 and `configured()` for _CONF_TTL_SEC, no matter how many tabs ask. The
-caches are single-flight (F1, TTLCache.get_or_set): a wave of pollers
-meeting an expired entry runs the sudo probe once, the rest wait on the
-key's lock — the old hand-rolled dicts let every concurrent poller spawn
-its own probe. The state is read from the PLAIN `wg show` text — this
-rig's wg-tools (v1.0.20250521) refuses the `json` argument outright.
-Handshake ages come from the machine-readable
-`wg show <iface> latest-handshakes` dump
+caches are single-flight (TTLCache.get_or_set): a wave of pollers meeting
+an expired entry runs the probe once, the rest wait on the key's lock. The
+state is read from the PLAIN `wg show` text — this rig's wg-tools
+(v1.0.20250521) refuses the `json` argument outright. Handshake ages come
+from the machine-readable `wg show <iface> latest-handshakes` dump
 (<pubkey>\\t<unix-epoch>, stable for years); the plain view's human
-durations («1 minute, 23 seconds ago», «Never») are only the fallback —
-the old code float()'d them under a plural «latest handshakes:» prefix
-that never matched, so handshake_age_s stayed None forever and the
-fresh-handshake indicator never lit up.
+durations («1 minute, 23 seconds ago», «Never») are only the fallback.
 
 Channel state, not just interface state: a wg interface with a stale or
 missing handshake is configured and up but not carrying traffic, and the
@@ -36,25 +31,20 @@ import config
 from collectors._util import TTLCache
 
 # Вся toggle-операция целиком (чтение состояния -> wg-quick -> инвалидация
-# кэша -> сбор нового статуса).  Два параллельных клика ползунка оба видели
-# already=False: второй wg-quick падал «already exists» и UI получал 502
-# вместо идемпотентного успеха.
+# кэша -> сбор нового статуса) — под этим локом: без него два параллельных
+# toggle гонятся за состоянием и второй wg-quick падает «already exists».
 _ACTION_LOCK = threading.Lock()
 _TTL_SEC = 15.0        # status cache; also caps the sudo spawns per minute
 _CONF_TTL_SEC = 60.0   # configured() changes on a human timescale
 
 
 class _StampCache(TTLCache):
-    """TTLCache with the small dict surface the old hand-rolled caches had.
+    """TTLCache with the small legacy dict surface.
 
-    The status and configured caches used to be plain dicts
-    ``{"ts": ..., "data"/"val": ...}``: the QA suite resets them with
-    ``update(ts=0.0, ...)`` and the K9 regression test reads the stamp with
-    ``["ts"]``.  The shim keeps that surface — ``update`` empties the cache,
-    ``["ts"]`` reports when the entry was last stored — so the migration to
-    the single-flight TTLCache changes no caller.  ``set`` stamps after the
-    value exists (get_or_set calls it only once the factory returned), which
-    is the K9 rule: the stamp must never predate the sudo probe.
+    ``update(ts=0.0, ...)`` empties the cache and ``["ts"]`` reports when
+    the entry was last stored — callers reset and read the stamp through
+    these. ``set`` stamps after the value exists (get_or_set calls it only
+    once the factory returned): the stamp must never predate the probe.
     """
 
     def __init__(self, ttl: float):
@@ -150,13 +140,10 @@ def _parse_handshakes_dump(text: str) -> dict[str, int] | None:
     """Вывод `wg show <iface> latest-handshakes` -> {public_key: epoch}.
 
     Формат: `<public-key>\\t<unix-epoch>` на строку; 0 (или отсутствие
-    пира) = «никогда».  Битые строки пропускаются.
-
-    C4: вывод с текстом и нулём разобранных строк — это не «нет пиров», а
-    формат не тот (смена wg-tools), поэтому None, и вызывающий уходит на
-    запасной plain-парсинг; раньше возвращался пустой dict, и статус
-    вечно показывал handshake_age_s=None при живом туннеле. Пустой вывод
-    (пира нет вовсе) — по-прежнему {}: ни одного рукопожатия."""
+    пира) = «никогда».  Битые строки пропускаются.  Вывод с текстом и нулём
+    разобранных строк — это не «нет пиров», а формат не тот (смена wg-tools):
+    None, и вызывающий уходит на запасной plain-парсинг.  Пустой вывод (пира
+    нет вовсе) — {}: ни одного рукопожатия."""
     out: dict[str, int] = {}
     seen_text = False
     for line in text.splitlines():
@@ -231,11 +218,6 @@ def _show() -> dict | None:
         elif cur is None:
             continue
         elif s.startswith("latest handshake:"):
-            # Ед. число: старый префикс «latest handshakes:» (мн. ч.) не
-            # совпадал с plain-выводом wg никогда — ветка была мертва, а
-            # float() по «1 minute, 23 seconds ago» падал в pass и
-            # оставлял handshake_age_s всегда None (индикатор «свежий
-            # handshake < 180 с» не загорался).
             cur["handshake_age_s"] = _parse_handshake_age(
                 s.split(":", 1)[1].strip())
         elif s.startswith("endpoint:"):
@@ -254,7 +236,7 @@ def _probe_configured(path: str) -> bool:
     """The cached configured() factory: sudo `test -f` on the conf path.
 
     A spawn failure is a False like any other failure — and it is cached
-    for the ttl, exactly as the pre-TTLCache code did."""
+    for the ttl."""
     try:
         r = subprocess.run(["sudo", "-n", "test", "-f", path],
                            capture_output=True, timeout=5)
@@ -273,21 +255,20 @@ def configured() -> bool:
     path = _conf_path()
     if os.path.isfile(path):
         return True
-    # Single-flight (F1): a wave of pollers meeting the expired cache runs
-    # the sudo probe once — the rest wait on the key's lock instead of
-    # spawning their own.  The stamp lands after the probe (K9): get_or_set
-    # stores only once the factory returned.  The ttl is read from the
-    # module global on every call, so the knob stays patchable.
+    # Single-flight: a wave of pollers meeting the expired cache runs the
+    # sudo probe once — the rest wait on the key's lock instead of spawning
+    # their own. The stamp lands after the probe: get_or_set stores only
+    # once the factory returned. The ttl is read from the module global on
+    # every call, so the knob stays patchable.
     return bool(_CONF_CACHE.get_or_set(
         _CONF_KEY, lambda: _probe_configured(path), ttl=_CONF_TTL_SEC))
 
 
 def status() -> dict:
     """The channel state the button renders; cached for _TTL_SEC."""
-    # Single-flight (F1): N parallel pollers on an expired cache run the
-    # whole build once; the ttl is read from the module global on every
-    # call so the knob stays patchable.  Callers keep getting their own
-    # copy, as before.
+    # Single-flight: N parallel pollers on an expired cache run the whole
+    # build once; the ttl is read from the module global on every call so
+    # the knob stays patchable. Callers get their own copy.
     out = _CACHE.get_or_set(_STATUS_KEY, _build_status, ttl=_TTL_SEC)
     return dict(out)
 
@@ -309,10 +290,7 @@ def _build_status() -> dict:
             peers = data["peers"]
             out["up"] = True
             # Основной путь рукопожатий — dump-режим (unix-epoch, формат
-            # стабилен годами); plain-возраст пира — запасной.  Старый код
-            # здесь читал мёртвую ветку plain-парсинга («latest
-            # handshakes:» + float()), поэтому handshake_age_s был всегда
-            # None и индикатор «свежий handshake < 180 с» не работал.
+            # стабилен годами); plain-возраст пира — запасной.
             dump = _latest_handshakes_dump()
             if dump is not None:
                 ages = [max(0.0, time.time() - epoch)
@@ -340,11 +318,8 @@ def set_up(up: bool) -> dict:
     «already exists» / «does not exist», and a failed toggle in the UI
     reads as a broken button.
 
-    Вся операция — под _ACTION_LOCK: два параллельных toggle раньше оба
-    видели already=False, и второй wg-quick падал «already exists» (502);
-    кэш сам по себе параллельность не исключал (и не исключает:
-    single-flight дедуплицирует лишь промах одного ключа).
-    Последовательные вызовы работают как прежде."""
+    Вся операция — под _ACTION_LOCK: кэш сам по себе параллельность не
+    исключает (single-flight дедуплицирует лишь промах одного ключа)."""
     iface = _checked_iface()
     with _ACTION_LOCK:
         if not configured():

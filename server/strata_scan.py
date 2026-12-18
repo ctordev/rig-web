@@ -1,15 +1,13 @@
-"""Strata model list: starter-directory scan and the cached list (G3).
+"""Strata model list: starter-directory scan and the cached list.
 
-The scan plane of the strata module: walks config.STRATA_DIR for the
-starters glob, parses each starter's --config flag and the config itself,
-and serves the merged list (list_models/find_model) that app.py, the
-events hub, the settings API and the collectors read. The engine's current
-model is folded in from the collector's cached /v1/models poll. Nothing
-here starts or stops anything — that is strata_ctl's job.
-
-Read-only towards the Strata directory. The fake-mode fixtures (_FAKE_MODELS,
-_FAKE_CURRENT) live in fakes.py — the single source shared with
-collectors/strata.py::_fake and the smoke tests; they are imported below.
+Walks config.STRATA_DIR for the starters glob, parses each starter's
+--config flag and the config itself, and serves the merged list
+(list_models/find_model) that app.py, the events hub, the settings API and
+the collectors read. The engine's current model is folded in from the
+collector's cached /v1/models poll. Read-only towards the Strata directory:
+nothing here starts or stops anything — that is strata_ctl's job. The
+fake-mode fixtures (_FAKE_MODELS, _FAKE_CURRENT) live in fakes.py — the
+single source shared with collectors/strata.py::_fake and the smoke tests.
 """
 import json
 import logging
@@ -25,15 +23,12 @@ from fakes import _FAKE_CURRENT, _FAKE_MODELS
 
 _log = logging.getLogger("rig-web.strata")
 
-# Every spelling that occurs in the starters: `--config path` and `--config=path`
-# (the = form used to be missed, silently yielding context/parallel = 0), plus
-# the setup-generated form that quotes every exec argument on its own —
-# `--config "path"` and `"--config" "path"` (the fully quoted flag kept the
-# config from being found at all, so inkling/ultra showed context/parallel 0).
-# K1: the flag must end at its boundary — `--configuration=<path>` used to
-# match and yield a garbage path — and a quoted path may contain spaces, which
-# the bare regex cannot express; the quoted form is tried first. Both keep
-# group(1) = the path (the smoke parser check reads group(1) directly).
+# Every spelling that occurs in the starters: `--config path`,
+# `--config=path`, and the setup-generated forms that quote every exec
+# argument on its own — `--config "path"` and `"--config" "path"`. The
+# quoted form is tried first (a quoted path may contain spaces, which the
+# bare regex cannot express); both keep group(1) = the path (callers read
+# group(1) directly).
 _CONFIG_RE_QUOTED = re.compile(
     r"""(?<![\w-])--config(?![\w-])["']?\s*=?\s*"""
     r"""["']([^"']*strata-[^"']*\.json)["']""")
@@ -45,17 +40,14 @@ _CONFIG_RE = re.compile(
 # model through find_model() -> list_models(); a 3 s cache keeps the starter
 # directory scan off the hot path (the `models` SSE poll is 5 s anyway).
 _LIST_CACHE_SEC = 3.0
-# F1/K11: the cache is a TTLCache read through get_or_set — single-flight:
-# a wave of misses at expiry runs the directory scan once, the rest wait on
-# the key's lock and share the value. The old plain-dict cache had no such
-# guard: every thread arriving past the TTL scanned together (K11).
+# the cache is a TTLCache read through get_or_set — single-flight: a wave
+# of misses at expiry runs the directory scan once, the rest wait on the
+# key's lock and share the value.
 _LIST_TTL = TTLCache(_LIST_CACHE_SEC)
 _LIST_KEY = "models"
-# The plain dict stays as the legacy surface the QA tests poke directly
-# (StoredContextTests): `update(ts=0.0, data=None)` is their invalidation
-# call — a None payload drops the TTL cache before the next scan.
-# list_models() keeps the dict in sync, so a snapshot of it reflects the
-# last served list.
+# Legacy surface kept for direct poke/invalidation: `update(ts=0.0,
+# data=None)` drops the TTL cache before the next scan. list_models() keeps
+# the dict in sync, so a snapshot of it reflects the last served list.
 _LIST_CACHE = {"ts": 0.0, "data": None}
 
 
@@ -95,9 +87,8 @@ def _parse_config(path: Path) -> dict:
         par_arg = starter_args.arg_get(args, ("--parallel",))
         par = par_arg if par_arg is not None else (
             data.get("parallel") or data.get("n_parallel") or 0)
-        # _to_int, never int(): "parallel": "auto" raised ValueError here, and
-        # an exception in _scan_starters emptied /api/models and turned every
-        # start/stop into a 500
+        # _to_int, never int(): "auto"/null values must not raise inside
+        # _scan_starters and empty the whole model list
         out["parallel"] = _to_int(par)
         ctx_arg = starter_args.arg_get(args, ("--max-context", "--max-ctx", "--ctx"))
         ctx = ctx_arg if ctx_arg is not None else 0
@@ -108,15 +99,15 @@ def _parse_config(path: Path) -> dict:
 
 
 def _to_int(x):
-    """Never raises: configs carry "auto"/null/Infinity and one bad value
-    inside _scan_starters used to empty the whole model list."""
+    """Never raises: configs carry "auto"/null/Infinity; one bad value must
+    not empty the whole model list."""
     try:
         return int(float(x))
     except (TypeError, ValueError, OverflowError):
         return 0
 
 
-# K10: two starters may carry the same model_name; find_model() returns the
+# two starters may carry the same model_name; find_model() returns the
 # first item for an id, so a duplicate would stay invisible and unmanageable
 # in the UI. Keep the first (sorted order) and warn once per id — the scan
 # runs on every cache miss, an unthrottled warning would spam the journal.
@@ -136,7 +127,7 @@ def _scan_starters() -> list[dict]:
             text = starter.read_text(errors="replace")
         except OSError:
             continue
-        # K1: the quoted form first — it also covers quoted paths with spaces
+        # the quoted form first — it also covers quoted paths with spaces
         m = _CONFIG_RE_QUOTED.search(text) or _CONFIG_RE.search(text)
         cfg_path = None
         if m:
@@ -172,7 +163,7 @@ def _scan_starters() -> list[dict]:
 
 
 def _known_flag(eng: dict) -> bool:
-    """K1: ``up`` без ``known`` — старый формат коллектора.
+    """``up`` без ``known`` — старый формат коллектора.
 
     Успешный ответ старого коллектора достоверно означает ``up`` (иначе он
     не смог бы разобрать модель), а вот его ``up=False`` может быть как
@@ -226,8 +217,8 @@ def _build_model_list() -> dict:
 def list_models() -> dict:
     """GET /api/models payload (cached for a few seconds)."""
     if _LIST_CACHE["data"] is None:
-        # explicit invalidation (the QA tests poke the dict directly): the
-        # next call must scan, whatever the TTL cache still holds
+        # explicit invalidation: the next call must scan, whatever the TTL
+        # cache still holds
         _LIST_TTL.clear()
     result = _LIST_TTL.get_or_set(_LIST_KEY, _build_model_list)
     _LIST_CACHE.update(ts=time.monotonic(), data=result)

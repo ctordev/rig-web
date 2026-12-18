@@ -1,9 +1,8 @@
 """ComfyUI systemd unit: state, card pinning and the privileged rewrite.
 
-Split out of the former single-module comfy.py (pure refactor — the logic is
-unchanged); ``import comfy`` re-exports everything here. The facade owns
-``UNIT_PATH`` (the tests patch it through ``comfy.UNIT_PATH``), so the unit
-functions below reach it via a function-level ``import comfy`` and read it as
+``import comfy`` re-exports everything here. The facade owns ``UNIT_PATH``
+(the tests patch it through ``comfy.UNIT_PATH``), so the unit functions
+below reach it via a function-level ``import comfy`` and read it as
 ``comfy.UNIT_PATH`` — a single storage that stays live under the patches.
 """
 import logging
@@ -19,11 +18,11 @@ UNIT = "comfyui"
 
 _log = logging.getLogger("rig-web.comfy")
 
-# C7: the whole set_devices operation (read -> edit -> backup -> write ->
-# daemon-reload -> restart) is serialized, the same way vpn.py serializes its
-# toggle: two concurrent POSTs would interleave their read-modify-write, the
-# backup would capture the intermediate state, and one call's rollback would
-# erase the other's change.
+# the whole set_devices operation (read -> edit -> backup -> write ->
+# daemon-reload -> restart) is serialized, the same way vpn.py serializes
+# its toggle: two concurrent POSTs would interleave their read-modify-write,
+# the backup would capture the intermediate state, and one call's rollback
+# would erase the other's change.
 _device_lock = threading.Lock()
 
 
@@ -78,8 +77,8 @@ def _uptime_sec(mono_us: str | None) -> float | None:
 
 
 def _unit_text() -> str | None:
-    """The unit file text; None when it cannot be read. K28: one read feeds
-    every lookup of a status poll instead of re-reading the file per getter."""
+    """The unit file text; None when it cannot be read. One read feeds every
+    lookup of a status poll instead of re-reading the file per getter."""
     import comfy
     try:
         return comfy.UNIT_PATH.read_text(encoding="utf-8", errors="replace")
@@ -92,12 +91,12 @@ def unit_devices(text: str | None = None) -> list[int]:
     «all»: every visible card). ComfyUI accepts a comma-separated list —
     one instance then spreads a pipeline's parts across those cards (the
     node widgets offer gpu:0/gpu:1); parallel QUEUES still need instances.
-    ``text`` carries an already-read unit file (K28); None reads it now."""
+    ``text`` carries an already-read unit file; None reads it now."""
     if text is None:
         text = _unit_text()
     if text is None:
         return []
-    # K23: tolerate spaces inside the list («--cuda-device 0, 1» from a
+    # tolerate spaces inside the list («--cuda-device 0, 1» from a
     # hand-edited unit); the value stops at the newline, never at a space.
     m = re.search(r"--cuda-device[ =]([\d, ]+)", text)
     if not m:
@@ -107,7 +106,7 @@ def unit_devices(text: str | None = None) -> list[int]:
 
 def unit_default_device(text: str | None = None) -> int | None:
     """The --default-device the unit names (None when it does not).
-    ``text`` carries an already-read unit file (K28); None reads it now."""
+    ``text`` carries an already-read unit file; None reads it now."""
     if text is None:
         text = _unit_text()
     if text is None:
@@ -185,7 +184,7 @@ def unit_pinned_hosts() -> tuple[list[int], int | None]:
         # no --default-device is written any more: ComfyUI defaults to cuda:0,
         # i.e. the first card of the pin list
         return hosts, (hosts[0] if hosts else None)
-    # K28: the one read feeds both legacy lookups — status() polls this every
+    # the one read feeds both legacy lookups — status() polls this every
     # second while the tab is open.
     return unit_devices(text), unit_default_device(text)
 
@@ -206,13 +205,13 @@ def action(what: str) -> str:
 
 
 def _backup_unit(bak: Path) -> bool:
-    """Copy the unit to its ``.rigweb-bak`` backup before set_devices rewrites
-    it (B3).
+    """Copy the unit to its ``.rigweb-bak`` backup before set_devices
+    rewrites it.
 
-    The rewrite goes through a privileged cp; without the previous text saved
-    next to the file, a failed daemon-reload/restart would leave the daemon
-    running a configuration nobody can restore by hand. Best effort: a failed
-    backup only costs the rollback, never the change itself.
+    The rewrite goes through a privileged cp; without the previous text
+    saved next to the file, a failed daemon-reload/restart would leave the
+    daemon on a configuration nobody can restore by hand. Best effort: a
+    failed backup only costs the rollback, never the change itself.
     """
     import comfy
     try:
@@ -230,14 +229,14 @@ def _backup_unit(bak: Path) -> bool:
 
 def _rollback_unit(bak: Path, backed_up: bool, *,
                    bring_back: bool = False) -> str:
-    """Restore the unit from the backup, reload systemd and — when the failed
-    change left the daemon down (bring_back) — retry its restart (B3/C5).
+    """Restore the unit from the backup, reload systemd and — when the
+    failed change left the daemon down (bring_back) — retry its restart.
 
-    Returns a human-readable status for the caller's error message: the
-    operator must be able to tell a restored unit from a half-written one,
-    and whether the daemon is actually back up. The daemon-reload and the
-    retry restart are best effort — the file restore itself already happened,
-    and a failing systemd here must not mask the original failure.
+    Returns a human-readable status for the caller's error message: a
+    restored unit vs a half-written one, and whether the daemon is back up.
+    The daemon-reload and the retry restart are best effort — the file
+    restore already happened; a failing systemd must not mask the original
+    failure.
     """
     import comfy
     if not backed_up or not bak.is_file():
@@ -259,7 +258,7 @@ def _rollback_unit(bak: Path, backed_up: bool, *,
         # it keeps running the previous configuration.
         return ("юнит восстановлен из бэкапа, "
                 "ComfyUI работает на старой конфигурации карт")
-    # C5: the failed restart left the daemon down — restoring the file alone
+    # the failed restart left the daemon down — restoring the file alone
     # would not bring it back. Retry best effort and report the actual
     # outcome: an honest «still down» beats a false «running».
     try:
@@ -289,7 +288,7 @@ def set_devices(devices: list[int], default: int | None = None) -> None:
     the unit still converges to «all cards» (the restart happens either way,
     so the change stays idempotent).
 
-    The whole operation is serialized by ``_device_lock`` (C7)."""
+    The whole operation is serialized by ``_device_lock``."""
     with _device_lock:
         import comfy
         try:
@@ -300,14 +299,14 @@ def set_devices(devices: list[int], default: int | None = None) -> None:
             # corrupt the unit — refuse instead (app.py answers 502 with it).
             raise RuntimeError(
                 f"cannot edit the unit: it is not valid UTF-8 ({exc})") from exc
-        # B3: the --cuda-device addition must land on the ExecStart line that
-        # runs main.py only: a bare "main.py" search also matches a comment above
-        # it and would corrupt the unit. No such line — nothing to extend, say so.
+        # the --cuda-device addition must land on the ExecStart line that runs
+        # main.py only: a bare "main.py" search also matches a comment above it
+        # and would corrupt the unit. No such line — nothing to extend, say so.
         exec_re = re.compile(r"^\s*ExecStart=.*main\.py.*$", re.M)
-        # K23: the value may be «all» or a comma-separated index list with
+        # the value may be «all» or a comma-separated index list with
         # spaces after the commas («--cuda-device 0, 1» from a hand-edited
-        # unit); the pattern must cover the whole list, or the rewrite would
-        # leave its tail («all 1») behind.
+        # unit); the pattern must cover the whole list, or the rewrite
+        # would leave its tail («all 1») behind.
         cuda_re = re.compile(r"--cuda-device[ =]\S+(?:[ \t]+\d+)*")
         if cuda_re.search(text):
             text = cuda_re.sub("--cuda-device all", text)
@@ -335,13 +334,13 @@ def set_devices(devices: list[int], default: int | None = None) -> None:
                               text, count=1, flags=re.M)
         else:
             text = env_re.sub("", text, count=1)
-        # B3: keep the previous unit text next to the file before overwriting it,
-        # so a failed daemon-reload/restart below can roll back instead of leaving
+        # keep the previous unit text next to the file before overwriting it, so
+        # a failed daemon-reload/restart below can roll back instead of leaving
         # the daemon on a configuration nobody can restore by hand.
         bak = comfy.UNIT_PATH.parent / (comfy.UNIT_PATH.name + ".rigweb-bak")
         backed_up = _backup_unit(bak)
-        # mkstemp gives an unpredictable 0600 path, so the privileged copy cannot
-        # be redirected through a pre-created symlink (COMFY-5/C17).
+        # mkstemp gives an unpredictable 0600 path, so the privileged copy
+        # cannot be redirected through a pre-created symlink.
         fd, tmp = tempfile.mkstemp(prefix="rigweb-comfyui-", suffix=".service")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -355,9 +354,9 @@ def set_devices(devices: list[int], default: int | None = None) -> None:
                 pass
         if r.returncode != 0:
             raise RuntimeError((r.stderr or "cannot write the unit").strip()[:300])
-        # B3: daemon-reload used to be fire-and-forget; a failed one would restart
-        # the daemon on a half-loaded configuration with the old unit text already
-        # gone. Check it and roll the file back when it fails.
+        # a failed daemon-reload would restart the daemon on a half-loaded
+        # configuration with the old unit text already gone: check it and
+        # roll the file back when it fails.
         try:
             r = _systemctl("daemon-reload")
             detail = "" if r.returncode == 0 else \
@@ -372,7 +371,7 @@ def set_devices(devices: list[int], default: int | None = None) -> None:
         try:
             action("restart")
         except Exception as exc:  # noqa: BLE001 - any restart failure rolls back
-            # C5: the failed restart left the daemon down — the rollback must
+            # the failed restart left the daemon down — the rollback must
             # bring it back (best effort) and say what actually happened.
             raise RuntimeError(
                 f"comfyui: restart failed ({exc}); "

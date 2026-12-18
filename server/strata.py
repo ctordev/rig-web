@@ -5,15 +5,13 @@ only when RIG_WEB_STOP_SCRIPT names one — the default stop is native,
 server/rigstop.py). In fake mode start/stop do nothing and answer
 {"ok": true, "fake": true}.
 
-G3: the three planes that used to live in this one file are separate
-modules — strata_scan (starter-directory scan + the cached model list),
-strata_ctl (start/stop, load guards, the watcher) and strata_resume
-(auto-start of the last model at daemon boot). This module is the facade
-they hang off: every name app.py, the collectors and the QA suite used
-keeps working unchanged, the private names included — the tests patch and
-inspect `strata.<name>`, so the planes resolve those names through this
-module at call time (the function-level `import strata` notes in
-strata_ctl/strata_resume) and share one set of registries.
+Facade over three modules: strata_scan (starter-directory scan + the cached
+model list), strata_ctl (start/stop, load guards, the watcher) and
+strata_resume (auto-start of the last model at daemon boot). All names are
+re-exported here — tests patch and inspect `strata.<name>`, so the planes
+resolve those names through this module at call time (the function-level
+`import strata` notes in strata_ctl/strata_resume) and share one set of
+registries.
 """
 import logging
 import os
@@ -24,8 +22,8 @@ import config
 import lastmodel
 import rigstop
 
-# one journal name across the three planes; the facade re-exports the
-# binding too, so strata._log stays the logger the QA suite patches
+# one journal name across the three planes; re-exported too, so
+# strata._log stays a single binding
 _log = logging.getLogger("rig-web.strata")
 
 # ---- scan plane: the starter directory and the cached model list ----------

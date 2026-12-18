@@ -21,10 +21,10 @@ from collectors._util import BoundedQueue
 _log = logging.getLogger("rig-web.term")
 
 # per-session output budget: a chatty `cat` behind a slow client must not
-# grow an unbounded buffer. Volume is capped in BYTES (not just in chunks:
-# 256 x 64 KiB was up to 16 MiB per client) and the OLDEST data drops so the
-# client keeps seeing the fresh edge (same drop-oldest policy as /ws/log).
-# The ring doubles as the late-attacher replay (the recent screen).
+# grow an unbounded buffer. Volume is capped in BYTES (a chunk cap alone
+# does not bound bytes) and the OLDEST data drops so the client keeps
+# seeing the fresh edge (same drop-oldest policy as /ws/log). The ring
+# doubles as the late-attacher replay (the recent screen).
 _OUT_MAX_BYTES = 2 * 1024 * 1024
 _OUT_QUEUE_MAX = 1024     # secondary chunk cap, the byte budget binds first
 
@@ -87,8 +87,7 @@ class _Client:
         while len(self._outq) > _OUT_QUEUE_MAX:
             # popleft() takes the head whatever it is: the close sentinel
             # must survive, and data frames (the unpinned ones) ride at the
-            # head until the close sequence is queued — same drop order as
-            # the old _drop_oldest_output()/force-pop pair
+            # head until the close sequence is queued
             if self._outq and self._outq.snapshot()[0] is _CLOSE:
                 break
             self._outq.popleft()
@@ -132,10 +131,8 @@ class _Client:
     async def keepalive(self) -> bool:
         """Поставить no-op кадр в очередь отправителя, не конкурируя с ним.
 
-        Раньше keepalive делал второй concurrent ``send_bytes`` с таймаутом
-        5 с.  На медленном, но живом клиенте он ложно отсоединял окно.
-        Теперь кадр проходит через ту же упорядоченную очередь, а реальную
-        смерть транспорта определяет sender/uvicorn ping.
+        Кадр проходит через ту же упорядоченную очередь; реальную смерть
+        транспорта определяет sender/uvicorn ping.
         """
         if self._sender.done() or self._close_queued:
             return False
@@ -194,8 +191,7 @@ async def _bridge(ws: WebSocket, session: "TermSession", client: _Client) -> Non
             ctl = json.loads(text)
         except ValueError:
             continue
-        # 42 / [] / null is valid JSON but not a control frame; it
-        # used to AttributeError the whole session
+        # 42 / [] / null is valid JSON but not a control frame — skip it
         if not isinstance(ctl, dict):
             continue
         if ctl.get("type") == "resize":

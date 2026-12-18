@@ -1,20 +1,14 @@
-"""Strata control plane: start/stop, load guards, the start watcher (G3).
+"""Strata control plane: start/stop, load guards, the start watcher.
 
-The control plane of the strata module: the start/stop serialization
-(_ctl_lock plus the _starting/_stopping/_start_procs registries), the load
-watcher, the bounded stop-script runner and the load-guard state the UI
-reads as `strata.engine.loading`. The model list lives in strata_scan, the
-daemon-boot auto-start in strata_resume; strata.py is the facade that
-re-exports all three planes.
+Start/stop serialization (_ctl_lock plus the _starting/_stopping/_start_procs
+registries), the load watcher, the bounded stop-script runner and the
+load-guard state the UI reads as `strata.engine.loading`. strata.py is the
+facade re-exporting all three planes (scan/ctl/resume).
 
-Cross-plane names are resolved through the strata facade at call time
-(function-level `import strata`): the QA suite patches strata.find_model,
-strata._engine_state_fresh, strata._run_capped, strata.threading and the
-start/resume entry points on the facade, and those patches must keep
-working across the split. The lazy imports of the collector below
-(_poll_engine*) are the other half of the discipline: the collector plugin
-must not import the control plane at module level (G4), so the only
-control-plane -> collector edge is a lazy function-level one.
+Cross-plane names resolve through the strata facade at call time
+(function-level `import strata`) so tests patching strata.<name> work, and
+the collector must not import the control plane at module level: the only
+control-plane -> collector edge is the lazy `_poll_engine*` import.
 """
 import logging
 import os
@@ -35,13 +29,12 @@ _log = logging.getLogger("rig-web.strata")
 # ---------------------------------------------------- start/stop serialization
 # The engine is visible only through /v1/models, which does not know about
 # a model for its whole load (40-120 s) and sits behind caches (1 s engine,
-# 3 s list). Without mutual exclusion: a second start in that window ran a
-# second starter whose rig-stop.sh killed the first load right after the
-# API had answered 202; a stop in the window was refused with 409 although
-# rig-stop.sh is the ONLY way to abort a load; and a start a few seconds
-# after readiness killed the freshly loaded model on a stale "down". One
-# lock guards the registry below plus an uncached engine check, making the
-# decide-and-launch step atomic against every other start/stop call.
+# 3 s list). This lock guards the registries below plus an uncached engine
+# check, making the decide-and-launch step atomic against every other
+# start/stop call: without it a second start in the load window would run
+# another starter whose rig-stop.sh kills the first load, and a stop in the
+# window would be refused although rig-stop.sh is the ONLY way to abort a
+# load.
 _ctl_lock = threading.Lock()
 # model_id -> monotonic ts of the accepted start request; cleared by the
 # watcher when the load resolves, by stop_model, or by the TTL below
@@ -52,9 +45,8 @@ _starting: dict[str, float] = {}
 _STARTING_TTL_SEC = config.STARTING_TTL_SEC
 # model_id -> monotonic ts of the rig-stop.sh run in flight. The guard is
 # installed under the lock BEFORE the script starts and dropped in finally:
-# with the lock released for the run, a failing rig-stop.sh used to leave
-# neither a load guard nor a running script guard, so a parallel start could
-# launch a starter into a half-killed engine.
+# with the lock released for the run, this keeps a parallel start from
+# launching a starter into a half-killed engine.
 _stopping: dict[str, float] = {}
 # the stop script kills the engine and waits for it to go; 90 s is its
 # budget on the reference rig (RIG_WEB_STOP_TIMEOUT_SEC adapts), the TTL
@@ -63,24 +55,22 @@ _stopping: dict[str, float] = {}
 _STOP_TIMEOUT_SEC = config.STOP_TIMEOUT_SEC
 _STOPPING_TTL_SEC = _STOP_TIMEOUT_SEC + 30.0
 # model_id -> Popen запущенного стартера.  Объект держим, чтобы
-# наблюдатель (_watch_start) пожинать его poll'ом (WNOHANG) по ходу
-# наблюдения за загрузкой.  Выброшенный без wait Popen висел зомби до
-# переиспользования: в CPython 3.11 Popen.__del__ поллит лишь один раз при
-# уничтожении объекта — а стартер в тот момент ещё жив (запущен секунду
-# назад), и после этого его никто не пожинать.
-# C1/C2: этот Popen — прямой потомок rig-web и лидер сессии/процесс-группы
-# всей цепочки стартера (см. start_model), поэтому его poll() достоверно
-# отражает жизнь стартера, а его pid — pgid, который stop_model убивает при
-# остановке загрузки.
+# наблюдатель (_watch_start) пожинать его poll'ом (WNOHANG): выброшенный
+# без wait Popen висел бы зомби (CPython 3.11 в Popen.__del__ поллит лишь
+# один раз при уничтожении объекта, а стартер к этому моменту ещё жив).
+# Этот Popen — прямой потомок rig-web и лидер сессии/группы цепочки
+# стартера (см. start_model): его poll() достоверно отражает жизнь
+# стартера, а его pid — pgid, который stop_model убивает при остановке
+# загрузки.
 _start_procs: dict[str, subprocess.Popen] = {}
 
 
 def _engine_state_fresh() -> dict:
-    """Uncached /v1/models poll, bypassing both caches. The start/stop
+    """Uncached /v1/models poll, bypassing both caches: the start/stop
     decision must not act on a cache entry from before the model became
-    ready: a stale 'down' let a second start kill the loaded model.
+    ready.
 
-    Возвращает нормализованный K1-словарь: ``known``/``reason`` всегда
+    Возвращает нормализованный словарь: ``known``/``reason`` всегда
     присутствуют, а сбой самого коллектора — это неизвестное состояние, не
     разрешение запускать стартер.
     """
@@ -115,11 +105,7 @@ def _unknown_engine() -> dict:
 
 
 def _expire_guarded(reg: dict[str, float], ttl: float) -> None:
-    """Убрать из словаря guard'ов записи старше ttl.  Вызывается с _ctl_lock.
-
-    _expire_stopping и _expire_starting были почти дословным copy-paste и
-    отличались только словарём и TTL — одна параметризованная реализация;
-    семантика (TTL, локи, вызывающая сторона) не менялась."""
+    """Убрать из словаря guard'ов записи старше ttl.  Вызывается с _ctl_lock."""
     if not reg:
         return
     now = time.monotonic()
@@ -157,14 +143,10 @@ def loading_state() -> dict | None:
     """The load in flight, for the UI: ``{"model_id", "since"}`` or None.
 
     start_model refuses a second start while `_starting` is non-empty, so
-    there is at most one entry. The registry's monotonic stamp is converted
-    to wall-clock epoch seconds here — any client can date the load from
-    it. Expired guards are dropped first (the watcher or the starter died
-    and the TTL is up), so the UI never shows a load the backend no longer
-    guards. Published on every snapshot as `strata.engine.loading`; the
-    Models tab draws its pending row from it, which is what keeps the
-    loading row — and its «Стоп» — visible after «отменить» cleared the
-    tab-local wait, and in a second tab that never saw the start."""
+    there is at most one entry. Expired guards are dropped first, so the UI
+    never shows a load the backend no longer guards. Published on every
+    snapshot as `strata.engine.loading`; the Models tab draws its pending
+    row (and its «Стоп» button) from it."""
     with _ctl_lock:
         _expire_starting()
         if not _starting:
@@ -178,10 +160,9 @@ def _reap_start_proc(proc: subprocess.Popen | None) -> None:
     """Пожать завершившийся стартер, не блокируя поток.
 
     proc.poll() — это waitpid(WNOHANG): мёртвый ребёнок пожинается сразу,
-    живой не задерживает наблюдателя.  Без poll'а зомби висел бы до
-    конца жизни демона: CPython 3.11 в Popen.__del__ поллит лишь один раз
-    при уничтожении объекта, а start_model выбрасывал Popen сразу после
-    запуска — когда стартер ещё жив, и больше его никто не пожинать."""
+    живой не задерживает наблюдателя.  Без poll'а зомби висел бы до конца
+    жизни демона: CPython 3.11 в Popen.__del__ поллит лишь один раз при
+    уничтожении объекта."""
     if proc is None:
         return
     try:
@@ -193,14 +174,10 @@ def _reap_start_proc(proc: subprocess.Popen | None) -> None:
 def _starter_exit_code(proc: subprocess.Popen | None) -> int | None:
     """Exit code of the starter process; None while it lives (or is unknown).
 
-    C1: with the launch chain in start_model the direct child of rig-web IS
-    the leader of the starter chain: start_new_session=True puts it in its
-    own session via setsid(2) before exec — there is no setsid(1) fork in
-    between (that used to fork and exit immediately, so poll() proved
-    nothing about the starter) — and the bash -c wrapper waits for the
-    starter, so the child lives exactly as long as the starter and its exit
-    code is the starter's. A non-zero code therefore means the load died
-    before the engine could come up.
+    The launch chain (see _STARTER_WRAPPER and start_new_session=True in
+    start_model) makes the direct child of rig-web live exactly as long as
+    the starter, so its exit code is the starter's: a non-zero code means
+    the load died before the engine could come up.
 
     rc == 0 is reported as 0, NOT as a resolved load: the starter may have
     handed the engine off in the background, and then the engine watch (and
@@ -213,15 +190,15 @@ def _starter_exit_code(proc: subprocess.Popen | None) -> int | None:
 def _signal_load_procs(procs, sig) -> None:
     """Signal the starter process groups of the guarded loads (best effort).
 
-    C2: rigstop matches the ENGINE's cmdline (ENGINE_PATTERNS) and the port
-    holders — a starter whose engine has not bound the port yet is invisible
-    to it, and a stop that only cleared the guards would let the starter go
-    on raising an engine nobody guards any more. Each proc is the session
-    leader of its starter (see _starter_exit_code), so its pid IS the
-    starter's process group id: killpg takes out the starter script and
-    everything it spawned in that group (an engine started in a separate
-    session survives — that is rigstop's job). A pid that is no longer a
-    group leader (pid reuse) is skipped; this process is never signalled."""
+    rigstop matches the ENGINE's cmdline and the port holders, so a starter
+    whose engine has not bound the port yet is invisible to it — a stop that
+    only cleared the guards would let the starter go on raising an engine
+    nobody guards any more. Each proc is the session leader of its starter
+    (see _starter_exit_code), so its pid IS the starter's process group id:
+    killpg takes out the starter script and everything it spawned in that
+    group (an engine started in a separate session survives — that is
+    rigstop's job). A pid that is no longer a group leader (pid reuse) is
+    skipped; this process is never signalled."""
     for proc in procs:
         if proc is None:
             continue
@@ -243,7 +220,7 @@ _LOAD_TERM_GRACE_SEC = 1.0
 
 
 def _escalate_load_procs(procs) -> None:
-    """SIGKILL starter groups still alive once the stop resolved (C2).
+    """SIGKILL starter groups still alive once the stop resolved.
 
     Whatever is standing when the load is provably over is an orphan
     raising an engine nobody guards any more — the hard signal takes it
@@ -262,24 +239,23 @@ def _escalate_load_procs(procs) -> None:
         _reap_start_proc(proc)
 
 
-# K3: per-stream cap for the external stop script's output. A failing stop
-# that ends in a runaway loop (the classic: an error message printed on
-# every retry) used to grow capture_output's buffers without bound; the
-# cap keeps the first bytes — the diagnostic head — and drops the rest.
+# per-stream cap for the external stop script's output: a failing stop in a
+# runaway loop must not grow the capture buffers without bound; the cap
+# keeps the first bytes — the diagnostic head — and drops the rest.
 _OUTPUT_CAP_BYTES = 64 * 1024
 
 
 def _run_capped(cmd, cwd, timeout):
-    """Run cmd with its output drained but bounded (K3).
+    """Run cmd with its output drained but bounded.
 
-    subprocess.run(capture_output=True) cannot cap its buffers. Instead the
+    subprocess.run(capture_output=True) cannot cap its buffers, so the
     script's stdout/stderr go to our own pipes, drained by threads that
     keep at most _OUTPUT_CAP_BYTES per stream and then keep draining to
     EOF: a chatty script never blocks on a full pipe and memory stays
     bounded. Returns (returncode, stderr bytes); on timeout the child is
-    killed and subprocess.TimeoutExpired is raised, exactly like
-    subprocess.run did. Our write ends are closed even when the child
-    never wrote (or never ran at all), so the drains always see EOF."""
+    killed and subprocess.TimeoutExpired is raised, like subprocess.run.
+    Our write ends are closed even when the child never wrote (or never ran
+    at all), so the drains always see EOF."""
     r_out, w_out = os.pipe()
     r_err, w_err = os.pipe()
     results: dict[str, bytes] = {}
@@ -329,32 +305,26 @@ def _watch_start(model_id: str, preexisting: str = "",
                  proc: subprocess.Popen | None = None) -> None:
     """Drop the _starting entry once THIS load's outcome is visible on the port.
 
-    `preexisting` is the model the engine served when the start was accepted.
-    On an A->B switch the old engine keeps answering /v1/models for A for the
-    first seconds of B's load, and the entry used to be dropped on that very
-    first poll (~2 s) — B finished loading unguarded, and the next start
-    launched a second starter whose rig-stop.sh killed it. So "up with a named
-    model" says nothing: the load counts as resolved only when the engine was
-    seen DOWN and then came up with exactly this id (a `preexisting` equal to
-    this id needs no down — it already served before the start). Everything
-    else — up with another id, or with no id yet while the engine boots — is
-    ambiguous and keeps waiting; stop_model and the TTL stay the escapes.
+    `preexisting` is the model the engine served when the start was accepted:
+    on an A->B switch the old engine keeps answering /v1/models for A for the
+    first seconds of B's load, so "up with a named model" says nothing — the
+    load counts as resolved only when the engine was seen DOWN and then came
+    up with exactly this id (a `preexisting` equal to this id needs no down —
+    it already served before the start). Everything else — up with another
+    id, or with no id yet while the engine boots — is ambiguous and keeps
+    waiting; stop_model and the TTL stay the escapes.
 
     `proc` — Popen запущенного стартера: наблюдение попутно пожинать его
     poll'ом (WNOHANG) по ходу тиков, чтобы мёртвый стартер не висел зомби
     (см. _start_procs).
 
-    C1: a starter that exits with a non-zero code can never bring the engine
-    up, so its guard is dropped immediately instead of holding a bogus
-    «загружается» for the whole TTL (every start in that window used to get
-    409). The old watcher ignored the process's fate — and with the setsid(1)
-    wrapper the Popen died at once, so its poll proved nothing; the launch
-    chain now keeps the direct child alive for the whole load, so its exit
-    code is the starter's (_starter_exit_code). rc == 0 is NOT treated as
-    death: the starter may have handed the engine off in the background, and
-    then the engine watch (and the TTL) decides the outcome."""
-    # the strata facade: the QA suite patches strata._engine_state_fresh and
-    # the watcher must see the patch (see the module docstring)
+    A starter that exits with a non-zero code can never bring the engine up,
+    so its guard is dropped immediately instead of holding a bogus
+    «загружается» for the whole TTL. rc == 0 is NOT treated as death: the
+    starter may have handed the engine off in the background, and then the
+    engine watch (and the TTL) decides the outcome."""
+    # the strata facade: resolve through it at call time so patches on
+    # strata._engine_state_fresh apply (see the module docstring)
     import strata
 
     def _guard_alive_locked() -> bool:
@@ -366,7 +336,7 @@ def _watch_start(model_id: str, preexisting: str = "",
         if _guard_alive_locked():
             _starting.pop(model_id, None)
 
-    starter_rc: int | None = None  # C1: the starter's exit code when it died
+    starter_rc: int | None = None  # the starter's exit code when it died
     try:
         deadline = time.monotonic() + _STARTING_TTL_SEC
         seen_down = False
@@ -386,7 +356,7 @@ def _watch_start(model_id: str, preexisting: str = "",
                         and (seen_down or preexisting == model_id)):
                     _drop_guard_locked()
                     return
-                # C1: the starter exited with an error — this load can never
+                # the starter exited with an error — this load can never
                 # resolve on the port. Checked on every tick, whatever the
                 # engine says.
                 rc = _starter_exit_code(proc)
@@ -424,7 +394,7 @@ def _watch_start(model_id: str, preexisting: str = "",
 
 
 def _confirmed_down(eng: dict) -> bool:
-    """K1: только достоверный ECONNREFUSED разрешает считать движок down."""
+    """Только достоверный ECONNREFUSED разрешает считать движок down."""
     return (eng.get("known") is True and eng.get("up") is False
             and eng.get("reason") == "down")
 
@@ -441,17 +411,15 @@ def _stage_log(path: Path):
     return os.fdopen(fd, "wb"), Path(name)
 
 
-# C1/C2: the starter runs as a child of this wrapper, which waits for it and
+# The starter runs as a child of this wrapper, which waits for it and
 # passes its exit code through. Together with start_new_session=True (the
 # child gets its own session via setsid(2) before exec — there is no
-# setsid(1) fork in between; setsid(1) used to fork and exit immediately,
-# making the Popen's exit code meaningless) the direct child of rig-web
-# lives exactly as long as the starter and leads its process group: proc.
-# poll() is a trustworthy death signal for the watcher (C1) and proc.pid is
-# the pgid a stop must kill (C2). The engine still survives every rig-web
-# restart: the whole chain sits outside rig-web's session and the unit runs
-# KillMode=process.
-# The wrapper ignores SIGTERM on purpose (C2): a starter that traps SIGTERM
+# setsid(1) fork in between) the direct child of rig-web lives exactly as
+# long as the starter and leads its process group: proc.poll() is a
+# trustworthy death signal for the watcher, and proc.pid is the pgid a stop
+# must kill. The engine still survives every rig-web restart: the whole
+# chain sits outside rig-web's session and the unit runs KillMode=process.
+# The wrapper ignores SIGTERM on purpose: a starter that traps SIGTERM
 # would otherwise outlive its wrapper, and a dead wrapper pid is no longer a
 # safe anchor for killpg (pid reuse). With the trap, the wrapper dies only
 # when the starter does — so a group still standing at escalation time is
@@ -461,9 +429,9 @@ _STARTER_WRAPPER = 'trap "" TERM\nbash "$1"\nrc=$?\nexit "$rc"\n'
 
 def start_model(model_id: str) -> dict:
     """Start a model starter in the background. Returns {"ok": ...} or raises."""
-    # the strata facade: find_model/_engine_state_fresh/threading are
-    # resolved through it at call time so the QA patches on strata.<name>
-    # keep working across the split (see the module docstring)
+    # the strata facade: find_model/_engine_state_fresh/threading resolve
+    # through it at call time so tests can patch strata.<name> (see the
+    # module docstring)
     import strata
 
     item = strata.find_model(model_id)
@@ -474,15 +442,13 @@ def start_model(model_id: str) -> dict:
     starter = Path(config.STRATA_DIR) / item["starter"]
     if not starter.is_file():
         return {"ok": False, "code": 404, "error": f"starter not found: {starter}"}
-    # K4: the fresh engine poll runs OUTSIDE _ctl_lock. A hung engine keeps
-    # the poll waiting for its full timeout (~1 s), and _ctl_lock is exactly
-    # what the 2 Hz SSE tick needs (loading_state) — holding it across the
-    # poll froze every chart at the moment of start/stop. What serialises
-    # concurrent start/stop calls is the registry below (checked and updated
-    # under the lock); the poll only informs the decision. The price: the
-    # decision can rest on an answer up to one poll-cycle old — a window any
-    # check-then-act has anyway, since the engine's own state can change
-    # between any two instants.
+    # the fresh engine poll runs OUTSIDE _ctl_lock: a hung engine keeps the
+    # poll waiting for its full timeout (~1 s), and _ctl_lock is exactly what
+    # the 2 Hz SSE tick needs (loading_state) — holding it across the poll
+    # froze every chart. What serialises concurrent start/stop calls is the
+    # registry below (checked and updated under the lock); the poll only
+    # informs the decision, and can rest on an answer up to one poll-cycle
+    # old.
     eng = strata._engine_state_fresh()
     with _ctl_lock:
         # A stop in flight leaves the engine in an unknown half-killed state:
@@ -521,9 +487,8 @@ def start_model(model_id: str) -> dict:
         # FORCE_COLOR keeps the terminal look (colours) even though stdout
         # is not a tty. The dedicated session (start_new_session) plus the
         # unit's KillMode=process make the engine survive every rig-web
-        # restart — the UI must NEVER stop the running model (a pty here was
-        # tried and rejected: closing its master at restart SIGHUPs the
-        # engine).
+        # restart — the UI must NEVER stop the running model (no pty here:
+        # closing its master at restart SIGHUPs the engine).
         log_path = config.log_path_for(model_id)
         try:
             log, staged = _stage_log(log_path)
@@ -531,9 +496,9 @@ def start_model(model_id: str) -> dict:
             return {"ok": False, "code": 500, "error": f"cannot open log: {exc}"}
         env = dict(os.environ, FORCE_COLOR="1", COLORTERM="truecolor")
         try:
-            # C1/C2: the wrapper chain (see _STARTER_WRAPPER) keeps the
-            # direct child alive for the whole load and the leader of its
-            # process group.
+            # the wrapper chain (see _STARTER_WRAPPER) keeps the direct
+            # child alive for the whole load and the leader of its process
+            # group.
             proc = subprocess.Popen(
                 ["nohup", "bash", "-c", _STARTER_WRAPPER,
                  "rig-web-starter", str(starter)],
@@ -541,8 +506,8 @@ def start_model(model_id: str) -> dict:
                 start_new_session=True, cwd=str(starter.parent), env=env,
             )
         except Exception as exc:
-            # a missing nohup or a permission problem used to escape
-            # as a bare 500 without a JSON body.  Старый лог остаётся цел.
+            # a missing nohup or a permission problem must not escape as a
+            # bare 500 without a JSON body.  Старый лог остаётся цел.
             try:
                 staged.unlink()
             except OSError:
@@ -558,9 +523,8 @@ def start_model(model_id: str) -> dict:
             os.replace(staged, log_path)
         except OSError as exc:
             publish_error = exc
-            # K2: the staged .tmp must not leak into LOG_DIR — repeated
-            # failures used to accumulate orphan files there. The starter
-            # keeps writing through its fd (now to an unlinked inode); the
+            # the staged .tmp must not leak into LOG_DIR. The starter keeps
+            # writing through its fd (now to an unlinked inode); the
             # previous run's log stays intact.
             try:
                 staged.unlink(missing_ok=True)
@@ -575,16 +539,16 @@ def start_model(model_id: str) -> dict:
         _start_procs[model_id] = proc
         if stale is not None and stale is not proc:
             _reap_start_proc(stale)
-    # off the lock: the journal write fsyncs (K4), and the watcher outlives
+    # off the lock: the journal write fsyncs, and the watcher outlives
     # this request and only touches the registry under the lock
     # журнал последней модели: если сервер выключится, пока модель
     # грузится или уже работает, при следующем старте демона запустим
     # именно её (даже если загрузка не закончилась — повтор это не мешает)
     lastmodel.mark_started(model_id)
     try:
-        # strata.threading, not the local module: the QA suite replaces
+        # strata.threading, not the local module: tests replace
         # strata.threading with a no-op module so the watcher does not
-        # start — the facade lookup keeps that contract across the split
+        # start — the facade lookup keeps that contract
         strata.threading.Thread(target=_watch_start,
                                 args=(model_id, preexisting, guard_ts, proc),
                                 daemon=True,
@@ -601,8 +565,7 @@ def start_model(model_id: str) -> dict:
         return {"ok": False, "code": 500,
                 "error": f"starter launched but watcher failed: {exc}"}
     if publish_error is not None:
-        # K2: the starter IS running and the load is guarded — a bare 500
-        # told the user the start failed while it was under way. The start
+        # the starter IS running and the load is guarded — the start
         # succeeded; only the log hand-over failed (the log stream keeps
         # showing the previous run until the next start).
         return {"ok": True,
@@ -612,10 +575,10 @@ def start_model(model_id: str) -> dict:
 
 def stop_model(model_id: str) -> dict:
     """Stop the engine: natively (rigstop) or via an external stop script."""
-    # the strata facade: find_model/_engine_state_fresh/_run_capped are
-    # resolved through it at call time so the QA patches on strata.<name>
-    # keep working across the split (see the module docstring); the nested
-    # outcome helpers below capture `strata` from this scope
+    # the strata facade: find_model/_engine_state_fresh/_run_capped resolve
+    # through it at call time so tests can patch strata.<name> (see the
+    # module docstring); the nested outcome helpers below capture `strata`
+    # from this scope
     import strata
 
     item = strata.find_model(model_id)
@@ -637,8 +600,8 @@ def stop_model(model_id: str) -> dict:
         _expire_starting()
         # One engine sits on the port, so the stop kills whatever serves
         # it: the decision must rest on a fresh id, never on the cached
-        # `running` flag / `item["running"]` — they still named A while B
-        # already served the port, and «Стоп» on A's card killed B.
+        # `running` flag / `item["running"]` — they lag the engine by
+        # seconds and can still name the previous model.
         eng = strata._engine_state_fresh()
         if not eng.get("known"):
             return _unknown_engine()
@@ -669,12 +632,12 @@ def stop_model(model_id: str) -> dict:
         # Installed before the script starts, dropped in finally: the lock is
         # released for the run, and this is what keeps a start out of the gap.
         _stopping[model_id] = time.monotonic()
-        # C2: snapshot the starter process groups of every load in flight —
+        # snapshot the starter process groups of every load in flight —
         # the stop aborts them below. The engine is one, so a stop kills
         # whatever load is guarded, not only the one named.
         load_procs = [p for p in (_start_procs.get(mid) for mid in _starting)
                       if p is not None]
-    # C2: SIGTERM the starter groups before the stop proper: a starter whose
+    # SIGTERM the starter groups before the stop proper: a starter whose
     # engine has not bound the port yet is invisible to rigstop (its patterns
     # match the engine cmdline and the port holders), and a stop that left
     # it alive would let it raise an engine nobody guards any more. Outside
@@ -692,7 +655,7 @@ def stop_model(model_id: str) -> dict:
         # would only block its next start with a bogus 409).
         # Движок один — сбрасываем ВСЕ загрузки, включая чужие.
         _clear_starting()
-        # C2: the snapshot, not the registry — _clear_starting() just emptied
+        # the snapshot, not the registry — _clear_starting() just emptied
         # it. Survivors of the SIGTERM above are orphans now: kill them.
         _escalate_load_procs(load_procs)
         # остановка прошла через нас — при перезагрузке ничего не запускаем
@@ -715,7 +678,7 @@ def stop_model(model_id: str) -> dict:
         # provably gone: clearing it here let a start kill a live load
         if _confirmed_down(strata._engine_state_fresh()):
             _clear_starting()
-            # C2: the load is provably over — same as a success: no starter
+            # the load is provably over — same as a success: no starter
             # group may survive it (the SIGTERM above may have been ignored).
             _escalate_load_procs(load_procs)
         return {"ok": False, "code": 500, "error": detail}
@@ -723,7 +686,7 @@ def stop_model(model_id: str) -> dict:
     try:
         if stop_script is not None:
             try:
-                # K3: bounded buffers — a chatty stop script cannot grow them
+                # bounded buffers — a chatty stop script cannot grow them
                 # without bound, yet is never blocked on a full pipe.
                 rc, stderr = strata._run_capped(["bash", str(stop_script)],
                                                 cwd=str(stop_script.parent),

@@ -1,14 +1,10 @@
-"""Strata auto-start: the last model resumed at daemon boot (G3).
+"""Strata auto-start: the last model resumed at daemon boot.
 
-The resume plane of the strata module: one pass at daemon start compares
-the lastmodel journal with the engine's state and starts the remembered
-model when the port is free. The control plane it falls back on lives in
-strata_ctl, the model list in strata_scan; strata.py is the facade.
-
-Facade lookups: _resume_engine/resume_once/start_resume_thread resolve the
-engine poll, start_model and the wait constants through the strata facade
-at call time — the QA suite patches those on the facade (the same
-discipline the `import strata` notes in strata_ctl explain).
+One pass at daemon start compares the lastmodel journal with the engine's
+state and starts the remembered model when the port is free. strata_ctl
+owns start/stop, strata_scan the model list; strata.py is the facade.
+Facade lookups: the engine poll, start_model and the wait constants resolve
+through the strata facade at call time (see the `import strata` notes).
 """
 import logging
 import time
@@ -46,8 +42,8 @@ _RESUME_POLL_SEC = 2.0
 
 def _resume_engine():
     """Опрос движка до первого читаемого ответа или до дедлайна."""
-    # the strata facade: the QA suite patches the constants and the poll on
-    # it, and the watcher must see the patches (see the module docstring)
+    # the strata facade: resolve through it at call time so tests can patch
+    # the constants and the poll (see the module docstring)
     import strata
 
     deadline = time.monotonic() + strata._RESUME_WAIT_SEC
@@ -61,7 +57,7 @@ def _resume_engine():
 def resume_once():
     """Один проход автозапуска при старте демона.  Возвращает строку-итог
     для журнала (journalctl); ничего не бросает."""
-    # the strata facade: the QA suite patches strata.start_model on it
+    # the strata facade: resolve strata.start_model through it at call time
     import strata
 
     eng = _resume_engine()
@@ -101,8 +97,7 @@ def start_resume_thread():
     """
     if config.FAKE:
         return
-    # the strata facade: strata.threading is what the tests replace (see the
-    # module docstring)
+    # the strata facade: strata.threading is what the tests replace
     import strata
 
     strata.threading.Thread(target=_resume_worker, daemon=True,

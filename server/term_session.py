@@ -97,8 +97,8 @@ def _dim(value, default: int) -> int | None:
     """Coerce one resize dimension, clamping it to the sane range.
 
     Returns default for a missing value and None for garbage — a
-    {"type":"resize","cols":"x"} frame used to raise ValueError inside
-    run_session and silently kill the session.
+    {"type":"resize","cols":"x"} frame must never raise and kill the
+    session.
     """
     if value is None:
         return default
@@ -159,12 +159,12 @@ class TermSession:
         self._ring: collections.deque = collections.deque()
         self._ring_bytes = 0
         self._clients: list = []
-        # close() теперь может прийти из threadpool (REST kill/restart), а
+        # close() может прийти из threadpool (REST kill/restart), а
         # attach/dispatch живут на event loop: список клиентов защищаем локом
         self._clients_lock = threading.Lock()
 
         # resolve and check the shell BEFORE forking: a missing/broken
-        # $SHELL used to produce a session that died instantly with no
+        # $SHELL would produce a session that dies instantly with no
         # explanation on the client. A systemd unit does not export
         # $SHELL, so the chain continues with the account shell from the
         # passwd database, then /bin/sh.
@@ -185,9 +185,9 @@ class TermSession:
             raise TermError(f"cannot allocate a pty: {exc}") from exc
         if self.pid == 0:
             # child: become the session leader on the pty slave and exec an
-            # interactive LOGIN shell (TASK.md: -l, so .profile/.bash_profile
-            # are read — the same shell an ssh login gives); TERM tells
-            # xterm-family apps the palette
+            # interactive LOGIN shell (-l: .profile/.bash_profile are read —
+            # the same shell an ssh login gives); TERM tells xterm-family
+            # apps the palette
             env = dict(os.environ)
             env["TERM"] = "xterm-256color"
             env["COLORTERM"] = "truecolor"
@@ -262,8 +262,8 @@ class TermSession:
     def _to_loop(self, fn, *args) -> None:
         """call_soon_threadsafe that tolerates a closed loop: the pty
         threads are daemons and can outlive the loop by a moment at
-        shutdown — an unhandled RuntimeError there was traceback noise
-        and nothing else (same tolerance as events.Hub._broadcast)."""
+        shutdown — a RuntimeError there is harmless (same tolerance as
+        events.Hub._broadcast)."""
         try:
             self.loop.call_soon_threadsafe(fn, *args)
         except RuntimeError:
@@ -366,14 +366,14 @@ class TermSession:
     def _write_pty(self) -> None:
         """Drain stdin into the pty off the event loop.
 
-        Works on its own dup() of the master and closes only that dup: the
-        old code wrote on the number the reader also closed, so a write in
-        flight during teardown could hit a freshly opened descriptor. The
-        dup is non-blocking — os.write on a pty master blocks once the slave
-        stops reading (Ctrl-Z, a hung fullscreen app) and the kernel buffer
-        fills; the loop below waits for room in select and stays responsive
-        to close() instead of parking forever (note: O_NONBLOCK lives on the
-        shared file description, hence the reader tolerates BlockingIOError).
+        Works on its own dup() of the master and closes only that dup: a
+        write in flight during teardown can never hit a reused descriptor.
+        The dup is non-blocking — os.write on a pty master blocks once the
+        slave stops reading (Ctrl-Z, a hung fullscreen app) and the kernel
+        buffer fills; the loop below waits for room in select and stays
+        responsive to close() instead of parking forever (note: O_NONBLOCK
+        lives on the shared file description, hence the reader tolerates
+        BlockingIOError).
         """
         try:
             wfd = os.dup(self.fd)
@@ -528,9 +528,8 @@ class TermSession:
         Delivery is tripled on purpose, for three different targets: the
         pidfd reaches the shell itself (pid safe), killpg reaches its own
         process group, and the /proc sweep reaches the rest of its SESSION —
-        interactive job control puts every job in its own group, so
-        `python train.py &` and a hung fullscreen app were left running
-        after the tab closed, killpg or not. The /proc sweep is also what
+        interactive job control puts every job in its own group, so killpg
+        alone leaves background jobs running. The /proc sweep is also what
         the UI's restart button reaches for a hung process: it takes the
         whole job tree down with the shell.
         """
@@ -674,8 +673,8 @@ class TermSession:
             self._note_exited()
             # the shell is gone, but the session may still look alive: a
             # background job (`sleep 300 &`) inherits the pty slave, so the
-            # reader never sees EIO and the tab used to hang until that job
-            # exited. Tell the loop directly that the terminal is over.
+            # reader never sees EIO. Tell the loop directly that the
+            # terminal is over.
             self._to_loop(self._shell_gone)
             return True
         return False
@@ -717,10 +716,7 @@ class TermSession:
     def _reap(self) -> None:
         """Collect the shell so a broken connection never leaves a zombie.
 
-        close() used to SIGHUP and WNOHANG-reap immediately — the shell had
-        not died yet, the reader thread was already gone, nobody ever
-        waited, and a defunct shell piled up per broken connection. While
-        the session lives, only poll; once closed, grant the SIGHUP a
+        While the session lives, only poll; once closed, grant the SIGHUP a
         grace period and then SIGKILL what is left of the shell.
         SIGCHLD=SIG_IGN would auto-reap but also breaks .returncode for
         every subprocess.run in this process (stop_model et al), so a
@@ -793,7 +789,7 @@ class TermSession:
 
         Deliberately only sets the flag, signals and wakes the writer: the
         reader thread owns self.fd and closes it after the writer is done,
-        and the reaper thread collects the corpse — a WNOHANG here used to
+        and the reaper thread collects the corpse — a WNOHANG here could
         miss the still-alive shell and leave it defunct.
         """
         if self.closed:
