@@ -51,7 +51,7 @@ _VIRTUAL = re.compile(r"^(?:loop|ram|zram|dm-|md)")
 _PARTITION = re.compile(
     r"^(?:sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|mmcblk\d+|nvme\d+n\d+)p?\d+$")
 
-# Real storage mounts for the «Диск» card: capacity and free space per
+# Real storage mounts for the disk card: capacity and free space per
 # filesystem. The pseudo filesystems are not disks a model lives on, and
 # psutil's own filter is not enough for snaps (real loop devices with a
 # squashfs) — filtered by device and fstype here.

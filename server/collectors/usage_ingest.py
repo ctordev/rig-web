@@ -56,6 +56,15 @@ _last_cpu_err_log = 0.0
 # INSERT ... ON CONFLICT DO NOTHING, never a lost row.
 _SEEN_IDS: collections.deque = collections.deque(maxlen=4000)
 _SEEN_SET: set = set()
+# The engine re-offers its whole history (deque) every tick, and the strata
+# collector's slot map keeps a finished request's slot until it is evicted:
+# without this memory every slot request would stay a candidate on every
+# 5 s tick — two SELECT ... WHERE id IN (...) over the engine's whole slot
+# list. Ids whose slot is already journaled (inserted, backfilled or simply
+# stored) leave the candidate pool; a miss only costs one extra query, never
+# a lost slot. Same bounded deque+set pair as _SEEN_IDS.
+_SEEN_SLOT_IDS: collections.deque = collections.deque(maxlen=4000)
+_SEEN_SLOT: set = set()
 
 
 _worker_lock = threading.Lock()
@@ -459,6 +468,24 @@ _RESET_IDS_CAP = 10000
 _RESET_IDS: set = set()
 
 
+def _bound_reset_ids() -> None:
+    """Trim the fast-path memory of reset ids down to _RESET_IDS_CAP.
+
+    Without the cap the set would grow with every id a reset ever deleted
+    and never shrink (prune drops only aged-out rows). Eviction is safe:
+    the source of truth is the persistent reset_guard, this set is only the
+    fast path; an evicted id the engine offers again becomes a candidate
+    once more and is re-remembered from the guard table by the same query.
+    Victims are arbitrary: a set has no order, and the eviction order
+    matters nowhere.
+    """
+    if len(_RESET_IDS) <= _RESET_IDS_CAP:
+        return
+    victims = list(_RESET_IDS)[:len(_RESET_IDS) - _RESET_IDS_CAP]
+    for rid in victims:
+        _RESET_IDS.discard(rid)
+
+
 def _remember_reset_ids(con, model: str | None) -> set:
     """Persist the ids a reset is about to delete; merge, never replace.
 
@@ -492,6 +519,10 @@ def _forget_seen() -> None:
     longer has."""
     _SEEN_IDS.clear()
     _SEEN_SET.clear()
+    # the slot memory goes with it: the journal is empty, no slot is
+    # confirmed anymore
+    _SEEN_SLOT_IDS.clear()
+    _SEEN_SLOT.clear()
     # the slot map belongs to the strata collector (1 Hz telemetry); clear it
     # too so a request seen before the reset cannot re-enter with a stale path.
     # Best effort: its lock and dict are that module's private state (an
@@ -521,6 +552,22 @@ def _mark_seen(rid: str) -> None:
         _SEEN_SET.discard(_SEEN_IDS[0])
     _SEEN_IDS.append(rid)
     _SEEN_SET.add(rid)
+
+
+def _mark_slot_seen(rid: str) -> None:
+    """Mark a request's slot as journaled — the id leaves the candidate
+    pool of the next tick (bounded deque+set pair, eviction as in
+    _mark_seen).
+
+    Idempotent: a repeated mark must not append the id again, or the deque
+    and the set would drift apart (an eviction could drop an id still
+    present in the deque)."""
+    if rid in _SEEN_SLOT:
+        return
+    if len(_SEEN_SLOT_IDS) == _SEEN_SLOT_IDS.maxlen:
+        _SEEN_SLOT.discard(_SEEN_SLOT_IDS[0])
+    _SEEN_SLOT_IDS.append(rid)
+    _SEEN_SLOT.add(rid)
 
 
 def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple[int, list]:
@@ -602,11 +649,14 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
         # the in-memory set is a fast path for ids reset in this process.
         guard_ids: set = set()
         existing: dict = {}
-        # rows already seen with no new slot need no SQL at all; only
-        # candidates (new ids, or a late slot) hit the guard/requests lookups
+        # already-seen rows without a new slot need no SQL at all; only
+        # candidates reach the guard/requests queries (new ids, or a slot
+        # not journaled yet — _SEEN_SLOT)
         candidates = [row for row in rows
                       if row[0] not in _RESET_IDS
-                      and (row[0] not in _SEEN_SET or row[10] is not None)]
+                      and (row[0] not in _SEEN_SET
+                           or (row[10] is not None
+                               and row[0] not in _SEEN_SLOT))]
         ids = [row[0] for row in candidates]
         for i in range(0, len(ids), 500):
             chunk = ids[i:i + 500]
@@ -619,9 +669,14 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
                     f" WHERE id IN ({marks})", chunk):
                 existing[rid] = (mo, sl)
         _RESET_IDS.update(guard_ids)
+        _bound_reset_ids()
         hour_d: dict = {}
         model_d: dict = {}
         touched: set = set()
+        # ids whose slot is journaled by the end of the transaction
+        # (inserted, backfilled or already stored): they get the
+        # _mark_slot_seen mark only after the commit
+        slot_confirmed: list = []
         upsert = (
             "INSERT INTO requests(id, ts, model, prompt_tokens, reused,"
             " output_tokens, prompt_ms, decode_ms, duration_s, finish, slot)"
@@ -639,9 +694,14 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
                 # slot that arrived after the insert (and only while the
                 # stored slot is still NULL)
                 ex = existing.get(rid)
-                if row[10] is not None and ex is not None and ex[1] is None:
-                    con.execute(upsert, row)
-                    touched.add(ex[0])
+                if row[10] is not None and ex is not None:
+                    if ex[1] is None:
+                        con.execute(upsert, row)
+                        touched.add(ex[0])
+                    # the slot is journaled — just backfilled or always
+                    # stored: remember it so the id does not become a
+                    # candidate again next tick
+                    slot_confirmed.append(rid)
                 continue
             if rid in existing:
                 # journaled before this process (or earlier in this batch):
@@ -650,10 +710,16 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
                 if row[10] is not None and ex_slot is None:
                     con.execute(upsert, row)
                     touched.add(ex_mo)
+                if row[10] is not None:
+                    # the slot is journaled: backfilled now or always stored
+                    slot_confirmed.append(rid)
                 conflict_ids.append(rid)
                 continue
             con.execute(upsert, row)
             existing[rid] = (row[2], row[10])
+            if row[10] is not None:
+                # the insert itself carries the slot
+                slot_confirmed.append(rid)
             landed_ids.append(rid)
             _rid, ts, mo, p, ru, out, pms, dms, _dur, _fin, _slot = row
             _add_rollup_delta(hour_d, model_d, ts, mo, p, ru, out, pms, dms)
@@ -670,6 +736,8 @@ def _record_requests(model: str, reqs: list, slots: dict | None = None) -> tuple
         _mark_seen(rid)
     for rid in conflict_ids:
         _mark_seen(rid)
+    for rid in slot_confirmed:
+        _mark_slot_seen(rid)
     return result
 
 
@@ -727,7 +795,14 @@ def _cpu_power_w(now: float):
         tokens = line.split()
         if len(tokens) != 1:
             return None   # a shape this parser does not know: no guesswork
-        return float(tokens[0])
+        value = float(tokens[0])
+        # nan/inf are formally «a single number», but not a reading: landing
+        # in _add_energy and the energy table they would poison the
+        # aggregates until retention expires, and get_stats() sums them
+        # unchecked — JSONResponse (allow_nan=False) would then break the
+        # /api/stats answer. Same guard as in _nv_number/_timing: not
+        # finite — no reading.
+        return value if math.isfinite(value) else None
     except Exception:
         return None
 

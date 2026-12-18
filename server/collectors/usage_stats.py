@@ -11,7 +11,8 @@ import time
 import config
 
 from . import usage_ingest
-from .usage_ingest import _RESET_IDS, _forget_seen, _remember_reset_ids
+from .usage_ingest import _RESET_IDS, _bound_reset_ids, _forget_seen, \
+    _remember_reset_ids
 from .usage_store import _db, _db_lock, _set_meta
 
 
@@ -454,6 +455,7 @@ def reset(model: str | None = None) -> dict:
     # the guard rows are durable now; only then update the fast path (a
     # rollback must not leave ids blocked in memory)
     _RESET_IDS.update(guarded_ids)
+    _bound_reset_ids()
     _forget_seen()
     return out
 

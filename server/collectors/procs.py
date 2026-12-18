@@ -1,6 +1,6 @@
 """Process collector: the busiest and the heaviest processes.
 
-The dashboard's «Процессы» block filters and sorts in the browser, so the
+The dashboard's Processes block filters and sorts in the browser, so the
 collector publishes a union of the two top lists (by CPU and by memory)
 instead of every PID: ~600 rows twice a second would dwarf the snapshot on
 the SSE wire.

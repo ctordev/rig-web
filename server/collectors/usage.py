@@ -1,7 +1,7 @@
 """Usage & cost ledger: a persistent request journal + energy totals.
 
 The engine keeps the finished requests in a bounded deque (maxlen 500) and
-zeroes its counters on every restart; «Статистика» needs more than that.
+zeroes its counters on every restart; the Stats tab needs more than that.
 A 5 s worker samples the engine's history and the GPU/CPU power collectors
 into SQLite at data/usage.db (rsync-excluded: the journal survives deploys);
 API-equivalent cost is derived on read from the meta-table prices, so editing
@@ -155,15 +155,19 @@ from .usage_ingest import (
     _RETENTION_DAYS,
     _SEEN_IDS,
     _SEEN_SET,
+    _SEEN_SLOT,
+    _SEEN_SLOT_IDS,
     _SPEED_DIRTY,
     _add_energy,
     _add_rollup_delta,
+    _bound_reset_ids,
     _fake_state,
     _fetch_metrics,
     _forget_seen,
     _last_err_log,
     _log,
     _mark_seen,
+    _mark_slot_seen,
     _migrate_dirty_names,
     _migrate_model_names,
     _model_aliases,

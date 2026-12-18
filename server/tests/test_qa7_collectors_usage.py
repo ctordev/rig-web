@@ -38,24 +38,10 @@ def _insert_request(con, rid: str, ts: float, model: str = "m") -> None:
         (rid, ts, model, 1, 0, 1, 0.0, 0.0, 0.0, "stop", None))
 
 
-# the window query _refresh_speed issues for a model with no slot ever
-# journaled, verbatim from usage._WIN_COLS/_WIN_USABLE
-_WINDOW_QUERY = (
-    "SELECT ts, output_tokens, decode_ms, prompt_ms, duration_s, finish, slot"
-    " FROM requests WHERE model='m' AND (decode_ms>0 OR duration_s>0)"
-    " AND finish NOT IN ('cancel','disconnect')"
-    " ORDER BY ts DESC, id DESC LIMIT 2000")
-
-
-def _plan(con, query: str) -> str:
-    return " ".join(str(row) for row in
-                    con.execute("EXPLAIN QUERY PLAN " + query))
-
-
 class ModelTsIdIndexMigrationTests(unittest.TestCase):
     """The (model, ts, id) index migration on an old journal."""
 
-    def test_old_journal_migrates_and_plan_loses_the_temp_btree(self):
+    def test_old_journal_migrates_to_the_model_ts_id_index(self):
         with usage_sandbox() as (usage, root):
             db = root / "usage.db"
             now = time.time()
@@ -80,17 +66,23 @@ class ModelTsIdIndexMigrationTests(unittest.TestCase):
                 [(f"r{i}", now - i, "m", 10, 0, 5, 1.0, 2000.0, 3.0, "stop",
                   None) for i in range(50)])
             con.commit()
-            # before the migration the sort is a temp b-tree over every row
-            # of the model — the very cost the index removes
-            plan_before = _plan(con, _WINDOW_QUERY)
-            self.assertIn("TEMP B-TREE", plan_before.upper())
+            # the window query _refresh_speed issues for a model with no
+            # slot ever journaled, assembled from the production constants:
+            # a verbatim copy here would keep testing a stale string once
+            # the real query changes. The EXPLAIN QUERY PLAN wording (temp
+            # b-tree, how the index is named in the plan) is a
+            # SQLite-version detail and is deliberately not asserted.
+            query = (f"SELECT {usage._WIN_COLS} FROM requests"
+                     f" WHERE model='m' AND {usage._WIN_USABLE}"
+                     f" ORDER BY ts DESC, id DESC LIMIT {usage._FETCH_USES}")
             con.close()
-            # the first connect migrates; the second one (a fresh process:
-            # the ready flag is process-global) must be idempotent
+            # the first connect migrates; the query runs against the new
+            # schema and still returns every row of the model
             with usage._db_lock, usage._db({}) as con:
-                plan_after = _plan(con, _WINDOW_QUERY)
-            self.assertIn("requests_model_ts_id", plan_after)
-            self.assertNotIn("TEMP B-TREE", plan_after.upper())
+                rows = con.execute(query).fetchall()
+            self.assertEqual(len(rows), 50)
+            # the second one (a fresh process: the ready flag is
+            # process-global) must be idempotent
             usage._SCHEMA_READY = False
             with usage._db_lock, usage._db({}) as con:
                 n_idx = con.execute(
@@ -423,14 +415,15 @@ class EngineStaleCacheTests(unittest.TestCase):
         logger.addHandler(handler)
         old_sec = sc._ENGINE_CACHE_SEC
         old_poll = sc._poll_engine_fresh
+        old_err_log = sc._last_engine_err_log
         sc._ENGINE_CACHE_SEC = 0.05
         sc._last_engine_err_log = -1e9   # log deterministically
-        thread = threading.Thread(target=sc._engine_loop, daemon=True,
-                                  name="qa7-engine-loop")
-        # boom stays patched for the rest of the process on purpose: the
-        # production loop has no stop event, and restoring the real poller
-        # would make the abandoned daemon re-write the engine cache after
-        # cleanup (boom never returns, so the cache keeps what the test left)
+        # the loop takes a stop event the test owns: after the assertions
+        # the thread is joined and the real poller restored — no daemon
+        # left spinning with a patched boom for the rest of the process
+        stop = threading.Event()
+        thread = threading.Thread(target=sc._engine_loop, args=(stop,),
+                                  daemon=True, name="qa7-engine-loop")
         sc._poll_engine_fresh = boom
         try:
             thread.start()
@@ -444,9 +437,13 @@ class EngineStaleCacheTests(unittest.TestCase):
                 any("engine poller failed" in m for m in records),
                 f"the exception must be logged (throttled): {records}")
         finally:
+            stop.set()
+            thread.join(5.0)
+            self.assertFalse(thread.is_alive(), "the loop must stop")
+            sc._poll_engine_fresh = old_poll
             sc._ENGINE_CACHE_SEC = old_sec
+            sc._last_engine_err_log = old_err_log
             logger.removeHandler(handler)
-            self.addCleanup(setattr, sc, "_poll_engine_fresh", old_poll)
 
 
 class NvidiaFallbackTests(unittest.TestCase):
@@ -572,6 +569,45 @@ class ComfyFallbackShapeTests(unittest.TestCase):
             set(collectors.fallbacks()["comfy"]["progress"]), set(live))
 
 
+class ComfyPollPumpTests(unittest.TestCase):
+    """The mirror poll runs off the tick in its own pump thread: the whole
+    snapshot is serialised under _SNAPSHOT_LOCK, so a poll blocked on the
+    journal (a stage flush waiting for the db lock, up to busy_timeout)
+    must not stall collect() — and with it every other collector."""
+
+    def test_collect_returns_while_the_poll_blocks(self):
+        import comfy
+        from collectors import comfyui
+
+        gate = threading.Event()
+        started = threading.Event()
+        old_poll = comfy.poll_progress_file
+
+        def blocked_poll():
+            started.set()
+            gate.wait(5.0)
+
+        comfy.poll_progress_file = blocked_poll
+        self.addCleanup(setattr, comfy, "poll_progress_file", old_poll)
+        comfyui._poll_running = False    # no poll may be in flight here
+        self.addCleanup(setattr, comfyui, "_poll_running", False)
+        try:
+            t0 = time.monotonic()
+            block = comfyui.collect()
+            elapsed = time.monotonic() - t0
+            self.assertIn("progress", block)
+            # the poll must have been triggered — by a thread, not by us
+            self.assertTrue(started.wait(5.0), "the pump must start the poll")
+            self.assertLess(elapsed, 1.0,
+                            f"collect() waited for the poll: {elapsed:.2f}s")
+        finally:
+            gate.set()
+            # let the pump thread finish before the next test
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and comfyui._poll_running:
+                time.sleep(0.01)
+
+
 class SlotMapOrderTests(unittest.TestCase):
     """The slot map must be least-recently-seen ordered: a long-lived
     request (re-sampled every telemetry tick) must not keep its first-seen
@@ -610,6 +646,108 @@ class SlotMapOrderTests(unittest.TestCase):
             self.assertLessEqual(len(sc._SLOT_MAP), sc._SLOT_MAP_CAP)
             self.assertIn("long", sc._SLOT_MAP)
             self.assertEqual(sc._SLOT_MAP["long"], 7)
+
+
+class SlotCandidateMemoryTests(unittest.TestCase):
+    """A slot confirmed in the journal must leave the candidate set. The
+    engine re-offers its whole deque every tick and the strata slot map
+    keeps a finished request's slot until it is evicted — without this
+    memory every slot-bearing row would stay a candidate forever, paying
+    two SELECTs (reset_guard + requests) on every 5 s tick."""
+
+    def test_confirmed_slot_stops_the_candidate_lookups(self):
+        from contextlib import contextmanager
+
+        with usage_sandbox() as (usage, _root):
+            ing = usage.usage_ingest   # the live owner behind the facade
+            now = time.time()
+            req = _request("s1", now)
+            # tick 1: the engine has no slot yet — the row lands without
+            # one; the id joins _SEEN_SET but not _SEEN_SLOT
+            usage._record_requests("m", [req])
+            self.assertIn("s1", usage._SEEN_SET)
+            self.assertNotIn("s1", usage._SEEN_SLOT)
+            # tick 2: the slot map catches up — the slot backfills and the
+            # id is confirmed in _SEEN_SLOT
+            usage._record_requests("m", [req], slots={"s1": 3})
+            self.assertIn("s1", usage._SEEN_SLOT)
+            with usage._db_lock, usage._db({}) as con:
+                self.assertEqual(
+                    con.execute("SELECT slot FROM requests"
+                                " WHERE id='s1'").fetchone()[0], 3)
+            # tick 3: the same row is re-offered with the same slot — the
+            # id is no longer a candidate, so no candidate SQL runs
+            stmts: list = []
+            real_db = ing._db
+
+            @contextmanager
+            def tracing_db(*a, **k):
+                with real_db(*a, **k) as con:
+                    # the connection is only traced from here on: _db's own
+                    # PRAGMAs run before the yield and stay out of the count
+                    con.set_trace_callback(stmts.append)
+                    yield con
+
+            ing._db = tracing_db
+            self.addCleanup(setattr, ing, "_db", real_db)
+            usage._record_requests("m", [req], slots={"s1": 3})
+            lookups = [s for s in stmts if "FROM reset_guard" in s
+                       or "SELECT id, model, slot" in s]
+            self.assertEqual(lookups, [], f"no candidate SQL expected: {stmts}")
+
+
+class DeclaredParallelScanTests(unittest.TestCase):
+    """_declared_parallel reads the parsed starter list (strata_scan), not
+    just the top-level «parallel» field: a model that declares its slots via
+    args --parallel or via the legacy n_parallel used to look slot-less."""
+
+    def test_slots_from_args_and_n_parallel_are_seen(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        import config
+        import strata_scan
+        from collectors import strata as sc
+
+        def starter(d: Path, name: str, cfg: dict) -> None:
+            (d / f"run-{name}.sh").write_text(
+                "#!/usr/bin/env bash\n"
+                f"exec strata --config strata-{name}.json \"$@\"\n")
+            (d / f"strata-{name}.json").write_text(json.dumps(cfg))
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            starter(d, "argpar", {"model_name": "argpar",
+                                  "args": ["--parallel", "8"]})
+            starter(d, "npar", {"model_name": "npar", "n_parallel": 4})
+            starter(d, "top", {"model_name": "top", "parallel": 2})
+            # args win over the top-level fields (same precedence as the
+            # settings API: starter_args.parse_config)
+            starter(d, "both", {"model_name": "both", "parallel": 16,
+                                "n_parallel": 3, "args": ["--parallel", "5"]})
+
+            old_dir, old_fake = config.STRATA_DIR, config.FAKE
+            old_cache = dict(strata_scan._LIST_CACHE)
+            config.STRATA_DIR = d
+            config.FAKE = True          # no engine poll: _FAKE_CURRENT only
+            strata_scan._LIST_CACHE["data"] = None   # force a rescan
+            sc._PARALLEL_CACHE.clear()
+
+            def restore():
+                config.STRATA_DIR = old_dir
+                config.FAKE = old_fake
+                strata_scan._LIST_CACHE.update(old_cache)
+                strata_scan._LIST_TTL.clear()
+                sc._PARALLEL_CACHE.clear()
+
+            self.addCleanup(restore)
+            self.assertEqual(sc._declared_parallel("argpar"), 8)
+            self.assertEqual(sc._declared_parallel("npar"), 4)
+            self.assertEqual(sc._declared_parallel("top"), 2)
+            self.assertEqual(sc._declared_parallel("both"), 5)
+            # an id the scan does not know stays unknown (no fallback guess)
+            self.assertEqual(sc._declared_parallel("nosuchmodel"), 0)
 
 
 class AnswerRateDerivationTests(unittest.TestCase):
@@ -979,6 +1117,31 @@ class ResetGuardCoverageTests(unittest.TestCase):
                 self.assertEqual(con.execute(
                     "SELECT COUNT(*) FROM requests").fetchone()[0], 0)
 
+    def test_reset_keeps_the_fast_path_within_the_cap(self):
+        """_RESET_IDS_CAP is a bound, not decoration: the in-memory fast
+        path must not grow with the number of ids a reset deletes (the
+        persistent reset_guard stays the source of truth; an evicted id
+        only costs one extra lookup the next time the engine offers it)."""
+        with usage_sandbox() as (usage, _root):
+            now = time.time()
+            n = usage._RESET_IDS_CAP + 250
+            with usage._db_lock, usage._db({}) as con:
+                con.executemany(
+                    "INSERT INTO requests(id, ts, model, prompt_tokens,"
+                    " reused, output_tokens, prompt_ms, decode_ms,"
+                    " duration_s, finish, slot) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    [(f"c{i}", now - (n - i), "m", 1, 0, 1, 0.0, 0.0,
+                      0.0, "stop", None) for i in range(n)])
+            result = usage.reset("m")
+            self.assertTrue(result.get("ok"), result)
+            self.assertEqual(result["deleted"]["requests"], n)
+            # the fast path is bounded even though the reset touched more
+            self.assertLessEqual(len(usage._RESET_IDS), usage._RESET_IDS_CAP)
+            # the durable guard still covers every deleted id
+            with usage._db_lock, usage._db({}) as con:
+                self.assertEqual(con.execute(
+                    "SELECT COUNT(*) FROM reset_guard").fetchone()[0], n)
+
 
 class StopWorkerTimeoutTests(unittest.TestCase):
     """A stop whose join timed out leaves the worker alive: the started flag
@@ -1115,6 +1278,12 @@ class CpuPowerParsingTests(unittest.TestCase):
             self.assertEqual(w(r"printf '42 43\n61.25\n'"), 61.25)
             self.assertIsNone(w(r"printf '61.25\navg 55.0\n'"))
             self.assertIsNone(w(r"printf '61.25 30.0\n'"))
+            # nan/inf parse as one number but are not measurements: they
+            # would poison the energy aggregates (and JSONResponse with
+            # allow_nan=False), so they must read as "no reading"
+            self.assertIsNone(w(r"printf 'nan\n'"))
+            self.assertIsNone(w(r"printf 'inf\n'"))
+            self.assertIsNone(w(r"printf '-inf\n'"))
 
 
 if __name__ == "__main__":

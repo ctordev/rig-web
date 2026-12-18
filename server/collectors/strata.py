@@ -433,10 +433,15 @@ def _engine_snapshot() -> dict:
     return _poll_engine()          # cold start only
 
 
-def _engine_loop() -> None:
-    """Refresh the engine block off the hub tick, every _ENGINE_CACHE_SEC."""
+def _engine_loop(stop_event: threading.Event | None = None) -> None:
+    """Refresh the engine block off the hub tick, every _ENGINE_CACHE_SEC.
+
+    stop_event is for tests: the production thread lives with an event no
+    one ever sets (the daemon dies with the process), while a test loop can
+    be stopped instead of left spinning after the test."""
     global _last_engine_err_log
-    while True:
+    stop = stop_event if stop_event is not None else threading.Event()
+    while not stop.is_set():
         t0 = time.monotonic()
         try:
             result = _poll_engine_fresh()
@@ -455,7 +460,7 @@ def _engine_loop() -> None:
             if now - _last_engine_err_log > _ENGINE_LOG_SEC:
                 _last_engine_err_log = now
                 _log.exception("engine poller failed")
-        time.sleep(max(0.05, _ENGINE_CACHE_SEC - (time.monotonic() - t0)))
+        stop.wait(max(0.05, _ENGINE_CACHE_SEC - (time.monotonic() - t0)))
 
 
 def _conf_for_model(model_id):
@@ -491,6 +496,27 @@ def _config_field(conf, key):
         return 0
 
 
+def _scan_parallel(model_id: str) -> int:
+    """Slot count of the model from the parsed starter list (0 when unknown).
+
+    The list applies the same priority as the settings API and the Models
+    tab: an explicit --parallel in args wins over the top-level fields
+    (n_parallel is the old spelling), so a model whose slots come from args
+    or n_parallel no longer looks slot-less. When the list does not resolve
+    the model, the old path remains: the top-level «parallel» field of the
+    config itself."""
+    if not model_id:
+        return 0
+    try:
+        import strata_scan
+        item = strata_scan.find_model(model_id)
+        if item is not None:
+            return _as_int(item.get("parallel"))
+    except Exception:
+        pass
+    return _config_field(_conf_for_model(model_id), "parallel")
+
+
 def _declared_parallel(model_id: str) -> int:
     """Slots the model's starter config declares (0 when unknown).
 
@@ -498,7 +524,11 @@ def _declared_parallel(model_id: str) -> int:
     it in from the config JSON. The lookup walks the starter list and reads
     the file — cached per model id (ids come from the engine's own list, a
     handful), it runs once per model per TTL window instead of once per
-    second, yet a config edit on the rig surfaces within _PARALLEL_CACHE_SEC."""
+    second, yet a config edit on the rig surfaces within _PARALLEL_CACHE_SEC.
+
+    The value comes from the parsed starter list (_scan_parallel): the
+    top-level «parallel» field alone says nothing about --parallel in args
+    or n_parallel, so slot-carrying models there got a false «no slots»."""
     if not model_id:
         return 0
     now = time.monotonic()
@@ -506,7 +536,7 @@ def _declared_parallel(model_id: str) -> int:
         hit = _PARALLEL_CACHE.get(model_id)
         if hit is not None and now - hit[0] < _PARALLEL_CACHE_SEC:
             return hit[1]
-    par = _config_field(_conf_for_model(model_id), "parallel")
+    par = _scan_parallel(model_id)
     with _ENGINE_LOCK:
         _PARALLEL_CACHE[model_id] = (now, par)
     return par
@@ -518,7 +548,7 @@ def _fetch_telemetry():
     The same sanitized snapshot monitor.sh wraps (monitor.sh prefers this
     endpoint itself); a direct GET skips the shell+python startup (~0.16 s)
     per sample. None on any failure or schema mismatch — the view degrades
-    to «монитор недоступен».
+    to «monitor unavailable».
     """
     try:
         req = urllib.request.Request(config.STRATA_TELEMETRY, method="GET")
@@ -743,7 +773,7 @@ def collect() -> dict:
     # for shape parity with a null reading, and the hub (events.py) stamps
     # the live guard onto every snapshot it broadcasts, serves via /api/state
     # and feeds to history: the hub is the only place that knows both sides.
-    # The UI still draws its pending row from this field, so «отменить»
+    # The UI still draws its pending row from this field, so «cancel»
     # (which clears the tab-local wait only) can never hide a load the
     # backend still guards.
     engine["loading"] = None
