@@ -26,7 +26,7 @@ def create_session(loop) -> int:
         raise
     except Exception as exc:
         _finish_session_reservation(sid, None)
-        raise TermError(f"не удалось создать pty-сессию: {exc}") from exc
+        raise TermError(f"cannot create a pty session: {exc}") from exc
     _finish_session_reservation(sid, session)
     _log.info("term: session %s started (pid %s)", sid,
               getattr(session, "pid", "?"))
@@ -61,20 +61,21 @@ def kill_session(sid: int) -> bool:
 def restart_session(sid: int, loop) -> int:
     """Kill a session and start a replacement atomically.
 
-    Старая сессия удаляется из реестра и слот резервируется под замену в
-    одной критической секции: два параллельных restart не создадут две
-    замены, а create не уведёт зарезервированный слот.  Старый shell
-    завершается уже после этого, вне _session_lock.
+    The old session is removed from the registry and the replacement's slot
+    is reserved in ONE critical section: two parallel restarts cannot create
+    two replacements, and create cannot steal the reserved slot. The old
+    shell is terminated after that, outside _session_lock.
     """
     with _session_lock:
         old = _SESSIONS.get(sid)
         if old is None or old.closed:
-            raise TermNotFound(f"сессия {sid} не найдена")
+            raise TermNotFound(f"session {sid} not found")
         del _SESSIONS[sid]
         try:
             new_sid = _reserve_session_locked()
         except Exception:
-            _SESSIONS[sid] = old  # откат: лимит важнее, старая ещё жива
+            _SESSIONS[sid] = old  # rollback: the limit matters more, the old
+            # session is still alive
             raise
     try:
         old.close(json.dumps({"type": "exit"}))
@@ -88,7 +89,7 @@ def restart_session(sid: int, loop) -> int:
         raise
     except Exception as exc:
         _finish_session_reservation(new_sid, None)
-        raise TermError(f"не удалось создать pty-сессию: {exc}") from exc
+        raise TermError(f"cannot create a pty session: {exc}") from exc
     _finish_session_reservation(new_sid, session)
     _log.info("term: session %s restarted as %s (pid %s)",
               sid, new_sid, getattr(session, "pid", "?"))
@@ -96,19 +97,19 @@ def restart_session(sid: int, loop) -> int:
 
 
 def close_all() -> None:
-    """Закрыть все сессии реестра — teardown при остановке сервера.
+    """Close every session in the registry — teardown at server shutdown.
 
-    rig-web.service имеет KillMode=process: systemd при `systemctl
-    restart` не трогает cgroup, а закрытие pty-master шлёт SIGHUP только
-    foreground-группе — фоновые job'ы shell-сессии переживали бы рестарт.
-    close_all() делает это невозможным: для каждой сессии — сигналы
-    close() плюс немедленный SIGKILL-sweep её job'ов (рейперу с его
-    грейс-периодом при остановке уже не дождаться).
+    rig-web.service has KillMode=process: systemd does not touch the cgroup
+    on `systemctl restart`, and closing the pty master sends SIGHUP only to
+    the foreground group — background jobs of a shell session would survive
+    the restart. close_all() makes that impossible: for every session it
+    runs the close() signals plus an immediate SIGKILL sweep of its jobs
+    (the reaper with its grace period would never get there during a stop).
 
-    Идемпотентна (повторный вызов видит пустой/закрытый реестр; close()
-    сам снимает сессию с учёта) и не падает на ошибке отдельной сессии.
-    Проходы по /proc блокирующие: вызывающий (lifespan teardown) должен
-    делать это из threadpool, а не на event loop."""
+    Idempotent (a repeat call sees an empty/closed registry; close() itself
+    unregisters the session) and does not fail on a single session's error.
+    The /proc sweeps are blocking: the caller (lifespan teardown) must run
+    this from a threadpool, not on the event loop."""
     with _session_lock:
         sessions = list(_SESSIONS.values())
     for session in sessions:

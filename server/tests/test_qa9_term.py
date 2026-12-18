@@ -7,12 +7,15 @@ is unchanged (close_all: close + sweep, one failure tolerated,
 idempotent); the _Client window drops the oldest data on budget overrun,
 truncates oversized pushes, pins control frames and the close sentinel.
 
-Только stdlib unittest; сети нет. Реальный pty — один короткий живой
-прогон (create/get/kill), остальное на фейках и без sleep-гонок.
+stdlib unittest only; no network. Real pty — short live runs
+(create/get/kill, output batching, closed sessions); everything else runs
+on fakes, without sleep races.
 """
 import asyncio
+import collections
 import json
 import os
+import tempfile
 import threading
 import unittest
 from unittest import mock
@@ -37,7 +40,8 @@ class FacadeTests(unittest.TestCase):
     """term.py must keep exporting everything app.py and the tests use."""
 
     def test_facade_exports_the_public_names(self):
-        for name in ("TermSession", "TermError", "TermLimitError", "TermNotFound",
+        for name in ("TermSession", "TermError", "TermLimitError",
+                     "TermClientLimitError", "TermNotFound",
                      "create_session", "get_session", "list_sessions",
                      "kill_session", "restart_session", "close_all",
                      "run_session"):
@@ -109,7 +113,11 @@ class _RecordingWS:
     def __init__(self, fail_sends=False):
         self.frames = []  # ("text", str) / ("bytes", bytes), in order
         self.close_calls = 0
+        self.close_code = None
         self.fail_sends = fail_sends
+
+    async def accept(self):
+        pass
 
     async def send_text(self, text):
         if self.fail_sends:
@@ -121,8 +129,9 @@ class _RecordingWS:
             raise RuntimeError("transport gone")
         self.frames.append(("bytes", data))
 
-    async def close(self):
+    async def close(self, code=1000, reason=None):
         self.close_calls += 1
+        self.close_code = code
 
 
 class ClientWindowTests(unittest.TestCase):
@@ -136,7 +145,7 @@ class ClientWindowTests(unittest.TestCase):
         push() re-reads them on every call.
         """
         ws = _RecordingWS()
-        return term_client._Client(ws, asyncio.get_running_loop()), ws
+        return term_client._Client(ws), ws
 
     def test_frame_order_survives_the_queue(self):
         async def scenario():
@@ -276,14 +285,16 @@ class ClientWindowTests(unittest.TestCase):
     def test_queued_bytes_account_for_utf8_text(self):
         async def scenario():
             client, ws = self._client()
-            client.push("привет")  # 6 chars, 12 bytes in utf-8
+            # 6 chars, 12 bytes in utf-8: any multibyte text works, the
+            # glyphs themselves are not the point
+            client.push("éééééé")
             self.assertEqual(client._outq.bytes, 12)
             client.push(b"12345")
             self.assertEqual(client._outq.bytes, 17)
             client.request_close(None)
             await client._sender
             self.assertEqual(client._outq.bytes, 0)  # popleft accounting
-            self.assertEqual(ws.frames, [("text", "привет"),
+            self.assertEqual(ws.frames, [("text", "éééééé"),
                                          ("bytes", b"12345")])
 
         asyncio.run(scenario())
@@ -291,12 +302,55 @@ class ClientWindowTests(unittest.TestCase):
     def test_a_dead_transport_detaches_the_client(self):
         async def scenario():
             ws = _RecordingWS(fail_sends=True)
-            client = term_client._Client(ws, asyncio.get_running_loop())
+            client = term_client._Client(ws)
             client.push(b"data")
             client.request_close("bye")
             await client._sender  # the first send fails: the sender stops
             self.assertEqual(ws.frames, [])  # "bye" never reached the socket
             self.assertEqual(ws.close_calls, 1)  # the finally still closes
+
+        asyncio.run(scenario())
+
+    def test_ws_close_is_single_shot(self):
+        # stop() and the _send_loop finally may call _close_ws together:
+        # the socket gets closed exactly once
+        async def scenario():
+            client, ws = self._client()
+            await client._close_ws()
+            await client._close_ws()
+            self.assertEqual(ws.close_calls, 1)
+
+        asyncio.run(scenario())
+
+    def test_stop_and_sender_close_the_socket_once(self):
+        async def scenario():
+            client, ws = self._client()
+            client.push(b"data")
+            await asyncio.sleep(0)  # the sender has started and waits on _wake
+            client.stop()  # the detach path: cancel the sender + close the socket
+            try:
+                await client._sender
+            except asyncio.CancelledError:
+                pass
+            await asyncio.sleep(0)  # stop()'s close() task finishes even with
+            # the sender's finally — no second close happens
+            self.assertEqual(ws.close_calls, 1)
+
+        asyncio.run(scenario())
+
+    def test_chunk_cap_never_drops_the_close_sentinel(self):
+        async def scenario():
+            client, ws = self._client()
+            # the sentinel at the head of an overloaded queue: the chunk cap
+            # never drops it (in the normal flow you cannot get here — push()
+            # returns at once after close — this checks the backup guard)
+            client._outq.push(_CLOSE, 0, pinned=True)
+            with mock.patch.object(term_client, "_OUT_QUEUE_MAX", 1):
+                client.push(b"y")
+                self.assertIn(_CLOSE, client._outq.snapshot())
+            client.request_close(None)
+            await client._sender  # the sender closes on the sentinel
+            self.assertEqual(ws.close_calls, 1)
 
         asyncio.run(scenario())
 
@@ -340,7 +394,7 @@ class RegistryLifecycleTests(unittest.TestCase):
         term._SESSIONS.update(self._saved)
 
     def test_empty_registry_is_safe(self):
-        term.close_all()  # не падает
+        term.close_all()  # does not raise
 
     def test_close_all_closes_and_sweeps_every_session(self):
         a = _FakeSession(1)
@@ -351,14 +405,14 @@ class RegistryLifecycleTests(unittest.TestCase):
         self.assertEqual((a.close_calls, b.close_calls), (1, 1))
         self.assertEqual((a.sweep_calls, b.sweep_calls), (1, 1))
         self.assertEqual(term._SESSIONS, {})
-        # клиентам уходит exit-фрейм (те же действия, что и у kill_session)
+        # clients get the exit frame (same as kill_session does)
         self.assertEqual(json.loads(a.exit_texts[0]), {"type": "exit"})
 
     def test_close_all_is_idempotent(self):
         a = _FakeSession(1)
         term._SESSIONS[1] = a
         term.close_all()
-        term.close_all()  # реестр уже пуст: повтор — no-op
+        term.close_all()  # the registry is already empty: a no-op
         self.assertEqual(a.close_calls, 1)
         self.assertEqual(a.sweep_calls, 1)
 
@@ -367,11 +421,11 @@ class RegistryLifecycleTests(unittest.TestCase):
         good = _FakeSession(2)
         term._SESSIONS[1] = bad
         term._SESSIONS[2] = good
-        term.close_all()  # не должно бросить
+        term.close_all()  # must not raise
         self.assertEqual(good.close_calls, 1)
         self.assertEqual(good.sweep_calls, 1)
-        self.assertEqual(bad.sweep_calls, 0)  # close() упал — sweep пропущен
-        # неудачная сессия остаётся в реестре: следующий вызов повторит
+        self.assertEqual(bad.sweep_calls, 0)  # close() raised — sweep skipped
+        # the failed session stays in the registry: the next call retries it
         term.close_all()
         self.assertEqual(bad.close_calls, 2)
 
@@ -383,7 +437,7 @@ class RegistryLifecycleTests(unittest.TestCase):
         self.assertIsNone(term.get_session(999))
         s.closed = True
         self.assertEqual(term.list_sessions(), [{"id": 5, "alive": False}])
-        self.assertIsNone(term.get_session(5))  # закрытая сессия не видна
+        self.assertIsNone(term.get_session(5))  # a closed session is invisible
 
     def test_kill_session_closes_and_forgets(self):
         s = _FakeSession(7)
@@ -402,7 +456,198 @@ class RegistryLifecycleTests(unittest.TestCase):
             with self.assertRaises(term.TermLimitError):
                 term.create_session(None)
         self.assertEqual(list(term._SESSIONS), [1])
-        self.assertEqual(term_session._session_starting, 0)  # ничего не зависло
+        self.assertEqual(term_session._session_starting, 0)  # nothing left reserved
+
+
+# --------------------------------------------------- per-session client limit
+class AttachLimitTests(unittest.TestCase):
+    """The number of WS clients per session is capped
+    (RIG_WEB_MAX_TERM_CLIENTS): the check runs BEFORE _Client is created,
+    the refusal is TermClientLimitError (error frame and code 1013 from
+    run_session), with neither a queue nor a sender task started."""
+
+    def _bare_session(self) -> term_session.TermSession:
+        """A session without fork: attach touches only registry fields."""
+        session = term_session.TermSession.__new__(term_session.TermSession)
+        session.sid = 42
+        session.closed = False
+        session._ring = collections.deque()
+        session._clients = []
+        session._clients_lock = threading.Lock()
+        return session
+
+    def test_limit_refuses_before_creating_a_client(self):
+        async def scenario():
+            session = self._bare_session()
+            with mock.patch.object(term_session, "_MAX_TERM_CLIENTS", 1):
+                client = session.attach(_RecordingWS())
+                self.assertEqual(len(session._clients), 1)
+                refused = _RecordingWS()
+                with mock.patch.object(term_session, "_Client") as ctor:
+                    with self.assertRaises(term_session.TermClientLimitError):
+                        session.attach(refused)
+                    # the refusal creates neither a queue nor a sender task
+                    ctor.assert_not_called()
+                self.assertEqual(len(session._clients), 1)
+                self.assertFalse(refused.close_calls)  # attach does not touch the socket
+            session.detach(client)
+
+        asyncio.run(scenario())
+
+    def test_run_session_refuses_with_error_frame_and_1013(self):
+        async def scenario():
+            session = self._bare_session()
+            term._SESSIONS[42] = session
+            self.addCleanup(term._SESSIONS.pop, 42, None)
+            with mock.patch.object(term_session, "_MAX_TERM_CLIENTS", 1):
+                holder = session.attach(_RecordingWS())  # the only slot is taken
+                ws = _RecordingWS()
+                await term.run_session(ws, 42)
+                self.assertEqual(len(ws.frames), 1)
+                self.assertEqual(ws.frames[0][0], "text")
+                frame = json.loads(ws.frames[0][1])
+                self.assertEqual(frame["type"], "error")
+                self.assertEqual(frame["code"], 429)
+                self.assertIn("terminal windows", frame["error"])
+                self.assertEqual(ws.close_code, 1013)
+            session.detach(holder)
+
+        asyncio.run(scenario())
+
+
+# ------------------------------------------------------------ output batching
+def _quiet_shell() -> str:
+    """Path to a "shell" script that prints nothing and never exits on its
+    own: a live pty session without prompt noise in the output ring."""
+    fd, path = tempfile.mkstemp(prefix="rig-web-quiet-shell-")
+    with os.fdopen(fd, "w") as fh:
+        fh.write("#!/bin/sh\nexec sleep 30\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+class OutputBatchingTests(unittest.TestCase):
+    """The reader thread hands pty output to the loop in bounded batches: at
+    most one callback queued on the loop, dispatch by volume or by time."""
+
+    def setUp(self):
+        self._saved = dict(term._SESSIONS)
+        term._SESSIONS.clear()
+        self.addCleanup(self._restore)
+        self._shell = _quiet_shell()
+        self.addCleanup(os.unlink, self._shell)
+
+    def _restore(self):
+        term.close_all()  # clean up live sessions if the test bailed out
+        term._SESSIONS.clear()
+        term._SESSIONS.update(self._saved)
+
+    def test_many_chunks_come_as_one_batch(self):
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            with mock.patch.dict(os.environ, {"SHELL": self._shell}):
+                sid = await run_in_threadpool(term.create_session, loop)
+            session = term.get_session(sid)
+            with mock.patch.object(term_session, "_DISPATCH_BATCH_BYTES", 100):
+                for _ in range(50):
+                    session._queue_output(b"x")
+                # still on the loop thread: no callback has run yet
+                self.assertEqual(len(session._ring), 0)
+                self.assertEqual(session._out_buf_bytes, 50)
+                self.assertTrue(session._out_sched)
+                await asyncio.sleep(0)  # yield to the loop: the batch goes to _dispatch
+                # 50 chunks — ONE ring entry, not fifty
+                self.assertEqual(session._ring_bytes, 50)
+                self.assertEqual(len(session._ring), 1)
+                self.assertEqual(session._ring[0], b"x" * 50)
+                self.assertFalse(session._out_sched)
+
+        asyncio.run(scenario())
+
+    def test_batch_keeps_order_and_reaches_clients(self):
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            with mock.patch.dict(os.environ, {"SHELL": self._shell}):
+                sid = await run_in_threadpool(term.create_session, loop)
+            session = term.get_session(sid)
+            ws = _RecordingWS()
+            client = session.attach(ws)
+            with mock.patch.object(term_session, "_DISPATCH_BATCH_BYTES", 1000):
+                session._queue_output(b"abc")
+                session._queue_output(b"def")
+                await asyncio.sleep(0)
+            # the batch reached the client as one block, chunk order preserved
+            # (the sender may have already drained the queue — both paths count)
+            queued = client._outq.snapshot()
+            sent = [data for kind, data in ws.frames if kind == "bytes"]
+            self.assertEqual(queued + sent, [b"abcdef"])
+            session.detach(client)
+
+        asyncio.run(scenario())
+
+
+# ------------------------------------------- registration of a closed session
+class ClosedSessionRegistrationTests(unittest.TestCase):
+    """Registration and close must not leave a dead entry: a session that
+    died before registration never enters the registry, and a repeat
+    close() (and close_all()) still removes the entry from it."""
+
+    def setUp(self):
+        self._saved = dict(term._SESSIONS)
+        term._SESSIONS.clear()
+        self.addCleanup(self._restore)
+        self._shell = _quiet_shell()
+        self.addCleanup(os.unlink, self._shell)
+
+    def _restore(self):
+        term.close_all()  # clean up live sessions if the test bailed out
+        term._SESSIONS.clear()
+        term._SESSIONS.update(self._saved)
+
+    def test_repeat_close_still_unregisters(self):
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            with mock.patch.dict(os.environ, {"SHELL": self._shell}):
+                sid = await run_in_threadpool(term.create_session, loop)
+            session = term.get_session(sid)
+            session.close()
+            self.assertNotIn(sid, term._SESSIONS)
+            # a stale entry (a closed session made it into the registry): the
+            # repeat close() must remove it, not exit on the early flag
+            term._SESSIONS[sid] = session
+            session.close()
+            self.assertNotIn(sid, term._SESSIONS)
+
+        asyncio.run(scenario())
+
+    def test_finish_reservation_skips_a_closed_session(self):
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            with mock.patch.dict(os.environ, {"SHELL": self._shell}):
+                sid = await run_in_threadpool(term.create_session, loop)
+            session = term.get_session(sid)
+            session.close()
+            self.assertNotIn(sid, term._SESSIONS)
+            # race: _finish_session_reservation runs only AFTER close()
+            term_session._finish_session_reservation(sid, session)
+            self.assertNotIn(sid, term._SESSIONS)
+            self.assertEqual(term_session._session_starting, 0)
+
+        asyncio.run(scenario())
+
+    def test_close_all_clears_a_stale_closed_entry(self):
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            with mock.patch.dict(os.environ, {"SHELL": self._shell}):
+                sid = await run_in_threadpool(term.create_session, loop)
+            session = term.get_session(sid)
+            session.close()
+            term._SESSIONS[sid] = session  # a stale entry
+            term.close_all()  # teardown must remove it, not skip it
+            self.assertNotIn(sid, term._SESSIONS)
+            self.assertEqual(term.list_sessions(), [])
+
+        asyncio.run(scenario())
 
 
 class RealSessionTests(unittest.TestCase):
@@ -414,15 +659,15 @@ class RealSessionTests(unittest.TestCase):
         self.addCleanup(self._restore)
 
     def _restore(self):
-        term.close_all()  # подчистить живые сессии, если тест оборвался
+        term.close_all()  # clean up live sessions if the test bailed out
         term._SESSIONS.clear()
         term._SESSIONS.update(self._saved)
 
     def test_create_get_kill_cycle(self):
         async def scenario():
             loop = asyncio.get_running_loop()
-            # pty.fork + threads — блокирующая работа: как в проде, из
-            # threadpool (SHELL=/bin/sh — без профильных скриптов)
+            # pty.fork + threads are blocking work: as in production, from
+            # the threadpool (SHELL=/bin/sh — no profile scripts)
             with mock.patch.dict(os.environ, {"SHELL": "/bin/sh"}):
                 sid = await run_in_threadpool(term.create_session, loop)
                 session = term.get_session(sid)
@@ -430,7 +675,8 @@ class RealSessionTests(unittest.TestCase):
                 self.assertEqual(term.list_sessions(),
                                  [{"id": sid, "alive": True}])
                 await run_in_threadpool(term.kill_session, sid)
-                # close() синхронный: флаг и съём с учёта — без гонок
+                # close() is synchronous: the flag and the unregistration
+                # happen without races
                 self.assertIsNone(term.get_session(sid))
                 self.assertNotIn(sid, term._SESSIONS)
                 self.assertTrue(session.closed)

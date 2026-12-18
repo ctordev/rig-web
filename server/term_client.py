@@ -52,9 +52,8 @@ class _Client:
     drains both before shutting the socket down.
     """
 
-    def __init__(self, ws: WebSocket, loop):
+    def __init__(self, ws: WebSocket):
         self.ws = ws
-        self.loop = loop
         self.dropped = False
         # the byte budget and the drop-oldest eviction live in BoundedQueue;
         # data frames ride unpinned, control frames and the close sentinel
@@ -62,7 +61,10 @@ class _Client:
         self._outq: BoundedQueue = BoundedQueue(_OUT_MAX_BYTES)
         self._wake = asyncio.Event()
         self._close_queued = False
-        self._sender = loop.create_task(self._send_loop())
+        # ws.close() is one-shot: stop() and the _send_loop finally may both
+        # ask for it — the socket gets closed exactly once
+        self._ws_closed = False
+        self._sender = asyncio.get_running_loop().create_task(self._send_loop())
 
     @staticmethod
     def _size(item) -> int:
@@ -82,13 +84,15 @@ class _Client:
         if evicted and not self.dropped:
             self.dropped = True
             _log.warning("term: client behind, dropping oldest output")
-        # вторичный предел на число чанков: защита от потока крошечных
-        # control/пустых кадров, которые байтовый бюджет не ловит
+        # secondary cap on the chunk count: guards against a stream of tiny
+        # control/empty frames the byte budget does not catch
         while len(self._outq) > _OUT_QUEUE_MAX:
             # popleft() takes the head whatever it is: the close sentinel
-            # must survive, and data frames (the unpinned ones) ride at the
-            # head until the close sequence is queued
-            if self._outq and self._outq.snapshot()[0] is _CLOSE:
+            # must survive (it only enters the queue via request_close(),
+            # after which push() returns at once — this check is a backup).
+            # The head is read from the deque directly: snapshot() would
+            # copy the whole queue on every chunk of a chatty session.
+            if self._outq._items[0][0] is _CLOSE:
                 break
             self._outq.popleft()
         self._wake.set()
@@ -129,10 +133,10 @@ class _Client:
             await self._close_ws()
 
     async def keepalive(self) -> bool:
-        """Поставить no-op кадр в очередь отправителя, не конкурируя с ним.
+        """Queue a no-op frame in the sender's queue without racing it.
 
-        Кадр проходит через ту же упорядоченную очередь; реальную смерть
-        транспорта определяет sender/uvicorn ping.
+        The frame rides the same ordered queue; the actual transport death
+        is detected by the sender / uvicorn ping.
         """
         if self._sender.done() or self._close_queued:
             return False
@@ -155,6 +159,10 @@ class _Client:
             pass
 
     async def _close_ws(self) -> None:
+        # one-shot: stop() and the _send_loop finally may call together
+        if self._ws_closed:
+            return
+        self._ws_closed = True
         try:
             await self.ws.close()
         except Exception:

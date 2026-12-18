@@ -44,8 +44,8 @@ from fastapi.concurrency import run_in_threadpool
 from term_client import _bridge
 from term_registry import (close_all, create_session, get_session, kill_session,
                            list_sessions, restart_session)
-from term_session import (TermError, TermLimitError, TermNotFound, TermSession,
-                          _SESSIONS, _session_lock)
+from term_session import (TermClientLimitError, TermError, TermLimitError,
+                          TermNotFound, TermSession, _SESSIONS, _session_lock)
 
 _log = logging.getLogger("rig-web.term")
 
@@ -68,7 +68,8 @@ async def run_session(ws: WebSocket, sid: int | None) -> None:
             if session is None:
                 _log.warning("term: ws attach to dead session %s", sid)
                 await ws.send_text(json.dumps(
-                    {"type": "error", "error": f"сессия {sid} не существует или завершилась"}))
+                    {"type": "error", "error":
+                        f"session {sid} does not exist or has already ended"}))
                 await ws.close()
                 return
         if session is None:
@@ -79,7 +80,8 @@ async def run_session(ws: WebSocket, sid: int | None) -> None:
             new_sid = await run_in_threadpool(create_session, loop)
             session = get_session(new_sid)
             if session is None:
-                raise TermError(f"сессия {new_sid} исчезла сразу после создания")
+                raise TermError(
+                    f"session {new_sid} vanished right after creation")
     except TermLimitError as exc:
         _log.warning("term: session limit reached: %s", exc)
         try:
@@ -106,12 +108,12 @@ async def run_session(ws: WebSocket, sid: int | None) -> None:
             pass
         return
     except Exception as exc:
-        # не assert/пустой traceback наружу: любая неожиданная ошибка setup
-        # превращается в error-фрейм
+        # no assert / bare traceback escapes: any unexpected setup failure
+        # becomes an error frame instead
         _log.exception("term: unexpected session setup failure")
         try:
             await ws.send_text(json.dumps(
-                {"type": "error", "error": f"не удалось открыть сессию: {exc}"}))
+                {"type": "error", "error": f"cannot open session: {exc}"}))
         except Exception:
             pass
         try:
@@ -119,7 +121,23 @@ async def run_session(ws: WebSocket, sid: int | None) -> None:
         except Exception:
             pass
         return
-    client = session.attach(ws, asyncio.get_running_loop())
+    try:
+        client = session.attach(ws)
+    except TermClientLimitError as exc:
+        # per-session window limit: refuse before the bridge — the socket
+        # gets an error frame and code 1013 (retry later), same as on the
+        # session limit; no _Client was created (see TermSession.attach)
+        _log.warning("term: client limit reached (sid %s): %s", sid, exc)
+        try:
+            await ws.send_text(json.dumps(
+                {"type": "error", "code": 429, "error": str(exc)}))
+        except Exception:
+            pass
+        try:
+            await ws.close(code=1013)
+        except Exception:
+            pass
+        return
     try:
         await _bridge(ws, session, client)
     finally:

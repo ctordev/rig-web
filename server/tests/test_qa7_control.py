@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Control plane: term.close_all, vpn, strata guards, engine_stream pump.
 
-close_all() разбирает реестр сессий при остановке сервера; vpn парсит
-рукопожатия, берёт лок на всю toggle-операцию и валидирует имя
-интерфейса; strata истекает guard'ами _starting/_stopping через один
-параметризованный хелпер и пожинает Popen стартера; pump engine_stream
-выгребает прирост за тик до TICK_MAX_BYTES.
+close_all() tears the session registry down at server shutdown; vpn parses
+handshakes, takes the lock for the whole toggle operation and validates the
+interface name; strata expires the _starting/_stopping guards through one
+parameterized helper and reaps the starter's Popen; the engine_stream pump
+drains the per-tick growth up to TICK_MAX_BYTES.
 
-Только stdlib unittest; сети, настоящего wg и настоящих стартеров нет:
-subprocess.run под моком, дети — тривиальные процессы-маркеры.
+stdlib unittest only; no network, no real wg, no real starters:
+subprocess.run is mocked, the children are trivial marker processes.
 """
 import json
 import os
@@ -35,8 +35,8 @@ import strata  # noqa: E402
 import term  # noqa: E402
 import vpn  # noqa: E402
 
-# Пример plain-вывода `wg show wg0` при поднятом интерфейсе с одним пиром
-# и свежим рукопожатием (формат wireguard-tools, ед. число «handshake»).
+# Sample plain output of `wg show wg0` with the interface up, one peer and
+# a fresh handshake (wireguard-tools format, singular unit "handshake").
 _PLAIN_UP = """interface: wg0
   public key: srvkey=
   private key: (hidden)
@@ -52,7 +52,7 @@ peer: peerkey==
 
 
 class HandshakeParsingTests(unittest.TestCase):
-    """Разбор dump-вывода и plain-длительностей «N unit(s) ago»."""
+    """Parsing of the dump output and the plain «N unit(s) ago» durations."""
 
     def test_parse_handshake_age_plain_durations(self):
         cases = {
@@ -63,7 +63,7 @@ class HandshakeParsingTests(unittest.TestCase):
             "3 minutes, 5 seconds ago": 185.0,
             "2 hours, 3 minutes ago": 7380.0,
             "1 day, 2 hours, 3 minutes, 4 seconds ago": 93784.0,
-            # точка в конце — от неё мы не зависим
+            # a trailing dot — we do not depend on it
             "1 minute, 23 seconds ago.": 83.0,
         }
         for text, expected in cases.items():
@@ -71,14 +71,14 @@ class HandshakeParsingTests(unittest.TestCase):
                 self.assertEqual(vpn._parse_handshake_age(text), expected)
 
     def test_parse_handshake_age_never_and_garbage(self):
-        for text in ("Never", "never", "", "   ", "мусор без единиц", "42"):
+        for text in ("Never", "never", "", "   ", "garbage without units", "42"):
             with self.subTest(text=text):
                 self.assertIsNone(vpn._parse_handshake_age(text))
 
     def test_parse_handshakes_dump(self):
         text = ("abc123==\t1700000000\n"
-                "def456==\t0\n"          # 0 = никогда
-                "строка без epoch\n"      # битая — пропускается
+                "def456==\t0\n"          # 0 = never
+                "line without an epoch\n"  # broken — skipped
                 "\n")
         self.assertEqual(vpn._parse_handshakes_dump(text),
                          {"abc123==": 1700000000, "def456==": 0})
@@ -87,17 +87,17 @@ class HandshakeParsingTests(unittest.TestCase):
         self.assertEqual(vpn._parse_handshakes_dump(""), {})
 
     def test_parse_handshakes_dump_format_mismatch(self):
-        # вывод с текстом и нулём разобранных строк — формат не тот, а не
-        # «нет пиров»: None отправляет status() на запасной plain-разбор
+        # output with text and zero parsed lines: the format is wrong, not
+        # "no peers" — None sends status() to the plain fallback
         self.assertIsNone(
             vpn._parse_handshakes_dump("peerkey== not-an-epoch\n"))
-        self.assertIsNone(vpn._parse_handshakes_dump("garbage\nещё мусор\n"))
-        # пустой/пробельный вывод (пир отсутствует вовсе) — по-прежнему {}
+        self.assertIsNone(vpn._parse_handshakes_dump("garbage\nmore garbage\n"))
+        # empty/whitespace output (the peer is absent entirely) is still {}
         self.assertEqual(vpn._parse_handshakes_dump("   \n"), {})
 
 
 class StatusHandshakeTests(unittest.TestCase):
-    """status() берёт возраст из dump-режима, plain — запасной путь."""
+    """status() takes the age from the dump mode; plain is the fallback."""
 
     def setUp(self):
         vpn._CACHE.update(ts=0.0, data=None)
@@ -120,7 +120,7 @@ class StatusHandshakeTests(unittest.TestCase):
             return vpn.status()
 
     def test_dump_is_primary_path(self):
-        # plain говорит «Never», dump даёт настоящий epoch — должен победить dump
+        # plain says «Never», dump gives the real epoch — dump must win
         epoch = int(time.time()) - 83
         st = self._status(_PLAIN_UP.replace("5 seconds ago", "Never"),
                           f"peerkey==\t{epoch}\n")
@@ -128,7 +128,8 @@ class StatusHandshakeTests(unittest.TestCase):
         self.assertAlmostEqual(st["handshake_age_s"], 83.0, delta=2)
 
     def test_plain_fallback_when_dump_unavailable(self):
-        # dump не отдался (iface down/старый wg): возраст из plain-длительности
+        # the dump failed (iface down / old wg): the age comes from the
+        # plain duration
         st = self._status(_PLAIN_UP, "", dump_rc=1)
         self.assertTrue(st["up"])
         self.assertAlmostEqual(st["handshake_age_s"], 5.0, delta=1)
@@ -140,21 +141,21 @@ class StatusHandshakeTests(unittest.TestCase):
         self.assertIsNone(st["handshake_age_s"])
 
     def test_format_mismatch_falls_back_to_plain(self):
-        # dump вернул текст, но разобрать нечего (формат сменился) — возраст
-        # должен прийти из plain-пути, а не застрять в None
-        st = self._status(_PLAIN_UP, "peerkey== не-so-epoch\n")
+        # the dump returned text but nothing parses (the format changed) —
+        # the age must come from the plain path, not get stuck at None
+        st = self._status(_PLAIN_UP, "peerkey== not-so-epoch\n")
         self.assertTrue(st["up"])
         self.assertAlmostEqual(st["handshake_age_s"], 5.0, delta=1)
 
 
 class _FakeWg:
-    """Stateful mock wg/wg-quick: show-вывод следует состоянию интерфейса."""
+    """Stateful mock wg/wg-quick: the show output follows the iface state."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.up = False
         self.wgquick_calls: list[str] = []
-        self.delay = 0.2  # расширяет окно гонки для кода без лока toggle
+        self.delay = 0.2  # widens the race window for code without a local toggle
 
     def __call__(self, cmd, **kwargs):
         with self.lock:
@@ -176,7 +177,7 @@ class _FakeWg:
 
 
 class SetUpToggleTests(unittest.TestCase):
-    """Вся toggle-операция под _ACTION_LOCK; идемпотентность сохранена."""
+    """The whole toggle operation runs under _ACTION_LOCK; idempotency holds."""
 
     def setUp(self):
         vpn._CACHE.update(ts=0.0, data=None)
@@ -201,7 +202,7 @@ class SetUpToggleTests(unittest.TestCase):
             try:
                 barrier.wait(timeout=5)
                 results.append(vpn.set_up(True))
-            except BaseException as exc:  # noqa: BLE001 - доставим в тест
+            except BaseException as exc:  # noqa: BLE001 - deliver it to the test
                 errors.append(exc)
 
         threads = [threading.Thread(target=worker) for _ in range(2)]
@@ -211,7 +212,7 @@ class SetUpToggleTests(unittest.TestCase):
             t.join(timeout=20)
         self.assertEqual(errors, [], f"set_up raised: {errors}")
         self.assertEqual(len(results), 2)
-        # второй toggle идемпотентен: wg-quick вызван ровно один раз
+        # the second toggle is idempotent: wg-quick was called exactly once
         self.assertEqual(self.wg.wgquick_calls, ["up"])
         for st in results:
             self.assertTrue(st["up"], st)
@@ -219,33 +220,34 @@ class SetUpToggleTests(unittest.TestCase):
     def test_sequential_idempotency_preserved(self):
         first = vpn.set_up(True)
         self.assertTrue(first["up"])
-        second = vpn.set_up(True)  # up поверх up: wg-quick не запускается
+        second = vpn.set_up(True)  # up over up: wg-quick is not started
         self.assertTrue(second["up"])
         self.assertEqual(self.wg.wgquick_calls, ["up"])
         third = vpn.set_up(False)
         self.assertFalse(third["up"])
         self.assertEqual(self.wg.wgquick_calls, ["up", "down"])
-        fourth = vpn.set_up(False)  # down поверх down
+        fourth = vpn.set_up(False)  # down over down
         self.assertFalse(fourth["up"])
         self.assertEqual(self.wg.wgquick_calls, ["up", "down"])
 
 
 class IfaceValidationTests(unittest.TestCase):
-    """Имя интерфейса проверяется до ухода в wg/wg-quick."""
+    """The interface name is checked before anything reaches wg/wg-quick."""
 
     def setUp(self):
         self._old = config.VPN_IFACE
         self.addCleanup(setattr, config, "VPN_IFACE", self._old)
 
     def test_bad_names_rejected_with_clear_error(self):
-        forbidden = mock.Mock(side_effect=AssertionError("subprocess вызван"))
+        forbidden = mock.Mock(side_effect=AssertionError("subprocess was called"))
         for bad in ("-x", "--help", "", "a b", "wg0;rm", "wg\n0"):
             config.VPN_IFACE = bad
             with self.subTest(iface=bad):
                 with mock.patch.object(vpn.subprocess, "run", forbidden):
                     with self.assertRaises(RuntimeError) as ctx:
                         vpn.set_up(True)
-                self.assertIn("недопустимое имя VPN-интерфейса",
+                # canonical English prefix of the vpn.py validation error
+                self.assertIn("invalid VPN interface name",
                               str(ctx.exception))
 
     def test_good_names_accepted(self):
@@ -254,7 +256,7 @@ class IfaceValidationTests(unittest.TestCase):
             self.assertEqual(vpn._checked_iface(), good)
 
     def test_show_and_dump_degrade_to_none_on_bad_name(self):
-        # status() не имеет права 500-ить: невалидное имя = «не сконфигурирован»
+        # status() must never 500: an invalid name = "not configured"
         config.VPN_IFACE = "-x"
         calls: list = []
 
@@ -268,8 +270,17 @@ class IfaceValidationTests(unittest.TestCase):
         self.assertEqual(calls, [])
 
 
+class _NoopLoop:
+    """Event loop stand-in: create_session only stores the loop, it never
+    calls it (in a synchronous test _shell_gone/_close_clients are not
+    needed)."""
+
+    def call_soon_threadsafe(self, fn, *args):
+        pass
+
+
 class CloseAllTests(unittest.TestCase):
-    """close_all() — teardown реестра сессий при остановке сервера."""
+    """close_all() — teardown of the session registry at server shutdown."""
 
     class _FakeSession:
         def __init__(self, sid: int, fail: bool = False):
@@ -300,7 +311,7 @@ class CloseAllTests(unittest.TestCase):
         term._SESSIONS.update(self._saved)
 
     def test_empty_registry_is_safe(self):
-        term.close_all()  # не падает
+        term.close_all()  # does not raise
 
     def test_closes_every_session_with_sweep(self):
         a = self._FakeSession(1)
@@ -311,14 +322,14 @@ class CloseAllTests(unittest.TestCase):
         self.assertEqual((a.close_calls, b.close_calls), (1, 1))
         self.assertEqual((a.sweep_calls, b.sweep_calls), (1, 1))
         self.assertEqual(term._SESSIONS, {})
-        # клиентам уходит exit-фрейм (те же действия, что и у kill_session)
+        # clients get the exit frame (same as kill_session does)
         self.assertEqual(json.loads(a.exit_texts[0]), {"type": "exit"})
 
     def test_idempotent(self):
         a = self._FakeSession(1)
         term._SESSIONS[1] = a
         term.close_all()
-        term.close_all()  # реестр уже пуст: повтор — no-op
+        term.close_all()  # the registry is already empty: a no-op
         self.assertEqual(a.close_calls, 1)
         self.assertEqual(a.sweep_calls, 1)
 
@@ -327,17 +338,31 @@ class CloseAllTests(unittest.TestCase):
         good = self._FakeSession(2)
         term._SESSIONS[1] = bad
         term._SESSIONS[2] = good
-        term.close_all()  # не должно бросить
+        term.close_all()  # must not raise
         self.assertEqual(good.close_calls, 1)
         self.assertEqual(good.sweep_calls, 1)
-        self.assertEqual(bad.sweep_calls, 0)  # close() упал — sweep пропущен
-        # неудачная сессия остаётся в реестре: следующий вызов повторит
+        self.assertEqual(bad.sweep_calls, 0)  # close() raised — sweep skipped
+        # the failed session stays in the registry: the next call retries it
         term.close_all()
         self.assertEqual(bad.close_calls, 2)
 
+    def test_close_all_removes_an_already_closed_session(self):
+        # Race: a session whose shell died instantly closed BEFORE
+        # registration, and the dead entry stayed in the registry.
+        # close_all() must remove it: close() on an already-closed session
+        # no longer exits without unregistering.
+        with mock.patch.dict(os.environ, {"SHELL": "/bin/sh"}):
+            sid = term.create_session(_NoopLoop())
+        session = term._SESSIONS[sid]
+        session.close()
+        self.assertNotIn(sid, term._SESSIONS)
+        term._SESSIONS[sid] = session  # a stale entry
+        term.close_all()
+        self.assertEqual(term._SESSIONS, {})
+
 
 class GuardExpiryTests(unittest.TestCase):
-    """Истечение _starting/_stopping через один параметризованный хелпер."""
+    """_starting/_stopping expiry through one parameterized helper."""
 
     def setUp(self):
         self._clear()
@@ -376,12 +401,12 @@ class GuardExpiryTests(unittest.TestCase):
             strata._starting["b"] = time.monotonic()
             strata._clear_starting_locked("a")
             self.assertEqual(list(strata._starting), ["b"])
-        strata._clear_starting()  # берёт лок сам
+        strata._clear_starting()  # takes the lock itself
         self.assertEqual(strata._starting, {})
 
 
 class StartProcReapTests(unittest.TestCase):
-    """_watch_start пожинать Popen стартера (зомби висеть не должен)."""
+    """_watch_start reaps the starter's Popen (no zombie may linger)."""
 
     def setUp(self):
         with strata._ctl_lock:
@@ -398,7 +423,7 @@ class StartProcReapTests(unittest.TestCase):
 
     def test_watch_start_reaps_finished_starter(self):
         proc = subprocess.Popen(["/bin/true"])
-        self.addCleanup(proc.wait)  # подстраховка: не оставить зомби тесту
+        self.addCleanup(proc.wait)  # backup: do not leave a zombie for the test
         eng = {"known": True, "up": True, "model_id": "m", "reason": "ok"}
         with strata._ctl_lock:
             strata._starting["m"] = time.monotonic()
@@ -409,32 +434,32 @@ class StartProcReapTests(unittest.TestCase):
                                  args=("m", "m", None, proc))
             t.start()
             self.assertTrue(wait_for(lambda: not t.is_alive(), timeout=15),
-                            "наблюдатель не завершился")
+                            "the watcher never finished")
         self.assertFalse(os.path.exists(f"/proc/{proc.pid}"),
-                         "зомби стартера не пожинат наблюдателем")
+                         "the starter zombie was not reaped by the watcher")
         self.assertNotIn("m", strata._start_procs)
         self.assertNotIn("m", strata._starting)
 
     def test_reap_helper_tolerates_none_and_live_proc(self):
-        strata._reap_start_proc(None)  # не бросает
+        strata._reap_start_proc(None)  # does not raise
         proc = subprocess.Popen(["/bin/sleep", "5"])
         try:
             started = time.monotonic()
-            strata._reap_start_proc(proc)  # WNOHANG: выходит сразу, живого не трогает
+            strata._reap_start_proc(proc)  # WNOHANG: returns at once, leaves the live one alone
             self.assertLess(time.monotonic() - started, 1.0)
-            self.assertIsNone(proc.poll())  # ещё жив
+            self.assertIsNone(proc.poll())  # still alive
         finally:
             proc.kill()
             proc.wait(timeout=5)
 
 
 class PumpDrainTests(unittest.TestCase):
-    """Pump выгребает прирост за тик до TICK_MAX_BYTES."""
+    """The pump drains the per-tick growth up to TICK_MAX_BYTES."""
 
     def test_drain_reads_whole_growth_under_cap(self):
         with tempfile.TemporaryDirectory(prefix="rig-web-qa-drain-") as td:
             path = Path(td) / "engine.log"
-            payload = b"x" * 2_500_000  # > 6 прежних порций за тик (400 КиБ)
+            payload = b"x" * 2_500_000  # > 6 old per-tick portions (400 KiB)
             path.write_bytes(payload)
             tailer = engine_stream._Tailer(path)
             with tailer._lock:
@@ -451,7 +476,7 @@ class PumpDrainTests(unittest.TestCase):
                 data = tailer._drain_new_locked()
                 pos = tailer._pos
             self.assertGreaterEqual(len(data), engine_stream.TICK_MAX_BYTES)
-            self.assertLess(len(data), size)  # потолок сработал: всё не прочитано
+            self.assertLess(len(data), size)  # the cap kicked in: not everything was read
             self.assertEqual(pos, len(data))
 
     def test_drain_idle_returns_none(self):
@@ -464,9 +489,9 @@ class PumpDrainTests(unittest.TestCase):
 
 
 class LoadingStateTests(unittest.TestCase):
-    """strata.engine.loading: состояние загрузки для UI. После «отменить»
-    (которое снимает лишь локальное ожидание тама) строка загрузки и её
-    «Стоп» рисуются отсюда — в том числе с другого таба."""
+    """strata.engine.loading: the loading state for the UI. After
+    "cancel" (which clears only the local timeout expectation) the loading
+    row and its "Stop" are drawn from here — including from another tab."""
 
     def setUp(self):
         with strata._ctl_lock:
@@ -486,7 +511,7 @@ class LoadingStateTests(unittest.TestCase):
         state = strata.loading_state()
         self.assertIsNotNone(state)
         self.assertEqual(state["model_id"], "m1")
-        # since — wall-clock epoch, не monotonic: клиенту нужно датировать
+        # since is a wall-clock epoch, not monotonic: the client needs to date it
         self.assertAlmostEqual(state["since"], time.time(), delta=5.0)
 
     def test_expired_guard_is_dropped_and_not_reported(self):
@@ -499,7 +524,7 @@ class LoadingStateTests(unittest.TestCase):
 
 
 class ConfigRegexTests(unittest.TestCase):
-    """--config regex — граница флага, кавычки, пробелы в пути."""
+    """The --config regex: flag boundary, quotes, spaces in the path."""
 
     def _path(self, text):
         m = (strata._CONFIG_RE_QUOTED.search(text)
@@ -514,7 +539,7 @@ class ConfigRegexTests(unittest.TestCase):
                          "/opt/strata-m.json")
 
     def test_quoted_flag_and_value(self):
-        # форма setup-генератора: каждый аргумент exec в своих кавычках
+        # the setup-generator form: every exec argument in its own quotes
         self.assertEqual(
             self._path('exec x "--engine" "strata" '
                        '"--config" "$D/strata-m.json" "--port" "8080"'),
@@ -526,8 +551,8 @@ class ConfigRegexTests(unittest.TestCase):
             "/opt/strata-m.json")
 
     def test_quoted_path_with_spaces(self):
-        # bare-regex такой путь не берёт вовсе (пробел рвёт токен) —
-        # кавычечная альтернатива обязана его выигрывать
+        # the bare regex does not match this path at all (the space breaks
+        # the token) — the quoted alternative must win
         self.assertEqual(
             self._path('exec x --config "/opt/my dir/strata-m.json"'),
             "/opt/my dir/strata-m.json")
@@ -543,7 +568,7 @@ class ConfigRegexTests(unittest.TestCase):
 
 
 class ConfCacheStampTests(unittest.TestCase):
-    """Метка кэша configured() ставится ПОСЛЕ sudo-зонда."""
+    """The configured() cache stamp is set AFTER the sudo probe."""
 
     def setUp(self):
         vpn._CONF_CACHE.update(ts=0.0, val=None)
@@ -552,7 +577,7 @@ class ConfCacheStampTests(unittest.TestCase):
 
         def slow_run(cmd, **kwargs):
             self.calls += 1
-            time.sleep(0.4)  # дольше TTL
+            time.sleep(0.4)  # longer than the TTL
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         patchers = [
@@ -567,15 +592,16 @@ class ConfCacheStampTests(unittest.TestCase):
     def test_stamp_is_fresh_after_a_slow_probe(self):
         self.assertTrue(vpn.configured())
         self.assertEqual(self.calls, 1)
-        # зонд шёл 0.4 с, TTL — 0.2 с: метка ДО вызова была бы уже протухша
+        # the probe took 0.4 s, the TTL is 0.2 s: a stamp taken BEFORE the
+        # call would already be stale
         self.assertLess(time.monotonic() - vpn._CONF_CACHE["ts"], 0.2)
-        # следующий вызов обслуживается из свежего кэша, без sudo
+        # the next call is served from the fresh cache, without sudo
         self.assertTrue(vpn.configured())
         self.assertEqual(self.calls, 1)
 
 
 class NegativeFlagValueTests(unittest.TestCase):
-    """Отрицательное значение флага читается как отсутствие."""
+    """A negative flag value reads as absent."""
 
     def test_positional_and_equals_forms(self):
         self.assertIsNone(
@@ -600,16 +626,16 @@ class NegativeFlagValueTests(unittest.TestCase):
             ["--parallel", "-2", "--parallel", "8"], ("--parallel",)), 8)
 
     def test_token_consumption_unchanged(self):
-        # отрицательное значение всё равно съедается как значение флага:
-        # соседние токены не перечитываются заново
+        # the negative value is still consumed as the flag's value: the
+        # neighbouring tokens are not re-read
         args = ["--parallel", "-2", "--max-ctx", "100"]
         self.assertIsNone(starter_args.arg_get(args, ("--parallel",)))
         self.assertEqual(starter_args.arg_get(args, ("--max-ctx",)), 100)
 
 
 class StoredContextTests(unittest.TestCase):
-    """Граница prefill берётся из сохранённого контекста, если PUT пропустил
-    поле context."""
+    """The prefill bound is taken from the stored context when the PUT
+    omitted the context field."""
 
     def setUp(self):
         self._old_dir = config.STRATA_DIR
@@ -626,23 +652,23 @@ class StoredContextTests(unittest.TestCase):
             path.write_text(json.dumps(
                 {"model_name": "x", "args": ["--max-context", "4096"]}))
             self.assertEqual(model_settings._stored_context(path), 4096)
-            # spelling ling32 — тоже контекст
+            # the ling32 spelling is a context too
             path.write_text(json.dumps(
                 {"model_name": "x", "args": ["--ctx", "262144"]}))
             self.assertEqual(model_settings._stored_context(path), 262144)
-            # top-level-поля, которые setup иногда писал туда
+            # top-level fields setup sometimes wrote there
             path.write_text(json.dumps(
                 {"model_name": "x", "max_context_length": 8192}))
             self.assertEqual(model_settings._stored_context(path), 8192)
             path.write_text(json.dumps(
                 {"model_name": "x", "context_length": 1234}))
             self.assertEqual(model_settings._stored_context(path), 1234)
-            # нет контекста нигде / битый конфиг — 0 («границы нет»)
+            # no context anywhere / broken config — 0 ("no bound")
             path.write_text(json.dumps({"model_name": "x"}))
             self.assertEqual(model_settings._stored_context(path), 0)
             path.write_text("[1, 2, 3]")
             self.assertEqual(model_settings._stored_context(path), 0)
-            path.write_text("не json")
+            path.write_text("not json")
             self.assertEqual(model_settings._stored_context(path), 0)
 
     def test_partial_prefill_put_is_checked_against_stored_context(self):
@@ -654,10 +680,10 @@ class StoredContextTests(unittest.TestCase):
                 context=None, prefill=2000,
                 gpus=[model_settings.SettingsGpu(index=0, role="main")])
             resp = model_settings.write_settings("alpha", body)
-            # JSONResponse = отказ; dict = запись прошла: пропущенный
-            # context не снимает cross-check
+            # a JSONResponse = refusal; a dict = the write went through: a
+            # missing context does not lift the cross-check
             self.assertEqual(getattr(resp, "status_code", 200), 400,
-                             f"prefill 2000 при сохранённом 1000 принят: {resp}")
+                             f"prefill 2000 accepted against a stored 1000: {resp}")
 
     def test_prefill_within_stored_context_is_written(self):
         with TempStrata() as ts:
@@ -678,7 +704,7 @@ class StoredContextTests(unittest.TestCase):
 
 
 class _NoopThreadMod:
-    """Замена strata.threading: наблюдатель запуска не стартует."""
+    """A replacement for strata.threading: the launch watcher never starts."""
 
     class Thread:
         def __init__(self, *args, **kwargs):
@@ -689,7 +715,7 @@ class _NoopThreadMod:
 
 
 class _FakeStarterProc:
-    """Popen-заглушка запуска: живой poll, pid не используется."""
+    """A Popen stand-in for launches: poll stays alive, the pid is unused."""
 
     pid = 999999
 
@@ -698,7 +724,7 @@ class _FakeStarterProc:
 
 
 class StartLaunchTests(unittest.TestCase):
-    """Ответ запуска должен соответствовать тому, что произошло."""
+    """The launch answer must match what actually happened."""
 
     def setUp(self):
         self._old = {k: getattr(config, k)
@@ -749,14 +775,14 @@ class StartLaunchTests(unittest.TestCase):
         return strata.start_model("x")
 
     def test_publish_failure_is_a_warning_not_a_500(self):
-        # стартер ЗАПУЩЕН и загрузка под guard'ом: голое 500 сказало бы
-        # пользователю «не удалось», хотя загрузка шла
+        # the starter IS launched and the loading is under the guard: a bare
+        # 500 would tell the user "failed" although the loading was running
         res = self._launch(replace_exc=OSError(30, "read-only file system"))
         self.assertIs(res.get("ok"), True, res)
         self.assertIn("warning", res)
-        # staged .tmp не должен течь в LOG_DIR
+        # the staged .tmp must not leak into LOG_DIR
         self.assertEqual(self._tmp_files(), [])
-        # публикация не прошла — самого файла лога нет
+        # the publish failed — the log file itself is not there
         self.assertFalse((self.root / "rig-web-x.log").exists())
 
     def test_launch_failure_is_a_500_without_tmp_leak(self):
@@ -774,8 +800,8 @@ class StartLaunchTests(unittest.TestCase):
 
 
 class StartPollOutsideLockTests(unittest.TestCase):
-    """Свежий опрос движка не должен держать _ctl_lock (тик SSE 2 Гц виснет
-    на время опроса)."""
+    """A fresh engine poll must not hold _ctl_lock (the 2 Hz SSE tick would
+    hang for the duration of the poll)."""
 
     def setUp(self):
         self._old = {k: getattr(config, k)
@@ -833,14 +859,14 @@ class StartPollOutsideLockTests(unittest.TestCase):
         t.start()
         try:
             self.assertTrue(entered.wait(timeout=5),
-                            "опрос движка так и не начался")
-            # пока опрос в полёте, лок обязан быть свободен: loading_state()
-            # (SSE-тик) его берёт
+                            "the engine poll never started")
+            # while the poll is in flight the lock must be free:
+            # loading_state() (the SSE tick) takes it
             acquired = strata._ctl_lock.acquire(timeout=1.0)
             if acquired:
                 strata._ctl_lock.release()
             self.assertTrue(acquired,
-                            "_ctl_lock удерживается во время опроса движка (K4)")
+                            "_ctl_lock is held during the engine poll (K4)")
         finally:
             release.set()
             t.join(timeout=10)
@@ -849,8 +875,8 @@ class StartPollOutsideLockTests(unittest.TestCase):
 
 
 class StarterDeathWatchTests(unittest.TestCase):
-    """Смерть стартера с ошибкой снимает guard сразу, а не держит его полный
-    TTL."""
+    """A starter death with an error drops the guard immediately instead of
+    holding it for the full TTL."""
 
     def setUp(self):
         self._clear()
@@ -878,7 +904,7 @@ class StarterDeathWatchTests(unittest.TestCase):
         self.assertEqual(strata._starter_exit_code(fail), 1)
 
     def test_watch_start_drops_guard_on_starter_failure(self):
-        proc = subprocess.Popen(["/bin/false"])  # exit 1 сразу
+        proc = subprocess.Popen(["/bin/false"])  # exit 1 right away
         eng = {"known": True, "up": False, "reason": "down", "model_id": ""}
         with strata._ctl_lock:
             strata._starting["m"] = time.monotonic()
@@ -890,16 +916,16 @@ class StarterDeathWatchTests(unittest.TestCase):
                                  args=("m", "", None, proc))
             t.start()
             self.assertTrue(wait_for(lambda: not t.is_alive(), timeout=15),
-                            "наблюдатель не завершился после смерти стартера")
+                            "the watcher never finished after the starter died")
         self.assertNotIn("m", strata._starting)
         self.assertNotIn("m", strata._start_procs)
         self.assertEqual(proc.poll(), 1)
-        err_log.assert_called_once()  # смерть зафиксирована в журнале
+        err_log.assert_called_once()  # the death is recorded in the log
 
     def test_success_beats_starter_failure(self):
-        # движок уже отдаёт ЭТУ модель — загрузка разрешена, чем бы стартер
-        # ни закончился (ошибка пост-стартовой очистки не должна ломать
-        # работающую загрузку)
+        # the engine already serves THIS model — the loading is allowed no
+        # matter how the starter ended (a post-launch cleanup error must not
+        # break a working loading)
         proc = subprocess.Popen(["/bin/false"])
         eng = {"known": True, "up": True, "model_id": "m", "reason": "ok"}
         with strata._ctl_lock:
@@ -915,8 +941,9 @@ class StarterDeathWatchTests(unittest.TestCase):
         err_log.assert_not_called()
 
     def test_zero_exit_keeps_the_guard(self):
-        # стартер мог отдать движок в фон и выйти с 0 — это не смерть:
-        # guard переживает исход за пределами наблюдателя (движок/TTL)
+        # the starter may hand the engine to the background and exit 0 —
+        # that is not a death: the guard outlives the outcome outside the
+        # watcher (the engine / the TTL)
         proc = subprocess.Popen(["/bin/true"])
         eng = {"known": True, "up": False, "reason": "down", "model_id": ""}
         with strata._ctl_lock:
@@ -928,12 +955,12 @@ class StarterDeathWatchTests(unittest.TestCase):
             t = threading.Thread(target=strata._watch_start,
                                  args=("m", "", None, proc))
             t.start()
-            time.sleep(2.5)  # первый тик (2 с) прошёл
-            self.assertTrue(t.is_alive(), "наблюдатель бросил guard при выходе 0")
+            time.sleep(2.5)  # the first tick (2 s) has passed
+            self.assertTrue(t.is_alive(), "the watcher dropped the guard on exit 0")
             with strata._ctl_lock:
                 self.assertIn("m", strata._starting)
-            # снимаем guard так, как это сделал бы stop_model — наблюдатель
-            # обязан выйти по пути «guard больше не жив»
+            # drop the guard the way stop_model would — the watcher must
+            # exit via the "the guard is no longer alive" path
             with strata._ctl_lock:
                 strata._starting.clear()
             self.assertTrue(wait_for(lambda: not t.is_alive(), timeout=10))
@@ -941,7 +968,7 @@ class StarterDeathWatchTests(unittest.TestCase):
 
 
 class StopKillsStarterTests(unittest.TestCase):
-    """stop убивает процесс-группу стартера, а не только движок."""
+    """stop kills the starter's process group, not only the engine."""
 
     def setUp(self):
         self._old = {k: getattr(config, k) for k in
@@ -969,7 +996,7 @@ class StopKillsStarterTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _chain(self, body: str) -> subprocess.Popen:
-        """Запустить стартер той же цепочкой, что и start_model."""
+        """Launch a starter through the same chain as start_model."""
         starter = self.root / "run-b.sh"
         starter.write_text(body)
         starter.chmod(0o755)
@@ -1002,40 +1029,42 @@ class StopKillsStarterTests(unittest.TestCase):
                            % pidfile)
         try:
             self.assertTrue(wait_for(pidfile.exists, timeout=5),
-                            "стартер так не создал своего потомка")
+                            "the starter did not create its child this way")
             child_pid = int(pidfile.read_text().strip())
             result = self._stop(proc)
             self.assertTrue(result.get("ok"), result)
             self.assertTrue(wait_for(lambda: proc.poll() is not None,
                                      timeout=6),
-                            "обёртка стартера пережила stop")
-            # внук был в той же группе — SIGTERM группы добрался и до него
+                            "the starter wrapper survived stop")
+            # the grandchild was in the same group — the group SIGTERM
+            # reached it too
             self.assertTrue(
                 wait_for(lambda: not Path(f"/proc/{child_pid}").exists(),
                          timeout=5),
-                "потомок стартера пережил stop")
+                "the starter's child survived stop")
         finally:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait(timeout=5)
 
     def test_stop_escalates_to_sigkill_against_a_stubborn_starter(self):
-        # стартер игнорирует SIGTERM. Обёртка игнорирует его тоже (trap в
-        # _STARTER_WRAPPER) и остаётся живым якорем группы: эскалация видит
-        # живого лидера и добивает всю группу SIGKILL.
+        # the starter ignores SIGTERM. The wrapper ignores it too (the trap
+        # in _STARTER_WRAPPER) and stays as the group's living anchor: the
+        # escalation sees a live leader and finishes the whole group with
+        # SIGKILL.
         ready = self.root / "ready"
         proc = self._chain("#!/bin/sh\ntrap '' TERM\ntouch %s\n"
                            "while :; do sleep 1; done\n" % ready)
         try:
             self.assertTrue(wait_for(ready.exists, timeout=5),
-                            "упрямый стартер не поднялся")
+                            "the stubborn starter never came up")
             result = self._stop(proc)
             self.assertTrue(result.get("ok"), result)
             self.assertTrue(wait_for(lambda: proc.poll() is not None,
                                      timeout=8),
-                            "упрямый стартер пережил stop")
+                            "the stubborn starter survived stop")
             self.assertEqual(proc.returncode, -signal.SIGKILL,
-                             "выживший не был добит SIGKILL")
+                             "the survivor was not finished off with SIGKILL")
         finally:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -1043,8 +1072,8 @@ class StopKillsStarterTests(unittest.TestCase):
 
 
 class CappedStopRunnerTests(unittest.TestCase):
-    """Раннер stop-скрипта ограничивает буферы, но не блокирует болтливый
-    скрипт и соблюдает таймаут."""
+    """The stop-script runner caps the buffers but does not block a chatty
+    script and honours the timeout."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="rig-web-qa-capped-")
@@ -1060,14 +1089,14 @@ class CappedStopRunnerTests(unittest.TestCase):
     def test_chatty_script_completes_and_stderr_is_capped(self):
         script = self._script("chatty.sh", (
             "#!/bin/sh\n"
-            "seq 1 30000 >&2\n"   # ~180 КиБ в stderr: выше потолка
-            "seq 1 30000\n"       # столько же в stdout: буфер обязан дренироваться
+            "seq 1 30000 >&2\n"   # ~180 KiB to stderr: above the cap
+            "seq 1 30000\n"       # the same to stdout: the buffer must drain
             "exit 0\n"))
         rc, err = strata._run_capped(["bash", str(script)], cwd=str(self.root),
                                      timeout=20)
         self.assertEqual(rc, 0)
         self.assertEqual(len(err), strata._OUTPUT_CAP_BYTES)
-        self.assertTrue(err.startswith(b"1\n"))  # сохранена голова вывода
+        self.assertTrue(err.startswith(b"1\n"))  # the head of the output is kept
 
     def test_failing_script_stderr_reaches_the_caller(self):
         script = self._script("fail.sh",
@@ -1087,12 +1116,12 @@ class CappedStopRunnerTests(unittest.TestCase):
         pid = int(pidfile.read_text().strip())
         self.assertTrue(
             wait_for(lambda: not Path(f"/proc/{pid}").exists(), timeout=5),
-            "зависший stop-скрипт пережил таймаут")
+            "the hung stop script survived the timeout")
 
 
 class DuplicateModelIdTests(unittest.TestCase):
-    """Два стартера с одним model_name — остаётся первый, шумит
-    предупреждение один раз на id."""
+    """Two starters with the same model_name: the first one stays, a warning
+    is logged once per id."""
 
     def setUp(self):
         self._old_dir = config.STRATA_DIR
@@ -1119,14 +1148,14 @@ class DuplicateModelIdTests(unittest.TestCase):
         items = strata._scan_starters()
         ids = [it["id"] for it in items]
         self.assertEqual(ids.count("dup"), 1)
-        self.assertEqual(items[0]["starter"], "run-a.sh")  # первый в сортировке
+        self.assertEqual(items[0]["starter"], "run-a.sh")  # first in sort order
 
     def test_warning_is_once_per_id(self):
         self._write_pair()
         with mock.patch.object(strata._log, "warning") as warn:
             strata._scan_starters()
             self.assertEqual(warn.call_count, 1)
-            strata._scan_starters()  # повторный скан молчит (иначе спам 3 с)
+            strata._scan_starters()  # a repeated scan stays silent (otherwise spam every 3 s)
             strata._scan_starters()
             self.assertEqual(warn.call_count, 1)
 

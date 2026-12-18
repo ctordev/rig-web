@@ -53,17 +53,31 @@ _pidfd_send = getattr(signal, "pidfd_send_signal", None)
 # imports this module to build sessions — importing it back would be a cycle.
 _SESSIONS: dict[int, "TermSession"] = {}
 _session_seq = 0
-# Зарезервированные, но ещё не зарегистрированные сессии (fork/exec в
-# процессе): лимит не должен обходиться параллельными create/restart.
+# reserved but not yet registered sessions (fork/exec in flight): the limit
+# must not be bypassed by parallel create/restart calls
 _session_starting = 0
 _session_lock = threading.Lock()
 
 _READ_CHUNK = 65536
 
-# stdin queue: терминальный ввод мал, но WebSocket-клиент может зафлудить
-# megabyte-кадрами быстрее, чем pty их съест.  Держим и байтовый, и чанковый
-# бюджет; переполнение отбрасывает новый ввод (не разрывая shell) и логируется
-# с троттлингом.
+# batching of pty output from the reader thread into the event loop: the
+# reader accumulates chunks here and keeps at most ONE callback queued on
+# the loop (_queue_output/_flush_output). Otherwise `yes`/`cat /dev/zero`
+# would post one call_soon_threadsafe per 64-KiB chunk — faster than the
+# loop processes them — and hang the whole UI (memory + a frozen loop).
+_DISPATCH_BATCH_BYTES = 256 * 1024
+_DISPATCH_MAX_DELAY_SEC = 0.02
+
+# per-session WS client limit: RIG_WEB_MAX_TERM_SESSIONS bounds only the
+# session count, while every client holds its own bounded queue (up to
+# 2 MiB) and a sender task. The value lives in config (MAX_TERM_CLIENTS),
+# validated at import like the neighbouring limits.
+_MAX_TERM_CLIENTS = config.MAX_TERM_CLIENTS
+
+# stdin queue: terminal input is small, but a WebSocket client can flood
+# megabyte frames faster than the pty consumes them.  Keep both a byte and
+# a chunk budget; overflow drops the NEW input (without killing the shell)
+# and logs with throttling.
 _WQ_MAX_BYTES = 2 * 1024 * 1024
 _WQ_MAX_CHUNKS = 1024
 
@@ -76,11 +90,15 @@ class TermError(RuntimeError):
 
 
 class TermLimitError(TermError):
-    """Достигнут RIG_WEB_MAX_TERM_SESSIONS."""
+    """RIG_WEB_MAX_TERM_SESSIONS reached."""
+
+
+class TermClientLimitError(TermError):
+    """Per-session WS client limit reached (RIG_WEB_MAX_TERM_CLIENTS)."""
 
 
 class TermNotFound(TermError):
-    """Сессия исчезла до атомарного restart."""
+    """The session vanished before the atomic restart."""
 
 
 class _Resize:
@@ -147,7 +165,6 @@ class TermSession:
         # ours, or sees _exited and sends nothing
         self._pid_lock = threading.Lock()
         self._pidfd: int | None = None
-        self._writer_done = threading.Event()
         self._overflow = False
         self._notified = False
         # stdin byte accounting (queue itself is bounded by chunks)
@@ -159,9 +176,17 @@ class TermSession:
         self._ring: collections.deque = collections.deque()
         self._ring_bytes = 0
         self._clients: list = []
-        # close() может прийти из threadpool (REST kill/restart), а
-        # attach/dispatch живут на event loop: список клиентов защищаем локом
+        # close() may arrive from the threadpool (REST kill/restart) while
+        # attach/dispatch live on the event loop: guard the client list
         self._clients_lock = threading.Lock()
+        # pty output batching buffer: the reader thread accumulates chunks
+        # here and keeps at most one callback queued on the loop
+        # (see _queue_output)
+        self._out_buf: list = []
+        self._out_buf_bytes = 0
+        self._out_sched = False
+        self._out_last_sched = 0.0
+        self._out_buf_lock = threading.Lock()
 
         # resolve and check the shell BEFORE forking: a missing/broken
         # $SHELL would produce a session that dies instantly with no
@@ -270,7 +295,8 @@ class TermSession:
             pass
 
     def _read_pty(self) -> None:
-        """select-based read loop; every chunk is handed to the event loop.
+        """select-based read loop; chunks accumulate in the buffer and go
+        to the loop in bounded batches (see _queue_output).
 
         select (not a blocking read) so close() from another thread wakes
         the loop within 0.5 s instead of hanging on a closed fd. This
@@ -292,7 +318,7 @@ class TermSession:
                 data = None  # EIO: child exited, master drained
             if not data:
                 break
-            self._to_loop(self._dispatch, data)
+            self._queue_output(data)
         # Stop the writer and let it close its OWN dup before our master
         # number goes away: closing a descriptor under an in-flight
         # os.write() on the same number drops the write into a reused
@@ -338,17 +364,59 @@ class TermSession:
         for client in clients:
             client.push(data)
 
-    def attach(self, ws: WebSocket, loop) -> _Client:
+    def _queue_output(self, data: bytes) -> None:
+        """Accumulate a pty chunk in the reader thread and hand the loop
+        batches.
+
+        The _out_sched flag keeps at most one callback queued on the loop:
+        a chatty `yes` cannot post one call_soon_threadsafe per chunk.
+        Dispatch is by volume (threshold) or by time (interactive output
+        must not wait for the threshold).
+        """
+        now = time.monotonic()
+        with self._out_buf_lock:
+            self._out_buf.append(data)
+            self._out_buf_bytes += len(data)
+            if self._out_sched:
+                return
+            due = (self._out_buf_bytes >= _DISPATCH_BATCH_BYTES
+                   or now - self._out_last_sched >= _DISPATCH_MAX_DELAY_SEC)
+            if not due:
+                return
+            self._out_sched = True
+            self._out_last_sched = now
+        self._to_loop(self._flush_output)
+
+    def _flush_output(self) -> None:
+        """The loop side: take the reader's buffer and hand it to _dispatch
+        as ONE batch (chunk order is preserved)."""
+        with self._out_buf_lock:
+            self._out_sched = False
+            data = self._out_buf
+            self._out_buf = []
+            self._out_buf_bytes = 0
+        if data:
+            self._dispatch(b"".join(data))
+
+    def attach(self, ws: WebSocket) -> _Client:
         """Attach a websocket: it replays the ring, then follows the live edge.
 
         The replay is ONE push (the concatenated ring): a per-chunk replay
         could overflow the client's queue and log a false «behind» warning.
+
+        The client count is capped (_MAX_TERM_CLIENTS): the check runs
+        BEFORE _Client is created — a refusal (TermClientLimitError) starts
+        neither a queue nor a sender task.
         """
-        client = _Client(ws, loop)
         with self._clients_lock:
             if self.closed:
+                client = _Client(ws)
                 client.request_close(json.dumps({"type": "exit"}))
                 return client
+            if len(self._clients) >= _MAX_TERM_CLIENTS:
+                raise TermClientLimitError(
+                    f"too many terminal windows (max {_MAX_TERM_CLIENTS})")
+            client = _Client(ws)
             self._clients.append(client)
             ring = b"".join(self._ring) if self._ring else b""
         if ring:
@@ -379,7 +447,6 @@ class TermSession:
             wfd = os.dup(self.fd)
         except OSError:
             _log.warning("term: cannot dup the pty master (pid %s)", self.pid)
-            self._writer_done.set()
             return
         try:
             os.set_blocking(wfd, False)
@@ -435,7 +502,6 @@ class TermSession:
                 os.close(wfd)
             except OSError:
                 pass
-            self._writer_done.set()
 
     def _wake_writer(self) -> None:
         """Best-effort sentinel; writer also polls ``closed`` on timeout."""
@@ -459,9 +525,9 @@ class TermSession:
     def write(self, data: bytes) -> None:
         """Queue stdin for the pty writer (non-blocking, order-preserving).
 
-        Очередь ограничена байтами и чанками.  При переполнении отбрасывается
-        новый ввод: это лучше, чем безграничная память или незаметная порча
-        уже принятой команды.
+        The queue is bounded by bytes and chunks.  On overflow the NEW
+        input is dropped: better than unbounded memory or silently corrupting
+        an already accepted command.
         """
         if self.closed or not data:
             return
@@ -563,7 +629,8 @@ class TermSession:
 
     @staticmethod
     def _read_start_ticks(pid: int) -> int:
-        """Поле starttime из /proc/<pid>/stat (0, если процесс недоступен)."""
+        """The starttime field of /proc/<pid>/stat (0 if the process is
+        unavailable)."""
         try:
             with open(f"/proc/{pid}/stat", "rb") as fh:
                 stat = fh.read()
@@ -573,7 +640,7 @@ class TermSession:
         if end < 0:
             return 0
         fields = stat[end + 2:].split()
-        # после state (поле 3) starttime — поле 22, то есть индекс 19
+        # after state (field 3) starttime is field 22, i.e. index 19
         if len(fields) <= 19:
             return 0
         try:
@@ -582,24 +649,26 @@ class TermSession:
             return 0
 
     def _session_id_is_ours(self) -> bool:
-        """Можно ли ещё безопасно адресовать session id нашим pid.
+        """Is it still safe to address the session id with our pid?
 
-        Пока shell — zombie (WNOWAIT), pid не переиспользуется.  После reap
-        проверяем starttime: если номер уже занят другим лидером сессии, sweep
-        по session id мог бы задеть чужие процессы.
+        While the shell is a zombie (WNOWAIT), its pid is not reused.
+        After the reap we check starttime: if the number already belongs to
+        another session leader, a sweep by session id could hit foreign
+        processes.
         """
         if not self._shell_start_ticks:
-            return True  # старый kernel/proc недоступен: лучший доступный путь
+            return True  # old kernel / proc unavailable: best available path
         current = self._read_start_ticks(self.pid)
         return current in (0, self._shell_start_ticks)
 
     def _sweep_session_jobs(self) -> None:
-        """SIGKILL всем оставшимся процессам сессии, даже после смерти shell.
+        """SIGKILL every process left in the session, even after the shell
+        died.
 
-        Вызывается из reaper после наблюдения выхода shell.  В отличие от
-        _signal(), не возвращается по _exited: фоновые job'ы переживают shell,
-        и именно их надо добить.  От переиспользования pid защищает проверка
-        starttime лидера сессии.
+        Called from the reaper after it observes the shell's exit. Unlike
+        _signal(), it does not return early on _exited: background jobs
+        outlive the shell, and those are exactly the ones to finish off.
+        Pid reuse is guarded by the session leader's starttime check.
         """
         if not self._session_id_is_ours():
             _log.warning("term: skip session sweep, pid %s was reused", self.pid)
@@ -680,12 +749,13 @@ class TermSession:
         return False
 
     def _poll_shell(self) -> tuple[bool, bool]:
-        """(dead, pinned): заметить выход shell, по возможности не reaping.
+        """(dead, pinned): notice the shell's exit, avoiding a reap when
+        possible.
 
-        WNOWAIT оставляет shell zombie, поэтому его pid/session id нельзя
-        переиспользовать, пока мы делаем SIGKILL-sweep фоновых job'ов.  На
-        системах без waitid/WNOWAIT остаётся старый waitpid (sweep делается
-        сразу после него, с проверкой starttime).
+        WNOWAIT leaves the shell a zombie, so its pid/session id cannot be
+        reused while we do the SIGKILL sweep of background jobs. On systems
+        without waitid/WNOWAIT the old waitpid remains (the sweep runs right
+        after it, guarded by the starttime check).
         """
         waitid = getattr(os, "waitid", None)
         wnowait = getattr(os, "WNOWAIT", 0)
@@ -705,12 +775,12 @@ class TermSession:
         dead, pinned = self._poll_shell()
         if not dead:
             return False
-        # shell мог умереть раньше своих background jobs; добиваем их, пока
-        # session id ещё принадлежит нашему zombie (или сразу после fallback
-        # waitpid с проверкой starttime)
+        # the shell may have died before its background jobs; finish them
+        # off while the session id still belongs to our zombie (or right
+        # after the fallback waitpid, guarded by the starttime check)
         self._sweep_session_jobs()
         if pinned and not self._wait_pid(os.WNOHANG):
-            return False  # гонка с другим reaper'ом: повторим на следующем тике
+            return False  # raced with another reaper: retry on the next tick
         return True
 
     def _reap(self) -> None:
@@ -753,21 +823,21 @@ class TermSession:
         self.close(json.dumps({"type": "exit"}))
 
     def _on_event_loop(self) -> bool:
-        """Текущий поток — тот, что исполняет event loop этой сессии?"""
+        """Is the current thread the one running this session's event loop?"""
         try:
             return asyncio.get_running_loop() is self.loop
         except RuntimeError:
             return False
 
     def _signal_shell_offloop(self) -> None:
-        """SIGCONT+SIGHUP shell-сессии, по возможности не на event loop.
+        """SIGCONT+SIGHUP the shell session, off the event loop when possible.
 
-        Путь «shell завершился сам» приходит в close() из _shell_gone на
-        loop, а каждый _signal делает проход по /proc (_session_pids): на
-        loop это задерживает всех клиентов сразу (SSE/WS/терминалы).
-        Поэтому сигналы уходят в поток, а на loop остаётся только
-        _close_clients.  Если поток не завёлся — сигналим синхронно:
-        блокировка лучше пропущенного сигнала."""
+        The "the shell exited on its own" path reaches close() from
+        _shell_gone on the loop, and every _signal sweeps /proc
+        (_session_pids): on the loop that stalls all clients at once
+        (SSE/WS/terminals). So the signals go to a thread and only
+        _close_clients stays on the loop. If the thread cannot start —
+        signal synchronously: a block beats a missed signal."""
         # SIGCONT first: a SIGTSTP-stopped shell (Ctrl-Z) keeps even a
         # fatal SIGHUP pending until it resumes — without the resume a
         # hung session survived close() and the reaper waited forever
@@ -792,10 +862,12 @@ class TermSession:
         and the reaper thread collects the corpse — a WNOHANG here could
         miss the still-alive shell and leave it defunct.
         """
-        if self.closed:
-            return
         with self._close_lock:
             if self.closed:
+                # a repeat call is NOT a no-op: an already-closed session may
+                # still sit in the registry (race: the shell died before
+                # registration), so the entry must be removed anyway.
+                self._unregister()
                 return
             self.closed = True
         self._signal_shell_offloop()
@@ -804,13 +876,17 @@ class TermSession:
             clients = list(self._clients)
             self._clients.clear()
         if clients:
-            # close() может идти из threadpool (REST kill/restart): операции
-            # asyncio.Queue/Event конкретного клиента выполняем на его loop
+            # close() may run from the threadpool (REST kill/restart): the
+            # client's asyncio.Queue/Event operations go through its own loop
             self._to_loop(self._close_clients, clients, exit_text)
+        self._unregister()
+        _log.info("term: session %s closed (pid %s)", self.sid, self.pid)
+
+    def _unregister(self) -> None:
+        """Remove this session from the registry if its entry is still there."""
         with _session_lock:
             if _SESSIONS.get(self.sid) is self:
                 del _SESSIONS[self.sid]
-        _log.info("term: session %s closed (pid %s)", self.sid, self.pid)
 
     def _close_clients(self, clients, exit_text) -> None:
         for client in clients:
@@ -819,19 +895,30 @@ class TermSession:
 
 # --------------------------------------------------------------- registry
 def _reserve_session_locked() -> int:
-    """Занять слот и id под новую сессию; вызывается с _session_lock."""
+    """Claim a slot and id for a new session; called with _session_lock held."""
     global _session_seq, _session_starting
     if len(_SESSIONS) + _session_starting >= config.MAX_TERM_SESSIONS:
         raise TermLimitError(
-            f"слишком много терминальных сессий (максимум {config.MAX_TERM_SESSIONS})")
+            f"too many terminal sessions (max {config.MAX_TERM_SESSIONS})")
     _session_seq += 1
     _session_starting += 1
     return _session_seq
 
 
 def _finish_session_reservation(sid: int, session: TermSession | None) -> None:
+    """Finish the reservation: release the slot and register the session, if
+    it is still alive.
+
+    A session whose shell died instantly may have been closed by the
+    reaper/reader (_shell_gone) BEFORE registration: close() then finds
+    nothing to remove from the registry, and registering afterwards would
+    leave a dead entry forever — the slot stays taken against the limit and
+    list_sessions shows alive:false. The closed check and the registration
+    run under the same _session_lock that close() removes entries under, so
+    there is no gap between them.
+    """
     global _session_starting
     with _session_lock:
         _session_starting = max(0, _session_starting - 1)
-        if session is not None:
+        if session is not None and not session.closed:
             _SESSIONS[sid] = session
