@@ -8,6 +8,7 @@ dist/
 data/
 data-fake/
 deploy/deploy.conf
-# Обобщено намеренно: рядом с .dev-data/ живёт .dev-data2/ (второй изолированный
-# dev-каталог), оба — мусор разработки, не должен портить deploy-identity.
+# Deliberately a wildcard: .dev-data2/ lives next to .dev-data/ (a second
+# isolated dev dir); both are development garbage that must not spoil the
+# deploy identity.
 .dev-data*/

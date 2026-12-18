@@ -37,8 +37,8 @@ KillMode=process
 # lock their PLE n-gram table (20+ GiB) with mlock; systemd's default
 # LimitMEMLOCK (64 MiB) would make that fail and slow decode.
 LimitMEMLOCK=infinity
-# NOTE: no NoNewPrivileges/ProtectSystem hardening here on purpose — the
-# "Питание" tab runs `sudo -n reboot|shutdown` from this process, and
+# NOTE: no NoNewPrivileges/ProtectSystem hardening here on purpose — the power
+# tab of the UI runs `sudo -n reboot|shutdown` from this process, and
 # setuid-sudo needs privilege elevation to keep working.
 
 [Install]

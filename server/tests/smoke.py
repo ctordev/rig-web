@@ -9,7 +9,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -25,12 +24,13 @@ SERVER_DIR = Path(__file__).resolve().parent.parent
 # this file puts server/tests on sys.path by itself, so the import needs no
 # path surgery.
 from harness import usage_sandbox  # noqa: E402
+from _bootstrap import free_port  # noqa: E402
 
 
 def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    # the single source of the free-port choice — _bootstrap.free_port
+    # (free_port() in scripts/check.sh delegates to it as well)
+    return free_port()
 
 
 def _default_port() -> int:
@@ -217,7 +217,7 @@ def check_state():
 def check_compact_nulls():
     """events._compact must keep a missing sensor reading None, not 0 — a
     card without a power sensor or a CPU without a temp sensor must not paint
-    as «0 °C / 0 W»."""
+    as "0 °C / 0 W"."""
     sys.path.insert(0, str(SERVER_DIR))
     import events
     snap = {"ts": 1.0,
@@ -810,10 +810,10 @@ def check_comfy():
     report("POST /api/comfy/device bad index -> 400",
            status == 400 and isinstance(body, dict) and body.get("ok") is False,
            f"status={status} body={body}")
-    # an empty list is a valid request now («снять пин — юнит работает на
-    # всех картах», докстринг comfy.set_devices; кнопка «все карты — применить»
-    # в UI шлёт именно []): it must pass validation and reach the installed
-    # check — on a host without the unit that is 404, never a 400.
+    # an empty list is a valid request (clearing the pin so the unit runs on
+    # every card — see the comfy.set_devices docstring; the UI button "apply
+    # to all cards" sends exactly []): it must pass validation and reach the
+    # installed check — on a host without the unit that is 404, never a 400.
     status, body = http("POST", "/api/comfy/device", {"devices": []})
     report("POST /api/comfy/device empty list -> passes validation (404 without the unit)",
            status == 404 and isinstance(body, dict) and body.get("ok") is False,
@@ -875,9 +875,9 @@ def check_stats():
     report("PUT prices: legacy cached_factor rewrites the cached price",
            status == 200 and abs(body.get("price_cached_usd", 0) - 0.21) < 1e-9, f"body={body}")
     http("PUT", "/api/stats/prices", orig)  # restore what the check read
-    status, body = http("POST", "/api/stats/reset", {"model": "нет-такой-модели"})
+    status, body = http("POST", "/api/stats/reset", {"model": "no-such-model"})
     report("POST reset(model) -> ok, deletes only that model",
-           status == 200 and body.get("ok") is True and body.get("model") == "нет-такой-модели"
+           status == 200 and body.get("ok") is True and body.get("model") == "no-such-model"
            and body.get("deleted", {}).get("requests") == 0, f"body={body}")
     status, body = http("POST", "/api/stats/reset", {})
     report("POST /api/stats/reset -> ok+deleted",
@@ -1282,10 +1282,10 @@ def check_progress_mirror():
 
 def check_stage_window():
     """The stage estimates average a rolling window of the last ≤25
-    durations («N×» keeps counting every measurement ever seen); a legacy
-    aggregate seeds the window with its lifetime average; reset_stage_times
-    wipes one model or all, journal included. In-process on a throwaway db,
-    the real journal functions."""
+    durations (the "N×" badge keeps counting every measurement ever seen);
+    a legacy aggregate seeds the window with its lifetime average;
+    reset_stage_times wipes one model or all, journal included. In-process on
+    a throwaway db, the real journal functions."""
     import comfy
     old_state = (comfy._STAGE_BASE, comfy._STAGE_LOADED, comfy._STAGE_SAVED,
                  comfy._LAST_MODEL, comfy._LAST_MODEL_SAVED)
@@ -1300,7 +1300,7 @@ def check_stage_window():
         # comfy stage calls and the usage reads below share one database.
         with usage_sandbox("/nonexistent-rig-web-smoke") as (usage, _root):
             now = time.time()
-            # 30 runs of one stage: the window keeps the last 25, «runs» 30
+            # 30 runs of one stage: the window keeps the last 25, "runs" 30
             for i in range(1, 31):
                 comfy._STAGE_LOG.append({"prompt_id": f"w{i}", "model": "m1",
                                          "stage": "KSampler",
@@ -1476,6 +1476,18 @@ def main():
     # POST /api/stats/reset — without this they would write into (and wipe)
     # the repository's shared data/usage.db
     data_dir = tempfile.mkdtemp(prefix="rigweb-smoke-")
+    # Hermeticity of the smoke process itself: check_state() and the other
+    # checks build the collectors in this same process, and config reads
+    # os.environ at import (the imports live inside the check functions, i.e.
+    # after these lines). Without forcing this, a direct smoke.py run without
+    # an environment would poll the real engine on 8080, look at the real
+    # ~/Strata and write into the repository data/. The child app.py process
+    # is not affected: _clean_env() strips RIG_WEB_* and passes it its own
+    # set below.
+    os.environ["RIG_WEB_FAKE"] = "1"
+    os.environ["RIG_WEB_GPU_BACKEND"] = "off"
+    os.environ["RIG_WEB_STRATA_DIR"] = "/nonexistent-rig-web-smoke"
+    os.environ["RIG_WEB_DATA_DIR"] = data_dir
     env = _clean_env()  # caller-side RIG_WEB_* must not leak into the app
     env.update({"RIG_WEB_FAKE": "1", "RIG_WEB_PORT": str(PORT),
                 "RIG_WEB_HOST": "127.0.0.1",

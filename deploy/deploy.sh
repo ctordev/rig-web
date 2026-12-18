@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# deploy.sh — деплой rig-web на риг ($RIG_HOST; порт 8090, прод Strata 8080 не трогаем).
-# Машинно-зависимые настройки — в deploy/deploy.conf (шаблон: deploy.conf.example).
+# deploy.sh — deploy rig-web to the rig ($RIG_HOST; port 8090, Strata prod 8080 untouched).
+# Machine-specific settings live in deploy/deploy.conf (template: deploy.conf.example).
 #
-# SC2016: одинарные кавычки намеренно — $1/$2 раскрывает только удалённый bash.
-# SC2029: cmd собран с %q-quoting; его раскрытие на клиенте — передача аргументов ssh.
-# SC2317: _cleanup/_on_exit вызываются через trap, shellcheck их не видит.
+# SC2016: single quotes are intentional — only the remote bash expands $1/$2.
+# SC2029: cmd is assembled with %q-quoting; its expansion on the client side
+# is the ssh argument passing.
+# SC2317: _cleanup/_on_exit are called via trap, shellcheck cannot see it.
 # shellcheck disable=SC2016,SC2029,SC2317
 set -euo pipefail
 
@@ -14,26 +15,25 @@ MODE=deploy
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --check|--dry-run)
-      # Только проверка конфигурации: ни сборки, ни rsync, ни мутаций на риге.
+      # Config check only: no build, no rsync, no mutations on the rig.
       MODE=check
       ;;
     -h|--help)
       cat <<'EOF'
-Использование: deploy.sh [--check|--dry-run]
+Usage: deploy.sh [--check|--dry-run]
 
-  --check, --dry-run  проверить RIG_DIR и напечатать канонический путь.
-                      Если ssh до рига недоступен, канонизация выполняется
-                      локально (для guard-тестов); принудительно локально —
-                      RIG_CHECK_LOCAL=1.
-  -h, --help          эта справка.
+  --check, --dry-run  validate RIG_DIR and print the canonical path.
+                      If ssh to the rig is unavailable, canonicalization
+                      falls back to the local side (for guard tests);
+                      force it with RIG_CHECK_LOCAL=1.
+  -h, --help          this help.
 
-Без --check/--dry-run выполняется реальный деплой (make deploy вызывает
-именно его).
+Without --check/--dry-run the real deploy runs (make deploy calls it).
 EOF
       exit 0
       ;;
     *)
-      echo "FAIL: неизвестный аргумент '$1' (см. deploy.sh --help)" >&2
+      echo "FAIL: unknown argument '$1' (see deploy.sh --help)" >&2
       exit 2
       ;;
   esac
@@ -43,15 +43,17 @@ done
 # machine-specific overrides, not in git (cp deploy.conf.example deploy.conf).
 # ENVIRONMENT wins over the file: deploy.conf only fills variables not already
 # set in the environment (set-but-empty counts as set, ${!name+x}). Lines are
-# plain assignments ([export ]NAME=value, single-line values); any other shell
-# code is ignored. RIG_DEPLOY_CONF=/dev/null (or empty) disables the file.
-# _CONF_ADDED lists the names taken from the file so --check can unset them
-# again: the machine file must never feed the guard tests.
-_CONF_ADDED=()
+# parsed as DATA, never executed: an optional `export ` prefix, a strict
+# identifier name, the rest of the line is the value — matching simple quotes
+# are stripped, an unquoted trailing ` #...` is a comment; any other shell code
+# in the file ($( ), ` `, ; chains) stays text and is never run. A line
+# assigning several names (A=1 B=2) fills only A (the rest is its value) —
+# nothing beyond the identifier before the first = is ever assigned.
+# RIG_DEPLOY_CONF=/dev/null (or empty) disables the file.
 _load_deploy_conf() {
   local conf=${RIG_DEPLOY_CONF-$HERE/deploy/deploy.conf}
   [ -n "$conf" ] && [ -f "$conf" ] || return 0
-  local line name
+  local line name value
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line#"${line%%[![:space:]]*}"}
     case "$line" in ''|'#'*) continue ;; esac
@@ -71,28 +73,31 @@ _load_deploy_conf() {
     # matches anything — and a bad name then crashes the loader at ${!name+x}).
     [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     [ -n "${!name+x}" ] && continue
-    eval "$line"
+    value=${line#*=}
+    case "$value" in
+      \"*) value=${value#\"}; value=${value%%\"*} ;;
+      \'*) value=${value#\'}; value=${value%%\'*} ;;
+      *)
+        # unquoted: a comment starts at the first whitespace+#, trailing
+        # whitespace is not part of the value
+        value=${value%%[[:space:]]#*}
+        value=${value%"${value##*[![:space:]]}"}
+        ;;
+    esac
+    printf -v "$name" '%s' "$value"
     export "$name"
-    _CONF_ADDED+=("$name")
   done < "$conf"
 }
-# --check runs against the pristine environment — unset everything the conf
-# introduced (they were applied above only so deploy mode sees them).
-_restore_conf_env() {
-  local _name
-  for _name in ${_CONF_ADDED[@]+"${_CONF_ADDED[@]}"}; do
-    unset "$_name"
-  done
-  _CONF_ADDED=()
-}
-_load_deploy_conf
-if [ "$MODE" = check ]; then
-  _restore_conf_env
+# --check never reads the machine file: guard tests run against the pristine
+# environment by construction, and no line of deploy.conf can execute there.
+if [ "$MODE" != check ]; then
+  _load_deploy_conf
 fi
 
-# defaults; the exported environment and deploy.conf (applied above) take
-# precedence. No personal defaults for RIG_HOST/RIG_DIR — they must come from
-# deploy/deploy.conf or the environment (fail-fast validation below).
+# defaults; the exported environment and deploy.conf (loaded above in deploy
+# mode only) take precedence. No personal defaults for RIG_HOST/RIG_DIR — they
+# must come from deploy/deploy.conf or the environment (fail-fast validation
+# below).
 RIG_HOST=${RIG_HOST:-}
 RIG_USER=${RIG_USER:-}
 RIG_DIR=${RIG_DIR:-}
@@ -100,17 +105,17 @@ RIG_HOME=${RIG_HOME:-}
 RIG_GROUP=${RIG_GROUP:-}
 RIG_WEB_PORT=${RIG_WEB_PORT:-8090}
 RIG_PYTHON=${RIG_PYTHON:-python3}
-# BatchMode: иначе ssh висел бы на интерактивном запросе пароля (ConnectTimeout
-# покрывает только соединение), и деплой повис бы без вывода.
+# BatchMode: without it ssh hangs on an interactive password prompt
+# (ConnectTimeout covers the connection only) and the deploy stalls silently.
 SSH_OPTS=${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4}
 # a user-supplied SSH_OPTS replaces the default wholesale; re-add BatchMode and
 # ConnectTimeout so the deploy fails fast instead of hanging on a password prompt.
 case "$SSH_OPTS" in *BatchMode*) ;; *) SSH_OPTS="$SSH_OPTS -o BatchMode=yes" ;; esac
 case "$SSH_OPTS" in *ConnectTimeout*) ;; *) SSH_OPTS="$SSH_OPTS -o ConnectTimeout=10" ;; esac
 
-# SSH_OPTS разбираем как shell-слова: quoted ProxyCommand и пути с пробелами
-# должны остаться одним аргументом. shlex повторяет правила shell, но не
-# исполняет подстановки — значение из окружения CI не становится кодом.
+# SSH_OPTS is parsed as shell words: a quoted ProxyCommand and paths with
+# spaces must stay single arguments. shlex follows shell rules but never
+# expands substitutions — a value from the CI environment cannot become code.
 SSH_ARGV=()
 if ! _ssh_opts_parsed=$(python3 -c '
 import shlex, sys
@@ -120,16 +125,16 @@ except ValueError as exc:
     sys.stderr.write("SSH_OPTS: %s\n" % exc)
     raise SystemExit(2)
 ' "$SSH_OPTS"); then
-  echo "FAIL: SSH_OPTS не разбирается как shell-слова" >&2
+  echo "FAIL: SSH_OPTS does not parse as shell words" >&2
   exit 1
 fi
 if [ -n "$_ssh_opts_parsed" ]; then
   mapfile -t SSH_ARGV <<< "$_ssh_opts_parsed"
 fi
 
-# rsync -e получает ОДНУ строку (не массив), поэтому слова SSH_ARGV экранируются
-# %q: quoted ProxyCommand с пробелами в rsync-ветке иначе разобрался бы не как
-# в ssh-ветке.
+# rsync -e takes ONE string (not an array), so the SSH_ARGV words are %q-
+# escaped: a quoted ProxyCommand with spaces would otherwise parse differently
+# in the rsync branch than in the ssh branch.
 _rsync_ssh_cmd=ssh
 if [ "${#SSH_ARGV[@]}" -gt 0 ]; then
   _rsync_ssh_cmd+=" $(printf '%q ' "${SSH_ARGV[@]}")"
@@ -140,8 +145,8 @@ fi
 # `bash -c` (see _ssh_bash_stdin), never parses it itself.
 _sh_quote() { printf '%q' "$1"; }
 
-# Выполнить bash-скрипт на риге, передав значения позиционными параметрами:
-# локальный shell не интерполирует RIG_DIR/COMFY_DIR внутрь текста скрипта.
+# Run a bash script on the rig, passing the values as positional parameters:
+# the local shell never interpolates RIG_DIR/COMFY_DIR into the script text.
 _ssh_bash_stdin() {
   local script=$1
   shift
@@ -171,30 +176,30 @@ _is_local_host() {
   return 1
 }
 
-# Относительные пути, '..', пустая строка и whitespace запрещены до любых
-# ssh/rsync-действий. Пробел нельзя «пережить кавычками»: путь уезжает в
-# systemd unit, rsync и health-check.
+# Relative paths, "..", empty strings and whitespace are rejected before any
+# ssh/rsync action. Quoting cannot save a space: the path ends up in the
+# systemd unit, rsync and the health-check.
 _validate_raw_rig_dir() {
   local d=$1
-  [ -n "$d" ] || _fail "RIG_DIR пуст — укажи каталог деплоя"
+  [ -n "$d" ] || _fail "RIG_DIR is empty — set the deploy directory"
   if [[ "$d" =~ [[:space:]] ]]; then
-    _fail "RIG_DIR='$d' содержит whitespace — укажи путь без пробелов/табуляций"
+    _fail "RIG_DIR='$d' contains whitespace — use a path without spaces/tabs"
   fi
   case "$d" in
     /*) ;;
-    *) _fail "RIG_DIR='$d' должен быть абсолютным путём" ;;
+    *) _fail "RIG_DIR='$d' must be an absolute path" ;;
   esac
   case "/$d/" in
-    */../*) _fail "RIG_DIR='$d' содержит сегмент '..' — укажи канонический путь без него" ;;
+    */../*) _fail "RIG_DIR='$d' contains a '..' segment — use a canonical path without it" ;;
   esac
-  # Даже если /home/<user> — symlink в другой каталог, сам путь остаётся
-  # домашним корнем пользователя и не может быть целью rsync --delete.
+  # Even if /home/<user> is a symlink elsewhere, the path itself is the user
+  # home root and must not be an rsync --delete target.
   case "$d" in
     /home/*)
       local rest=${d#/home/}
       rest=${rest%/}
       if [ -n "$rest" ] && [[ "$rest" != */* ]]; then
-        _fail "RIG_DIR='$d' — домашний каталог /home/<user>: rsync --delete вычистил бы его"
+        _fail "RIG_DIR='$d' is the /home/<user> home directory: rsync --delete would wipe it"
       fi
       ;;
   esac
@@ -230,11 +235,11 @@ _path_within() {
   esac
 }
 
-# Печатает причину запрета и возвращает 0, если путь опасен.
+# Prints the rejection reason and returns 0 when the path is dangerous.
 _forbidden_reason() {
   local p=$1 rest root
   if [ "$p" = "/" ]; then
-    echo "корень /"; return 0
+    echo "root /"; return 0
   fi
   if [ "$p" = "/home" ]; then
     echo "/home"; return 0
@@ -243,36 +248,37 @@ _forbidden_reason() {
     /home/*)
       rest=${p#/home/}
       if [ -n "$rest" ] && [[ "$rest" != */* ]]; then
-        echo "домашний каталог /home/<user>"
+        echo "home directory /home/<user>"
         return 0
       fi
       ;;
   esac
   if [ "$p" = "$RIG_HOME" ]; then
-    echo "домашний каталог \$RIG_HOME"
+    echo "home directory \$RIG_HOME"
     return 0
   fi
   if [ -n "${STRATA_DIR:-}" ] && _path_within "$p" "$STRATA_DIR"; then
-    echo "каталог Strata или его потомок"
+    echo "the Strata directory or one of its children"
     return 0
   fi
   for root in /bin /boot /dev /etc /lib /lib64 /media /mnt /opt /proc /root /run /sbin /snap /srv /sys /tmp /usr /var; do
     if _path_within "$p" "$root"; then
-      echo "системный префикс $root"
+      echo "system prefix $root"
       return 0
     fi
   done
   return 1
 }
 
-# sed replacement: сначала backslash, потом разделитель | и спецсимвол &.
-# Иначе путь с '&' превратился бы в «совпавший» placeholder в unit-файле.
+# sed replacement: escape the backslash first, then the | delimiter and the &
+# special. Otherwise a path with "&" would turn into a matched placeholder in
+# the unit file.
 _sed_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/|/\\|/g' -e 's/&/\\&/g'
 }
 
-# ERE-экранирование для pkill -f. Паттерн передаётся на риг позиционным
-# параметром, поэтому не проходит через eval/дополнительный shell-парсинг.
+# ERE escaping for pkill -f. The pattern travels to the rig as a positional
+# parameter, so it never passes through eval or extra shell parsing.
 _ere_escape() {
   local s="$1" out="" c i
   for ((i = 0; i < ${#s}; i++)); do
@@ -284,6 +290,17 @@ _ere_escape() {
     esac
   done
   printf '%s' "$out"
+}
+
+# pkill -f pattern for cleaning non-systemd instances: the command starts
+# with the deploy directory and .venv/bin/python. [_dir_re] escapes the ERE
+# metacharacters of the path, [.]venv keeps the pattern from matching this
+# script itself. It lives in a function so the test checks this contract
+# rather than deploy.sh strings.
+_pkill_pattern_for() {
+  local dir_re
+  dir_re=$(_ere_escape "$1")
+  printf '%s\n' "^${dir_re}/[.]venv/bin/python([[:space:]]|$)"
 }
 
 _render_unit() {
@@ -334,12 +351,12 @@ if [ -f /etc/rig-web.env ]; then
     . /etc/rig-web.env
     set +a
   else
-    echo "WARN: /etc/rig-web.env есть, но не читается пользователем $USER" >&2
+    echo "WARN: /etc/rig-web.env exists but is not readable by user $USER" >&2
   fi
 else
-  echo "WARN: /etc/rig-web.env отсутствует — nohup использует только окружение деплоя" >&2
+  echo "WARN: /etc/rig-web.env is missing — nohup uses only the deploy environment" >&2
 fi
-# Identity деплоя не должна переопределяться старым значением из env-файла.
+# The deploy identity must not be overridden by a stale value from the env file.
 RIG_WEB_BUILD=$build
 export RIG_WEB_BUILD
 setsid nohup "$dir/.venv/bin/python" "$dir/server/app.py" > /tmp/rig-web.log 2>&1 < /dev/null &
@@ -351,46 +368,58 @@ _restart_service() {
   if _ssh_bash 'sudo -n systemctl restart rig-web.service'; then
     return 0
   fi
-  echo "WARN: systemctl restart не сработал" >&2
-  # Юнит мог подняться сам после pkill (Restart=on-failure). Проверяем именно
-  # процесс этого каталога, а не любой HTTP 200 на порту.
+  echo "WARN: systemctl restart did not work" >&2
+  # The unit may have come back on its own after the pkill (Restart=on-failure).
+  # Check the process of this very directory, not any HTTP 200 on the port.
   local _
   for _ in 1 2 3 4 5; do
     if _remote_process_ok; then
-      echo "OK: процесс rig-web из $RIG_DIR уже запущен"
+      echo "OK: the rig-web process from $RIG_DIR is already running"
       return 0
     fi
     sleep 1
   done
-  echo "WARN: откат на nohup-фолбэк" >&2
+  echo "WARN: falling back to nohup" >&2
   _start_nohup
 }
 
 _install_comfy_node() {
   if [ -z "${COMFY_DIR:-}" ]; then
-    echo "note: COMFY_DIR не задан — узел прогресса не ставится (в вкладке не будет пошагового прогресса)"
+    echo "note: COMFY_DIR is not set — the progress node is not installed (the tab shows no step progress)"
     return 0
   fi
   if ! _ssh_bash 'test -d "$1/custom_nodes"' "$COMFY_DIR"; then
-    echo "WARN: COMFY_DIR='$COMFY_DIR' — каталога custom_nodes нет или ssh недоступен, узел не установлен"
+    echo "WARN: COMFY_DIR='$COMFY_DIR' — no custom_nodes directory or ssh unavailable, node not installed"
     return 0
   fi
-  if ! _ssh_bash 'mkdir -p "$1/custom_nodes/rigweb_progress"' "$COMFY_DIR"; then
+  if ! _ssh_bash 'set -euo pipefail
+d=$1/custom_nodes/rigweb_progress
+mkdir -p "$d"
+# Stale __pycache__ is never synced (exclusions below) and rsync does not
+# delete it (no --delete): clear it so outdated .pyc do not linger on the rig.
+find "$d" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true' "$COMFY_DIR"; then
     return 1
   fi
-  if ! rsync -a -e "$_rsync_ssh_cmd" "$HERE/deploy/comfyui-progress-node/" \
+  # The exclusions are the canonical project list (deploy/rsync-excludes.txt):
+  # a local __pycache__ with .pyc never reaches the rig.
+  if ! rsync -a -e "$_rsync_ssh_cmd" \
+      --exclude-from="$HERE/deploy/rsync-excludes.txt" \
+      "$HERE/deploy/comfyui-progress-node/" \
       "$RIG_HOST:$COMFY_DIR/custom_nodes/rigweb_progress/"; then
     return 1
   fi
-  echo "OK: узел -> $COMFY_DIR/custom_nodes/rigweb_progress (нужен рестарт comfyui)"
+  echo "OK: node -> $COMFY_DIR/custom_nodes/rigweb_progress (a comfyui restart is needed)"
 }
 
 _sync_venv() {
-  # Rebuild criterion (shared with the local side, scripts/ensure-venv.sh;
-  # this block runs on the rig over ssh and cannot call it): the
-  # .venv/.rigweb-python stamp with the interpreter signature. Sacred rule:
-  # never remove the venv from under a running service — a rebuild is staged
-  # in .venv.new and swapped atomically, the old tree moves to .venv.old.
+  # The rebuild criterion is shared with the local side (scripts/ensure-venv.sh;
+  # this block runs on the rig over ssh and cannot call it): the stamp
+  # .venv/.rigweb-python stores the interpreter command and its signature
+  # (version|implementation). Rebuild when the actual .venv/bin/python
+  # interpreter does not run or its signature differs from the $RIG_PYTHON
+  # one, or when the stamp is stale. Sacred rule: never remove the venv from
+  # under a running service — a rebuild is staged in .venv.new and swapped
+  # atomically, the old tree moves to .venv.old.
   _ssh_bash '
 set -euo pipefail
 dir=$1
@@ -403,14 +432,21 @@ stamp_rel=.venv/.rigweb-python
 # Never rm -rf .venv under a running service: a rebuild is staged next to it
 # (.venv.new), so a failed venv/pip step leaves the old venv serving instead
 # of a crash-loop.
-venv_ok() {
-  [ -x "$1/bin/python" ] && "$1/bin/python" -c "import sys; print(\"{}.{}.{}|{}\".format(sys.version_info[0], sys.version_info[1], sys.version_info[2], sys.implementation.name))" >/dev/null 2>&1
+venv_sig() {
+  [ -x "$1/bin/python" ] || return 1
+  "$1/bin/python" -c "import sys; print(\"{}.{}.{}|{}\".format(sys.version_info[0], sys.version_info[1], sys.version_info[2], sys.implementation.name))" 2>/dev/null
 }
 rebuild=0
-if [ -e .venv ] && ! venv_ok .venv; then
-  rebuild=1
-elif [ -f "$stamp_rel" ] && [ "$(cat "$stamp_rel" 2>/dev/null || true)" != "$want" ]; then
-  rebuild=1
+if [ -e .venv ]; then
+  # compare the signature of the ACTUAL venv interpreter, not just whether it
+  # runs: otherwise the stamp would record the current RIG_PYTHON while the
+  # venv holds a different Python
+  have=$(venv_sig .venv || true)
+  if [ -z "$have" ] || [ "$have" != "$sig" ]; then
+    rebuild=1
+  elif [ -f "$stamp_rel" ] && [ "$(cat "$stamp_rel" 2>/dev/null || true)" != "$want" ]; then
+    rebuild=1
+  fi
 fi
 if [ "$rebuild" = 1 ]; then
   rm -rf .venv.new
@@ -419,8 +455,8 @@ if [ "$rebuild" = 1 ]; then
   .venv.new/bin/pip install -q -r server/requirements.txt
   printf "%s\n" "$want" > .venv.new/.rigweb-python
   # Swap: the new tree takes the name; the old one moves aside so a failed
-  # restart can be rolled back by hand (README, "Откат"). .venv.old is
-  # removed on the next rebuild.
+  # restart can be rolled back by hand (README, rollback section). .venv.old
+  # is removed on the next rebuild.
   rm -rf .venv.old
   if [ -e .venv ]; then mv .venv .venv.old; fi
   mv .venv.new .venv
@@ -479,14 +515,15 @@ sudo -n systemctl enable rig-web.service
 _failed_line=
 _rsync_started=0
 _deploy_complete=0
-# Старый процесс на риге намеренно снят (systemctl stop / pkill)? До этого
-# момента trap'у ЗАПРЕЩЕНО делать restart: он убил бы рабочий старый инстанс и
-# поднял новый код со СТАРЫМ venv (упав _sync_venv/юнит/rig-smoke).
+# Has the old process on the rig been deliberately removed (systemctl stop /
+# pkill)? Until that moment the trap MUST NOT restart: it would kill the
+# working old instance and bring up the new code with the OLD venv (in case
+# _sync_venv/unit/rig-smoke failed).
 _killed_old=0
 _UNIT_TMP=
-# Текущий шаг деплоя: trap печатает его в FAIL-сообщении — по одному номеру
-# строки (_failed_line) непонятно, где именно прервалось.
-_deploy_step=подготовка
+# Current deploy step: the trap prints it in the FAIL message — the line
+# number alone (_failed_line) does not say where it broke.
+_deploy_step=preparation
 _step() {
   _deploy_step=$1
   echo "== $1"
@@ -501,20 +538,24 @@ _cleanup() {
 _on_exit() {
   local rc=$?
   trap - EXIT ERR
-  if [ "$MODE" = deploy ] && [ "$_rsync_started" = 1 ] && [ "$_deploy_complete" != 1 ] && [ "$rc" -ne 0 ]; then
+  if [ "$MODE" = deploy ] && [ "$_deploy_complete" != 1 ] && [ "$rc" -ne 0 ]; then
+    echo "FAIL: deploy aborted at step '$_deploy_step' (rc $rc${_failed_line:+, line $_failed_line})" >&2
     if [ "$_killed_old" = 1 ]; then
-      # Старый процесс уже снят — откатываться некуда, единственный путь
-      # вперёд: попытка restart (штатное поведение).
-      echo "FAIL: деплой прерван на шаге «$_deploy_step» (код $rc${_failed_line:+, строка $_failed_line})" >&2
-      echo "FAIL: попытка вернуть сервис в согласованное состояние (restart)" >&2
+      # The old process is already gone — there is nothing to roll back to,
+      # the only way forward is a restart attempt (normal behavior).
+      echo "FAIL: trying to bring the service back to a consistent state (restart)" >&2
       if ! _restart_service; then
-        echo "FAIL: автовосстановление не удалось — проверь systemctl status rig-web и /tmp/rig-web.log" >&2
+        echo "FAIL: automatic recovery failed — check systemctl status rig-web and /tmp/rig-web.log" >&2
       fi
+    elif [ "$_rsync_started" = 1 ]; then
+      # Failure after rsync started but BEFORE the old process was removed —
+      # leave the running instance alone.
+      echo "FAIL: the old instance keeps running (old code in memory, new files on disk)" >&2
+      echo "FAIL: rollback: deploy/README.md, the rollback section" >&2
     else
-      # Сбой ДО снятия старого процесса — не трогаем работающий инстанс.
-      echo "FAIL: деплой прерван на шаге «$_deploy_step» (код $rc${_failed_line:+, строка $_failed_line})" >&2
-      echo "FAIL: старый инстанс продолжает работать (старый код в памяти, новые файлы на диске)" >&2
-      echo "FAIL: откат: deploy/README.md, раздел «Откат»" >&2
+      # Failure BEFORE rsync (backup, mkdir): the rig working directory was
+      # not updated.
+      echo "FAIL: rsync did not run — the rig working directory is untouched" >&2
     fi
   fi
   _cleanup
@@ -526,17 +567,17 @@ _on_exit() {
 # deploy/deploy.conf or the environment; fail fast with a pointer instead of
 # deploying to a guessed host.
 if [ -z "$RIG_HOST" ]; then
-  _fail "RIG_HOST не задан — создай deploy/deploy.conf из deploy.conf.example или экспортируй переменную"
+  _fail "RIG_HOST is not set — create deploy/deploy.conf from deploy.conf.example or export the variable"
 fi
 if [ -z "$RIG_DIR" ]; then
-  _fail "RIG_DIR не задан — создай deploy/deploy.conf из deploy.conf.example или экспортируй переменную (каталог деплоя на риге)"
+  _fail "RIG_DIR is not set — create deploy/deploy.conf from deploy.conf.example or export the variable (the deploy directory on the rig)"
 fi
 _validate_raw_rig_dir "$RIG_DIR"
 
 # RIG_USER: the user part of user@host, or determined once via ssh whoami.
 _want_local=0
-# RIG_CHECK_LOCAL — только для --check: в настоящем деплое локальный realpath
-# не видит риговских symlink и обходил бы защиту Strata/home.
+# RIG_CHECK_LOCAL is for --check only: in a real deploy the local realpath
+# cannot see the rig symlinks and would bypass the Strata/home protection.
 if [ "$MODE" = check ] && [ "${RIG_CHECK_LOCAL:-0}" = 1 ]; then
   _want_local=1
 fi
@@ -550,80 +591,80 @@ if [ -z "$RIG_USER" ]; then
       elif _user=$(_ssh_bash 'whoami' 2>/dev/null); then
         RIG_USER=$_user
       elif [ "$MODE" = check ]; then
-        echo "WARN: ssh whoami недоступен — для локальной проверки беру пользователя $(id -un)" >&2
+        echo "WARN: ssh whoami is unavailable — using the local user $(id -un) for the check" >&2
         RIG_USER=$(id -un)
         _want_local=1
       else
-        _fail "RIG_USER не задан и ssh $RIG_HOST whoami не сработал — укажи RIG_USER в deploy/deploy.conf"
+        _fail "RIG_USER is not set and ssh $RIG_HOST whoami failed — set RIG_USER in deploy/deploy.conf"
       fi
       ;;
   esac
 fi
-[ -n "$RIG_USER" ] || _fail "RIG_USER пуст"
+[ -n "$RIG_USER" ] || _fail "RIG_USER is empty"
 RIG_GROUP=${RIG_GROUP:-$RIG_USER}
 RIG_HOME=${RIG_HOME:-/home/$RIG_USER}
 
-[ -n "$RIG_GROUP" ] || _fail "RIG_GROUP пуст"
+[ -n "$RIG_GROUP" ] || _fail "RIG_GROUP is empty"
 if [[ "$RIG_USER" =~ [[:space:]] ]] || [[ "$RIG_GROUP" =~ [[:space:]] ]]; then
-  _fail "RIG_USER/RIG_GROUP не должны содержать whitespace"
+  _fail "RIG_USER/RIG_GROUP must not contain whitespace"
 fi
 case "$RIG_HOME" in
   /*) ;;
-  *) _fail "RIG_HOME='$RIG_HOME' должен быть абсолютным путём" ;;
+  *) _fail "RIG_HOME='$RIG_HOME' must be an absolute path" ;;
 esac
 if [[ "$RIG_HOME" =~ [[:space:]] ]]; then
-  _fail "RIG_HOME='$RIG_HOME' содержит whitespace"
+  _fail "RIG_HOME='$RIG_HOME' contains whitespace"
 fi
 # COMFY_DIR ends up in remote rsync targets and test paths — reject whitespace
 # in it like RIG_DIR (empty is valid: the step is skipped).
 if [[ "${COMFY_DIR:-}" =~ [[:space:]] ]]; then
-  _fail "COMFY_DIR='$COMFY_DIR' содержит whitespace — укажи путь без пробелов/табуляций"
+  _fail "COMFY_DIR='$COMFY_DIR' contains whitespace — use a path without spaces/tabs"
 fi
 case "$RIG_WEB_PORT" in
-  ''|*[!0-9]*) _fail "RIG_WEB_PORT='$RIG_WEB_PORT' должен быть числом" ;;
+  ''|*[!0-9]*) _fail "RIG_WEB_PORT='$RIG_WEB_PORT' must be a number" ;;
 esac
 if [ "$RIG_WEB_PORT" -lt 1 ] || [ "$RIG_WEB_PORT" -gt 65535 ]; then
-  _fail "RIG_WEB_PORT вне диапазона 1..65535"
+  _fail "RIG_WEB_PORT is out of range 1..65535"
 fi
 
-# realpath -m выполняется на риге; в --check при недоступном ssh допускаем
-# локальный realpath (guard-тесты без стенда). Для реального деплоя fallback
-# запрещён: symlink на риге мог бы увести rsync в Strata/home.
+# realpath -m runs on the rig; in --check mode an unreachable ssh allows the
+# local realpath (guard tests without a rig). The fallback is forbidden for a
+# real deploy: a symlink on the rig could steer rsync into Strata/home.
 if [ "$_want_local" = 1 ]; then
-  _resolve_paths_local || _fail "не удалось вычислить локальный realpath -m"
+  _resolve_paths_local || _fail "could not compute the local realpath -m"
 else
   if ! _resolve_paths_remote; then
     if [ "$MODE" = check ]; then
-      echo "WARN: ssh/realpath на риге недоступен — проверяю локальным realpath -m" >&2
-      _resolve_paths_local || _fail "не удалось вычислить локальный realpath -m"
+      echo "WARN: ssh/realpath on the rig is unavailable — falling back to the local realpath -m" >&2
+      _resolve_paths_local || _fail "could not compute the local realpath -m"
     else
-      _fail "не удалось вычислить канонический RIG_DIR на риге через realpath -m"
+      _fail "could not compute the canonical RIG_DIR on the rig via realpath -m"
     fi
   fi
 fi
 
 case "$RIG_DIR" in
   /*) ;;
-  *) _fail "канонический RIG_DIR='$RIG_DIR' не абсолютен" ;;
+  *) _fail "canonical RIG_DIR='$RIG_DIR' is not absolute" ;;
 esac
 if [[ "$RIG_DIR" =~ [[:space:]] ]]; then
-  _fail "канонический RIG_DIR='$RIG_DIR' содержит whitespace"
+  _fail "canonical RIG_DIR='$RIG_DIR' contains whitespace"
 fi
 case "$RIG_HOME" in
   /*) ;;
-  *) _fail "канонический RIG_HOME='$RIG_HOME' не абсолютен" ;;
+  *) _fail "canonical RIG_HOME='$RIG_HOME' is not absolute" ;;
 esac
 if [[ "$RIG_HOME" =~ [[:space:]] ]]; then
-  _fail "канонический RIG_HOME='$RIG_HOME' содержит whitespace"
+  _fail "canonical RIG_HOME='$RIG_HOME' contains whitespace"
 fi
 if reason=$(_forbidden_reason "$RIG_DIR"); then
-  _fail "RIG_DIR='$RIG_DIR' запрещён: $reason. Укажи отдельный каталог деплоя, не Strata/home/системный путь"
+  _fail "RIG_DIR='$RIG_DIR' is forbidden: $reason. Use a dedicated deploy directory, not a Strata/home/system path"
 fi
 
 if [ "$MODE" = check ]; then
-  # На stdout — только канонический путь (удобно для скриптов); человекочитаемая
-  # строка уходит в stderr, как и предупреждения о локальном fallback.
-  echo "OK: канонический RIG_DIR=$RIG_DIR" >&2
+  # stdout carries only the canonical path (script-friendly); the human-
+  # readable line goes to stderr, like the local-fallback warnings.
+  echo "OK: canonical RIG_DIR=$RIG_DIR" >&2
   printf '%s\n' "$RIG_DIR"
   exit 0
 fi
@@ -638,31 +679,47 @@ if command -v flock >/dev/null 2>&1; then
   _lock_file="${TMPDIR:-/tmp}/rig-web-deploy-${_lock_key}.lock"
   exec 9>"$_lock_file"
   if ! flock -n 9; then
-    echo "FAIL: уже идёт деплой rig-web на $RIG_HOST:$RIG_DIR (lock: $_lock_file)" >&2
-    echo "FAIL: дождись завершения другого деплоя; если деплоя точно нет — удали lock-файл" >&2
+    echo "FAIL: a rig-web deploy is already running for $RIG_HOST:$RIG_DIR (lock: $_lock_file)" >&2
+    echo "FAIL: wait for the other deploy to finish; if none is actually running — remove the lock file" >&2
     exit 1
   fi
 else
-  echo "WARN: flock не найден — деплой без защиты от параллельных запусков" >&2
+  echo "WARN: flock not found — deploying without parallel-run protection" >&2
 fi
 
-# Deploy identity: короткий git SHA плюс отпечаток незакоммиченного дерева.
-# Один SHA на грязном checkout не отличает новый код от уже запущенного
-# процесса — health-check принял бы старый процесс.
+# Deploy identity: short git SHA plus the fingerprint of the uncommitted tree.
+# A lone SHA on a dirty checkout cannot tell the new code from the already
+# running process — the health-check would accept the old one.
+#
+# Converting deploy/rsync-excludes.txt (the canonical list) into tar
+# --exclude shapes: a leading / anchors the pattern at the transfer root
+# (tar: ./name, the trailing / is cut — for tar directories and files share
+# the same name), while an rsync pattern without a leading / matches the END
+# of any path — for tar that needs the */name shape (the tar * also matches
+# "/").
+_tar_exclude_patterns() {
+  local file=$1 line
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    case "$line" in
+      /*) line=${line#/}; printf './%s\n' "${line%/}" ;;
+      *)  printf '*/%s\n' "${line%/}" ;;
+    esac
+  done < "$file"
+}
+
 _build_sha=$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || true)
 if [ -z "$_build_sha" ]; then
   # No git metadata: two deploys with different content must still get
   # different identities, so hash the payload with the same exclusions as the
-  # rsync below (tar forms differ: --exclude=./data instead of the anchored
-  # /data/; canonical list: deploy/rsync-excludes.txt).
+  # rsync below (canonical list: deploy/rsync-excludes.txt).
+  _tar_excludes=()
+  while IFS= read -r _pat; do
+    _tar_excludes+=(--exclude "$_pat")
+  done < <(_tar_exclude_patterns "$HERE/deploy/rsync-excludes.txt")
   _payload_sha=$(
-    { tar -C "$HERE" \
-        --exclude=.git --exclude=node_modules --exclude=.venv \
-        --exclude=__pycache__ --exclude='*.log' --exclude=.env \
-        --exclude=./data --exclude=./data-fake \
-        --exclude=./.dev-data --exclude=./.dev-data2 \
-        --exclude=./deploy/deploy.conf \
-        -cf - . 2>/dev/null || true; } | sha256sum | cut -c1-12
+    { tar -C "$HERE" ${_tar_excludes[@]+"${_tar_excludes[@]}"} -cf - . 2>/dev/null || true; } \
+      | sha256sum | cut -c1-12
   )
   [ -n "$_payload_sha" ] || _payload_sha=$(date +%s)
   RIG_WEB_BUILD="dev-$_payload_sha"
@@ -680,26 +737,26 @@ else
   RIG_WEB_BUILD=$_build_sha
 fi
 if [[ ! "$RIG_WEB_BUILD" =~ ^[A-Za-z0-9_.-]+$ ]]; then
-  _fail "RIG_WEB_BUILD='$RIG_WEB_BUILD' содержит недопустимые символы"
+  _fail "RIG_WEB_BUILD='$RIG_WEB_BUILD' contains invalid characters"
 fi
 
-echo "== деплой rig-web"
-echo "   риг: $RIG_HOST (пользователь: $RIG_USER, группа: $RIG_GROUP, home: $RIG_HOME)"
-echo "   каталог: $RIG_DIR, порт health-check: $RIG_WEB_PORT, python: $RIG_PYTHON, build: $RIG_WEB_BUILD"
+echo "== deploying rig-web"
+echo "   rig: $RIG_HOST (user: $RIG_USER, group: $RIG_GROUP, home: $RIG_HOME)"
+echo "   directory: $RIG_DIR, health-check port: $RIG_WEB_PORT, python: $RIG_PYTHON, build: $RIG_WEB_BUILD"
 
-# Сборка безусловна на каждом деплое: существующий web/dist может быть
-# устаревшим, а npm run build (tsc -b) — обязательный гейт перед деплоем.
+# The build is unconditional on every deploy: an existing web/dist may be
+# stale, and npm run build (tsc -b) is a mandatory gate before deploying.
 _step "frontend: npm ci && npm run build"
 (cd "$HERE/web" && npm ci && npm run build)
 
 # The backend gates (hermetic: fake mode, temp dirs; the repo's own venv) run
 # before rsync — any failure cancels the deploy. The gate list lives in
 # scripts/gates.sh, the single entry point shared with check.sh and `make test`.
-[ -x "$HERE/server/.venv/bin/python" ] || _fail "нет server/.venv — выполни make venv (или make deploy)"
+[ -x "$HERE/server/.venv/bin/python" ] || _fail "no server/.venv — run make venv (or make deploy)"
 
-_step "backend: гейты (QA-набор + smoke, scripts/gates.sh)"
+_step "backend: gates (QA suite + smoke, scripts/gates.sh)"
 if ! bash "$HERE/scripts/gates.sh"; then
-  echo "FAIL: бэкенд-гейты не прошли — деплой отменён" >&2
+  echo "FAIL: backend gates failed — deploy cancelled" >&2
   exit 1
 fi
 
@@ -710,21 +767,29 @@ set -E
 trap '_failed_line=$LINENO' ERR
 trap _on_exit EXIT
 
-_step "бэкап прежней версии на риге -> $RIG_DIR.prev"
-# rsync, а не cp -a: .venv рига (сотни мегабайт) в бэкапе не нужна — её
-# пересоздаёт шаг зависимостей ниже. data/ тоже нет: бэкап снимается до
-# остановки юнита (rsync живой SQLite в WAL-режиме утащил бы порванный дамп),
-# а откат (README) хранит рабочий data/ отдельно.
+_step "backup of the previous version on the rig -> $RIG_DIR.prev"
+# rsync, not cp -a: the rig .venv (hundreds of megabytes) does not belong in
+# the backup — the dependency step below recreates it. Neither does data/:
+# the backup is taken before the unit stops (rsyncing a live SQLite in WAL
+# mode would carry a torn dump), and the rollback (README) keeps the working
+# data/ separately. The exclusions are the canonical list
+# (deploy/rsync-excludes.txt), passed to the rig as positional arguments;
+# the / anchors keep their meaning (the backup root is $RIG_DIR).
+_backup_excludes=()
+while IFS= read -r _line; do
+  case "$_line" in ''|'#'*) continue ;; esac
+  _backup_excludes+=(--exclude "$_line")
+done < "$HERE/deploy/rsync-excludes.txt"
 _ssh_bash '
 set -euo pipefail
 dir=$1
+shift
 if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
   rm -rf -- "$dir.prev"
   mkdir -p -- "$dir.prev"
-  rsync -a --exclude "/.venv/" --exclude "/data/" --exclude "/data-fake/" \
-    --exclude "/.dev-data/" --exclude "/.dev-data2/" "$dir/" "$dir.prev/"
+  rsync -a "$@" "$dir/" "$dir.prev/"
 fi
-' "$RIG_DIR"
+' "$RIG_DIR" ${_backup_excludes[@]+"${_backup_excludes[@]}"}
 
 _step "rsync -> $RIG_HOST:$RIG_DIR"
 _ssh_bash 'mkdir -p "$1"' "$RIG_DIR"
@@ -737,42 +802,44 @@ rsync -a --delete -e "$_rsync_ssh_cmd" \
   --exclude-from="$HERE/deploy/rsync-excludes.txt" \
   "$HERE/" "$RIG_HOST:$RIG_DIR/"
 
-_step "ComfyUI: узел зеркалирования прогресса"
-# ComfyUI адресует события выполнения только клиенту, поставившему задачу, —
-# пошаговый прогресс rig-web читает из файла-зеркала custom node
-# deploy/comfyui-progress-node (копия в custom_nodes ComfyUI). Демон
-# подхватывает узел только после рестарта, и деплой его НЕ делает (мог бы
-# прервать генерацию) — если узел менялся: sudo systemctl restart comfyui.
-# Шаг опциональный: его сбой не обрывает деплой — узел просто не установлен.
+_step "ComfyUI: progress mirror node"
+# ComfyUI addresses execution events to the client that submitted the task
+# only — rig-web reads the step progress from the mirror file written by the
+# deploy/comfyui-progress-node custom node (a copy in ComfyUI custom_nodes).
+# The daemon picks the node up only after a restart, and the deploy does NOT
+# restart it (it could interrupt a generation) — if the node changed:
+# sudo systemctl restart comfyui. The step is optional: its failure does not
+# abort the deploy — the node is simply not installed.
 if ! _install_comfy_node; then
-  echo "WARN: не удалось установить узел ComfyUI — продолжаю деплой" >&2
+  echo "WARN: failed to install the ComfyUI node — continuing the deploy" >&2
 fi
 
-_step "venv и зависимости на риге"
+_step "venv and dependencies on the rig"
 _sync_venv
 
-_step "smoke на риге (.venv, временный RIG_WEB_DATA_DIR)"
+_step "smoke on the rig (.venv, temporary RIG_WEB_DATA_DIR)"
 _rig_smoke
 
-_step "systemd unit: автозапуск при загрузке"
+_step "systemd unit: start at boot"
 # deploy/rig-web.service is a TEMPLATE: render it locally with escaped sed
-# replacements, then install on the rig. Шаг НЕОБЯЗАТЕЛЬНЫЙ: если sudo -n
-# отвалился, предупреждаем и продолжаем к рестарту — иначе новый код на диске
-# оставался бы со старым процессом в памяти.
+# replacements, then install on the rig. The step is OPTIONAL: if sudo -n
+# fails, warn and continue to the restart — otherwise the new code on disk
+# would stay with the old process in memory.
 if ! _install_unit; then
-  echo "WARN: не удалось поставить/включить юнит rig-web (нет sudo -n на риге?) —" >&2
-  echo "WARN: продолжаю деплой; автозапуск при загрузке НЕ включён, рестарт идёт ниже" >&2
+  echo "WARN: failed to install/enable the rig-web unit (no sudo -n on the rig?) —" >&2
+  echo "WARN: continuing the deploy; start-at-boot is NOT enabled, the restart comes below" >&2
 fi
 
-_step "остановка юнита (если стоит)"
-# Штатное завершение через systemd ДО pkill; шаг необязательный (юнита может не
-# быть, sudo -n может не работать) — тогда процесс снимет pkill ниже; stop ->
-# pkill -> restart идут подряд. С этого момента старый процесс намеренно
-# снимается: trap'у разрешено пытаться restart, если деплой упадёт дальше.
+_step "stopping the unit (if running)"
+# Graceful stop through systemd BEFORE pkill; the step is optional (the unit
+# may not exist, sudo -n may not work) — then the pkill below removes the
+# process; stop -> pkill -> restart run in a row. From this moment the old
+# process is deliberately removed: the trap may attempt a restart if the
+# deploy fails further down.
 _killed_old=1
 _ssh_bash 'sudo -n systemctl stop rig-web.service' >/dev/null 2>&1 || true
 
-_step "чистка вне-systemd инстансов"
+_step "cleaning non-systemd instances"
 # pkill after stop is the insurance against a "ghost" instance of THIS deploy
 # outside systemd (left by a previous deploy's nohup fallback): it would make
 # `systemctl restart` succeed — the job forks, the new instance dies on
@@ -780,10 +847,9 @@ _step "чистка вне-systemd инстансов"
 # The pattern alone does NOT identify the deploy's own instances: the unit's
 # ExecStart goes through /usr/bin/env, gone from cmdline after exec, so the
 # remote step skips every PID whose cgroup belongs to rig-web.service.
-# Паттерн передаётся на риг позиционным параметром; [_dir_re] экранирует
-# ERE-метасимволы пути, [.]venv не даёт шаблону совпасть с этим скриптом.
-_dir_re=$(_ere_escape "$RIG_DIR")
-_pkill_pattern="^${_dir_re}/[.]venv/bin/python([[:space:]]|$)"
+# The pattern travels to the rig as a positional parameter; it is built by
+# _pkill_pattern_for (the path escaping lives in _ere_escape).
+_pkill_pattern=$(_pkill_pattern_for "$RIG_DIR")
 _ssh_bash '
 set -uo pipefail
 pattern=$1
@@ -806,18 +872,18 @@ kill_non_systemd -KILL
 sleep 1
 ' "$_pkill_pattern"
 
-_step "рестарт через systemd"
+_step "restart via systemd"
 if ! _restart_service; then
-  echo "FAIL: не удалось запустить rig-web ни через systemd, ни через nohup" >&2
+  echo "FAIL: could not start rig-web via systemd or via nohup" >&2
   exit 1
 fi
 
-_step "health-check /api/state (до 60 с)"
-# Build-проверка: старый процесс мог пережить rsync. Принимаем только
-# совпадение build; ответ без build — это старый процесс, а не успех.
+_step "health-check /api/state (up to 60 s)"
+# Build check: the old process may have survived the rsync. Accept only a
+# build match; an answer without build is the old process, not success.
 LOCAL_PY=$HERE/server/.venv/bin/python
 _hc_deadline=$((SECONDS + 60))
-_last_health="нет ответа"
+_last_health="no response"
 _build_missing_warned=0
 for ((_i = 1; _i <= 60; _i++)); do
   if state=$(_ssh_bash 'curl -sf -m 5 "$1"' "http://127.0.0.1:$RIG_WEB_PORT/api/state"); then
@@ -843,35 +909,36 @@ else:
     case "$probe" in
       match)
         if _remote_process_ok; then
-          echo "OK: rig-web отвечает на http://$RIG_HOST:$RIG_WEB_PORT (build $RIG_WEB_BUILD, процесс из $RIG_DIR)"
+          echo "OK: rig-web answers at http://$RIG_HOST:$RIG_WEB_PORT (build $RIG_WEB_BUILD, process from $RIG_DIR)"
           _deploy_complete=1
           exit 0
         fi
-        _last_health="build совпал, но процесс не из $RIG_DIR"
+        _last_health="build matches, but the process is not from $RIG_DIR"
         ;;
       missing)
-        # Старый процесс без build — не успешный деплой: новый код ещё не
-        # поднялся. Ждём совпадения, а не принимаем HTTP 200 за identity.
+        # An old process without build is not a successful deploy: the new
+        # code has not come up yet. Wait for the match, do not take HTTP 200
+        # as identity.
         if [ "$_build_missing_warned" = 0 ]; then
-          echo "WARN: /api/state не содержит build — вероятно, отвечает старый процесс" >&2
+          echo "WARN: /api/state carries no build — an old process is probably answering" >&2
           _build_missing_warned=1
         fi
-        _last_health="процесс без build (старый код)"
+        _last_health="process without build (old code)"
         ;;
       mismatch:*)
-        _last_health="$probe (ожидался $RIG_WEB_BUILD)"
+        _last_health="$probe (expected $RIG_WEB_BUILD)"
         ;;
       *)
-        _last_health="ответ /api/state не является ожидаемым JSON"
+        _last_health="the /api/state answer is not the expected JSON"
         ;;
     esac
   else
-    _last_health="HTTP /api/state недоступен"
+    _last_health="HTTP /api/state unavailable"
   fi
   sleep 1
   [ "$SECONDS" -ge "$_hc_deadline" ] && break
 done
-echo "FAIL: rig-web не прошёл health-check за 60 с: $_last_health" >&2
-echo "Лог: ssh $RIG_HOST 'journalctl -u rig-web -n 50 --no-pager' (или /tmp/rig-web.log при откате на nohup)" >&2
-echo "Откат: прежняя версия на риге в $RIG_DIR.prev — сценарий в deploy/README.md (раздел отката): отодвинуть data/, вернуть .prev, поднять юнит" >&2
+echo "FAIL: rig-web did not pass the health-check within 60 s: $_last_health" >&2
+echo "Log: ssh $RIG_HOST 'journalctl -u rig-web -n 50 --no-pager' (or /tmp/rig-web.log for the nohup fallback)" >&2
+echo "Rollback: the previous version is at $RIG_DIR.prev on the rig — see deploy/README.md (rollback section): move data/ aside, restore .prev, start the unit" >&2
 exit 1

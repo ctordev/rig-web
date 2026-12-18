@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """deploy.sh guard tests.
 
-The tests never deploy and never touch the rig: they extract functions from
-deploy.sh and run them in a bash subprocess against stub conf files, or run
-`deploy.sh --check` — read-only by design — with RIG_DEPLOY_CONF pointed at
-a stub and RIG_CHECK_LOCAL=1 (no ssh anywhere).
+The tests never deploy and never touch the rig:
+
+* deploy.conf loading is probed behaviourally — deploy.sh runs in deploy
+  mode, but every probe dies at the fail-fast validation (RIG_HOST /
+  RIG_DIR / port checks) that precedes RIG_USER resolution over ssh, the
+  gates and rsync, so nothing is created, fetched or deployed;
+* the remaining checks extract single functions from deploy.sh and run
+  them in a bash subprocess against stubs (fake ssh/rsync, fake
+  interpreter, stubbed _restart_service/_cleanup);
+* `deploy.sh --check` is read-only by design — RIG_CHECK_LOCAL=1, no ssh.
 
 No server module is imported, so _bootstrap.ensure_test_env() is not needed.
 """
@@ -15,6 +21,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +30,11 @@ TESTS_DIR = Path(__file__).resolve().parent
 REPO = TESTS_DIR.parent.parent
 DEPLOY_SH = REPO / "deploy" / "deploy.sh"
 UNIT_TEMPLATE = REPO / "deploy" / "rig-web.service"
+CHECK_SH = REPO / "scripts" / "check.sh"
+GATES_SH = REPO / "scripts" / "gates.sh"
+ENSURE_VENV_SH = REPO / "scripts" / "ensure-venv.sh"
+SMOKE_PY = TESTS_DIR / "smoke.py"
+EXCLUDES_TXT = REPO / "deploy" / "rsync-excludes.txt"
 
 _TIMEOUT = 60
 
@@ -32,24 +44,41 @@ def _deploy_text() -> str:
 
 
 def _extract_func(text: str, name: str) -> str:
-    """The body of `name() {` ... `}` — every top-level function in deploy.sh
-    opens at column 0 and closes with a lone `}` line."""
+    """The body of `name() {` ... `}`.
+
+    Every top-level function in deploy.sh opens at column 0. The closing
+    brace is the first lone `}` (optional trailing whitespace/comment)
+    OUTSIDE single-quoted strings: the ssh-script functions (_sync_venv,
+    _rig_smoke, _install_comfy_node, ...) carry whole bash programs as
+    single-quoted arguments, and those contain their own column-0
+    `name() { ... }` definitions (venv_sig inside _sync_venv). Counting
+    braces is not an option — the ssh scripts contain literal
+    "{}.{}.{}|{}" strings. Per-line parity of `'` characters is the state;
+    an apostrophe inside a comment would flip it, so deploy.sh must keep
+    apostrophe-possessives out of function bodies (its comment lines with
+    apostrophes are top-level, between functions).
+    """
     lines = text.splitlines()
-    try:
-        start = lines.index(f"{name}() {{")
-    except ValueError:
-        raise AssertionError(f"{name}() not found in deploy.sh") from None
+    open_re = re.compile(rf"{re.escape(name)}\(\) \{{[ \t]*(?:#.*)?$")
+    one_line_re = re.compile(rf"{re.escape(name)}\(\) \{{(.*)\}}[ \t]*$")
+    close_re = re.compile(r"[ \t]*\}[ \t]*(?:#.*)?")
+    start = None
+    for i, line in enumerate(lines):
+        m = open_re.fullmatch(line)
+        if m:
+            start = i
+            break
+        if one_line_re.fullmatch(line):
+            return line  # single-line function: the line IS the body
+    if start is None:
+        raise AssertionError(f"{name}() not found in deploy.sh")
+    in_single = False
     for i in range(start + 1, len(lines)):
-        if lines[i] == "}":
+        line = lines[i]
+        if not in_single and close_re.fullmatch(line):
             return "\n".join(lines[start:i + 1])
+        in_single ^= line.count("'") % 2 == 1
     raise AssertionError(f"unterminated function {name}() in deploy.sh")
-
-
-def _extract_line(text: str, prefix: str) -> str:
-    for line in text.splitlines():
-        if line.startswith(prefix):
-            return line
-    raise AssertionError(f"no line starting with {prefix!r} in deploy.sh")
 
 
 def _base_env(overrides: dict | None = None) -> dict:
@@ -67,130 +96,126 @@ def _run_bash(script: str, overrides: dict | None = None):
                           capture_output=True, text=True, timeout=_TIMEOUT)
 
 
+def _run_deploy_mode(conf_text: str | None, overrides: dict | None,
+                     tmp: str):
+    """Run deploy.sh WITHOUT --check. Every probe must die at the fail-fast
+    validation (before RIG_USER resolution over ssh, gates and rsync) — the
+    assertions check the exact validation message, so a probe that ever gets
+    past validation fails loudly instead of side-effecting. As insurance the
+    PATH leads with stub npm/ssh/rsync that fail loudly instead of running
+    the real thing, and TMPDIR contains the deploy lock inside the probe's
+    temp dir."""
+    stub_bin = Path(tmp) / "stub-bin"
+    stub_bin.mkdir()
+    for tool, rc in (("npm", 97), ("ssh", 98), ("rsync", 99)):
+        p = stub_bin / tool
+        p.write_text(f"#!/bin/sh\necho STUB-{tool}-reached >&2\n"
+                     f"exit {rc}\n", encoding="utf-8")
+        p.chmod(0o755)
+    env = _base_env({
+        "PATH": f"{stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "TMPDIR": tmp,
+        "RIG_USER": "rigweb-qa8",
+        "RIG_HOME": "/home/rigweb-qa8",
+    })
+    if conf_text is None:
+        env["RIG_DEPLOY_CONF"] = "/dev/null"
+    else:
+        conf = Path(tmp) / "deploy.conf"
+        conf.write_text(conf_text, encoding="utf-8")
+        env["RIG_DEPLOY_CONF"] = str(conf)
+    env.update(overrides or {})
+    return subprocess.run(["bash", str(DEPLOY_SH)], env=env,
+                          capture_output=True, text=True, timeout=_TIMEOUT)
+
+
 class ConfLoadingTests(unittest.TestCase):
-    """deploy.conf fills only what the environment leaves unset, and --check
-    unsets everything the conf introduced (arbitrary names too)."""
+    """deploy.conf is parsed as DATA in deploy mode and is never read in
+    --check. The probes observe parsed values through the fail-fast
+    validation messages, which carry the effective values."""
 
-    @classmethod
-    def setUpClass(cls):
-        text = _deploy_text()
-        cls.conf_block = "\n".join([
-            "_CONF_ADDED=()",
-            _extract_func(text, "_load_deploy_conf"),
-            _extract_func(text, "_restore_conf_env"),
-        ])
+    SAFE_DIR = "/home/rigweb-qa8/rig-web"  # two segments under /home pass
+    # the /home/<user> rule lexically; --check/deploy validation never
+    # creates it
 
-    def _load(self, conf_text, *, env_overrides=None, restore=False,
-              watch=(), conf_env="file"):
-        """Run the conf loader in a bash subprocess; return (added, values).
-        conf_env: file = stub file, devnull / empty = the two off switches."""
+    def _probe(self, conf_text, overrides=None):
         with tempfile.TemporaryDirectory(prefix="rigweb-qa8-conf-") as tmp:
-            if conf_env == "file":
-                conf = Path(tmp) / "deploy.conf"
-                conf.write_text(conf_text, encoding="utf-8")
-                conf_line = f"RIG_DEPLOY_CONF={shlex.quote(str(conf))}"
-            elif conf_env == "devnull":
-                conf_line = "RIG_DEPLOY_CONF=/dev/null"
-            elif conf_env == "empty":
-                conf_line = "RIG_DEPLOY_CONF="
-            else:
-                conf_line = (f"RIG_DEPLOY_CONF="
-                             f"{shlex.quote(str(Path(tmp) / 'nonexistent.conf'))}")
-            watch_list = " ".join(shlex.quote(v) for v in watch)
-            script = "\n".join([
-                "set -euo pipefail",
-                f"HERE={shlex.quote(str(REPO))}",
-                conf_line,
-                self.conf_block,
-                "_load_deploy_conf",
-                "_restore_conf_env" if restore else "true",
-                'echo "ADDED=${_CONF_ADDED[*]-}"',
-                f"for v in {watch_list}; do",
-                '  if declare -p "$v" >/dev/null 2>&1; then',
-                '    printf "%s=%s\\n" "$v" "${!v}"',
-                "  else",
-                '    printf "%s=<unset>\\n" "$v"',
-                "  fi",
-                "done",
-            ]) + "\n"
-            proc = _run_bash(script, env_overrides)
-        self.assertEqual(proc.returncode, 0,
-                         f"conf loader failed: {proc.stderr}")
-        added: list[str] = []
-        values: dict[str, str | None] = {}
-        for line in proc.stdout.splitlines():
-            if line.startswith("ADDED="):
-                added = line[len("ADDED="):].split()
-            else:
-                name, _, val = line.partition("=")
-                values[name] = None if val == "<unset>" else val
-        return added, values
+            proc = _run_deploy_mode(conf_text, overrides, tmp)
+        self.assertNotEqual(proc.returncode, 0,
+                            "probe must fail at validation, got rc=0: "
+                            + proc.stdout)
+        return proc
+
+    def test_conf_fills_rig_host(self):
+        # the conf's RIG_HOST passes the non-empty check — the failure moves
+        # to RIG_DIR; with no conf at all the failure stays on RIG_HOST
+        proc = self._probe("RIG_HOST=conf-host\n")
+        self.assertIn("RIG_DIR is not set", proc.stderr)
+        self.assertNotIn("RIG_HOST is not set", proc.stderr)
+        proc = self._probe(None)
+        self.assertIn("RIG_HOST is not set", proc.stderr)
+
+    def test_conf_rig_dir_reaches_validation_as_data(self):
+        proc = self._probe("RIG_DIR=conf-rel\n", {"RIG_HOST": "localhost"})
+        self.assertIn("RIG_DIR='conf-rel' must be an absolute path",
+                      proc.stderr)
 
     def test_env_wins_over_conf(self):
-        # the exported variable survives; the conf fills the rest
-        added, vals = self._load(
-            "RIG_HOST=conf-host\nRIG_WEB_PORT=9090\n",
-            env_overrides={"RIG_HOST": "env-host"},
-            watch=("RIG_HOST", "RIG_WEB_PORT"))
-        self.assertEqual(vals["RIG_HOST"], "env-host")
-        self.assertEqual(vals["RIG_WEB_PORT"], "9090")
-        self.assertNotIn("RIG_HOST", added)
-        self.assertIn("RIG_WEB_PORT", added)
+        proc = self._probe("RIG_WEB_PORT=9090\n",
+                           {"RIG_HOST": "localhost",
+                            "RIG_DIR": self.SAFE_DIR,
+                            "RIG_WEB_PORT": "abc"})
+        self.assertIn("RIG_WEB_PORT='abc' must be a number", proc.stderr)
 
     def test_set_but_empty_env_counts_as_set(self):
-        # RIG_HOST="" in the environment is still set: the conf must not
-        # "fill" it (${!name+x} semantics)
-        added, vals = self._load(
-            "RIG_HOST=conf-host\n",
-            env_overrides={"RIG_HOST": ""},
-            watch=("RIG_HOST",))
-        self.assertEqual(vals["RIG_HOST"], "")
-        self.assertNotIn("RIG_HOST", added)
+        # RIG_DIR="" in the environment is still set: the conf must not
+        # "fill" it (${!name+x} semantics) — the failure stays on "is not
+        # set" instead of showing the conf value. (RIG_WEB_PORT would not do:
+        # ${RIG_WEB_PORT:-8090} silently replaces the empty value.)
+        proc = self._probe("RIG_DIR=conf-rel\n",
+                           {"RIG_HOST": "localhost", "RIG_DIR": ""})
+        self.assertIn("RIG_DIR is not set", proc.stderr)
+        self.assertNotIn("conf-rel", proc.stderr)
 
-    def test_export_prefix_comments_and_garbage(self):
-        added, vals = self._load(
+    def test_export_prefix_and_inline_comment(self):
+        proc = self._probe("export RIG_DIR=rel # comment\n",
+                           {"RIG_HOST": "localhost"})
+        self.assertIn("RIG_DIR='rel' must be an absolute path",
+                      proc.stderr)
+
+    def test_garbage_lines_are_skipped(self):
+        proc = self._probe(
             "# comment\n"
             "\n"
-            "export RIG_USER=riguser\n"
-            "  RIG_GROUP=riggroup\n"
             "not an assignment\n"
-            "EOF\n"          # single word, no '=' — must not be eval'd
-            "BAD-NAME=1\n",
-            watch=("RIG_USER", "RIG_GROUP", "BAD-NAME"))
-        self.assertEqual(vals["RIG_USER"], "riguser")
-        self.assertEqual(vals["RIG_GROUP"], "riggroup")
-        self.assertIsNone(vals["BAD-NAME"])
-        self.assertNotIn("BAD-NAME", added)
+            "EOF\n"          # single word, no '=' — must not be executed
+            "BAD-NAME=1\n"   # not an identifier — must be skipped
+            "  RIG_GROUP=indented\n"
+            "export RIG_DIR=rel # c\n",
+            {"RIG_HOST": "localhost"})
+        self.assertIn("RIG_DIR='rel' must be an absolute path",
+                      proc.stderr)
 
-    def test_quoted_values_keep_spaces(self):
-        added, vals = self._load(
-            'SSH_OPTS="-o BatchMode=yes -x y"\nQUOTED="a b"\n',
-            watch=("SSH_OPTS", "QUOTED"))
-        self.assertEqual(vals["SSH_OPTS"], "-o BatchMode=yes -x y")
-        self.assertEqual(vals["QUOTED"], "a b")
-        self.assertIn("QUOTED", added)
+    def test_quoted_values(self):
+        # matching simple quotes are stripped, the value keeps its spaces
+        proc = self._probe('RIG_DIR="rel dir"\n', {"RIG_HOST": "localhost"})
+        self.assertIn("RIG_DIR='rel dir' contains whitespace", proc.stderr)
+        proc = self._probe("RIG_DIR='rel dir'\n", {"RIG_HOST": "localhost"})
+        self.assertIn("RIG_DIR='rel dir' contains whitespace", proc.stderr)
 
-    def test_restore_unsets_conf_vars_only(self):
-        # --check must not inherit ANY variable from the machine file —
-        # arbitrary names included — while environment variables stay
-        added, vals = self._load(
-            "RIG_HOST=conf-host\nARBITRARY_VAR=\"x y z\"\n",
-            env_overrides={"RIG_WEB_PORT": "8090"},
-            restore=True,
-            watch=("RIG_HOST", "ARBITRARY_VAR", "RIG_WEB_PORT"))
-        self.assertIsNone(vals["RIG_HOST"])
-        self.assertIsNone(vals["ARBITRARY_VAR"])
-        self.assertEqual(vals["RIG_WEB_PORT"], "8090")
-        self.assertEqual(added, [])
-
-    def test_off_switches_and_missing_file(self):
-        for mode in ("devnull", "empty", "missing"):
-            with self.subTest(conf_env=mode):
-                added, vals = self._load(
-                    "RIG_HOST=conf-host\n", conf_env=mode,
-                    watch=("RIG_HOST",))
-                self.assertEqual(added, [])
-                self.assertIsNone(vals["RIG_HOST"])
+    def test_code_in_conf_never_executes(self):
+        # $( ), ` ` and ; chains in conf values stay DATA: the validation
+        # message shows the literal chain, and no command ever runs
+        with tempfile.TemporaryDirectory(prefix="rigweb-qa8-inject-") as tmp:
+            conf = (f"RIG_HOST=$(touch {tmp}/pwned1)\n"
+                    f"RIG_DIR=`touch {tmp}/pwned2`rel\n"
+                    f"RIG_GROUP=rig; touch {tmp}/pwned3\n")
+            proc = _run_deploy_mode(conf, None, tmp)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("RIG_DIR=", proc.stderr)
+        for name in ("pwned1", "pwned2", "pwned3"):
+            self.assertFalse((Path(tmp) / name).exists(),
+                             f"{name} created — conf code was executed!")
 
 
 class UnitRenderTests(unittest.TestCase):
@@ -222,14 +247,14 @@ class UnitRenderTests(unittest.TestCase):
         proc = _run_bash(script)
         assert proc.returncode == 0, f"unit render failed: {proc.stderr}"
         cls.unit = proc.stdout
-        # _pkill_pattern built exactly the way deploy.sh builds it
+        # _pkill_pattern built exactly the way deploy.sh builds it: through
+        # _pkill_pattern_for (the function carries the contract, not strings)
         pat_script = "\n".join([
             "set -euo pipefail",
             f"RIG_DIR={shlex.quote(cls.RIG_DIR)}",
             _extract_func(text, "_ere_escape"),
-            _extract_line(text, "_dir_re=$(_ere_escape"),
-            _extract_line(text, '_pkill_pattern='),
-            'printf "%s\\n" "$_pkill_pattern"',
+            _extract_func(text, "_pkill_pattern_for"),
+            'printf "%s\\n" "$(_pkill_pattern_for "$RIG_DIR")"',
         ]) + "\n"
         proc = _run_bash(pat_script)
         assert proc.returncode == 0, f"pattern build failed: {proc.stderr}"
@@ -342,8 +367,416 @@ class UnitRenderTests(unittest.TestCase):
             "/elsewhere/.venv/bin/python server/app.py", target_glob))
 
 
+class SyncVenvTests(unittest.TestCase):
+    """_sync_venv rebuild decisions, probed against a fake interpreter.
+
+    The ssh block runs locally through a stub _ssh_bash (`bash -c "$script"
+    _ "$@"`); the fake python prints $FAKE_SIG for -c and builds a venv
+    skeleton for -m venv (bin/python echoing the signature baked at
+    creation time, bin/pip exiting 0). The temp rig dir carries an empty
+    server/requirements.txt — no pip ever touches the network.
+    """
+
+    RIG_PY = "3.11.2|cpython"
+    OLD_PY = "3.9.9|cpython"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.func = _extract_func(_deploy_text(), "_sync_venv")
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="rigweb-qa8-venv-")
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.rig = root / "rig"
+        (self.rig / "server").mkdir(parents=True)
+        (self.rig / "server" / "requirements.txt").write_text("",
+                                                              encoding="utf-8")
+        self.fakepy = root / "fakepy"
+        self.fakepy.write_text(FAKE_PY, encoding="utf-8")
+        self.fakepy.chmod(0o755)
+        self.rig_dir = str(self.rig)
+
+    def _sync(self, py_sig: str):
+        script = "\n".join([
+            "set -euo pipefail",
+            '_ssh_bash() { local script=$1; shift; bash -c "$script" _ "$@"; }',
+            self.func,
+            "_sync_venv",
+        ]) + "\n"
+        proc = _run_bash(script, {
+            "FAKE_SIG": py_sig,
+            "RIG_DIR": self.rig_dir,
+            "RIG_PYTHON": str(self.fakepy),
+        })
+        self.assertEqual(proc.returncode, 0,
+                         f"_sync_venv failed: {proc.stderr}")
+        return proc
+
+    def _make_venv_with_sig(self, sig: str):
+        """Pre-build a venv whose bin/python echoes `sig` (no stamp)."""
+        proc = subprocess.run(
+            [str(self.fakepy), "-m", "venv", str(Path(self.rig_dir) / ".venv")],
+            env=_base_env({"FAKE_SIG": sig}),
+            capture_output=True, text=True, timeout=_TIMEOUT)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def _stamp_text(self) -> str | None:
+        p = Path(self.rig_dir) / ".venv" / ".rigweb-python"
+        return p.read_text(encoding="utf-8") if p.exists() else None
+
+    def _want_stamp(self) -> str:
+        return f"command={self.fakepy}\npython={self.RIG_PY}\n"
+
+    def test_fresh_install_writes_two_line_stamp(self):
+        self._sync(self.RIG_PY)
+        venv = Path(self.rig_dir) / ".venv"
+        self.assertTrue((venv / "bin" / "python").exists())
+        self.assertEqual(self._stamp_text(), self._want_stamp())
+        self.assertFalse((Path(self.rig_dir) / ".venv.old").exists())
+
+    def test_matching_sig_and_stamp_is_a_noop(self):
+        self._sync(self.RIG_PY)
+        stamp = self._stamp_text()
+        py = Path(self.rig_dir) / ".venv" / "bin" / "python"
+        before = py.stat()
+        self._sync(self.RIG_PY)
+        self.assertEqual(self._stamp_text(), stamp)
+        after = py.stat()
+        self.assertEqual((before.st_ino, before.st_mtime_ns),
+                         (after.st_ino, after.st_mtime_ns),
+                         "venv was rebuilt although sig+stamp match")
+        self.assertFalse((Path(self.rig_dir) / ".venv.old").exists())
+
+    def test_interpreter_mismatch_rebuilds(self):
+        # the old check only asked "does the venv python run": a working
+        # venv with a DIFFERENT interpreter survived and the stamp was
+        # rewritten to the new signature, hiding the mismatch
+        self._make_venv_with_sig(self.OLD_PY)
+        self._sync(self.RIG_PY)
+        self.assertTrue((Path(self.rig_dir) / ".venv.old").exists(),
+                        "mismatched venv must be swapped to .venv.old")
+        self.assertEqual(self._stamp_text(), self._want_stamp())
+        # the new venv really carries the requested interpreter
+        proc = subprocess.run([str(Path(self.rig_dir) / ".venv/bin/python"),
+                               "-c", "x"],
+                              env=_base_env({"FAKE_SIG": self.RIG_PY}),
+                              capture_output=True, text=True, timeout=_TIMEOUT)
+        self.assertEqual(proc.stdout.strip(), self.RIG_PY)
+
+    def test_old_format_stamp_forces_one_rebuild(self):
+        # the local side used to write a one-line stamp; the rig side
+        # compares two lines (command + signature) — a one-line stamp must
+        # force exactly one staged rebuild
+        self._make_venv_with_sig(self.RIG_PY)  # sig matches
+        (Path(self.rig_dir) / ".venv" / ".rigweb-python").write_text(
+            self.RIG_PY + "\n", encoding="utf-8")
+        self._sync(self.RIG_PY)
+        self.assertTrue((Path(self.rig_dir) / ".venv.old").exists(),
+                        "stale one-line stamp must force a rebuild")
+        self.assertEqual(self._stamp_text(), self._want_stamp())
+
+    def test_missing_stamp_without_mismatch_keeps_venv(self):
+        self._make_venv_with_sig(self.RIG_PY)  # sig matches, no stamp file
+        self._sync(self.RIG_PY)
+        self.assertFalse((Path(self.rig_dir) / ".venv.old").exists(),
+                         "a missing stamp alone must not rebuild a healthy venv")
+        self.assertEqual(self._stamp_text(), self._want_stamp())
+
+
+FAKE_PY = """#!/bin/sh
+# fake python for the _sync_venv tests: -c prints $FAKE_SIG; -m venv DIR
+# builds a skeleton whose bin/python echoes the signature baked at creation
+# time and whose bin/pip exits 0 (requirements are empty in the test rig).
+case "$1" in
+  -c)
+    printf '%s\\n' "$FAKE_SIG"
+    ;;
+  -m)
+    d=$3
+    baked=${FAKE_VENV_SIG-$FAKE_SIG}
+    mkdir -p "$d/bin"
+    printf '#!/bin/sh\\necho "%s"\\n' "$baked" > "$d/bin/python"
+    printf '#!/bin/sh\\nexit 0\\n' > "$d/bin/pip"
+    chmod +x "$d/bin/python" "$d/bin/pip"
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+"""
+
+
+class InstallComfyNodeTests(unittest.TestCase):
+    """_install_comfy_node passes the canonical exclude list to rsync and
+    clears stale __pycache__ on the target. ssh and rsync are stubs: the ssh
+    stub runs the remote script locally (the last argv word is the
+    `bash -c ...` command string), the rsync stub records its argv."""
+
+    @classmethod
+    def setUpClass(cls):
+        text = _deploy_text()
+        cls.funcs = "\n".join([
+            _extract_func(text, "_sh_quote"),
+            _extract_func(text, "_ssh_bash_stdin"),
+            _extract_func(text, "_ssh_bash"),
+            _extract_func(text, "_install_comfy_node"),
+        ])
+
+    def _install(self, with_comfy_dir: bool = True):
+        # the temp dir outlives the call: the assertions inspect its files
+        tmp = tempfile.TemporaryDirectory(prefix="rigweb-qa8-comfy-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        comfy = root / "comfy"
+        (comfy / "custom_nodes").mkdir(parents=True)
+        stale = comfy / "custom_nodes" / "rigweb_progress" / "__pycache__"
+        stale.mkdir(parents=True)
+        (stale / "x.pyc").write_bytes(b"\x00stub\x00")
+        argv_file = root / "rsync-argv.txt"
+        lines = [
+            "set -uo pipefail",
+            f"HERE={shlex.quote(str(REPO))}",
+            "RIG_HOST=localhost",
+            "_rsync_ssh_cmd=ssh",  # top-level in deploy.sh, not a function
+            f"RSYNC_ARGV_FILE={shlex.quote(str(argv_file))}",
+            "SSH_ARGV=()",
+            'ssh() { local cmd=${@: -1}; bash -c "$cmd"; }',
+            'rsync() { printf "%s\\n" "$@" > "$RSYNC_ARGV_FILE"; }',
+        ]
+        if with_comfy_dir:
+            lines.append(f"COMFY_DIR={shlex.quote(str(comfy))}")
+        lines += [self.funcs, "_install_comfy_node"]
+        proc = _run_bash("\n".join(lines) + "\n")
+        argv = (argv_file.read_text(encoding="utf-8").splitlines()
+                if argv_file.exists() else [])
+        return proc, argv, stale, comfy
+
+    def test_exclude_from_canonical_list_and_pycache_cleared(self):
+        proc, argv, stale, comfy = self._install()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("OK: node ->", proc.stdout)
+        # the rsync argv carries the canonical exclude list and the target
+        self.assertTrue(any(a.startswith("--exclude-from=") for a in argv),
+                        f"no --exclude-from in rsync argv: {argv}")
+        self.assertIn(f'--exclude-from={REPO / "deploy" / "rsync-excludes.txt"}',
+                      argv)
+        self.assertNotIn("--delete", argv)
+        self.assertIn(str(comfy / "custom_nodes" / "rigweb_progress"),
+                      " ".join(argv))
+        # the stale __pycache__ under the target was removed remotely
+        self.assertFalse(stale.exists(),
+                         "__pycache__ must be cleared before rsync")
+        self.assertTrue((comfy / "custom_nodes" / "rigweb_progress").is_dir())
+
+    def test_no_comfy_dir_skips_quietly(self):
+        proc, argv, stale, comfy = self._install(with_comfy_dir=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("note: COMFY_DIR is not set", proc.stdout)
+        self.assertEqual(argv, [], "rsync must not run without COMFY_DIR")
+        self.assertTrue(stale.exists(), "nothing must be touched")
+
+
+class TarExcludesTests(unittest.TestCase):
+    """_tar_exclude_patterns converts the canonical rsync-excludes.txt into
+    tar --exclude shapes; verified against a real tar round-trip."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.func = _extract_func(_deploy_text(), "_tar_exclude_patterns")
+
+    def _patterns(self) -> list[str]:
+        script = "\n".join([
+            "set -euo pipefail",
+            self.func,
+            f"_tar_exclude_patterns {shlex.quote(str(EXCLUDES_TXT))}",
+        ]) + "\n"
+        proc = _run_bash(script)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout.splitlines()
+
+    def test_conversion_shapes(self):
+        pats = self._patterns()
+        # anchored patterns keep the root anchor (./name, trailing / cut)
+        for anchored in ("./data", "./data-fake", "./.dev-data",
+                         "./.dev-data2"):
+            self.assertIn(anchored, pats)
+        # unanchored patterns match at any depth (*/name) — deploy/deploy.conf
+        # has no leading slash in the canonical list, so it is unanchored
+        for unanchored in ("*/.git", "*/node_modules", "*/.venv",
+                           "*/__pycache__", "*/*.log", "*/.env",
+                           "*/deploy/deploy.conf"):
+            self.assertIn(unanchored, pats)
+        # nothing survives as a raw rsync pattern (the converter must not
+        # pass list syntax through to tar)
+        for raw in ("/data/", "/data-fake/", ".git", "__pycache__", "*.log"):
+            self.assertNotIn(raw, pats)
+
+    def test_tar_round_trip(self):
+        with tempfile.TemporaryDirectory(prefix="rigweb-qa8-tar-") as tmp:
+            tree = Path(tmp) / "tree"
+            for rel in ("keep.txt", "data/top.txt", "server/data/keep.txt",
+                        ".git/cfg", "nested/.git/cfg", "top.log",
+                        "deep/dir/x.log", ".env", "deploy/deploy.conf",
+                        ".venv/bin/python", "node_modules/pkg/index.js",
+                        "server/__pycache__/mod.pyc"):
+                p = tree / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("x", encoding="utf-8")
+            script = "\n".join([
+                "set -euo pipefail",
+                f"HERE={shlex.quote(str(REPO))}",
+                f"tree={shlex.quote(str(tree))}",
+                self.func,
+                "excludes=()",
+                'while IFS= read -r pat; do excludes+=(--exclude "$pat"); '
+                'done < <(_tar_exclude_patterns '
+                '"$HERE/deploy/rsync-excludes.txt")',
+                'tar -C "$tree" ${excludes[@]+"${excludes[@]}"} -cf - . '
+                "| tar -tf -",
+            ]) + "\n"
+            proc = _run_bash(script)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            entries = set(proc.stdout.splitlines())
+        for rel in ("./keep.txt", "./server/data/keep.txt", "./server/",
+                    "./nested/", "./deep/"):
+            self.assertIn(rel, entries)
+        for rel in ("./data/", "./data/top.txt", "./.git/", "./.git/cfg",
+                    "./nested/.git/", "./nested/.git/cfg", "./top.log",
+                    "./deep/dir/x.log", "./.env", "./deploy/deploy.conf",
+                    "./.venv/", "./.venv/bin/python", "./node_modules/",
+                    "./node_modules/pkg/index.js", "./server/__pycache__/",
+                    "./server/__pycache__/mod.pyc"):
+            self.assertNotIn(rel, entries)
+
+
+class EnsureVenvTests(unittest.TestCase):
+    """scripts/ensure-venv.sh: the stamp is two lines (command + signature,
+    the same format as the rig side) and the second run is a no-op. A real
+    python3 builds a throwaway venv from an EMPTY requirements file — the
+    pip stub of an empty req list never touches the network."""
+
+    def _run(self, root: Path):
+        env = {"VENV_DIR": str(root / "venv"),
+               "REQ": str(root / "requirements.txt"),
+               "PYTHON": "python3"}
+        return subprocess.run(["bash", str(ENSURE_VENV_SH)],
+                              env=_base_env(env), capture_output=True,
+                              text=True, timeout=_TIMEOUT)
+
+    def test_two_line_stamp_and_idempotent_rerun(self):
+        with tempfile.TemporaryDirectory(prefix="rigweb-qa8-ensure-") as tmp:
+            root = Path(tmp)
+            (root / "requirements.txt").write_text("", encoding="utf-8")
+            venv = root / "venv"
+            proc = self._run(root)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            sig = subprocess.run(
+                ["python3", "-c",
+                 'import sys; print("{}.{}.{}|{}".format('
+                 "sys.version_info[0], sys.version_info[1], "
+                 "sys.version_info[2], sys.implementation.name))"],
+                capture_output=True, text=True, timeout=_TIMEOUT).stdout.strip()
+            stamp = (venv / ".rigweb-python").read_text(encoding="utf-8")
+            self.assertEqual(stamp, f"command=python3\npython={sig}\n")
+            py = venv / "bin" / "python"
+            self.assertTrue(py.exists())
+            before = py.stat()
+            proc = self._run(root)  # second run: nothing to do
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                (venv / ".rigweb-python").read_text(encoding="utf-8"), stamp)
+            after = py.stat()
+            self.assertEqual((before.st_ino, before.st_mtime_ns),
+                         (after.st_ino, after.st_mtime_ns),
+                         "the second run must not rebuild the venv")
+
+    def test_no_unpinned_pip_upgrade(self):
+        # the unpinned `pip install --upgrade pip` silently mutated the venv
+        # on every rebuild; versions change only via requirements.txt now
+        text = ENSURE_VENV_SH.read_text(encoding="utf-8")
+        self.assertNotIn("--upgrade pip", text)
+
+
+class OnExitTests(unittest.TestCase):
+    """_on_exit prints a FAIL verdict for ANY non-zero deploy rc — the trap
+    is installed before the backup step, so failures before rsync must also
+    say what happened to the rig directory. _restart_service/_cleanup are
+    stubs; nothing is deployed."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.func = _extract_func(_deploy_text(), "_on_exit")
+
+    def _run(self, *, rc: int, killed_old: int, rsync_started: int,
+             complete: int = 0, restart_ok: bool = True):
+        script = "\n".join([
+            "set -uo pipefail",
+            "MODE=deploy",
+            "_deploy_step=\"probe\"",
+            "_failed_line=",
+            f"_rsync_started={rsync_started}",
+            f"_killed_old={killed_old}",
+            f"_deploy_complete={complete}",
+            '_restart_service() { echo "STUB-RESTART"; '
+            + ("return 0" if restart_ok else "return 1") + "; }",
+            '_cleanup() { echo "STUB-CLEANUP"; }',
+            self.func,
+            f"(exit {rc})",
+            "_on_exit",
+        ]) + "\n"
+        return _run_bash(script)
+
+    def test_failure_before_rsync_says_rig_untouched(self):
+        proc = self._run(rc=3, killed_old=0, rsync_started=0)
+        self.assertEqual(proc.returncode, 3)
+        self.assertIn("deploy aborted at step 'probe' (rc 3)", proc.stderr)
+        self.assertIn("rsync did not run — the rig working directory is "
+                      "untouched", proc.stderr)
+        self.assertIn("STUB-CLEANUP", proc.stdout)
+        self.assertNotIn("STUB-RESTART", proc.stdout)
+        self.assertNotIn("old instance", proc.stderr)
+
+    def test_failure_after_rsync_before_kill(self):
+        proc = self._run(rc=3, killed_old=0, rsync_started=1)
+        self.assertEqual(proc.returncode, 3)
+        self.assertIn("the old instance keeps running", proc.stderr)
+        self.assertIn("rollback: deploy/README.md", proc.stderr)
+        self.assertNotIn("rsync did not run", proc.stderr)
+
+    def test_failure_after_kill_attempts_restart(self):
+        proc = self._run(rc=3, killed_old=1, rsync_started=1)
+        self.assertEqual(proc.returncode, 3)
+        self.assertIn("trying to bring the service back to a consistent "
+                      "state (restart)", proc.stderr)
+        self.assertIn("STUB-RESTART", proc.stdout)
+        self.assertNotIn("automatic recovery failed", proc.stderr)
+
+    def test_restart_failure_is_reported(self):
+        proc = self._run(rc=3, killed_old=1, rsync_started=1,
+                         restart_ok=False)
+        self.assertIn("automatic recovery failed", proc.stderr)
+
+    def test_success_or_complete_print_no_fail(self):
+        proc = self._run(rc=0, killed_old=0, rsync_started=0)
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn("FAIL", proc.stderr)
+        proc = self._run(rc=5, killed_old=0, rsync_started=0, complete=1)
+        self.assertEqual(proc.returncode, 5)
+        self.assertNotIn("FAIL", proc.stderr)
+
+
 class CheckModeTests(unittest.TestCase):
     """End-to-end through `deploy.sh --check` (read-only)."""
+
+    # A deploy-dir-looking path that must never exist: --check only realpath's
+    # it. A fictitious user dir — two segments under /home pass the
+    # /home/<user> rule lexically everywhere, whoever runs the tests (the
+    # old version derived it from $HOME and broke when the home dir sat
+    # under a forbidden prefix, e.g. a worktree under /tmp).
+    SAFE_DIR = "/home/rigweb-qa8/rig-web"
+    RIG_USER = "rigweb-qa8"
+    RIG_HOME = "/home/rigweb-qa8"
 
     def _check(self, env_overrides: dict, conf_text: str | None = None):
         with tempfile.TemporaryDirectory(prefix="rigweb-qa8-check-") as tmp:
@@ -355,25 +788,19 @@ class CheckModeTests(unittest.TestCase):
             env = _base_env({
                 "RIG_DEPLOY_CONF": conf,
                 "RIG_CHECK_LOCAL": "1",  # never ssh from a guard test
+                "RIG_USER": self.RIG_USER,
+                "RIG_HOME": self.RIG_HOME,
             })
             env.update(env_overrides)
             return subprocess.run(["bash", str(DEPLOY_SH), "--check"],
                                   env=env, capture_output=True, text=True,
                                   timeout=_TIMEOUT)
 
-    def _safe_dir(self) -> str:
-        """A deploy-dir-looking path that must never exist: --check only
-        realpath's it, never creates anything. Deliberately not repo-
-        relative — a checkout under a forbidden prefix (e.g. a worktree
-        under /tmp) would make --check reject the path before the behaviour
-        under test. Two segments under $HOME pass the guard everywhere."""
-        return str(Path.home() / "rig-web-qa8" / "nonexistent")
-
     def test_env_port_beats_conf_port(self):
-        # the env value reaches validation even in check mode; the conf
-        # value must not have replaced it
+        # the env value reaches validation; --check does not read deploy.conf
+        # at all, so the conf's port cannot replace it
         proc = self._check(
-            {"RIG_HOST": "localhost", "RIG_DIR": self._safe_dir(),
+            {"RIG_HOST": "localhost", "RIG_DIR": self.SAFE_DIR,
              "RIG_WEB_PORT": "abc"},
             conf_text="RIG_WEB_PORT=8090\n")
         self.assertNotEqual(proc.returncode, 0)
@@ -383,12 +810,12 @@ class CheckModeTests(unittest.TestCase):
         # no built-in default — an unset RIG_HOST stops with a pointer
         proc = self._check({})
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("RIG_HOST не задан", proc.stderr)
+        self.assertIn("RIG_HOST is not set", proc.stderr)
 
     def test_check_fails_fast_without_dir(self):
         proc = self._check({"RIG_HOST": "localhost"})
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("RIG_DIR не задан", proc.stderr)
+        self.assertIn("RIG_DIR is not set", proc.stderr)
 
     def test_conf_rig_dir_does_not_leak_into_check(self):
         # the machine file's RIG_DIR must not feed --check — a guard run
@@ -396,22 +823,93 @@ class CheckModeTests(unittest.TestCase):
         proc = self._check({"RIG_HOST": "localhost"},
                            conf_text="RIG_DIR=/home/rigrig/leak\n")
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("RIG_DIR не задан", proc.stderr)
+        self.assertIn("RIG_DIR is not set", proc.stderr)
+
+    def test_check_mode_never_reads_conf(self):
+        # --check never loads deploy.conf: even a conf full of executable
+        # code stays inert (finding: the old loader ran it through eval, and
+        # --check only unset the leftovers afterwards)
+        with tempfile.TemporaryDirectory(prefix="rigweb-qa8-inj-") as tmp:
+            conf = (f"RIG_HOST=$(touch {tmp}/pwned1)\n"
+                    f"RIG_DIR=$(touch {tmp}/pwned2)\n")
+            proc = self._check({"RIG_HOST": "localhost",
+                                "RIG_DIR": self.SAFE_DIR}, conf_text=conf)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("OK: canonical RIG_DIR=", proc.stderr)
+            self.assertEqual(proc.stdout.strip(),
+                             os.path.realpath(self.SAFE_DIR))
+            for name in ("pwned1", "pwned2"):
+                self.assertFalse((Path(tmp) / name).exists(),
+                                 f"{name} created — conf code was executed!")
+
+    def test_symlink_to_strata_is_resolved_and_rejected(self):
+        # mirrors the scripts/check.sh guard: the symlink AND its Strata
+        # target live under a fake RIG_HOME. The verdict must name the
+        # Strata reason — possible only if realpath -m resolved the symlink
+        # (otherwise the reason would be the /tmp system prefix).
+        with tempfile.TemporaryDirectory(prefix="rigweb-qa8-link-") as tmp:
+            guard_home = Path(tmp) / "guard-home"
+            (guard_home / "Strata").mkdir(parents=True)
+            link = Path(tmp) / "rigweb-strata-link"
+            link.symlink_to(guard_home / "Strata")
+            proc = self._check({"RIG_HOST": "localhost",
+                                "RIG_HOME": str(guard_home),
+                                "RIG_DIR": str(link)})
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("Strata directory", proc.stderr)
 
     def test_valid_check_passes_and_prints_path(self):
-        rig_dir = self._safe_dir()
-        proc = self._check({"RIG_HOST": "localhost", "RIG_DIR": rig_dir})
+        proc = self._check({"RIG_HOST": "localhost", "RIG_DIR": self.SAFE_DIR})
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("OK: канонический RIG_DIR=", proc.stderr)
-        self.assertEqual(proc.stdout.strip(), os.path.realpath(rig_dir))
+        self.assertIn("OK: canonical RIG_DIR=", proc.stderr)
+        self.assertEqual(proc.stdout.strip(), os.path.realpath(self.SAFE_DIR))
 
     def test_comfy_dir_whitespace_rejected(self):
         # COMFY_DIR ends up in remote targets — whitespace is refused
         proc = self._check({"RIG_HOST": "localhost",
-                            "RIG_DIR": self._safe_dir(),
+                            "RIG_DIR": self.SAFE_DIR,
                             "COMFY_DIR": "/opt/my comfy"})
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("COMFY_DIR=", proc.stderr)
+
+
+class ShellGuardsTests(unittest.TestCase):
+    """Textual pins for the gate-script fixes: the scripts are exercised by
+    scripts/check.sh as a whole; these pin the shapes the audit round
+    introduced so a refactor cannot silently drop them."""
+
+    def test_gates_mktemp_failure_is_explicit(self):
+        text = GATES_SH.read_text(encoding="utf-8")
+        self.assertIn('_tmp=$(mktemp -d) || '
+                      '{ echo "FAIL: mktemp -d failed" >&2; exit 1; }',
+                      text)
+
+    def test_check_sh_rsync_message_points_at_make_check(self):
+        text = CHECK_SH.read_text(encoding="utf-8")
+        self.assertIn("make check requires rsync", text)
+
+    def test_free_port_single_source(self):
+        # smoke.py and scripts/check.sh both delegate the bind-test to
+        # _bootstrap.free_port — no second copy of the socket dance
+        smoke = SMOKE_PY.read_text(encoding="utf-8")
+        self.assertIn("from _bootstrap import free_port", smoke)
+        self.assertNotIn("socket.socket(socket.AF_INET", smoke)
+        check = CHECK_SH.read_text(encoding="utf-8")
+        self.assertIn("from _bootstrap import free_port", check)
+
+    def test_smoke_free_port_runs(self):
+        # importing smoke.py is side-effect-free (main() runs only under
+        # __main__); the delegated _free_port must return a real port
+        proc = subprocess.run(
+            [sys.executable, "-c",
+             "import sys; sys.path.insert(0, 'server/tests'); "
+             "import smoke; p = smoke._free_port(); "
+             "assert isinstance(p, int) and 0 < p < 65536, p; "
+             "print(p)"],
+            cwd=str(REPO), capture_output=True, text=True, timeout=_TIMEOUT)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.strip().isdigit(),
+                        f"no port printed: {proc.stdout!r}")
 
 
 if __name__ == "__main__":

@@ -1,16 +1,15 @@
-# deploy/rsync-excludes.txt — единый источник исключений rsync при деплое:
-# deploy.sh передаёт его в --exclude-from, scripts/check.sh валидирует
-# выгрузку против того же файла.
+# deploy/rsync-excludes.txt — the single source of the rsync deploy exclusions:
+# deploy.sh hands it to --exclude-from, scripts/check.sh validates the transfer
+# against the same file.
 #
-# Синтаксис — как у rsync --exclude (man rsync, раздел ANCHORING): шаблон с
-# ведущим / матчится только в корне выгрузки (/data/ исключает
-# верхнеуровневый data/, server/data при этом уезжает); без ведущего / — по
-# концу любого пути (.git, *.log, .env — на любом уровне; deploy/deploy.conf с
-# внутренним слэшем вырезается и во вложенных deploy/); пустые строки и #
-# игнорируются.
+# Syntax as rsync --exclude (man rsync, ANCHORING section): a pattern with a
+# leading / matches only at the transfer root (/data/ cuts the top-level data/
+# while server/data still travels); without a leading / it matches the end of
+# any path (.git, *.log, .env at any depth; deploy/deploy.conf with the inner
+# slash is cut from nested deploy/ dirs too); empty lines and # are ignored.
 #
-# data/ и deploy/deploy.conf в выгрузку не едут: журнал переживает деплои,
-# конфиг — файл рабочей станции.
+# data/ and deploy/deploy.conf do not travel: the journal survives deploys,
+# the config is a workstation file.
 .git
 node_modules
 .venv

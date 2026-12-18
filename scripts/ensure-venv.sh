@@ -3,13 +3,16 @@
 # Makefile and scripts/check.sh, so the "when to rebuild" logic lives here once.
 # rig-web keeps its OWN venv, never Strata's — the Strata checkout is read-only.
 #
-# Rebuild criterion (shared with the rig side, deploy.sh's _sync_venv): the
-# .venv/.rigweb-python stamp holds the interpreter signature (version +
-# implementation); a mismatch or a venv binary that does not run means rebuild.
-# Dependencies are topped up into the existing venv when requirements.txt is
-# newer than .venv/.rigweb-stamp. One rig rule differs: never remove the venv
-# from under a running service — it is staged in .venv.new and swapped
-# atomically, the old tree moves to .venv.old.
+# The rebuild criterion is shared with the rig side (deploy.sh, _sync_venv;
+# the rig block runs over ssh and cannot call this script): the stamp
+# .venv/.rigweb-python stores two lines — "command=<interpreter command>" and
+# "python=<version|implementation>"; rebuild when the actual
+# .venv/bin/python interpreter does not run or its signature differs from the
+# $PYTHON one, or when the stamp is stale. Dependencies are topped up into
+# the existing venv when requirements.txt is newer than .venv/.rigweb-stamp.
+# On the rig one rule differs: the venv under a running service is never
+# removed — the rebuild is staged in .venv.new and swapped atomically, the
+# old tree moves to .venv.old.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 VENV_DIR=${VENV_DIR:-$HERE/server/.venv}
@@ -29,7 +32,7 @@ _sig_cmd() {
 
 want=$(_sig_cmd "$PYTHON" 2>/dev/null || true)
 if [ -z "$want" ]; then
-  echo "FAIL: $PYTHON не запускается — нужен Python 3 с модулем venv" >&2
+  echo "FAIL: $PYTHON does not run — Python 3 with the venv module is required" >&2
   exit 1
 fi
 
@@ -40,7 +43,7 @@ if [ -e "$VENV_DIR" ] && [ ! -x "$PY_BIN" ]; then
 elif [ -x "$PY_BIN" ]; then
   have=$(_sig_cmd "$PY_BIN" 2>/dev/null || true)
   if [ -z "$have" ] || [ "$have" != "$want" ]; then
-    echo "== Python изменился — пересоздаю $VENV_DIR"
+    echo "== Python changed — recreating $VENV_DIR"
     rm -rf "$VENV_DIR"
   fi
 fi
@@ -56,11 +59,14 @@ mkdir -p "$VENV_DIR"
 if [ ! -x "$PY_BIN" ]; then
   "$PYTHON" -m venv "$VENV_DIR"
 fi
-if [ ! -f "$PY_STAMP" ] || [ "$(cat "$PY_STAMP" 2>/dev/null || true)" != "$want" ]; then
-  printf '%s\n' "$want" > "$PY_STAMP"
+# The stamp uses the same two-line format as the rig side (_sync_venv): the
+# interpreter command plus its signature.
+stamp_want="command=$PYTHON
+python=$want"
+if [ ! -f "$PY_STAMP" ] || [ "$(cat "$PY_STAMP" 2>/dev/null || true)" != "$stamp_want" ]; then
+  printf '%s\n' "$stamp_want" > "$PY_STAMP"
 fi
 # requirements are pinned with ==: no --upgrade, versions change only by
-# a deliberate edit of the file.
-"$PY_BIN" -m pip install -q --upgrade pip
+# a deliberate edit of the file. pip itself is untouched — same principle.
 "$PY_BIN" -m pip install -q -r "$REQ"
 touch "$STAMP"
