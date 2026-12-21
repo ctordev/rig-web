@@ -25,3 +25,8 @@ __pycache__
 /.dev-data2/
 .env
 deploy/deploy.conf
+# Android kiosk build artifacts: never deploy the gradle output to the rig
+/kiosk/android/build/
+/kiosk/android/app/build/
+/kiosk/android/.gradle/
+/kiosk/android/bin/
