@@ -452,7 +452,11 @@ def http_scope(path: str = "/", method: str = "GET", *,
     raw_headers = [(k.lower().encode("latin-1"), str(v).encode("latin-1"))
                    for k, v in hdrs.items()]
     return {
-        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+        # spec_version 2.4: starlette's FileResponse only streams the body
+        # without watching receive() for http.disconnect from 2.4 up (the
+        # synthetic receive() below reports disconnect immediately, which
+        # would truncate streamed responses); real servers agree.
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
         "http_version": "1.1", "method": method, "scheme": "http",
         "path": path, "raw_path": path.encode(), "query_string": query_string,
         "root_path": "", "headers": raw_headers, "client": peer,

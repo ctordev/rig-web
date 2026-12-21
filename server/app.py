@@ -15,7 +15,8 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Query, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (FileResponse, JSONResponse, PlainTextResponse,
+                               StreamingResponse)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -31,8 +32,9 @@ import vpn
 from _audit import _client_host
 from collectors import usage
 from collectors._util import BoundedQueue, Throttled
-from events import (_stamp_loading, finite_json, hub, history_points,
-                    models_payload)
+from events import (_stamp_loading, current_means_30s, finite_json, hub,
+                    history_points, kiosk_history, models_payload)
+from kiosk_api import project
 # The middleware stack lives in server/middleware.py; the names below are
 # re-exported so existing imports and tests keep working.
 from middleware import (  # noqa: F401
@@ -181,6 +183,73 @@ def api_state():
         snap = dict(snap)
     snap["build"] = config.BUILD
     return JSONResponse(finite_json(snap))
+
+
+@api.get("/api/kiosk/state")
+def api_kiosk_state():
+    """Compact projection for the Android kiosk (contract: kiosk/API.md).
+
+    The cold path mirrors api_state exactly — hub snapshot, fresh collect,
+    degraded fallback, load-guard stamp — then projects to the kiosk-only
+    shape; the collection itself is never repeated. Read-only, no auth
+    changes: the existing middleware stack applies as-is."""
+    snap = hub.last_snapshot()
+    if snap is None:
+        try:
+            snap = {"ts": time.time(), **collectors.collect_snapshot()}
+        except Exception:  # degrade, never 500 — but keep the contract shape
+            snap = _degraded_state()
+        # the cold path builds the snapshot outside the hub: put the live
+        # load guard on it as well
+        _stamp_loading(snap)
+    else:
+        # do not mutate the hub's shared object: adding build must not change
+        # an SSE frame already handed out
+        snap = dict(snap)
+    snap["build"] = config.BUILD
+    out = project(snap, config.POWER_ENABLED == "1")
+    # the trailing 30 s means ride the rates block (user decision
+    # 2026-12-20): the server owns the history ring, so it owns the mean
+    # the kiosk used to recompute per rebuild; a degraded path without a
+    # rates block simply carries no means
+    rates = out.get("rates")
+    if isinstance(rates, dict):
+        rates.update(current_means_30s())
+    return JSONResponse(finite_json(out))
+
+
+@api.get("/api/kiosk/history")
+def api_kiosk_history():
+    """The kiosk seed history: the chart ring without the dead core grid
+    and with the trailing 30 s means baked in (contract: kiosk/API.md)."""
+    return JSONResponse({"points": finite_json(kiosk_history())})
+
+
+# ------------------------------------------------------- kiosk self-update
+@api.get("/api/kiosk/version")
+def api_kiosk_version():
+    """The kiosk self-update manifest (user decision 2026-12-20): the newest
+    versionCode the rig holds. The tablet compares it against its own build
+    and, when newer, pulls the APK from /api/kiosk/apk. A missing directory
+    or manifest answers versionCode 0 — "no update" — never a 500."""
+    manifest = config.KIOSK_RELEASE_DIR / config.KIOSK_MANIFEST_NAME
+    try:
+        data = json.loads(manifest.read_text())
+        version = int(data.get("versionCode", 0))
+        name = data.get("versionName", "")
+    except Exception:
+        version, name = 0, ""
+    return JSONResponse({"versionCode": version, "versionName": name})
+
+
+@api.get("/api/kiosk/apk")
+def api_kiosk_apk():
+    """The staged release APK; 404 while no release is staged."""
+    apk = config.KIOSK_RELEASE_DIR / config.KIOSK_APK_NAME
+    if not apk.is_file():
+        return JSONResponse({"error": "no release staged"}, status_code=404)
+    return FileResponse(apk,
+                        media_type="application/vnd.android.package-archive")
 
 
 # ------------------------------------------------------------------ history

@@ -304,6 +304,18 @@ POWER_SHUTDOWN_CMD = os.environ.get("RIG_WEB_POWER_SHUTDOWN_CMD", "")
 # Where the built frontend lives (served statically if present).
 WEB_DIST = REPO_ROOT / "web" / "dist"
 
+# -- kiosk self-update releases ------------------------------------------------
+# Directory on the rig holding the newest kiosk APK plus its manifest
+# (kiosk-release.json: {"versionCode": N, "versionName": "x.y"}). The tablet
+# pulls updates from here (user decision 2026-12-20): the app downloads the
+# APK to /sdcard and a root boot script installs it silently — the app
+# itself never uses "su". Deploy steps copy the built APK and a rendered
+# manifest into this directory; nothing in the repo is personal.
+KIOSK_RELEASE_DIR = Path(os.environ.get("RIG_WEB_KIOSK_RELEASE_DIR")
+                         or (DATA_DIR / "kiosk-release"))
+KIOSK_APK_NAME = "kiosk-release.apk"
+KIOSK_MANIFEST_NAME = "kiosk-release.json"
+
 
 def fake_flag() -> bool:
     return FAKE

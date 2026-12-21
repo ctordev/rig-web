@@ -221,6 +221,124 @@ def history_points() -> list:
     return list(_HISTORY)
 
 
+# The trailing mean window of the kiosk's 30 s average series (user decision
+# 2026-12-20: the server owns the ring, so it owns the mean the kiosk used to
+# recompute per rebuild — see the offload analysis).
+_MEAN_WINDOW_S = 30.0
+
+
+def _finite_or_none(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return float(value)
+    return None
+
+
+def _point_answer(point: dict):
+    """The point's answer rate, or None (a gap, not a zero)."""
+    mon = (point.get("strata") or {}).get("monitor")
+    rates = mon.get("rates") if isinstance(mon, dict) else None
+    return _finite_or_none(rates.get("answer_tok_s")) \
+        if isinstance(rates, dict) else None
+
+
+def _point_pcie(point: dict):
+    """rx+tx MiB/s over the engine device set. The set precedence is the
+    web's engineDeviceIndices(): the point's engine_devs when carried, else
+    every card. A card without both counters makes the point a gap."""
+    mon = (point.get("strata") or {}).get("monitor") or {}
+    devs = mon.get("engine_devs")
+    use_devs = isinstance(devs, list) and len(devs) > 0
+    total = 0.0
+    seen = False
+    for g in point.get("gpus") or []:
+        if not isinstance(g, dict):
+            continue
+        if use_devs and (g.get("idx") or 0) not in devs:
+            continue
+        rx = _finite_or_none(g.get("pcie_rx_mib_s"))
+        tx = _finite_or_none(g.get("pcie_tx_mib_s"))
+        if rx is None or tx is None:
+            return None
+        total += rx + tx
+        seen = True
+    return total if seen else None
+
+
+def _window_mean(values: list, times: list, i: int) -> float | None:
+    """Trailing mean of the finite values with ts in (times[i]-30, times[i]]
+    (the window grows from the left until it leaves the range; gaps skipped,
+    an all-gap window is a gap)."""
+    t_i = _finite_or_none(times[i]) if i < len(times) else None
+    if t_i is None:
+        return None
+    s = 0.0
+    n = 0
+    for j in range(i, -1, -1):
+        t = _finite_or_none(times[j])
+        if t is None or t_i - t > _MEAN_WINDOW_S:
+            break
+        v = values[j]
+        if v is not None:
+            s += v
+            n += 1
+    return (s / n) if n else None
+
+
+def _ring_series(points: list):
+    ts = [p.get("ts") for p in points]
+    return ([_point_answer(p) for p in points],
+            [_point_pcie(p) for p in points], ts)
+
+
+def kiosk_history() -> list:
+    """The kiosk seed history: the chart ring minus the dead core grid
+    (the kiosk dashboard removed the cores card — cores_pct was 30-40% of
+    the seed payload for nothing) and plus the trailing 30 s means baked
+    into each point's rates block. Nested blocks are rebuilt, never
+    mutated: the ring stays owned by the hub."""
+    points = list(_HISTORY)
+    ans, pcie, ts = _ring_series(points)
+    out = []
+    for i, point in enumerate(points):
+        p = dict(point)
+        cpu = dict(p.get("cpu") or {})
+        cpu.pop("cores_pct", None)
+        p["cpu"] = cpu
+        strata = dict(p.get("strata") or {})
+        mon = strata.get("monitor")
+        if isinstance(mon, dict):
+            mon = dict(mon)
+            rates = dict(mon.get("rates") or {})
+            # a gap on the current point gaps the mean with it: the mean
+            # line breaks together with the raw series instead of surviving
+            # on stale window values
+            rates["answer_mean_30s"] = \
+                _window_mean(ans, ts, i) if ans[i] is not None else None
+            rates["pcie_mean_30s"] = \
+                _window_mean(pcie, ts, i) if pcie[i] is not None else None
+            mon["rates"] = rates
+            strata["monitor"] = mon
+        p["strata"] = strata
+        out.append(p)
+    return out
+
+
+def current_means_30s() -> dict:
+    """The live trailing 30 s means for the kiosk state's rates block
+    (the newest ring point is the current reading)."""
+    points = list(_HISTORY)
+    if not points:
+        return {"answer_mean_30s": None, "pcie_mean_30s": None}
+    ans, pcie, ts = _ring_series(points)
+    i = len(points) - 1
+    return {"answer_mean_30s":
+            _window_mean(ans, ts, i) if ans[i] is not None else None,
+            "pcie_mean_30s":
+            _window_mean(pcie, ts, i) if pcie[i] is not None else None}
+
+
 def finite_json(obj):
     """NaN/Inf must not reach the wire as JSON literals: a browser's
     JSON.parse rejects them and the SSE channel dies silently. A collector
