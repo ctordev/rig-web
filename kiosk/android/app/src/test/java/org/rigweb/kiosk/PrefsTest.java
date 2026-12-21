@@ -1,0 +1,56 @@
+package org.rigweb.kiosk;
+
+import static org.junit.Assert.assertEquals;
+
+import org.junit.Test;
+
+/**
+ * Prefs.pollMs tolerance (robustness wave 2026-12-20): an older build wrote
+ * poll_ms as an Integer and a hand-edited XML can carry a string, which
+ * makes SharedPreferences.getLong throw ClassCastException into the poll
+ * loop. The reader coerces the stored value instead; the pure coercion
+ * lives in Prefs.coercePollMs so it is testable off-device (the JVM test
+ * classpath has no working SharedPreferences).
+ */
+public class PrefsTest {
+
+    @Test
+    public void coercesIntegerValue() {
+        // the legacy shape: putInt where the current build reads getLong
+        assertEquals(2000L, Prefs.coercePollMs(Integer.valueOf(2000)));
+    }
+
+    @Test
+    public void coercesLongValue() {
+        assertEquals(1500L, Prefs.coercePollMs(Long.valueOf(1500L)));
+    }
+
+    @Test
+    public void coercesOtherNumberTypes() {
+        // SharedPreferences can surface any Number from a mixed XML store
+        assertEquals(1000L, Prefs.coercePollMs(Double.valueOf(1000.7)));
+        assertEquals(3000L, Prefs.coercePollMs(Short.valueOf((short) 3000)));
+    }
+
+    @Test
+    public void coercesNumericString() {
+        assertEquals(2000L, Prefs.coercePollMs("2000"));
+        assertEquals(2000L, Prefs.coercePollMs(" 2000 "));
+    }
+
+    @Test
+    public void fallsBackOnGarbage() {
+        assertEquals(Prefs.DEFAULT_POLL_MS, Prefs.coercePollMs("abc"));
+        assertEquals(Prefs.DEFAULT_POLL_MS, Prefs.coercePollMs(""));
+        assertEquals(Prefs.DEFAULT_POLL_MS, Prefs.coercePollMs(null));
+        assertEquals(Prefs.DEFAULT_POLL_MS, Prefs.coercePollMs(Boolean.TRUE));
+    }
+
+    @Test
+    public void fallsBackOnNonPositive() {
+        // a zero or negative period would spin the poll loop
+        assertEquals(Prefs.DEFAULT_POLL_MS, Prefs.coercePollMs(Integer.valueOf(0)));
+        assertEquals(Prefs.DEFAULT_POLL_MS, Prefs.coercePollMs(Integer.valueOf(-5)));
+        assertEquals(Prefs.DEFAULT_POLL_MS, Prefs.coercePollMs("-10"));
+    }
+}

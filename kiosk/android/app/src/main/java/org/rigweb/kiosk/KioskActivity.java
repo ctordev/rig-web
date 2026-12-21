@@ -1,0 +1,315 @@
+package org.rigweb.kiosk;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.net.ConnectivityManager;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.KeyEvent;
+import android.view.WindowManager;
+import android.widget.Toast;
+
+import org.rigweb.kiosk.net.HistoryPoint;
+import org.rigweb.kiosk.net.RigClient;
+import org.rigweb.kiosk.net.Snapshot;
+import org.rigweb.kiosk.net.UpdateClient;
+import org.rigweb.kiosk.sys.ScreenPolicy;
+import org.rigweb.kiosk.sys.WifiMonitor;
+import org.rigweb.kiosk.ui.ModelsActivity;
+import org.rigweb.kiosk.ui.MonitorView;
+import org.rigweb.kiosk.ui.Pill;
+import org.rigweb.kiosk.ui.ScreenFonts;
+import org.rigweb.kiosk.ui.Theme;
+import org.rigweb.kiosk.ui.ThemedDialogs;
+import org.rigweb.kiosk.ui.SettingsActivity;
+import org.rigweb.kiosk.ui.StrataActivity;
+
+/**
+ * The kiosk shell: hosts the dashboard View, wires the polling client and
+ * keeps the screen awake (REQUIREMENTS 4.3). Thin on purpose -- all drawing
+ * lives in MonitorView, all version branching in UiCompat. The app itself
+ * never uses "su": privileged provisioning lives in the boot script and
+ * updates are pulled from the web rig (user decision 2026-12-20).
+ */
+public class KioskActivity extends Activity {
+
+    private MonitorView monitorView;
+    private ScreenPolicy screenPolicy;
+    private UpdateClient updater;
+    private WifiMonitor wifiMonitor;
+    private boolean wifiMonitorRegistered;
+
+    private RigClient.Callback rigCallback;
+    /** Set on the first failed poll; the next snapshot refills the charts. */
+    private boolean wasOffline;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        // The screen must never dim while the app is in use (REQUIREMENTS 4.3).
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Wake the screen after reboot / BootReceiver autostart.
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+        UiCompat.setShowWhenLocked(this);
+
+        monitorView = new MonitorView(this);
+        setContentView(monitorView);
+        UiCompat.enterImmersive(this);
+
+        monitorView.setNavListener(new MonitorView.NavListener() {
+            @Override
+            public void onOpenStrata() {
+                startActivity(new Intent(KioskActivity.this, StrataActivity.class));
+            }
+
+            @Override
+            public void onOpenModels() {
+                startActivity(new Intent(KioskActivity.this, ModelsActivity.class));
+            }
+
+            @Override
+            public void onOpenSettings() {
+                startActivity(new Intent(KioskActivity.this, SettingsActivity.class));
+            }
+        });
+
+        // Wake hook (REQUIREMENTS 3.2 stage 2): a touch on the dashboard
+        // wakes the screen the policy dimmed/turned off and restarts the
+        // idle clock. Keys are caught at the activity level below.
+        monitorView.setWakeListener(new MonitorView.WakeListener() {
+            @Override
+            public void onUserActivity() {
+                screenPolicy.userWake();
+            }
+        });
+
+        screenPolicy = new ScreenPolicy(this);
+        updater = new UpdateClient(this);
+        wifiMonitor = new WifiMonitor();
+        wifiMonitor.setListener(new WifiMonitor.Listener() {
+            @Override
+            public void onNetworkAvailable() {
+                screenPolicy.reevaluate();
+            }
+
+            @Override
+            public void onConnectivityChanged() {
+                // The dashboard has no per-network status line; the
+                // screen policy only acts on the network RETURNING
+                // (onNetworkAvailable above), so a plain disconnect or
+                // switch needs no extra work here.
+            }
+        });
+
+        rigCallback = new RigClient.Callback() {
+            @Override
+            public void onSnapshot(Snapshot snapshot) {
+                monitorView.setSnapshot(snapshot);
+                // a successful poll clears the banner state: without this the
+                // NO CONNECTION plate would stick after any transient outage
+                monitorView.setConnectionErrors(0);
+                screenPolicy.onSuccess();
+                if (wasOffline) {
+                    // Connectivity recovered: refill the chart buffers from
+                    // the history ring so they do not stay empty after an
+                    // outage. One re-fetch per offline episode, never per poll.
+                    wasOffline = false;
+                    fetchHistory();
+                }
+            }
+
+            @Override
+            public void onConnectionError(int consecutiveErrors, String detail) {
+                monitorView.setConnectionErrors(consecutiveErrors);
+                screenPolicy.onConnectionError(consecutiveErrors);
+                wasOffline = true;
+            }
+        };
+
+        RigClient client = RigClient.get(this);
+        client.addCallback(rigCallback);
+        client.start();
+
+        // Seed the dashboard charts from the rig's history ring
+        // (REQUIREMENTS 2.5). Independent of the state poll; errors are
+        // ignored -- the charts fill up from live polls.
+        fetchHistory();
+
+        // First launch (or cleared URL): ask for the backend address.
+        if (isBaseUrlMissing()) {
+            showUrlDialog();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Theme, brightness and the chart window may have changed in
+        // Settings while we paused.
+        monitorView.setThemeMode(Prefs.theme(this));
+        monitorView.setWindowIndex(Prefs.chartWindow(this));
+        UiCompat.applyBrightness(this, Prefs.brightness(this));
+        screenPolicy.setVisible(true);
+        updater.start();
+        registerWifiMonitor();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        screenPolicy.setVisible(false);
+        updater.stop();
+        unregisterWifiMonitor();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            // The system may clear the immersive flags while the window
+            // loses and regains focus; re-apply them.
+            UiCompat.enterImmersive(this);
+        }
+    }
+
+    /** Key events are user activity too (wake hook, REQUIREMENTS 3.2
+     *  stage 2): a hardware key wakes the screen the policy dimmed. */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && screenPolicy != null) {
+            screenPolicy.userWake();
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    protected void onDestroy() {
+        // Polling itself is app-wide (other screens use it), so only the
+        // callback is removed here -- the client keeps running.
+        RigClient.get(this).removeCallback(rigCallback);
+        if (urlDialog != null) {
+            urlDialog.dismiss();   // window leak: the dialog holds the activity
+            urlDialog = null;
+        }
+        super.onDestroy();
+    }
+
+    // ------------------------------------------------------------- URL dialog
+
+    private boolean isBaseUrlMissing() {
+        String url = Prefs.baseUrl(this);
+        return url == null || url.trim().isEmpty();
+    }
+
+    /** First launch: ask for the backend address. No address is hardcoded
+     *  anywhere (repository rule); the value lives in SharedPreferences only.
+     *  Tracked in a field so onDestroy can dismiss it. Themed via
+     *  {@link ThemedDialogs} (user rule 2026-12-20: no Holo chrome). */
+    private void showUrlDialog() {
+        ScreenFonts.ensure(this);
+        urlDialog = ThemedDialogs.edit(this,
+                Theme.get(Prefs.theme(this)), ThemedDialogs.unit(this),
+                getString(R.string.settings_url_dialog_title),
+                getString(R.string.settings_url_dialog_message),
+                getString(R.string.settings_url_dialog_hint),
+                InputType.TYPE_CLASS_TEXT
+                        | InputType.TYPE_TEXT_VARIATION_URI,
+                getString(R.string.settings_cancel),
+                getString(R.string.settings_save),
+                Pill.TONE_ACCENT,
+                new ThemedDialogs.OnSave() {
+                    @Override
+                    public void save(String value) {
+                        saveUrl(value);
+                    }
+                });
+    }
+
+    /** The first-launch dialog; dismissed in onDestroy (window-leak fix). */
+    private Dialog urlDialog;
+
+    private void saveUrl(String raw) {
+        String url = normalizeBaseUrl(raw);
+        if (url == null) {
+            Toast.makeText(this, R.string.settings_url_invalid, Toast.LENGTH_LONG).show();
+            return;
+        }
+        Prefs.setBaseUrl(this, url);
+        RigClient client = RigClient.get(this);
+        client.setBaseUrl(url); // also persists to Prefs (API.md contract)
+        client.pollNow();
+        // The initial history seed failed on first launch (no URL yet):
+        // retry it now that the backend is known.
+        fetchHistory();
+    }
+
+    /** Accepts http(s)://host[:port][/...]; returns it without trailing slashes, or null. */
+    private static String normalizeBaseUrl(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String url = raw.trim();
+        while (url.endsWith("/")) {
+            url = url.substring(0, url.length() - 1);
+        }
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            return null;
+        }
+        String afterScheme = url.substring(url.indexOf("://") + 3);
+        int slash = afterScheme.indexOf('/');
+        if (slash >= 0) {
+            afterScheme = afterScheme.substring(0, slash);
+        }
+        if (afterScheme.isEmpty()) {
+            return null;
+        }
+        return url;
+    }
+
+    // -------------------------------------------------------------- history
+
+    /**
+     * One fetch of the rig's history ring for the dashboard charts
+     * (REQUIREMENTS 2.5). Called once on create, once when a URL is saved,
+     * and once per connectivity recovery -- never on every snapshot. Errors
+     * are ignored on purpose: the charts fill up from live polls, history is
+     * only a seed.
+     */
+    private void fetchHistory() {
+        RigClient.get(this).fetchHistory(new RigClient.HistoryListener() {
+            @Override
+            public void onHistory(HistoryPoint[] points) {
+                if (isFinishing()) {
+                    return;   // one-shot result landed after onDestroy
+                }
+                monitorView.seedHistory(points);
+            }
+
+            @Override
+            public void onHistoryError(String detail) {
+                // Ignored silently by design.
+            }
+        });
+    }
+
+    // ----------------------------------------------------------- Wi-Fi monitor
+
+    private void registerWifiMonitor() {
+        if (!wifiMonitorRegistered) {
+            registerReceiver(wifiMonitor,
+                    new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION));
+            wifiMonitorRegistered = true;
+        }
+    }
+
+    private void unregisterWifiMonitor() {
+        if (wifiMonitorRegistered) {
+            unregisterReceiver(wifiMonitor);
+            wifiMonitorRegistered = false;
+        }
+    }
+}

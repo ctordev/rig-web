@@ -1,0 +1,11 @@
+.git
+.gitignore
+.gradle
+build
+app/build
+bin
+*.apk
+*.jks
+*.keystore
+keystore.properties
+local.properties

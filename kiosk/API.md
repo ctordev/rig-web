@@ -1,0 +1,535 @@
+# Kiosk API: контракт данных киоска
+
+Документ-контракт для подпроекта `kiosk/`. Описывает эндпоинт, сделанный
+специально для киоск-приложения (решение пользователя 2026-12-20: API
+сервера можно расширять специально для киоска), и Java-модель, в которую
+приложение его разбирает. Backend-реализация и Android-код обязан
+опираться на этот файл, а не на форму `/api/state`.
+
+## Эндпоинты, которые использует киоск
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/api/kiosk/state` | компактный снапшот для дашборда и экрана Страта (новый, см. ниже) |
+| GET | `/api/history` | серверное кольцо графиков `{"points":[...]}` — seed для дашборд-графиков (существующий, тот же источник, чем питаются графики веб-дашборда) |
+| GET | `/api/models` | список моделей, `current`, `speeds` (существующий) |
+| POST | `/api/models/{id}/start` | старт модели → 202 (существующий) |
+| POST | `/api/models/{id}/stop` | стоп модели → 200 (существующий) |
+| POST | `/api/power` | `{"action": "reboot"\|"shutdown"}` (существующий) |
+
+Все мутации — существующие эндпоинты: они уже аудированы, закрыты гейтами
+(`RIG_WEB_POWER_ENABLED`, SameOriginWrites пропускает небраузерные
+клиенты). Единственный новый эндпоинт — только чтение.
+
+## GET /api/kiosk/state
+
+Проекция снапшота hub'а (`/api/state`) под нужды киоска: сбор не
+повторяется (берётся `hub.last_snapshot()`), форма стабильна и принадлежит
+киоску — веб-интерфейс может эволюционировать независимо. Цена: меньше
+payload для слабого Wi-Fi планшета, меньше парсинга на 1 ГБ ОЗУ, свой
+контракт для тестов.
+
+Форма ответа (числа-сенсоры могут быть `null`; целые счётчики — всегда
+числа; `build` — строка или `null`):
+
+```json
+{
+  "ts": 1734690000.0,
+  "build": "…",
+  "power_enabled": true,
+
+  "engine": {
+    "up": true, "known": true, "reason": "ok",
+    "model_id": "…", "state": "loaded",
+    "context": 262144, "parallel": 14,
+    "loading": null
+  },
+
+  "instance": null,
+  "model": null,
+  "source": null,
+
+  "live": null,
+  "slots": [],
+  "requests": [],
+  "queue": {"queued": 0, "max_queue": 0, "admission_rejected": 0,
+            "oldest_queue_s": null, "active": 0, "slots_effective": 0,
+            "waiting": 0, "groups": 0, "occupied_slots": 0,
+            "outside_slots": 0, "queue_timeouts": 0,
+            "client_disconnect_cancels": 0},
+  "rates": null,
+  "totals": {},
+  "recent": [],
+  "topology": null,
+  "devices": [],
+
+  "cpu": {"load1": 0.5, "load5": 0.4, "load15": 0.3,
+          "cores_pct": [12.0, 8.0], "temp_c": null},
+  "gpus": [
+    {"idx": 0, "name": "V100-SXM2-32GB", "util_pct": 55.0,
+     "mem_used_mib": 16000, "mem_total_mib": 32768,
+     "temp_c": 65.0, "power_w": 180.0, "power_limit": 300,
+     "pcie_rx_mib_s": 211.1, "pcie_tx_mib_s": 30.7,
+     "pcie_counters": true}
+  ],
+  "mem": {"total_gib": 125.0, "used_gib": 70.0, "avail_gib": 50.0,
+          "swap_used_gib": 0.0, "hugepages_mib": 47964},
+  "disk": {"read_mib_s": 10.0, "write_mib_s": 2.0, "io_pct": 3.0,
+           "top": [{"pid": 1234, "cmd": "strata",
+                    "read_mib_s": 1.0, "write_mib_s": 0.0}],
+           "fs": [{"mount": "/", "free_gib": 40.0, "total_gib": 100.0,
+                   "pct": 60}]},
+  "net": {"rx_mib_s": 1.0, "tx_mib_s": 0.5},
+  "procs": {"top": [{"pid": 1, "name": "a", "cmd": "a",
+                     "cpu_pct": 5.0, "mem_pct": 1.0, "rss_mib": 10.0}],
+            "total": 100},
+  "comfy": {"state": "idle", "pct": null, "node_class": null, "link": "down"}
+}
+```
+
+Живой пример блоков `live` / `slots[]` / `requests[]` / `rates` /
+`topology` / `devices[]` — когда `strata.monitor` есть:
+
+```json
+{
+  "live": {"state": "generating", "phase": "generating",
+           "queued": 0, "running": 1,
+           "prompt_read": 1024, "prompt_total": 1024,
+           "generated": 123, "max_tokens": 900,
+           "elapsed_s": 5.2, "tok_s": 42.1, "tok_s_mean": 40.5,
+           "prefill_tok_s_mean": 1800.0, "reused": 700},
+  "instance": {"id": "…", "state": "ready", "server": "…",
+               "boot_time": 1734686400.0, "uptime_s": 3600},
+  "model": {"id": "…", "loaded": true, "context": 262144,
+            "parallel": 14},
+  "source": "nvml",
+
+  "slots": [
+    {"slot": 0, "state": "busy", "request_id": "…", "held_tokens": 128,
+     "prompt_tokens": 1024, "prompt_read": 1024, "generated": 123,
+     "elapsed_s": 5.2, "tok_s": 42.1, "group": 0, "replica": 0}
+  ],
+  "requests": [
+    {"id": "…", "state": "decoding", "slot": 0, "group": 0, "replica": 0,
+     "prompt_tokens": 1024, "prompt_read": 1024, "generated": 123,
+     "first_engine_token_s": 0.1,
+     "queued_at": 1734689995.0, "admitted_at": 1734689995.2}
+  ],
+  "rates": {"answer_tok_s": 42.1, "answer_window_s": 5.0,
+            "prefill_tok_s": 1800.0,
+            "output_tokens_server_counter": 999},
+  "totals": {"requests": 1234, "prompt_tokens": 567890,
+             "output_tokens": 424242},
+  "recent": [
+    {"id": "…", "time": 1734689983.0, "finish": "stop",
+     "duration_s": 2.7, "prompt_tokens": 900, "reused": 700,
+     "output_tokens": 121, "prompt_ms": 520.0, "decode_ms": 1600.0,
+     "first_engine_token_s": 0.2}
+  ],
+  "topology": {"mode": "split", "configured_split": "1:1",
+               "selected_devices": [0, 1], "engine_devs": [0, 1],
+               "ram": {"used": 75000000000, "total": 134000000000},
+               "stages": [{"stage": 0, "layer_start": 0, "layer_end": 15,
+                           "engine_ordinal": 0, "device_index": 0}],
+               "source": "nvml", "resolved": true},
+  "devices": [
+    {"index": 0, "name": "V100-SXM2-32GB",
+     "mem_used": 16000000000, "mem_total": 34300000000,
+     "util": 55.0, "temp": 65, "power": 180.0, "power_limit": 300,
+     "pcie_gen": 3, "pcie_gen_max": 3, "pcie_width": 16,
+     "pcie_width_max": 16}
+  ]
+}
+```
+
+### Правила проекции (источник → цель)
+
+- `strata.engine` → `engine` (ключ `port` отбрасывается);
+  `loading` остаётся как есть (`null` или `{model_id, since, ttl_sec}`).
+- `strata.monitor == null` → `instance: null`, `model: null`,
+  `source: null`, `live: null`, `slots: []`, `requests: []`,
+  `queue` нулевой, `rates: null`, `totals: {}`, `recent: []`,
+  `topology: null`, `devices: []`.
+- `strata.monitor` есть, но ключ `topology` отсутствует → `topology`
+  эмитится как `{engine_devs: null, ram: null}` (не null): Java получает
+  пустой `engineDevs` и GPU-fallback показывает все карты хоста.
+  `topology: null` — только случай `monitor == null`.
+- `strata.monitor.live` → `live` (ключ `ts` отбрасывается, он есть сверху).
+- `strata.monitor.work.slots` → `slots` (все ключи слота сохраняются,
+  включая `group`/`replica` — карточка слотов рисует «G<group>»).
+- `strata.monitor.work.requests` → `requests` (все ключи сохраняются,
+  включая `group`, `replica` — маршрут «R<replica>/S<slot>»).
+- `strata.monitor.work.{queued, max_queue, admission_rejected,
+  oldest_queue_s, active, slots_effective, waiting, groups,
+  occupied_slots, outside_slots, queue_timeouts,
+  client_disconnect_cancels}` → `queue{…}` (счётчики — всегда числа,
+  `oldest_queue_s` — nullable-сенсор).
+- `strata.monitor.rates` → `rates` как есть (строка IO-реестра
+  скорости читает `output_tokens_server_counter`);
+- `strata.monitor.totals` → `totals` как есть (подсказка строки
+  `output всего · input · cache · запросов`); `monitor.totals` нет → `{}`;
+- `strata.monitor.topology` → `topology` как есть (подсказка таблицы
+  устройств читает `stages` и `source`); `strata.monitor.engine_devs` →
+  `topology.engine_devs`; `strata.monitor.ram` → `topology.ram`.
+- `strata.monitor.devices` → `devices`: ключи линии PCIe сохраняются
+  (`pcie_gen`, `pcie_gen_max`, `pcie_width`, `pcie_width_max` —
+  колонка PCIe таблицы устройств); ключи пропускной способности
+  `pcie_rx_mib_s`, `pcie_tx_mib_s`, `pcie_counters` отбрасываются —
+  GPU-карточки дашборда берут их из блока `gpus`.
+- `strata.monitor.{schema_version, sampled_at, activity}` —
+  отбрасываются; `strata.monitor.instance` → `instance` (nullable),
+  `strata.monitor.model` → `model` (nullable), `strata.monitor.source`
+  → `source` (nullable-строка): карточка «Инстанс · модель» и подсказки
+  источника экрана Strata.
+- `cpu`, `gpus[]`, `mem`, `disk`, `net` — блоки как есть: дашборд
+  киоска — порт веб-дашборда и рисует все серии, которые несут веб-
+  карточки (pcie-графики, бейдж swap, строки fs).
+- `comfy.progress` → `comfy` = `{state, pct, node_class, link}`.
+- `procs` → `procs` = `{top, total}`: `top` — строки, отсортированные
+  по `cpu_pct` убыв. (строки без конечного `cpu_pct` — в конец), не
+  более 10; `total` — как в источнике. Это таблица процессов веб-
+  карточки «Процессы».
+- `strata.monitor.recent` → `recent`: строки целиком (таблица
+  «Последние запросы» экрана Strata читает `time`, `id`, `finish`,
+  `duration_s`, `prompt_tokens`, `reused`, `output_tokens`, `prompt_ms`,
+  `decode_ms`, `first_engine_token_s`; лампа Error дашборда — `time` +
+  `finish`); не-словарные строки отбрасываются; блок отсутствует → `[]`.
+- Сверху добавляются `ts` (из снапшота), `build` (`config.BUILD`) и
+  `power_enabled` (`config.POWER_ENABLED == "1"`).
+- NaN/Inf в числах → `null` (существующий `finite_json`).
+
+### Degraded-режим
+
+Проекция обязана работать и на деградированном снапшоте
+(`collectors.fallbacks()`): `engine.up=false`, блок `monitor` пуст →
+киоск получает ту же форму с `live: null`, `slots: []` и т.д. Форма
+киоск-API не должна отличаться между живым и деградированным путями
+(кроме значений).
+
+### Безопасность
+
+Только GET, мутаций нет. Существующие middleware действуют: LocalNetOnly
+(риг в LAN, планшет в той же LAN — проходит), SameOriginWrites для GET
+не применим. Fake-режим (`RIG_WEB_FAKE=1`) обязан поддерживаться:
+эмулятор киоска тестируется против локального fake-инстанса.
+
+## Java-модель (`org.rigweb.kiosk.net`)
+
+Правила маппинга JSON → Java (едины для парсера и всех потребителей):
+
+- имена ключей → camelCase (`prompt_read` → `promptRead`,
+  `tok_s` → `tokS`, `power_limit` → `powerLimit`);
+- числа-сенсоры: `double`/`float`, при `null`/отсутствии — `NaN`;
+- целые счётчики: `int`/`long`, при `null`/отсутствии — `0`;
+- строки: `String`, при `null`/отсутствии — `null`;
+- массивы: никогда `null` (пустой, если блока нет);
+- опциональные вложенные объекты (`live`, `rates`, `topology`,
+  `engine.loading`): `null`, если блока нет.
+
+Все классы — иммутабельные, публичные `final`-поля, вложенные
+`public static final` внутри контейнера (см. фазу «Ядро» в PLAN.md).
+
+### Snapshot (корень)
+
+```java
+public final class Snapshot {
+    public final double ts;              // epoch seconds сервера
+    public final String build;           // nullable
+    public final boolean powerEnabled;
+    public final Engine engine;          // никогда не null
+    public final Instance instance;      // nullable (monitor.instance)
+    public final ModelInfo model;        // nullable (monitor.model)
+    public final String source;          // nullable (monitor.source)
+    public final Live live;              // nullable
+    public final Slot[] slots;           // никогда не null
+    public final RequestRow[] requests;  // никогда не null
+    public final QueueInfo queue;        // никогда не null
+    public final Rates rates;            // nullable
+    public final Totals totals;          // никогда не null
+    public final Topology topology;      // nullable
+    public final MonitorDevice[] devices;// никогда не null
+    public final Cpu cpu;                // никогда не null
+    public final Gpu[] gpus;             // никогда не null
+    public final Mem mem;                // никогда не null
+    public final Disk disk;              // никогда не null
+    public final Net net;                // никогда не null
+    public final Procs procs;            // никогда не null
+    public final ComfyProgress comfy;    // никогда не null
+}
+```
+
+### Новые блоки для порта веб-дашборда (2026-12-20)
+
+```java
+public static final class Totals {   // monitor.totals как есть
+    public final long promptTokens;   // 0 при null/отсутствии
+    public final long requests;       // 0 при null/отсутствии
+}
+
+public static final class Procs {
+    public final Proc[] top;          // никогда не null; <= 10 строк
+    public final int total;
+}
+
+public static final class Proc {
+    public final int pid;
+    public final String name;         // nullable
+    public final String cmd;          // nullable
+    public final double cpuPct;       // NaN при null
+    public final double memPct;       // NaN при null
+    public final double rssMib;       // NaN при null
+}
+```
+
+Дополнения существующих классов (те же правила NaN/0/null):
+
+- `Gpu`: `pcieRxMibS`, `pcieTxMibS` (NaN при null),
+  `pcieCounters` (boolean);
+- `Mem`: `swapGib`, `hugepagesMib` (NaN при null);
+- `Disk`: `DiskTopProc[] top`, `DiskFs[] fs`
+  (`DiskTopProc`: pid, cmd, readMibS, writeMibS;
+  `DiskFs`: mount, device, fstype, freeGib, totalGib, pct);
+- `Rates`: `outputTokensServerCounter` (NaN при null);
+- `HistoryPoint`: `memAvailGiB`, `diskReadMibS`, `diskWriteMibS`,
+  `diskIoPct`, `double[] gpuPcie` (rx+tx по точке, NaN — разрыв) и —
+  волна 2026-12-20 (приёмка A-2/A-12/A-13) —
+  `memHugepagesMib` (wire `mem.hugepages_mib`, NaN — разрыв),
+  `float[] coresPct` (wire `cpu.cores_pct`, никогда не null: сетка
+  ядер переживает перезапуск киоска), `int[] engineDevs` (wire
+  `strata.monitor.engine_devs`, никогда не null: PCIe-сумма seed-
+  точек считается по набору движка, как веб);
+- `Snapshot.recent`: `RecentEntry[]` (никогда не null) — строки
+  `monitor.recent` целиком (волна 2026-12-20: таблица «Последние
+  запросы» экрана Strata). Лампа Error дашборда по-прежнему читает
+  только `finish == "error"` и `snapshot.ts - time < 120` — та же
+  формула, что `errors120` в `web/src/components/engineActivity.ts`.
+
+### Вложенные классы
+
+```java
+Engine {
+    boolean up, known;
+    String reason, modelId, state;       // nullable
+    int context, parallel;
+    Loading loading;                     // nullable
+}
+Loading { String modelId; double since; int ttlSec; }
+
+Live {
+    String state, phase;                 // nullable
+    int queued, running;
+    long promptRead, promptTotal, generated, maxTokens, reused;
+    double elapsedS, tokS, tokSMean, prefillTokS;
+}
+
+Slot {
+    int slot;
+    String state, requestId;             // nullable
+    long heldTokens, promptTokens, promptRead, generated;
+    double elapsedS, tokS;
+    int group, replica;                  // 0 если ключа нет
+    boolean groupKnown, replicaKnown;    // presence-флаги (как prompt*)
+}
+
+RequestRow {
+    String id, state;                    // nullable
+    int slot;
+    long promptTokens, promptRead, generated;
+    double firstEngineTokenS, queuedAt, admittedAt;
+    int group, replica;                  // 0 если ключа нет
+    boolean groupKnown, replicaKnown;    // presence-флаги
+}
+
+QueueInfo {
+    int queued, maxQueue, admissionRejected;
+    double oldestQueueS;                 // NaN если null
+    int active, slotsEffective;
+    int waiting, groups, occupiedSlots;
+    int outsideSlots, queueTimeouts, clientDisconnectCancels;
+}
+
+Instance {                               // monitor.instance как есть
+    String id, state, server;            // nullable
+    double bootTime, uptimeS;            // NaN если null
+}
+
+ModelInfo {                              // monitor.model как есть
+    String id;                           // nullable
+    boolean loaded;                      // false если ключа нет
+    boolean loadedKnown;                 // presence-флаг
+    int context, parallel;
+}
+
+Rates { double answerTokS, answerWindowS, prefillTokS; }
+
+Topology {
+    String mode, configuredSplit;        // nullable
+    int[] selectedDevices;               // никогда не null
+    int[] engineDevs;                    // никогда не null
+    double ramUsed, ramTotal;            // bytes, NaN если null
+}
+
+MonitorDevice {
+    int index;
+    String name;                         // nullable
+    long memUsed, memTotal;              // bytes
+    double util, temp, power;
+    int powerLimit;
+    int pcieGen, pcieGenMax;             // 0 если ключа нет — UI печатает «?»
+    int pcieWidth, pcieWidthMax;
+}
+
+RecentEntry {                            // monitor.recent строка целиком
+    String id, finish;                   // nullable
+    double time, durationS;              // NaN если null
+    long promptTokens, reused, outputTokens;
+    boolean promptTokensKnown, reusedKnown, outputTokensKnown;
+    double promptMs, decodeMs, firstEngineTokenS; // NaN если null
+}
+
+Cpu {
+    double load1, load5, load15;
+    float[] coresPct;                    // никогда не null
+    double tempC;                        // NaN если null
+}
+
+Gpu {
+    int idx;
+    String name;                         // nullable
+    double utilPct;
+    long memUsedMib, memTotalMib;
+    double tempC, powerW;
+    int powerLimit;
+}
+
+Mem   { double totalGib, usedGib, availGib; }
+Disk  { double readMibS, writeMibS, ioPct; }
+Net   { double rxMibS, txMibS; }
+
+ComfyProgress {
+    String state, nodeClass, link;       // state/link никогда не null
+    double pct;                          // NaN если null
+}
+```
+
+### ModelsSnapshot (GET /api/models)
+
+```java
+public final class ModelsSnapshot {
+    public final String current;         // nullable
+    public final Item[] items;           // никогда не null
+    public final Speed[] speeds;         // никогда не null
+
+    Item    { String id, name, family;   // nullable
+              int context, parallel;
+              boolean running; }
+    Speed   { String model;              // nullable
+              int requests;
+              double tpsStream, tps;
+              boolean active; }
+}
+```
+
+### RigClient (публичный API — контракт для UI и оболочки)
+
+```java
+public final class RigClient {
+    public static RigClient get(Context ctx);          // синглтон, app context
+
+    public interface Callback {                        // вызовы в main thread
+        void onSnapshot(Snapshot s);
+        void onConnectionError(int consecutiveErrors, String detail);
+    }
+    public void addCallback(Callback cb);
+    public void removeCallback(Callback cb);
+
+    public void start();                               // запустить полл
+    public void stop();                                // остановить (join потока)
+    public void pollNow();                             // немедленный полл (после смены Wi-Fi)
+
+    public void setBaseUrl(String url);                // сохраняет в Prefs
+    public void setIntervalMs(long ms);                // сохраняет в Prefs
+
+    public interface ActionListener {                  // main thread
+        void onResult(boolean ok, int httpCode, String serverError);
+    }
+    public void power(String action, ActionListener l);        // "reboot"|"shutdown"
+    public void startModel(String id, ActionListener l);
+    public void stopModel(String id, ActionListener l);
+
+    public interface ModelsListener {                  // main thread
+        void onModels(ModelsSnapshot m);
+        void onError(String detail);
+    }
+    public void fetchModels(ModelsListener l);
+}
+```
+
+Поведение: полл `GET {base}/api/kiosk/state` раз в `Prefs.pollMs()`
+(по умолчанию 2000); таймауты connect 3 s / read 5 s; при ошибках —
+экспоненциальный backoff 2→4→…→15 с, успех сбрасывает; `onConnectionError`
+вызывается на КАЖДУЮ ошибку (порог баннера — в UI); коллбэки действий
+ маппят HTTP-коды: 2xx и `{ok: true}` (в т.ч. `{ok: true, fake: true}`)
+ → `ok=true`; 400/403/404/409/502/503 и сетевые ошибки → `ok=false` с
+ телом ошибки как `serverError` (или null-безопасным текстом).
+
+## GET /api/kiosk/history — seed графиков киоска (волна offload 2026-12-20)
+
+То же кольцо, что `/api/history`, но kiosk-проекция (решение пользователя
+2026-12-20 по offload-анализу):
+
+- `cpu.cores_pct` ВЫРЕЗАН из каждой точки — мёртвый для киоска (сетка
+  ядер удалена с дашборда), это 30-40% seed-пэйлоада; веб-`/api/history`
+  остаётся с ним (веб-карточка ядер его рисует);
+- в `strata.monitor.rates` каждой точки добавлены `answer_mean_30s` и
+  `pcie_mean_30s` — скользящее среднее за 30 с по кольцу (сервер владеет
+  кольцом, значит владеет и средним; клиент больше не пересчитывает
+  O(n) на rebuild). Семантика: окно `(ts-30, ts]`, пропуски не усредняются,
+  если текущая точка — gap, среднее тоже gap (линия рвётся вместе с
+  сырой серией). `pcie_mean_30s` — сумма rx+tx по `engine_devs` точки
+  (веб-приоритет engineDeviceIndices: сетка точки, иначе все карты);
+- форма прочих полей не меняется (киоск-парсер `HistoryPoint` читает как
+  раньше плюс два новых поля).
+
+Живой эквивалент: `GET /api/kiosk/state` → `rates.answer_mean_30s` /
+`rates.pcie_mean_30s` (среднее по последнему кольцу; при `rates: null`
+полей нет).
+
+## GET /api/history — seed графиков веб-дашборда (существующий)
+
+Тело: `{"points": [ ... , ... ]}` — точки, старые первые (серверное кольцо
+`events._HISTORY`, форма — компактная проекция снапшота: `ts`,
+`cpu{load1,load5,load15,temp_c}`, `gpus[]{idx,util_pct,temp_c,...}`,
+`mem{used_gib,total_gib}`, `net{rx_mib_s,tx_mib_s}`,
+`strata.monitor.rates{answer_tok_s,prefill_tok_s}`).
+
+Эндпоинт веб-дашборда; киоск с волны offload 2026-12-20 читает
+`/api/kiosk/history` (см. выше). Киоск использует историю только как
+seed (REQUIREMENTS 2.5): `fetchHistory` при старте и после восстановления
+связи → `MonitorView.seedHistory(...)`;
+далее буфер дополняется точками из живых polled-снапшотов (≤ 1 точка в
+секунду). Пропущенные сенсоры — `null` → в Java-модели `HistoryPoint`
+превращаются в `NaN` (разрыв линии, не ноль).
+
+## Деплой по сети (adb over Wi-Fi)
+
+Путь доставки APK с хоста на планшет без USB (решение пользователя
+2026-12-20):
+
+1. Единоразово (USB): `adb tcpip 5555` — планшет слушает adb на :5555.
+2. Путь поддерживает boot-скрипт `kiosk/deploy/99rigweb-kiosk` (init.d):
+   на каждом старте системы он поднимает adb-tcp (`service.adb.tcp.port
+   5555`), включает Wi-Fi, ждёт `sys.boot_completed=1`, запускает киоск и
+   держит демон обновлений. Приложение `su` не порождает — все
+   привилегированные операции живут в boot-скрипте на хост-стороне
+   планшета (решение пользователя 2026-12-20: полный отказ от su в app).
+3. Хост: `KIOSK_ADB_TARGET=<tablet-ip>:5555 ./build.sh deploy [debug|release]`
+   — `adb connect`, установка `install -r`, рестарт приложения на
+   планшете. Адрес планшета — личное значение, живёт только в окружении
+   хоста; в трекуемых файлах его нет (правило репозитория).
+4. Бинарник adb: `KIOSK_ADB` env (по умолчанию `adb` из PATH).
+
+Безопасность: adb-tcp слушает в LAN с adbkey-аутентификацией (тот же
+уровень доверия, что USB adb); для изолированного домашнего киоска
+приемлемо; выключение при выходе из режима киоска сужает окно
+доступности. Задокументировать в `kiosk/android/README.md`.

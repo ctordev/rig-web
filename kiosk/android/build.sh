@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+# Build the rig-web kiosk app inside the devcontainer image; no host Android SDK required.
+#
+# Usage:
+#   ./build.sh image             build the container image only
+#   ./build.sh apk               debug APK          -> bin/kiosk-debug.apk
+#   ./build.sh release           signed release APK -> bin/kiosk-release.apk
+#   ./build.sh init-keystore     generate a local release keystore (once)
+#   ./build.sh lint              gradle lintDebug (NewApi gate: minSdk 19)
+#   ./build.sh test              JVM unit tests (net parser) in the container
+#   ./build.sh gradle <args>     run an arbitrary Gradle task (e.g. "test")
+#   ./build.sh deploy [debug|release]
+#                         install the APK on the kiosk tablet over Wi-Fi (adb);
+#                         needs KIOSK_ADB_TARGET=host:port of the tablet's
+#                         adb-tcp endpoint. The tablet must have adb-tcp
+#                         enabled: one-time "adb tcpip 5555" over USB, or
+#                         the tablet boot script (kiosk/deploy/99rigweb-kiosk)
+#                         keeps it on across reboots when rooted.
+#   ./build.sh shell             interactive shell inside the build container
+#
+# Engine: Docker only (decision recorded in kiosk/PLAN.md, phase 6). There is
+# no podman fallback: if the daemon is unreachable, the script exits with an
+# error instead of trying anything else.
+set -eu
+
+IMAGE="${IMAGE:-kiosk-builder}"
+GRADLE_VOL="${GRADLE_VOL:-kiosk-gradle}"
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+WORKSPACE="/workspace"
+DEBUG_APK="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
+DEBUG_OUTPUT="$ROOT/bin/kiosk-debug.apk"
+RELEASE_APK="$ROOT/app/build/outputs/apk/release/app-release.apk"
+RELEASE_OUTPUT="$ROOT/bin/kiosk-release.apk"
+# Release keystore lives OUTSIDE the repository; override the keystore file
+# path with RIGWEB_KIOSK_KEYSTORE. The password/alias sidecar
+# (keystore.properties) is written next to the keystore, mode 600, and is
+# never committed. app/build.gradle.kts reads signing config from the
+# RIGWEB_KIOSK_KEYSTORE_PROPS environment variable (absolute path to the
+# properties file); storeFile inside it resolves relative to the properties
+# file, so the same config works on the host and inside the build container.
+KEYSTORE="${RIGWEB_KIOSK_KEYSTORE:-$HOME/.local/share/rigweb-kiosk/keystore.jks}"
+KEYSTORE_DIR="$(dirname "$KEYSTORE")"
+KEYSTORE_PROPS="$KEYSTORE_DIR/keystore.properties"
+# Deploy over Wi-Fi (adb). KIOSK_ADB_TARGET (host:port of the tablet's adb-tcp
+# endpoint) is REQUIRED and deliberately has no default: the tablet address is
+# personal infrastructure and lives only in the environment, never in the repo.
+ADB="${KIOSK_ADB:-adb}"
+ADB_TARGET="${KIOSK_ADB_TARGET:-}"
+KIOSK_PKG="org.rigweb.kiosk"
+KIOSK_ACTIVITY="$KIOSK_PKG/.KioskActivity"
+
+require_docker() {
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "error: docker is not installed; this project builds with Docker only." >&2
+        exit 1
+    fi
+    if ! docker info >/dev/null 2>&1; then
+        echo "error: cannot reach the docker daemon; is it running?" >&2
+        echo "Start the docker daemon and retry; there is no fallback engine." >&2
+        exit 1
+    fi
+}
+
+build_image() {
+    docker build -f "$ROOT/.devcontainer/Dockerfile" -t "$IMAGE" "$ROOT"
+}
+
+run_in_image() {
+    local tty=()
+    if [ "${FORCE_TTY:-0}" = "1" ]; then
+        tty=(-it)
+    fi
+    docker run --rm "${tty[@]}" \
+        -v "$ROOT:$WORKSPACE" \
+        -v "$GRADLE_VOL:/root/.gradle" \
+        -v "$HOME/.android:/root/.android" \
+        -w "$WORKSPACE" \
+        "$IMAGE" "$@"
+}
+
+require_keystore() {
+    if [ ! -f "$KEYSTORE_PROPS" ]; then
+        echo "error: release keystore config not found: $KEYSTORE_PROPS" >&2
+        echo "run './build.sh init-keystore' first, or set RIGWEB_KIOSK_KEYSTORE." >&2
+        exit 1
+    fi
+}
+
+require_adb() {
+    if [ -z "$ADB_TARGET" ]; then
+        echo "error: KIOSK_ADB_TARGET is not set." >&2
+        echo "It must be the tablet's adb-tcp endpoint as host:port, e.g.:" >&2
+        echo "  KIOSK_ADB_TARGET=<tablet-ip>:5555 $0 deploy" >&2
+        echo "Enable adb-tcp on the tablet once over USB: adb tcpip 5555" >&2
+        echo "(the tablet boot script kiosk/deploy/99rigweb-kiosk keeps it on across reboots when rooted)." >&2
+        exit 1
+    fi
+    if ! command -v "$ADB" >/dev/null 2>&1; then
+        echo "error: adb binary not found: $ADB (set KIOSK_ADB to its path)" >&2
+        exit 1
+    fi
+}
+
+case "${1:-apk}" in
+    image)
+        require_docker
+        build_image
+        ;;
+    apk)
+        require_docker
+        build_image
+        run_in_image ./gradlew assembleDebug
+        mkdir -p "$ROOT/bin"
+        cp "$DEBUG_APK" "$DEBUG_OUTPUT"
+        echo
+        echo "APK: bin/kiosk-debug.apk"
+        ;;
+    release)
+        require_docker
+        require_keystore
+        build_image
+        docker run --rm \
+            -v "$ROOT:$WORKSPACE" \
+            -v "$GRADLE_VOL:/root/.gradle" \
+            -v "$KEYSTORE_DIR:/keystore:ro" \
+            -e "RIGWEB_KIOSK_KEYSTORE_PROPS=/keystore/keystore.properties" \
+            -w "$WORKSPACE" \
+            "$IMAGE" ./gradlew assembleRelease
+        mkdir -p "$ROOT/bin"
+        cp "$RELEASE_APK" "$RELEASE_OUTPUT"
+        echo
+        echo "APK: bin/kiosk-release.apk"
+        ;;
+    init-keystore)
+        require_docker
+        if [ -f "$KEYSTORE" ] || [ -f "$KEYSTORE_PROPS" ]; then
+            echo "error: keystore already exists ($KEYSTORE / $KEYSTORE_PROPS); refusing to overwrite." >&2
+            exit 1
+        fi
+        build_image
+        mkdir -p "$KEYSTORE_DIR"
+        password=$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32)
+        # Run keytool as the calling user so the keystore is not root-owned.
+        docker run --rm --user "$(id -u):$(id -g)" \
+            -e KS_PASS="$password" \
+            -e KS_NAME="$(basename "$KEYSTORE")" \
+            -v "$KEYSTORE_DIR:/keystore" \
+            "$IMAGE" \
+            sh -c 'keytool -genkeypair -keystore "/keystore/$KS_NAME" -keyalg RSA -keysize 2048 -validity 10000 -alias kiosk -storepass "$KS_PASS" -keypass "$KS_PASS" -dname "CN=rig-web kiosk"'
+        chmod 600 "$KEYSTORE"
+        (
+            umask 077
+            cat > "$KEYSTORE_PROPS" <<EOF
+storeFile=$(basename "$KEYSTORE")
+storePassword=$password
+keyAlias=kiosk
+keyPassword=$password
+EOF
+        )
+        echo "created:"
+        echo "  $KEYSTORE (mode 600)"
+        echo "  $KEYSTORE_PROPS (mode 600, outside the repository)"
+        ;;
+    lint)
+        require_docker
+        build_image
+        run_in_image ./gradlew lintDebug
+        echo
+        echo "Lint report: app/build/reports/lint-results-debug.html"
+        echo "(NewApi gate: any API above minSdk 19 fails the build)"
+        ;;
+    test)
+        # JVM unit tests (net layer: SnapshotParser etc.) — pure Java, no
+        # emulator; the debug variant is the gate target.
+        require_docker
+        build_image
+        run_in_image ./gradlew testDebugUnitTest
+        echo
+        echo "Test report: app/build/reports/tests/testDebugUnitTest/index.html"
+        ;;
+    gradle)
+        require_docker
+        shift
+        build_image
+        run_in_image ./gradlew "$@"
+        ;;
+    deploy)
+        require_adb
+        mode="${2:-debug}"
+        case "$mode" in
+            debug)
+                APK="$DEBUG_OUTPUT"
+                ;;
+            release)
+                APK="$RELEASE_OUTPUT"
+                ;;
+            *)
+                echo "usage: $0 deploy [debug|release]" >&2
+                exit 2
+                ;;
+        esac
+        if [ ! -f "$APK" ]; then
+            echo "==> $APK not found; building it first"
+            if [ "$mode" = "debug" ]; then
+                "$ROOT/build.sh" apk
+            else
+                "$ROOT/build.sh" release
+            fi
+        fi
+        echo "==> connecting to $ADB_TARGET"
+        for attempt in 1 2 3 4 5; do
+            "$ADB" connect "$ADB_TARGET" >/dev/null 2>&1 || true
+            if [ "$("$ADB" -s "$ADB_TARGET" get-state 2>/dev/null)" = "device" ]; then
+                break
+            fi
+            if [ "$attempt" = 5 ]; then
+                echo "error: cannot connect to $ADB_TARGET via adb." >&2
+                echo "check adb-tcp on the tablet (adb tcpip 5555 over USB);" >&2
+                echo "if the tablet shows an authorization prompt, accept the adb key." >&2
+                exit 1
+            fi
+            sleep 2
+        done
+        echo "==> installing $(basename "$APK")"
+        if ! "$ADB" -s "$ADB_TARGET" install -r "$APK"; then
+            echo "error: adb install failed; a common cause is a signature" >&2
+            echo "mismatch after switching between debug and release. Clean" >&2
+            echo "reinstall: $ADB -s $ADB_TARGET uninstall $KIOSK_PKG" >&2
+            exit 1
+        fi
+        echo "==> restarting the app on the tablet"
+        "$ADB" -s "$ADB_TARGET" shell am force-stop "$KIOSK_PKG"
+        # Ignore errors here: the device may drop the connection after install.
+        "$ADB" -s "$ADB_TARGET" shell am start -n "$KIOSK_ACTIVITY" || true
+        echo
+        echo "Deployed: $mode APK on $ADB_TARGET"
+        ;;
+    shell)
+        require_docker
+        build_image
+        FORCE_TTY=1 run_in_image bash
+        ;;
+    *)
+        echo "usage: $0 [image|apk|release|init-keystore|lint|test|gradle <args>|deploy [debug|release]|shell]" >&2
+        exit 2
+        ;;
+esac

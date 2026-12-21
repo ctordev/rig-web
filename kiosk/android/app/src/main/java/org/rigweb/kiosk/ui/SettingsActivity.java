@@ -1,0 +1,785 @@
+package org.rigweb.kiosk.ui;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.graphics.drawable.ColorDrawable;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.rigweb.kiosk.Prefs;
+import org.rigweb.kiosk.R;
+import org.rigweb.kiosk.UiCompat;
+import org.rigweb.kiosk.net.RigClient;
+import org.rigweb.kiosk.net.Snapshot;
+import org.rigweb.kiosk.sys.WifiMonitor;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
+
+/**
+ * Settings screen host (REQUIREMENTS 2.4 + 3.x): rig connection, poll
+ * interval, Wi-Fi row, brightness, theme, kiosk status, rig power and
+ * navigation. A header bar (title + Back pill, the Strata/Models shape)
+ * sits above the body — Back finishes to the dashboard, the screen's own
+ * way out (2026-12-20). The body is {@link SettingsView} — a canvas view
+ * in the app's own visual language (redrawn 2026-12-20), so the screen
+ * follows the active {@link Theme} at draw time.
+ *
+ * <p>Theme contract: {@link #retheme()} re-applies the persisted mode on
+ * every resume and on every in-screen switch — the view swaps its palette
+ * instantly (no recreate()), and the window background follows, so the
+ * settings screen can never stay in a stale scheme (the old XML screen kept
+ * its Holo-dark widgets on the tablet). Confirmations stay two-step: a
+ * detailed dialog (what changes) and a short final "Are you sure?" dialog,
+ * themed to match the active scheme.
+ *
+ * <p>The app never uses "su" (user decision 2026-12-20): the kiosk toggle
+ * only flips the device-side flag and, on exit, stages the one-shot
+ * /sdcard/kiosk-dekiosk request for the root boot-script daemon — the
+ * privileged work (stock launcher, autostart) lives in the boot script,
+ * never in the app. Confirmation dialogs are themed
+ * {@link ThemedDialogs} panel cards with the bundled Noto Sans faces like
+ * every other screen (user decision: one type set everywhere, the
+ * dashboard is the reference; user rule 2026-12-20: no Holo chrome).
+ */
+public class SettingsActivity extends Activity
+        implements SettingsView.Listener {
+
+    private static final long POLL_MIN_MS = 500L;
+    private static final long POLL_MAX_MS = 60000L;
+
+    /** One-shot kiosk-exit request for the root daemon; the protocol is
+     *  "file present = command" — the daemon restores the stock launcher
+     *  and removes the file (kiosk/deploy boot-script watcher). */
+    private static final String DEKIOSK_REQUEST_NAME = "kiosk-dekiosk";
+    /** The provisioning boot script that carries the dekiosk watcher. */
+    private static final String BOOT_SCRIPT_PATH =
+            "/system/etc/init.d/99rigweb-kiosk";
+
+    private SettingsView view;
+    private ScrollView scroll;
+    private LinearLayout root;
+    private LinearLayout header;
+    private Dialog activeDialog;
+    private RigClient.Callback rigCallback;
+    private Snapshot lastSnapshot;
+    /** Wi-Fi row follow (audit S4): the same monitor the dashboard uses,
+     *  registered with the activity lifecycle (onResume .. onPause). */
+    private WifiMonitor wifiMonitor;
+    private boolean wifiMonitorRegistered;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setTheme(themeStyleRes());
+
+        // Bundled Noto Sans (the dashboard's faces) for the header widgets;
+        // loaded once here — never at draw time.
+        ScreenFonts.ensure(this);
+
+        view = new SettingsView(this);
+        view.setListener(this);
+        view.setUrls(Prefs.baseUrl(this), Prefs.pollMs(this));
+        scroll = new ScrollView(this);
+        scroll.addView(view);
+        // The scroll root is the focus sink: fields only take focus on tap
+        // (no auto-keyboard), and a pill press returns focus here.
+        scroll.setFocusableInTouchMode(true);
+
+        // Header bar (title + Back) above the settings body — the same
+        // shape as the Strata/Models screens. The Back pill finishes to
+        // the dashboard (user request 2026-12-20: the settings screen had
+        // no way back of its own — the system BACK was the only exit, and
+        // in kiosk mode the nav chrome is hidden, leaving the user stuck).
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        header = buildHeader();
+        root.addView(header, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(root);
+
+        // The screen must not dim while settings are open (REQUIREMENTS 4.3).
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        UiCompat.enterImmersive(this);
+
+        // poll interval commits on IME done/go/next
+        view.pollEdit().setOnEditorActionListener(
+                new TextView.OnEditorActionListener() {
+                    @Override
+                    public boolean onEditorAction(TextView v, int actionId,
+                                                  KeyEvent event) {
+                        if (actionId == EditorInfo.IME_ACTION_DONE
+                                || actionId == EditorInfo.IME_ACTION_GO
+                                || actionId == EditorInfo.IME_ACTION_NEXT) {
+                            applyPollInterval();
+                            // the IME action means "done typing": fold the
+                            // keyboard back down (user report 2026-12-20)
+                            InputMethodManager imm =
+                                    (InputMethodManager) getSystemService(
+                                            Context.INPUT_METHOD_SERVICE);
+                            if (imm != null) {
+                                imm.hideSoftInputFromWindow(
+                                        v.getWindowToken(), 0);
+                            }
+                            return true;
+                        }
+                        return false;
+                    }
+                });
+
+        rigCallback = new RigClient.Callback() {
+            @Override
+            public void onSnapshot(Snapshot s) {
+                lastSnapshot = s;
+                updatePowerVisibility();
+                updateAboutBuild();
+            }
+
+            @Override
+            public void onConnectionError(int consecutiveErrors,
+                                          String detail) {
+                // The power gate follows the last good snapshot; nothing to do.
+            }
+        };
+        RigClient.get(this).addCallback(rigCallback);
+
+        // Wi-Fi row follow (audit S4): the status line was a one-shot
+        // onResume read, so a network switch made from the system shade
+        // while the screen stayed in the foreground left it stale. The
+        // listener re-reads the row on every connectivity change; the
+        // receiver itself is registered with the lifecycle below.
+        wifiMonitor = new WifiMonitor();
+        wifiMonitor.setListener(new WifiMonitor.Listener() {
+            @Override
+            public void onNetworkAvailable() {
+                // Covered by onConnectivityChanged (same broadcast,
+                // fired right before).
+            }
+
+            @Override
+            public void onConnectivityChanged() {
+                updateWifiStatus();
+            }
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Coming back to the screen (e.g. from Wi-Fi settings) must not
+        // keep a focused field with its keyboard up: the IME shows on tap
+        // only (user report 2026-12-20).
+        View focused = getCurrentFocus();
+        if (focused instanceof EditText) {
+            focused.clearFocus();
+            scroll.requestFocus();
+        }
+        retheme();
+        UiCompat.applyBrightness(this, Prefs.brightness(this));
+        // Register BEFORE the first read: any connectivity change after
+        // this point re-reads the row, and the read below picks up the
+        // current state, so the line can never miss a change (S4).
+        registerWifiMonitor();
+        updateWifiStatus();
+        updateKioskStatus();
+        updatePowerVisibility();
+        updateAboutBuild();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // The Wi-Fi row only follows the network while the screen is up
+        // (S4, same lifecycle contract as KioskActivity).
+        unregisterWifiMonitor();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            UiCompat.enterImmersive(this);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        RigClient.get(this).removeCallback(rigCallback);
+        if (activeDialog != null) {
+            activeDialog.dismiss();   // window leak on config change
+            activeDialog = null;
+        }
+        super.onDestroy();
+    }
+
+    // --------------------------------------------------------------- theme
+
+    private int themeStyleRes() {
+        return Prefs.THEME_LIGHT.equals(Prefs.theme(this))
+                ? R.style.Kiosk_Light : R.style.Kiosk_Dark;
+    }
+
+    /**
+     * Re-applies the persisted theme: view palette at draw time (instant,
+     * no recreate()) plus the window background, so a settings screen
+     * resumed after a theme switch elsewhere never shows a stale scheme.
+     * The header is rebuilt too — a {@link Pill} bakes its palette into
+     * the constructor, so it cannot be re-themed in place.
+     */
+    private void retheme() {
+        String mode = Prefs.theme(this);
+        setTheme(themeStyleRes());
+        getWindow().setBackgroundDrawable(
+                new ColorDrawable(Theme.get(mode).bg));
+        view.setThemeMode(mode);
+        rebuildHeader();
+    }
+
+    /** Swaps the header for a freshly themed one (see {@link #retheme()}). */
+    private void rebuildHeader() {
+        if (root == null || header == null) {
+            return;   // onCreate has not built the header yet
+        }
+        root.removeView(header);
+        header = buildHeader();
+        root.addView(header, 0, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+    }
+
+    /**
+     * Header bar: title on the left, Back pill on the right — the same
+     * shape and scale as StrataActivity/ModelsActivity (pill family:
+     * tinted fill, 1u stroke, bold Noto, Pill.corner radius). Back
+     * finishes the activity, landing on the dashboard.
+     */
+    private LinearLayout buildHeader() {
+        Theme theme = Theme.get(Prefs.theme(this));
+        float u = headerU(this);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        int pad = dp(12f);
+        header.setPadding(pad, pad / 2, pad / 2, pad / 2);
+
+        TextView title = new TextView(this);
+        title.setText(R.string.settings_title);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f * u);
+        title.setTypeface(ScreenFonts.bold());
+        title.setSingleLine(true);
+        title.setTextColor(theme.text);
+        header.addView(title, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Pill back = new Pill(this, theme, u,
+                getString(R.string.settings_back), Pill.TONE_NEUTRAL, 13f);
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finish();   // back to the dashboard
+            }
+        });
+        header.addView(back, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        return header;
+    }
+
+    /** The header control scale (the Strata/Models header clamp): the
+     *  display metrics against the 1024×600 design grid, clamped to
+     *  [0.9, 2.4]. */
+    private static float headerU(Activity a) {
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        a.getWindowManager().getDefaultDisplay().getMetrics(dm);
+        float u = Math.min(dm.widthPixels / 1024f, dm.heightPixels / 600f);
+        if (u < 0.9f) {
+            u = 0.9f;
+        } else if (u > 2.4f) {
+            u = 2.4f;
+        }
+        return u;
+    }
+
+    private int dp(float v) {
+        return (int) (getResources().getDisplayMetrics().density * v + 0.5f);
+    }
+
+    private void applyTheme(String mode) {
+        if (mode.equals(Prefs.theme(this))) {
+            return;
+        }
+        Prefs.setTheme(this, mode);
+        retheme();
+    }
+
+    // ------------------------------------------------------ view callbacks
+
+    @Override
+    public void onOpenWifi() {
+        try {
+            startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+        } catch (ActivityNotFoundException primary) {
+            try {
+                startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));
+            } catch (ActivityNotFoundException fallback) {
+                Toast.makeText(this, R.string.settings_wifi_unavailable,
+                        Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    @Override
+    public void onSaveUrl() {
+        saveUrl();
+    }
+
+    @Override
+    public void onThemePick(String mode) {
+        applyTheme(mode);
+    }
+
+    @Override
+    public void onChartWindow(int idx) {
+        Prefs.setChartWindow(this, idx);
+        view.setChartWindow(idx);
+    }
+
+    /**
+     * Screen-off delay (REQUIREMENTS 3.2 stage 2). Applied live: the
+     * ScreenPolicy re-reads Prefs on every poll tick, so the new delay
+     * governs the next stale check without a restart.
+     */
+    @Override
+    public void onScreenOff(int idx) {
+        Prefs.setScreenOffMs(this, Prefs.SCREEN_OFF_CHOICES_MS[idx]);
+        view.setScreenOff(idx);
+    }
+
+    /**
+     * Engine-idle dim toggle (user feature 2026-12-21). Applied live:
+     * the dashboard/Strata IdleDimPolicy re-reads Prefs on every
+     * ticker tick, so the new state governs the next idle check without
+     * a restart — and turning it off while a screen is dimmed restores
+     * the user brightness on the next tick (the same live contract as
+     * the screen-off delay row).
+     */
+    @Override
+    public void onIdleDimPick(boolean enabled) {
+        Prefs.setIdleDimEnabled(this, enabled);
+        view.setIdleDim(enabled);
+    }
+
+    @Override
+    public void onBrightness(float frac) {
+        UiCompat.applyBrightness(this, frac);
+        Prefs.setBrightness(this, frac);
+    }
+
+    @Override
+    public void onPower(String action) {
+        confirmPower(action);
+    }
+
+    @Override
+    public void onOpenStrata() {
+        startActivity(new Intent(this, StrataActivity.class));
+    }
+
+    @Override
+    public void onOpenModels() {
+        startActivity(new Intent(this, ModelsActivity.class));
+    }
+
+    // ------------------------------------------------------------ connection
+
+    /** Validates, persists and applies the rig URL (REQUIREMENTS 2.4). */
+    private void saveUrl() {
+        String url = normalizeUrl(view.urlText());
+        if (url == null) {
+            Toast.makeText(this, R.string.settings_url_invalid,
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        Prefs.setBaseUrl(this, url);
+        RigClient client = RigClient.get(this);
+        client.setBaseUrl(url); // also persists to Prefs and wakes the poll loop
+        client.pollNow();
+        // The poll interval rides along when it holds a sane value; an
+        // invalid one only produces its own toast, never blocks the URL.
+        applyPollInterval();
+        Toast.makeText(this, R.string.settings_url_saved,
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** Applies http(s)://host[:port]; returns it trimmed, or null when invalid. */
+    private static String normalizeUrl(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String url = raw.trim();
+        while (url.endsWith("/")) {
+            url = url.substring(0, url.length() - 1);
+        }
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            return null;
+        }
+        String afterScheme = url.substring(url.indexOf("://") + 3);
+        int slash = afterScheme.indexOf('/');
+        if (slash >= 0) {
+            afterScheme = afterScheme.substring(0, slash);
+        }
+        return afterScheme.isEmpty() ? null : url;
+    }
+
+    /** Poll interval input -> Prefs + RigClient (bounds 500..60000 ms). */
+    private boolean applyPollInterval() {
+        long ms;
+        try {
+            ms = Long.parseLong(view.pollText().trim());
+        } catch (NumberFormatException e) {
+            Toast.makeText(this, R.string.settings_poll_invalid,
+                    Toast.LENGTH_LONG).show();
+            return false;
+        }
+        if (ms < POLL_MIN_MS || ms > POLL_MAX_MS) {
+            Toast.makeText(this, R.string.settings_poll_invalid,
+                    Toast.LENGTH_LONG).show();
+            return false;
+        }
+        Prefs.setPollMs(this, ms);
+        RigClient.get(this).setIntervalMs(ms); // also persists + wakes the loop
+        return true;
+    }
+
+    /** Wi-Fi status line: connectivity + current SSID (REQUIREMENTS 3.4).
+     *  Re-read on every connectivity change while the screen is visible
+     *  (audit S4) and once per resume. */
+    private void updateWifiStatus() {
+        boolean connected = false;
+        ConnectivityManager cm =
+                (ConnectivityManager) getSystemService(
+                        Context.CONNECTIVITY_SERVICE);
+        if (cm != null) {
+            NetworkInfo info = cm.getActiveNetworkInfo();
+            connected = info != null && info.isConnected();
+        }
+        CharSequence text;
+        if (!connected) {
+            text = getString(R.string.settings_wifi_disconnected);
+        } else {
+            String ssid = WifiMonitor.currentSsid(this);
+            text = getString(R.string.settings_wifi_connected) + " · "
+                    + (ssid != null
+                            ? getString(R.string.settings_wifi_ssid_format,
+                                    ssid)
+                            : getString(R.string.settings_wifi_ssid_unknown));
+        }
+        view.setWifiStatus(connected, text);
+    }
+
+    // ------------------------------------------------------- Wi-Fi monitor
+
+    private void registerWifiMonitor() {
+        if (!wifiMonitorRegistered) {
+            registerReceiver(wifiMonitor,
+                    new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION));
+            wifiMonitorRegistered = true;
+        }
+    }
+
+    private void unregisterWifiMonitor() {
+        if (wifiMonitorRegistered) {
+            unregisterReceiver(wifiMonitor);
+            wifiMonitorRegistered = false;
+        }
+    }
+
+    // -------------------------------------------------------------- kiosk
+
+    /** Live status line + toggle-pill state (SettingsView kiosk card). */
+    private void updateKioskStatus() {
+        boolean active = Prefs.kioskActive(this);
+        view.setKioskStatus(active,
+                active ? getString(R.string.settings_kiosk_status_active)
+                        : getString(R.string.settings_kiosk_status_inactive));
+    }
+
+    /**
+     * The kiosk card's toggle pill (user bug 2026-12-20: the canvas
+     * redesign of the settings screen left the card status-only). Enable
+     * is a plain flag flip; exit is a flag flip plus — on a provisioned
+     * tablet — a one-shot request file for the root daemon.
+     */
+    @Override
+    public void onKioskToggle() {
+        if (Prefs.kioskActive(this)) {
+            confirmKioskExit();
+        } else {
+            confirmKioskEnable();
+        }
+    }
+
+    private void confirmKioskEnable() {
+        activeDialog = ThemedDialogs.confirm(this,
+                Theme.get(Prefs.theme(this)), ThemedDialogs.unit(this),
+                getString(R.string.settings_kiosk_confirm_enable_title),
+                getString(R.string.settings_kiosk_confirm_enable_message),
+                getString(R.string.settings_cancel),
+                getString(R.string.settings_kiosk_confirm_enable_ok),
+                Pill.TONE_ACCENT,
+                new ThemedDialogs.OnConfirm() {
+                    @Override
+                    public void run() {
+                        Prefs.setKioskActive(SettingsActivity.this, true);
+                        updateKioskStatus();
+                        Toast.makeText(SettingsActivity.this,
+                                R.string.settings_kiosk_enabled,
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
+    }
+
+    /**
+     * Exit confirmation with the honest two-level picture: the app stops
+     * its kiosk behaviour (dimming, self-update), and the system-level
+     * part goes through the one-shot request file the root daemon
+     * consumes. When no daemon is present (an un-provisioned device, or
+     * a boot script predating the watcher), the dialog carries the
+     * manual adb way back and the flag is still turned off.
+     */
+    private void confirmKioskExit() {
+        String message =
+                getString(R.string.settings_kiosk_confirm_exit_message);
+        if (!dekioskDaemonPresent()) {
+            String pkg = kioskLauncherPackage();
+            message += pkg.length() > 0
+                    ? "\n\n" + getString(
+                            R.string.settings_kiosk_exit_manual, pkg)
+                    : "\n\n" + getString(
+                            R.string.settings_kiosk_exit_manual_generic);
+        }
+        activeDialog = ThemedDialogs.confirm(this,
+                Theme.get(Prefs.theme(this)), ThemedDialogs.unit(this),
+                getString(R.string.settings_kiosk_confirm_exit_title),
+                message,
+                getString(R.string.settings_cancel),
+                getString(R.string.settings_kiosk_confirm_exit_ok),
+                Pill.TONE_ERR,
+                new ThemedDialogs.OnConfirm() {
+                    @Override
+                    public void run() {
+                        exitKiosk();
+                    }
+                });
+    }
+
+    private void exitKiosk() {
+        boolean queued = writeDekioskRequest();
+        Prefs.setKioskActive(this, false);
+        updateKioskStatus();
+        Toast.makeText(this,
+                queued ? R.string.settings_kiosk_exit_queued
+                        : R.string.settings_kiosk_exit_not_queued,
+                Toast.LENGTH_LONG).show();
+    }
+
+    /**
+     * Writes the one-shot exit request for the tablet's root daemon: the
+     * protocol is "file present = command" — the daemon puts the stock
+     * launcher back and removes the file. Best effort: when external
+     * storage is unavailable (no SD card, scoped storage on modern
+     * Android) the flag is still turned off and the dialog's adb text is
+     * the way back.
+     */
+    private boolean writeDekioskRequest() {
+        try {
+            File ext = Environment.getExternalStorageDirectory();
+            if (ext == null || !ext.canWrite()) {
+                return false;
+            }
+            File req = new File(ext, DEKIOSK_REQUEST_NAME);
+            if (req.exists()) {
+                return true;   // a request is already pending
+            }
+            return req.createNewFile();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * True when the tablet's root daemon can be expected: the
+     * provisioning boot script must exist and carry the dekiosk watcher
+     * (recognised by the request-file name it acts on). An un-provisioned
+     * device — or a script predating the watcher — reports the daemon
+     * absent, and the exit dialog shows the manual adb steps.
+     */
+    private boolean dekioskDaemonPresent() {
+        try {
+            File script = new File(BOOT_SCRIPT_PATH);
+            if (!script.exists() || !script.canRead()) {
+                return false;
+            }
+            BufferedReader r = new BufferedReader(new FileReader(script));
+            try {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    if (line.contains(DEKIOSK_REQUEST_NAME)) {
+                        return true;
+                    }
+                }
+                return false;
+            } finally {
+                r.close();
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * The launcher package provisioning recorded (read-only; a legacy key
+     * of the provisioning build, never written here) so the manual adb
+     * command names the real package. Empty when unknown.
+     */
+    private String kioskLauncherPackage() {
+        try {
+            String pkg = Prefs.get(this).getString("kiosk_launcher_pkg", "");
+            return pkg != null ? pkg.trim() : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    // ---------------------------------------------------------------- power
+
+    /**
+     * Two-step confirmation, then POST /api/power (REQUIREMENTS 3.1).
+     * Themed dialogs (no Holo chrome), danger tone for the destructive
+     * action.
+     */
+    private void confirmPower(final String action) {
+        final boolean reboot = "reboot".equals(action);
+        activeDialog = ThemedDialogs.confirm(this,
+                Theme.get(Prefs.theme(this)), ThemedDialogs.unit(this),
+                getString(reboot
+                                ? R.string.settings_power_confirm_reboot_title
+                                : R.string
+                                .settings_power_confirm_shutdown_title),
+                getString(reboot
+                                ? R.string
+                                .settings_power_confirm_reboot_message
+                                : R.string
+                                .settings_power_confirm_shutdown_message),
+                getString(R.string.settings_cancel),
+                getString(reboot
+                                ? R.string.settings_power_reboot
+                                : R.string.settings_power_shutdown),
+                Pill.TONE_ERR,
+                new ThemedDialogs.OnConfirm() {
+                    @Override
+                    public void run() {
+                        confirmPowerFinal(action, reboot);
+                    }
+                });
+    }
+
+    private void confirmPowerFinal(final String action,
+                                   final boolean reboot) {
+        activeDialog = ThemedDialogs.confirm(this,
+                Theme.get(Prefs.theme(this)), ThemedDialogs.unit(this),
+                getString(R.string.settings_confirm_final_title), null,
+                getString(R.string.settings_cancel),
+                getString(reboot
+                                ? R.string.settings_power_reboot
+                                : R.string.settings_power_shutdown),
+                Pill.TONE_ERR,
+                new ThemedDialogs.OnConfirm() {
+                    @Override
+                    public void run() {
+                        sendPower(action);
+                    }
+                });
+    }
+
+    private void sendPower(final String action) {
+        RigClient.get(this).power(action, new RigClient.ActionListener() {
+            @Override
+            public void onResult(boolean ok, int httpCode, String serverError) {
+                if (isFinishing()) {
+                    return;   // activity destroyed before the POST landed
+                }
+                if (ok) {
+                    Toast.makeText(SettingsActivity.this,
+                            R.string.settings_power_sent,
+                            Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(SettingsActivity.this,
+                            serverError != null
+                                    ? getString(
+                                    R.string.settings_power_failed,
+                                    serverError)
+                                    : getString(
+                                    R.string.settings_power_failed_generic),
+                            Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+    }
+
+    /**
+     * The power gate (RIG_WEB_POWER_ENABLED) follows the last snapshot and
+     * is fail-CLOSED (issue A-7): before the first snapshot arrives — e.g.
+     * the rig is down — the section stays hidden; it is shown only once a
+     * snapshot with powerEnabled=true is present, hidden again when the rig
+     * reports powerEnabled=false.
+     */
+    private void updatePowerVisibility() {
+        view.setPowerVisible(
+                lastSnapshot != null && lastSnapshot.powerEnabled);
+    }
+
+    // ---------------------------------------------------------------- about
+
+    private void updateAboutBuild() {
+        String build = lastSnapshot != null ? lastSnapshot.build : null;
+        view.setAbout(build != null
+                        ? getString(R.string.settings_build_format, build)
+                        : getString(R.string.settings_about_build_unknown),
+                getString(R.string.settings_version_format, appVersion()));
+    }
+
+    private String appVersion() {
+        try {
+            PackageManager pm = getPackageManager();
+            return pm.getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "?";
+        }
+    }
+}

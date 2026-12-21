@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Kiosk themes (ARCHITECTURE «Визуальный дизайн и темы»).
+
+     KioskTheme is the application base: borderless fullscreen Holo so the
+     canvas screens own the whole screen; its dark background avoids a
+     white flash before an activity applies its own style.
+
+     Since the 2026-12-20 settings redraw the styles carry WINDOW chrome
+     only (background + text attributes for dialogs and stray widgets):
+     every control on the settings screen is drawn by SettingsView from
+     Theme.java at draw time, so the screen follows the palette instantly
+     and on every API level. Colors mirror ui/Theme.java (DARK/LIGHT),
+     whose tokens come from Strata serve/web/tokens.css — they are inlined
+     here because this file must stay self-contained. -->
+<resources>
+
+    <style name="KioskTheme" parent="@android:style/Theme.Holo.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">#FF0E1113</item>
+        <item name="android:colorBackground">#FF0E1113</item>
+    </style>
+
+    <style name="Kiosk_Dark" parent="KioskTheme">
+        <item name="android:windowBackground">#FF0E1113</item>
+        <item name="android:colorBackground">#FF0E1113</item>
+        <item name="android:textColorPrimary">#FFEEF1F3</item>
+        <item name="android:textColorSecondary">#FFC7CDD3</item>
+    </style>
+
+    <style name="Kiosk_Light" parent="KioskTheme">
+        <item name="android:windowBackground">#FFF9FAFB</item>
+        <item name="android:colorBackground">#FFF9FAFB</item>
+        <item name="android:textColorPrimary">#FF221E1F</item>
+        <item name="android:textColorSecondary">#FF303030</item>
+    </style>
+
+</resources>

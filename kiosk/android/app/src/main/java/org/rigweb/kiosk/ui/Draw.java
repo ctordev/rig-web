@@ -1,0 +1,511 @@
+package org.rigweb.kiosk.ui;
+
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+
+/**
+ * Shared drawing primitives for the kiosk screens (MonitorView,
+ * StrataMonitorView): rounded cards, bars, the GPU side-bar icons, status
+ * pills, outlined state chips, legend markers, text placement and
+ * zero-allocation number formatting.
+ *
+ * Rules (ARCHITECTURE «Рендеринг», REQUIREMENTS 1.6):
+ * - every method takes PRECOMPUTED geometry and reusable Paint/StringBuilder
+ *   parameters — no allocation and no layout computation inside;
+ * - HW-canvas friendly primitives only: drawRect/drawRoundRect/drawLine/
+ *   drawText/drawPath. No shadow layers, no MaskFilter/BlurMaskFilter, no
+ *   saveLayer, no Xfermode — those would force a software layer;
+ * - text is drawn from reusable StringBuilders via drawText(CharSequence) —
+ *   never converted to String per frame.
+ */
+public final class Draw {
+
+    /** Stand-in for a missing sensor reading (NaN / null). */
+    public static final String DASH = "\u2014";
+
+    private static final long[] POW10 = {
+            1L, 10L, 100L, 1000L, 10000L, 100000L, 1000000L,
+    };
+
+    /**
+     * API-19-safe rounded rect: the 7-float Canvas.drawRoundRect overload
+     * requires API 21, the RectF overload exists since API 1. The shared
+     * RectF keeps the call allocation-free (drawing is UI-thread only).
+     */
+    private static final RectF sRound = new RectF();
+
+    public static void roundRect(Canvas c, Paint p,
+                                 float left, float top, float right, float bottom,
+                                 float rx, float ry) {
+        sRound.set(left, top, right, bottom);
+        c.drawRoundRect(sRound, rx, ry, p);
+    }
+
+    private Draw() {
+    }
+
+    // ----------------------------------------------------------------- text
+
+    /** Baseline y for text of paint {@code p} vertically centered on {@code cy}. */
+    public static float baseline(Paint p, float cy) {
+        return cy - (p.ascent() + p.descent()) / 2f;
+    }
+
+    /**
+     * Optical vertical centering for pill/chip text: baseline y that
+     * centers the VISIBLE ink on {@code cy}, CONSTANT for every string —
+     * neighbouring chips in one row must share a single baseline line (the
+     * earlier per-word descender detection split the row, user report
+     * 2026-12-20).
+     *
+     * <p>baseline = cy + (capH - 0.5 * descent) / 2 with capH =
+     * 0.72 * textSize. capH is a constant because API 19 has no
+     * getCapHeight: 0.72 em is the Noto Sans cap height (calibrated on
+     * the tablet 2026-12-20); a typeface change needs a re-calibration.
+     *
+     * <p>The 0.5 factor on descent splits the difference between the two
+     * word classes: with the full descent (s=1) descending words center
+     * but cap-only words ride high by ~descent/2; with none (s=0, plain
+     * band center) the opposite happens. s=0.5 keeps BOTH classes within
+     * ~descent/4 of the box center (tablet pixel check 2026-12-20:
+     * <= 2 px top-vs-bottom on 10 px and 15 px type), and chipH adds
+     * padV + borderW per side so the descender bottom stays >= padV off
+     * the frame.
+     */
+    public static float baselineOptical(Paint p, float cy) {
+        float capH = 0.72f * p.getTextSize();
+        return cy + (capH - 0.5f * p.descent()) / 2f;
+    }
+
+    /**
+     * Pill/chip height from the text paint's REAL font metrics: the ink
+     * band (ascent..descent) plus an explicit clear pad on each side, so
+     * descenders keep off the frame on every device. The old fixed ratios
+     * (fontSize * 1.7..1.8) under-counted descent on the API 19 tablet
+     * (Noto Sans metrics differ from the emulator's) — user report
+     * 2026-12-20. padV is the ink-to-edge clearance; borderW is added per
+     * side because a stroked border eats into the box.
+     */
+    public static float chipH(Paint text, float padV, float borderW) {
+        return (text.descent() - text.ascent()) + 2f * (padV + borderW);
+    }
+
+    /** Draws {@code s} with its left edge at x, baseline at y. */
+    public static void text(Canvas c, Paint p, CharSequence s, float x, float y) {
+        // Indexed overload: the only drawText accepting a CharSequence.
+        c.drawText(s, 0, s.length(), x, y, p);
+    }
+
+    /** Draws {@code s} right-aligned: its right edge sits at {@code xRight}. */
+    public static void textRight(Canvas c, Paint p, CharSequence s, float xRight, float y) {
+        float w = p.measureText(s, 0, s.length());
+        c.drawText(s, 0, s.length(), xRight - w, y, p);
+    }
+
+    /** Draws {@code s} horizontally centered on {@code cx}, baseline at y. */
+    public static void textCenter(Canvas c, Paint p, CharSequence s, float cx, float y) {
+        float w = p.measureText(s, 0, s.length());
+        c.drawText(s, 0, s.length(), cx - w / 2f, y, p);
+    }
+
+    // ---------------------------------------------------------------- cards
+
+    /**
+     * Rounded card: filled body + optional thin inset border (no shadows —
+     * HW-canvas constraint; contrast comes from the border).
+     */
+    public static void card(Canvas c, Paint fill, Paint border,
+                            float x, float y, float w, float h,
+                            float radius, float borderWidth) {
+        Draw.roundRect(c, fill, x, y, x + w, y + h, radius, radius);
+        if (border != null && borderWidth > 0f) {
+            float hw = borderWidth / 2f;
+            Draw.roundRect(c, border, x + hw, y + hw, x + w - hw, y + h - hw, radius, radius);
+        }
+    }
+
+    // ----------------------------------------------------------------- bars
+
+    /**
+     * Horizontal bar: track + fill for {@code frac} clamped to [0, 1].
+     * The fill is skipped entirely at ~zero so idle bars stay clean.
+     */
+    public static void bar(Canvas c, Paint track, Paint fill,
+                           float x, float y, float w, float h,
+                           float frac, float radius) {
+        Draw.roundRect(c, track, x, y, x + w, y + h, radius, radius);
+        float f = frac;
+        if (f < 0f) {
+            f = 0f;
+        } else if (f > 1f) {
+            f = 1f;
+        }
+        if (f > 0.004f) {
+            Draw.roundRect(c, fill, x, y, x + w * f, y + h, radius, radius);
+        }
+    }
+
+    /**
+     * Vertical bar (the GPU card's memory / power side bars, Dashboard.tsx
+     * GpuBar): track plus a fill growing from the BOTTOM for {@code frac}
+     * clamped to [0, 1]. A missing sensor must read as an empty track, never
+     * as a zero fill pretending to be data — the caller passes a negative
+     * frac and nothing is drawn.
+     */
+    public static void vbar(Canvas c, Paint track, Paint fill,
+                            float x, float yTop, float w, float h,
+                            float frac, float radius) {
+        Draw.roundRect(c, track, x, yTop, x + w, yTop + h, radius, radius);
+        if (frac < 0f) {
+            return;
+        }
+        float f = frac;
+        if (f > 1f) {
+            f = 1f;
+        }
+        if (f > 0.004f) {
+            float fh = h * f;
+            Draw.roundRect(c, fill, x, yTop + h - fh, x + w, yTop + h, radius, radius);
+        }
+    }
+
+    // ---------------------------------------------------------------- icons
+    // The GPU side bars carry an icon instead of a label (Dashboard.tsx
+    // CHIP_ICON / BOLT_ICON, 16x16 viewBox). The unit paths are built once;
+    // the scale transform keeps the draw allocation-free.
+
+    private static final Path sChipIcon = new Path();
+    private static final Path sBoltIcon = new Path();
+
+    /** API 19 has no Path.addRoundRect (API 21+): the rounded rect is
+     *  built from lines and quads, which exist since API 1. */
+    private static void addRoundRectPath(Path p, float x1, float y1,
+                                         float x2, float y2, float r) {
+        p.moveTo(x1 + r, y1);
+        p.lineTo(x2 - r, y1);
+        p.quadTo(x2, y1, x2, y1 + r);
+        p.lineTo(x2, y2 - r);
+        p.quadTo(x2, y2, x2 - r, y2);
+        p.lineTo(x1 + r, y2);
+        p.quadTo(x1, y2, x1, y2 - r);
+        p.lineTo(x1, y1 + r);
+        p.quadTo(x1, y1, x1 + r, y1);
+        p.close();
+    }
+
+    static {
+        // android.graphics.Path methods return void (not fluent like
+        // Path2D): every segment is its own statement
+        addRoundRectPath(sChipIcon, 4.5f, 4.5f, 11.5f, 11.5f, 1f);
+        sChipIcon.moveTo(6.5f, 1.5f);
+        sChipIcon.lineTo(6.5f, 4.5f);
+        sChipIcon.moveTo(9.5f, 1.5f);
+        sChipIcon.lineTo(9.5f, 4.5f);
+        sChipIcon.moveTo(6.5f, 11.5f);
+        sChipIcon.lineTo(6.5f, 14.5f);
+        sChipIcon.moveTo(9.5f, 11.5f);
+        sChipIcon.lineTo(9.5f, 14.5f);
+        sChipIcon.moveTo(1.5f, 6.5f);
+        sChipIcon.lineTo(4.5f, 6.5f);
+        sChipIcon.moveTo(1.5f, 9.5f);
+        sChipIcon.lineTo(4.5f, 9.5f);
+        sChipIcon.moveTo(11.5f, 6.5f);
+        sChipIcon.lineTo(14.5f, 6.5f);
+        sChipIcon.moveTo(11.5f, 9.5f);
+        sChipIcon.lineTo(14.5f, 9.5f);
+        sBoltIcon.moveTo(9.5f, 1f);
+        sBoltIcon.lineTo(3.5f, 9f);
+        sBoltIcon.lineTo(7f, 9f);
+        sBoltIcon.lineTo(6f, 15f);
+        sBoltIcon.lineTo(12.5f, 6.5f);
+        sBoltIcon.lineTo(9f, 6.5f);
+        sBoltIcon.close();
+    }
+
+    /** Chip icon (memory bar): stroked square with pin ticks, unit 16x16.
+     *  The paint's style and stroke width are restored afterwards — the
+     *  caller keeps using the same paint for the bar fill right after. */
+    public static void iconChip(Canvas c, Paint p, float cx, float cy, float size) {
+        float s = size / 16f;
+        Paint.Style prevStyle = p.getStyle();
+        float prevW = p.getStrokeWidth();
+        c.save();
+        c.translate(cx - size / 2f, cy - size / 2f);
+        c.scale(s, s);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.3f / s);
+        c.drawPath(sChipIcon, p);
+        c.restore();
+        p.setStyle(prevStyle);
+        p.setStrokeWidth(prevW);
+    }
+
+    /** Bolt icon (power bar): filled lightning, unit 16x16 (paint restored,
+     *  as in iconChip). */
+    public static void iconBolt(Canvas c, Paint p, float cx, float cy, float size) {
+        float s = size / 16f;
+        Paint.Style prevStyle = p.getStyle();
+        float prevW = p.getStrokeWidth();
+        c.save();
+        c.translate(cx - size / 2f, cy - size / 2f);
+        c.scale(s, s);
+        p.setStyle(Paint.Style.FILL);
+        c.drawPath(sBoltIcon, p);
+        c.restore();
+        p.setStyle(prevStyle);
+        p.setStrokeWidth(prevW);
+    }
+
+    // ---------------------------------------------------------------- pills
+
+    /**
+     * Status pill: rounded fill + optional border + left-padded text, all
+     * vertically centered on {@code cy}. The caller preconfigures the text
+     * paint (size/color/style). Returns the pill width so callers can stack
+     * elements after it.
+     */
+    public static float pill(Canvas c, float x, float cy, float h, float padX, float radius,
+                             Paint bg, Paint border, Paint text, CharSequence s, float borderW) {
+        float tw = text.measureText(s, 0, s.length());
+        float w = tw + 2f * padX;
+        float top = cy - h / 2f;
+        float bottom = cy + h / 2f;
+        Draw.roundRect(c, bg, x, top, x + w, bottom, radius, radius);
+        if (border != null && borderW > 0f) {
+            float hw = borderW / 2f;
+            Draw.roundRect(c, border, x + hw, top + hw, x + w - hw, bottom - hw, radius, radius);
+        }
+        c.drawText(s, 0, s.length(), x + padX,
+                baselineOptical(text, cy), text);
+        return w;
+    }
+
+    // ---------------------------------------------------------------- chips
+
+    /**
+     * Pill/chip corner radius (user decision 2026-12-20: «скругление должно
+     * быть менее выраженным»): a third of the height, clamped to 3u..8u —
+     * noticeably less pill-like than the old h/2, yet still a rounded
+     * control. The whole pill family (state chips, lamps, badges, settings
+     * pills, nav panel) takes its radius from here, so the app keeps one
+     * rounding rhythm; calibrated on the 3x crop (ink and lamps stay clear
+     * of the corners at padX >= 8u).
+     */
+    public static float chipRadius(float h, float u) {
+        float r = 0.3f * h;
+        float lo = 3f * u;
+        float hi = 8f * u;
+        return r < lo ? lo : (r > hi ? hi : r);
+    }
+
+    /**
+     * Outlined state chip with a leading dot (rig-web .state-chip.on /
+     * Strata .st-badge): soft-tint rounded fill, 1 px border in the state
+     * color, dot + text in the same color, softly rounded ends (radius from
+     * {@link #chipRadius}). The caller preconfigures every paint (fill =
+     * tint bg, border = state color, dotPaint = state color, text = state
+     * color, size/style). Returns the chip width so callers can stack
+     * elements after it.
+     */
+    public static float chip(Canvas c, Paint fill, Paint border, Paint dotPaint,
+                             Paint text, CharSequence s,
+                             float x, float cy, float h, float padX,
+                             float dotR, float gap, float borderW,
+                             float radius) {
+        float tw = text.measureText(s, 0, s.length());
+        float w = 2f * padX + 2f * dotR + gap + tw;
+        float top = cy - h / 2f;
+        float bottom = cy + h / 2f;
+        Draw.roundRect(c, fill, x, top, x + w, bottom, radius, radius);
+        if (border != null && borderW > 0f) {
+            border.setStrokeWidth(borderW);
+            float hw = borderW / 2f;
+            Draw.roundRect(c, border, x + hw, top + hw, x + w - hw, bottom - hw,
+                    radius, radius);
+        }
+        float dotCx = x + padX + dotR;
+        c.drawCircle(dotCx, cy, dotR, dotPaint);
+        c.drawText(s, 0, s.length(), dotCx + dotR + gap,
+                baselineOptical(text, cy), text);
+        return w;
+    }
+
+    /** Small rounded square of a legend chip (rig-web .legend-chip marker). */
+    public static void legendSquare(Canvas c, Paint p, float x, float cy, float size) {
+        Draw.roundRect(c, p, x, cy - size / 2f, x + size, cy + size / 2f,
+                size * 0.3f, size * 0.3f);
+    }
+
+    /**
+     * Color of a live phase word (rig-web TaskChips / Strata pills): green
+     * while generating, amber while reading/thinking/queued/loading, red on
+     * error, faint for anything else (idle). Case-insensitive by matching
+     * case-neutral substrings — no toLowerCase allocation per frame.
+     */
+    public static int phaseColor(Theme t, String phase) {
+        if (phase == null) {
+            return t.textFaint;
+        }
+        if (phase.contains("rror")) {
+            return t.err;
+        }
+        if (phase.contains("ener")) {
+            return t.accent;
+        }
+        if (phase.contains("hink") || phase.contains("ead")
+                || phase.contains("ueued") || phase.contains("oading")) {
+            return t.warn;
+        }
+        return t.textFaint;
+    }
+
+    // ----------------------------------------------------------- formatting
+    // All formatters append into a caller-owned StringBuilder: no String is
+    // created per frame. NaN/Infinity formats as DASH (never as zero).
+
+    /** Fixed-decimal formatting; NaN/Inf -> DASH. */
+    public static void fmtFixed(StringBuilder sb, double v, int decimals) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            sb.append(DASH);
+            return;
+        }
+        if (decimals <= 0) {
+            // round half-away-from-zero like the fractional path, never
+            // truncate (99.9 must not render as "99")
+            boolean neg = v < 0;
+            if (neg) {
+                sb.append('-');
+            }
+            sb.append(Math.round(Math.abs(v)));
+            return;
+        }
+        if (decimals > POW10.length - 1) {
+            decimals = POW10.length - 1;
+        }
+        long scale = POW10[decimals];
+        boolean neg = v < 0;
+        long scaled = Math.round(Math.abs(v) * scale);
+        if (neg) {
+            sb.append('-');
+        }
+        sb.append(scaled / scale);
+        sb.append('.');
+        long fr = scaled % scale;
+        // the fraction prints with exactly `decimals` digits: leading zeros
+        // up to the digit count of fr (append(fr) always yields at least
+        // one digit, 0 included), then fr itself
+        long digits = 1;
+        for (long d = fr; d >= 10; d /= 10) {
+            digits++;
+        }
+        for (long i = decimals - digits; i > 0; i--) {
+            sb.append('0');
+        }
+        sb.append(fr);
+    }
+
+    /** Two-digit zero padding (minutes/seconds inside durations). */
+    public static void pad2(StringBuilder sb, long v) {
+        if (v < 10L) {
+            sb.append('0');
+        }
+        sb.append(v);
+    }
+
+    /**
+     * Duration in seconds: "5.2s" below 10 s, "42s", "3m 05s", "1h 04m".
+     * NaN/negative -> DASH.
+     */
+    public static void fmtDur(StringBuilder sb, double sec) {
+        if (Double.isNaN(sec) || sec < 0) {
+            sb.append(DASH);
+            return;
+        }
+        if (sec < 10) {
+            fmtFixed(sb, sec, 1);
+            sb.append('s');
+            return;
+        }
+        long s = (long) sec;
+        if (sec < 60) {
+            sb.append(s).append('s');
+        } else if (sec < 3600) {
+            sb.append(s / 60).append('m');
+            pad2(sb, s % 60);
+            sb.append('s');
+        } else {
+            sb.append(s / 3600).append('h');
+            pad2(sb, (s % 3600) / 60);
+            sb.append('m');
+        }
+    }
+
+    /** "a / b" token pair. */
+    public static void fmtPair(StringBuilder sb, long a, long b) {
+        sb.append(a).append(" / ").append(b);
+    }
+
+    /**
+     * Context window size in binary units (format.ts fmtContext): a «256K»
+     * model means 256×1024 tokens, so the divisor is 1024, not 1000. 0 /
+     * negative / NaN formats as DASH; ≥1 Mi tokens as M (one decimal unless
+     * exact), ≥1 K as K, otherwise the bare number.
+     */
+    public static void fmtContext(StringBuilder sb, double ctx) {
+        if (!(ctx > 0)) {
+            sb.append(DASH);
+            return;
+        }
+        if (ctx >= 1048576) {
+            boolean exact = ctx % 1048576 == 0;
+            fmtFixed(sb, ctx / 1048576, exact ? 0 : 1);
+            sb.append('M');
+            return;
+        }
+        if (ctx >= 1024) {
+            sb.append(Math.round(ctx / 1024));
+            sb.append('K');
+            return;
+        }
+        sb.append((long) ctx);
+    }
+
+    /**
+     * Integer counters and token counts (format.ts fmtCount): rounded to
+     * whole units with digit separators («1 234 567», Intl ru-RU); NaN/Inf
+     * formats as DASH. Appends into the caller's StringBuilder.
+     */
+    public static void fmtCount(StringBuilder sb, double v) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            sb.append(DASH);
+            return;
+        }
+        long n = Math.round(v);
+        if (n < 0) {
+            sb.append('-');
+            n = -n;
+        }
+        // digit count, then left-to-right digits with a space after every
+        // group of three («1 234 567»)
+        int digits = 1;
+        long t = n / 10L;
+        while (t > 0) {
+            digits++;
+            t /= 10L;
+        }
+        long div = 1;
+        for (int i = 1; i < digits; i++) {
+            div *= 10L;
+        }
+        for (int i = 0; i < digits; i++) {
+            sb.append((char) ('0' + (int) (n / div % 10L)));
+            div /= 10L;
+            // separator after this digit when three more digit groups follow
+            if (div > 0 && (digits - 1 - i) % 3 == 0) {
+                sb.append(' ');
+            }
+        }
+    }
+}

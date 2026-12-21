@@ -1,0 +1,755 @@
+package org.rigweb.kiosk.ui.dash;
+
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+
+import org.rigweb.kiosk.net.Snapshot;
+import org.rigweb.kiosk.ui.Draw;
+import org.rigweb.kiosk.ui.ScreenFonts;
+import org.rigweb.kiosk.ui.Theme;
+
+/**
+ * The Strata · скорость card (refactor plan §4.2, wave A step 6): the
+ * head badge, CtxBar, state chips, token ledger and the mini charts.
+ * The offscreen-layer bakes, the chrome helpers and the invalidation
+ * hooks stay with the facade and arrive through SpeedHost / Chrome; the
+ * Paint fields, the StringBuilder pool, the rings, the series paths and
+ * the layer arrays are the facade's and arrive through Inputs (zero
+ * allocations in the draw path). The slide mechanism stays with the
+ * facade: the GPU row blits through the same helpers (one owner).
+ */
+public final class SpeedPanel {
+
+    /** Immutable references the panel draws with. */
+    public static final class Inputs {
+        public final SpeedHost host;
+        public final Paint pText;
+        public final Paint pBorder;
+        public final Paint pFill;
+        public final Paint pCard;
+        public final Paint pTrack;
+        public final Paint pSoftFill;
+        public final Paint pDot;
+        public final StringBuilder sb1;
+        public final Ring rAnsPlot;
+        public final Ring rAnsMean;
+        public final Ring rPrePlot;
+        public final Ring rPcie;
+        public final Ring rPcieMean;
+        public final Path pAnsLine;
+        public final Path pAnsFill;
+        public final Path pAnsMeanLine;
+        public final Path pPreLine;
+        public final Path pPreFill;
+        public final Path pPcieLine;
+        public final Path pPcieFill;
+        public final Path pPcieMeanLine;
+        public final ChartLayer[] spdChrome;
+        public final ChartLayer[] spdLegend;
+        public final ChartLayer[] spdSeries;
+        public final DashState dash;
+        public final GpuPanel gpu;
+        public final Strings strings;
+
+        public Inputs(SpeedHost host, Paint pText, Paint pBorder, Paint pFill,
+                      Paint pCard, Paint pTrack, Paint pSoftFill, Paint pDot,
+                      StringBuilder sb1, Ring rAnsPlot, Ring rAnsMean,
+                      Ring rPrePlot, Ring rPcie, Ring rPcieMean,
+                      Path pAnsLine, Path pAnsFill, Path pAnsMeanLine,
+                      Path pPreLine, Path pPreFill, Path pPcieLine,
+                      Path pPcieFill, Path pPcieMeanLine,
+                      ChartLayer[] spdChrome, ChartLayer[] spdLegend,
+                      ChartLayer[] spdSeries, DashState dash, GpuPanel gpu,
+                      Strings strings) {
+            this.host = host;
+            this.pText = pText;
+            this.pBorder = pBorder;
+            this.pFill = pFill;
+            this.pCard = pCard;
+            this.pTrack = pTrack;
+            this.pSoftFill = pSoftFill;
+            this.pDot = pDot;
+            this.sb1 = sb1;
+            this.rAnsPlot = rAnsPlot;
+            this.rAnsMean = rAnsMean;
+            this.rPrePlot = rPrePlot;
+            this.rPcie = rPcie;
+            this.rPcieMean = rPcieMean;
+            this.pAnsLine = pAnsLine;
+            this.pAnsFill = pAnsFill;
+            this.pAnsMeanLine = pAnsMeanLine;
+            this.pPreLine = pPreLine;
+            this.pPreFill = pPreFill;
+            this.pPcieLine = pPcieLine;
+            this.pPcieFill = pPcieFill;
+            this.pPcieMeanLine = pPcieMeanLine;
+            this.spdChrome = spdChrome;
+            this.spdLegend = spdLegend;
+            this.spdSeries = spdSeries;
+            this.dash = dash;
+            this.gpu = gpu;
+            this.strings = strings;
+        }
+    }
+
+    /** The speed card's string resources: the facade reads them once in
+     *  its constructor into this holder (the panel keeps the reference,
+     *  the fields are filled after construction). */
+    public static final class Strings {
+        public String lblStrataSpeed;
+        public String lblCtx;
+        public String tokOutput;
+        public String tokInput;
+        public String tokCache;
+        public String tokRequests;
+        public String chipIdle;
+        public String chipQueued;
+        public String chipReading;
+        public String chipThinking;
+        public String chipGenerating;
+        public String chipError;
+        public String chipLive;
+        public String lgAnswer;
+        public String lgMeanToks;
+        public String lgPrefill;
+        public String lgMeanMib;
+        public String lgPcie;
+    }
+
+    private final Inputs in;
+    private final SpeedHost host;
+    private final Paint pText;
+    private final Paint pBorder;
+    private final Paint pFill;
+    private final Paint pCard;
+    private final Paint pTrack;
+    private final Paint pSoftFill;
+    private final Paint pDot;
+    private final StringBuilder sb1;
+    private final Ring rAnsPlot;
+    private final Ring rAnsMean;
+    private final Ring rPrePlot;
+    private final Ring rPcie;
+    private final Ring rPcieMean;
+    private final Path pAnsLine;
+    private final Path pAnsFill;
+    private final Path pAnsMeanLine;
+    private final Path pPreLine;
+    private final Path pPreFill;
+    private final Path pPcieLine;
+    private final Path pPcieFill;
+    private final Path pPcieMeanLine;
+    private final ChartLayer[] spdChrome;
+    private final ChartLayer[] spdLegend;
+    private final ChartLayer[] spdSeries;
+    private final DashState dash;
+    private final GpuPanel gpu;
+    private final Strings strings;
+
+    // card interior geometry (panel-owned, refreshed by compute)
+    private float spdHeadY;
+    private float spdBodyTop;
+    private float ctxHeadY;
+    private float ctxBarY;
+    private float ctxBarH;
+    private float tokY;
+    private float tokF;
+    private float tokBgPadX;
+    private float tokBgPadY;
+    private final RectF tokBgRect = new RectF();
+    private float chipsCY;
+    private float chipsH;
+    private float spdChartTop;
+    private float spdChartBot;
+    private int spdChartN = 2;
+    private final float[] spdChartX = new float[3];
+    private final float[] spdChartW = new float[3];
+    private final float[] spdPlotTop = new float[3];
+    private final float[] spdPlotH = new float[3];
+    private float pxPerSecSpd;
+    private float spdLegendRowH;
+    private float spdAxisF;
+    private float spdLegendF;
+
+    // layout inputs refreshed by compute (the facade recomputes them in
+    // computeLayout before calling in)
+    private float spdX;
+    private float spdY;
+    private float spdW;
+    private float spdH;
+    private float innerPad;
+    private float fLabel;
+    private float fTiny;
+    private float fLegend;
+    private float u;
+    private float chartLegPad;
+    private float axisGutterW;
+    private float cardR;
+    private float borderW;
+
+    // per-draw context (single-threaded, assigned at draw start)
+    private Theme theme;
+
+    public SpeedPanel(Inputs in) {
+        this.in = in;
+        host = in.host;
+        pText = in.pText;
+        pBorder = in.pBorder;
+        pFill = in.pFill;
+        pCard = in.pCard;
+        pTrack = in.pTrack;
+        pSoftFill = in.pSoftFill;
+        pDot = in.pDot;
+        sb1 = in.sb1;
+        rAnsPlot = in.rAnsPlot;
+        rAnsMean = in.rAnsMean;
+        rPrePlot = in.rPrePlot;
+        rPcie = in.rPcie;
+        rPcieMean = in.rPcieMean;
+        pAnsLine = in.pAnsLine;
+        pAnsFill = in.pAnsFill;
+        pAnsMeanLine = in.pAnsMeanLine;
+        pPreLine = in.pPreLine;
+        pPreFill = in.pPreFill;
+        pPcieLine = in.pPcieLine;
+        pPcieFill = in.pPcieFill;
+        pPcieMeanLine = in.pPcieMeanLine;
+        spdChrome = in.spdChrome;
+        spdLegend = in.spdLegend;
+        spdSeries = in.spdSeries;
+        dash = in.dash;
+        gpu = in.gpu;
+        strings = in.strings;
+    }
+
+    /** Facade accessors: the path builder (rebuildChartPaths) and the
+     *  eco-mode frame skip read the chart numbers through these. */
+    public float pxPerSecSpd() {
+        return pxPerSecSpd;
+    }
+
+    public float plotHAt(int i) {
+        return spdPlotH[i];
+    }
+
+    public float chartWAt(int i) {
+        return spdChartW[i];
+    }
+
+    public int chartN() {
+        return spdChartN;
+    }
+
+    public void draw(Canvas canvas, Snapshot s, Theme theme, long nowMs) {
+        this.theme = theme;
+        drawSpeedCard(canvas, s, nowMs);
+    }
+
+
+    /** Strata · скорость card interior: badge, CtxBar, chips, tok line,
+     *  charts. The rect (spdX/spdY/spdW/spdH) and the type/pad scalars
+     *  arrive from the facade layout; the panel owns the interior. */
+    public void compute(float spdX, float spdY, float spdW, float spdH,
+                        float innerPad, float fLabel, float fTiny,
+                        float fLegend, float u, float chartLegPad,
+                        float axisGutterW, float cardR, float borderW) {
+        this.spdX = spdX;
+        this.spdY = spdY;
+        this.spdW = spdW;
+        this.spdH = spdH;
+        this.innerPad = innerPad;
+        this.fLabel = fLabel;
+        this.fTiny = fTiny;
+        this.fLegend = fLegend;
+        this.u = u;
+        this.chartLegPad = chartLegPad;
+        this.axisGutterW = axisGutterW;
+        this.cardR = cardR;
+        this.borderW = borderW;
+        // web hierarchy (styles.css: .card-head margin-bottom 8px, .task-chips
+        // gap 8px / margin-bottom 6-10px, .hint 12.5px two-tone): the 7"
+        // panel gets u-scaled air and larger chip/ledger type so the stack
+        // stops reading as a smear (user: «текст слипается»)
+        spdHeadY = spdY + innerPad + fLabel * 0.85f;
+        spdBodyTop = spdHeadY + Math.max(6f, 8f * u);
+
+        ctxHeadY = spdBodyTop + fLabel * 0.8f;
+        ctxBarH = Math.max(6f, 8f * u);
+        // air from and to the ctx bar (user: «текст прилипает к бару»):
+        // the head text keeps ~9u above the bar, the next row ~10u below
+        // +2u over the old max(7, 9u) (user decision 2026-12-20, second
+        // note): the ctx label and the bar must not merge at tablet scale
+        ctxBarY = ctxHeadY + Math.max(9f, 11f * u);
+        float bodyTop2 = ctxBarY + ctxBarH + Math.max(8f, 10f * u);
+
+        // chip height from the REAL chip font metrics (descender-safe on
+        // API 19 Noto Sans, user report 2026-12-20), never below the old
+        // fixed box so accepted layouts stay identical where they fit
+        pText.setTextSize(fLabel);
+        pText.setTypeface(ScreenFonts.regular());
+        chipsH = Math.max(17f, Math.max(21f * u,
+                Draw.chipH(pText, Math.max(3f * u, 3f), borderW)));
+        chipsCY = bodyTop2 + chipsH / 2f;
+        float bodyTop3 = bodyTop2 + chipsH + Math.max(5f, 7f * u);
+
+        tokF = fLabel * 0.9f;
+        // ledger band (web div.hint.tok-hints: raised --card-2 surface,
+        // 2x9 px pad, 6 px radius, no border) — the kiosk band keeps the
+        // same idea at u-scale with its own air above/below so the row
+        // reads as one block (user: «немножко выделить», «не слипается»)
+        tokBgPadX = Math.max(7f, 9f * u);
+        tokBgPadY = Math.max(2f, 3f * u);
+        tokY = bodyTop3 + tokBgPadY + tokF * 0.8f;
+        tokBgRect.set(spdX + innerPad, bodyTop3, spdX + spdW - innerPad,
+                tokY + tokF * 0.28f + tokBgPadY);
+        float bodyTop4 = tokY + tokF * 0.28f + tokBgPadY + Math.max(5f, 7f * u);
+
+        spdChartTop = bodyTop4;
+        spdChartBot = spdY + spdH - innerPad;
+        spdLegendRowH = fLegend + Math.max(2f, 3f * u);
+        computeCharts();
+    }
+
+    /**
+     * Speed-card chart geometry: the n columns (2, or 3 with the PCIe
+     * column when the card reports it), each capped at the web 16:9 ratio;
+     * the free height the cap leaves goes to the legend rows and the axis
+     * type bump, and the plot rects center what is left.
+     */
+    public void computeCharts() {
+        int n;
+        float ix = spdX + innerPad;
+        float iw = spdW - 2 * innerPad;
+        float cg = Math.max(14f, 22f * u);
+        float legendPad = chartLegPad + Math.max(2f, 3f * u);
+        spdChartN = n = gpu.lastPcieOk() ? 3 : 2;
+        float cw = (iw - (n - 1) * cg) / n;
+        float capH = cw * 0.5625f;
+        int legendReserve = 2;
+        float baseRowH = fLegend + Math.max(2f, 3f * u);
+        float top0 = spdChartTop + legendReserve * baseRowH + legendPad;
+        float availH = spdChartBot - top0;
+        float plotH = Math.min(availH, capH);
+        float freeMax = Math.max(0f, availH - plotH);
+        float bump = Math.min(2f, Math.max(1f, freeMax * 0.16f));
+        spdAxisF = fTiny + bump;
+        spdLegendF = fLegend + bump;
+        spdLegendRowH = spdLegendF + Math.max(2f, 3f * u);
+        top0 = spdChartTop + legendReserve * spdLegendRowH + legendPad;
+        availH = spdChartBot - top0;
+        plotH = Math.min(availH, capH);
+        float freeH = Math.max(0f, availH - plotH);
+        float plotTop = top0 + freeH * 0.5f;
+        float plotHF = Math.max(20f, plotH);
+        for (int i = 0; i < n; i++) {
+            spdChartX[i] = ix + i * (cw + cg);
+            spdChartW[i] = cw;
+            spdPlotTop[i] = plotTop;
+            spdPlotH[i] = plotHF;
+        }
+        pxPerSecSpd = (float) ((cw - axisGutterW) / dash.windowSec);
+    }
+
+    private void drawSpeedCard(Canvas canvas, Snapshot s, long nowMs) {
+        pBorder.setColor(theme.border);
+        Draw.card(canvas, pCard, pBorder, spdX, spdY, spdW, spdH, cardR, borderW);
+        host.drawCardHead(canvas, spdX, spdW, spdHeadY, strings.lblStrataSpeed,
+                dash.speedBadgeText, dash.speedBadgeTone);
+
+        drawCtxBar(canvas, s);
+        drawTaskChips(canvas, s, nowMs);
+        drawTokHints(canvas, s);
+        drawSpeedCharts(canvas);
+    }
+
+    /** CtxBar: how much of the context window the busiest request holds. */
+    private void drawCtxBar(Canvas canvas, Snapshot s) {
+        pText.setColor(theme.textDim);
+        pText.setTextSize(fLabel * 0.9f);
+        pText.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pText, strings.lblCtx, spdX + innerPad,
+                Draw.baseline(pText, ctxHeadY));
+
+        // ctxFill parity (derive.ts:187): on every busy slot
+        // p = prompt_tokens ?? prompt_read ?? null, then the live op with
+        // the same chain. The *Known flags restore the null-awareness the
+        // kiosk contract loses by coercing null counters to 0 — without
+        // them a slot whose counters are still null counted as 0 (the bar
+        // emptied and the live fallback never ran; web shows the fill).
+        double max = s.engine.context;
+        double used = Double.NaN;
+        Snapshot.Slot[] slots = s.slots;
+        for (int i = 0; i < slots.length; i++) {
+            Snapshot.Slot sl = slots[i];
+            String st = sl.state;
+            if (st == null || "idle".equals(st) || "unloaded".equals(st)) {
+                continue;
+            }
+            long p;
+            if (sl.promptTokensKnown) {
+                p = sl.promptTokens;
+            } else if (sl.promptReadKnown) {
+                p = sl.promptRead;
+            } else {
+                continue; // web: no prompt counter at all -> slot does not count
+            }
+            double v = p + sl.generated;
+            if (Double.isNaN(used) || v > used) {
+                used = v;
+            }
+        }
+        if (Double.isNaN(used) && liveActive(s.live)) {
+            Snapshot.Live lv = s.live;
+            long p = 0;
+            boolean have = false;
+            if (lv.promptTokensKnown) {
+                p = lv.promptTokens;
+                have = true;
+            } else if (lv.promptReadKnown) {
+                p = lv.promptRead;
+                have = true;
+            }
+            // web: no prompt counter at all -> used stays null ("—")
+            if (have) {
+                used = p + lv.generated;
+            }
+        }
+        double pct = (!Double.isNaN(used) && max > 0) ? used / max * 100.0
+                : Double.NaN;
+
+        sb1.setLength(0);
+        if (Double.isNaN(used)) {
+            sb1.append(Draw.DASH);
+        } else {
+            Draw.fmtCount(sb1, used);
+            sb1.append(" / ");
+            Draw.fmtCount(sb1, max);
+            if (!Double.isNaN(pct)) {
+                sb1.append(" (");
+                Draw.fmtFixed(sb1, pct, 1);
+                sb1.append(" %)");
+            }
+        }
+        pText.setColor(theme.text);
+        pText.setTextSize(fLabel);
+        Draw.textRight(canvas, pText, sb1, spdX + spdW - innerPad,
+                Draw.baseline(pText, ctxHeadY));
+
+        // progress bar: accent, danger-solid at >= 90 % (CtxBar FULL)
+        pTrack.setColor(theme.card2);
+        pFill.setColor(!Double.isNaN(pct) && pct >= 90.0
+                ? theme.errSolid : theme.accent);
+        Draw.bar(canvas, pTrack, pFill, spdX + innerPad, ctxBarY,
+                spdW - 2 * innerPad, ctxBarH,
+                Double.isNaN(pct) ? -1f : (float) (pct / 100.0), ctxBarH / 2f);
+    }
+
+    /** TaskChips row: the engine's own words, lit by the derived states. */
+    private void drawTaskChips(Canvas canvas, Snapshot s, long nowMs) {
+        // effective states (effRequestState): queued keeps its own state; the
+        // slot-less live state is lent only to the tracked (newest admitted)
+        // request
+        int reading = 0;
+        int generating = 0;
+        int thinking = 0;
+        double newestAdmitted = -1;   // admittedAt is a double epoch second
+        int newestIdx = -1;
+        Snapshot.RequestRow[] reqs = s.requests;
+        for (int i = 0; i < reqs.length; i++) {
+            if (reqs[i].admittedAt > newestAdmitted) {
+                newestAdmitted = reqs[i].admittedAt;
+                newestIdx = i;
+            }
+        }
+        boolean opActive = liveActive(s.live);
+        for (int i = 0; i < reqs.length; i++) {
+            Snapshot.RequestRow r = reqs[i];
+            String eff = r.state;
+            if ("queued".equals(eff)) {
+                // keeps its own state
+            } else if (i == newestIdx && r.slot < 0 && opActive && s.live != null) {
+                eff = s.live.state;
+            }
+            if ("reading".equals(eff)) {
+                reading++;
+            } else if ("decoding".equals(eff) || "generating".equals(eff)) {
+                generating++;
+            } else if ("thinking".equals(eff)) {
+                thinking++;
+            }
+        }
+        if (thinking == 0 && reqs.length == 0 && opActive && s.live != null
+                && "thinking".equals(s.live.phase)) {
+            thinking = 1;   // the slot-less solo path names its phase in live
+        }
+        boolean idle = s.engine.up && !opActive && reqs.length == 0
+                && s.queue.queued == 0;
+        int inflight = s.queue.active > 0 ? s.queue.active : reqs.length;
+        int slotCount = s.queue.slotsEffective > 0 ? s.queue.slotsEffective
+                : (s.engine.parallel > 0 ? s.engine.parallel : s.slots.length);
+        boolean solo = slotCount <= 1;
+        // single frame tick (user A4 sync): the think-hold reads the same
+        // wall-clock now as the chart edge and the stale counters — one
+        // (lastSnapshot, now) pair per frame, no second clock read here
+        long nowUp = nowMs;
+        // host.thinkHoldSlot() is maintained by updateThinkHold() (snapshot path);
+        // the draw path only reads it — drawing stays allocation- and
+        // state-free.
+        boolean thinkShown = thinking > 0 || nowUp < host.thinkHoldUntil();
+
+        float x = spdX + innerPad;
+        float rightX = spdX + spdW - innerPad;
+        // web .state-chip: 14 px type, 7 px dot, 4x11 padding, 8 px gap
+        float dotR = Math.max(2.5f, 3.2f * u);
+        float chipGap = Math.max(7f, 9f * u);
+        float padX = Math.max(8f, 10f * u);
+        float h = chipsH;
+
+        x = drawStateChip(canvas, x, rightX, strings.chipIdle, idle, theme.ok,
+                dotR, chipGap, padX, h);
+        sb1.setLength(0);
+        sb1.append(strings.chipQueued);
+        if (s.queue.queued > 0) {
+            sb1.append(" ×").append(s.queue.queued);
+        }
+        x = drawStateChip(canvas, x, rightX, sb1, s.queue.queued > 0,
+                theme.warn, dotR, chipGap, padX, h);
+        sb1.setLength(0);
+        sb1.append(strings.chipReading);
+        if (reading > 1) {
+            sb1.append(" ×").append(reading);
+        }
+        x = drawStateChip(canvas, x, rightX, sb1, reading > 0, theme.accent,
+                dotR, chipGap, padX, h);
+        sb1.setLength(0);
+        sb1.append(strings.chipThinking);
+        if (thinkShown && host.thinkHoldSlot() >= 0) {
+            sb1.append(" · S").append(host.thinkHoldSlot());
+        }
+        x = drawStateChip(canvas, x, rightX, sb1, thinkShown, theme.cyan,
+                dotR, chipGap, padX, h);
+        sb1.setLength(0);
+        sb1.append(strings.chipGenerating);
+        if (generating > 1) {
+            sb1.append(" ×").append(generating);
+        }
+        x = drawStateChip(canvas, x, rightX, sb1, generating > 0, theme.ok,
+                dotR, chipGap, padX, h);
+        // Error lamp (A-14): monitor.recent rows that finished with an
+        // error in the last 120 s (host.errors120() > 0). Like on the web it is an
+        // independent lamp — no priority interaction with the state chips.
+        x = drawStateChip(canvas, x, rightX, strings.chipError, host.errors120() > 0, theme.err,
+                dotR, chipGap, padX, h);
+        if (!solo) {
+            sb1.setLength(0);
+            sb1.append(strings.chipLive).append(": ").append(inflight);
+            x = drawStateChip(canvas, x, rightX, sb1, inflight > 0, theme.warn,
+                    dotR, chipGap, padX, h);
+        }
+    }
+
+    /**
+     * One state chip (styles.css .state-chip): dot + text, border/text/dot
+     * in the state color when ON, dim when OFF. Returns the x after the
+     * chip; chips past {@code rightX} are skipped (kiosk fixed row).
+     */
+    private float drawStateChip(Canvas canvas, float x, float rightX,
+                                CharSequence text, boolean on, int color,
+                                float dotR, float gap, float padX, float h) {
+        pText.setTextSize(fLabel);
+        pText.setTypeface(ScreenFonts.regular());
+        float tw = pText.measureText(text, 0, text.length());
+        // +2u chip width (user 2026-12-20: the text must not ride onto the
+        // border), split symmetrically: +1u left margin, +1u right margin
+        // (the content shifts 1u right; the drop rule keeps the new width)
+        float w = 2 * padX + 2 * dotR + gap + tw + 2f * u;
+        if (x + w > rightX) {
+            return x;
+        }
+        float cy = chipsCY;
+        float r = Draw.chipRadius(h, u);
+        if (on) {
+            pFill.setColor(withAlpha(color, 0x14));
+            Draw.roundRect(canvas, pFill, x, cy - h / 2f, x + w, cy + h / 2f,
+                    r, r);
+            pBorder.setColor(withAlpha(color, 0x80));
+            pText.setColor(color);
+            pDot.setColor(color);
+        } else {
+            pBorder.setColor(theme.border);
+            pText.setColor(theme.textDim);
+            pDot.setColor(withAlpha(theme.textDim, 0x60));
+        }
+        pBorder.setStrokeWidth(borderW);
+        Draw.roundRect(canvas, pBorder, x + borderW / 2f, cy - h / 2f + borderW / 2f,
+                x + w - borderW / 2f, cy + h / 2f - borderW / 2f, r, r);
+        pBorder.setColor(theme.border);
+        pBorder.setStrokeWidth(borderW);
+        float dotCx = x + padX + u + dotR;   // +1u: symmetric widening
+        canvas.drawCircle(dotCx, cy, dotR, pDot);
+        Draw.text(canvas, pText, text, dotCx + dotR + gap,
+                Draw.baselineOptical(pText, cy));
+        return x + w + gap;
+    }
+
+    /** Engine IO ledger line: output / input / cache / requests. */
+    private void drawTokHints(Canvas canvas, Snapshot s) {
+        // raised band behind the ledger (theme.card2 == web --card-2)
+        pSoftFill.setColor(theme.card2);
+        canvas.drawRoundRect(tokBgRect, Math.max(4f, 6f * u),
+                Math.max(4f, 6f * u), pSoftFill);
+        float x = spdX + innerPad + tokBgPadX;
+        float y = tokY;
+        pText.setTextSize(tokF);
+        pText.setTypeface(ScreenFonts.regular());
+
+        // word (amber) + value (text) + separator, drawn in run
+        x = drawTokRun(canvas, x, y, strings.tokOutput, s.rates != null
+                ? s.rates.outputTokensServerCounter : Double.NaN);
+        x = drawTokSep(canvas, x, y);
+        x = drawTokRun(canvas, x, y, strings.tokInput,
+                s.totals != null ? s.totals.promptTokens : 0);
+        x = drawTokSep(canvas, x, y);
+        x = drawTokRun(canvas, x, y, strings.tokCache, tokCacheSum(s));
+        x = drawTokSep(canvas, x, y);
+        drawTokRun(canvas, x, y, strings.tokRequests,
+                s.totals != null ? s.totals.requests : 0);
+    }
+
+    private double tokCacheSum(Snapshot s) {
+        // cache is summed only when every slot reports it — a partial sum
+        // must not read as the whole (Dashboard.tsx tokCache); the kiosk
+        // contract carries held_tokens as a plain long (0 when missing)
+        Snapshot.Slot[] slots = s.slots;
+        if (slots.length == 0) {
+            return Double.NaN;
+        }
+        double sum = 0;
+        for (int i = 0; i < slots.length; i++) {
+            sum += slots[i].heldTokens;
+        }
+        return sum;
+    }
+
+    private float drawTokRun(Canvas canvas, float x, float y, String word,
+                             double value) {
+        pText.setColor(theme.warn);
+        pText.setTypeface(ScreenFonts.bold());
+        Draw.text(canvas, pText, word, x, y);
+        x += pText.measureText(word) + 4f * u;
+        sb1.setLength(0);
+        Draw.fmtCount(sb1, value);
+        pText.setColor(theme.text);
+        pText.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pText, sb1, x, y);
+        return x + pText.measureText(sb1, 0, sb1.length());
+    }
+
+    private float drawTokSep(Canvas canvas, float x, float y) {
+        pText.setColor(theme.textFaint);
+        pText.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pText, "  ·  ", x, y);
+        return x + pText.measureText("  ·  ");
+    }
+
+    /** The three (or two) speed mini charts with stacked legends — legend,
+     *  chrome and series as offscreen-layer blits (see blitSpeedChart). */
+    private void drawSpeedCharts(Canvas canvas) {
+        // answer: raw + 30 s mean
+        blitSpeedChart(canvas, 0, dash.ansYMax, pAnsFill, pAnsLine, host.fillGreen(),
+                theme.ok, pAnsMeanLine, theme.warn);
+        // prefill
+        blitSpeedChart(canvas, 1, dash.preYMax, pPreFill, pPreLine, host.fillCyan(),
+                theme.cyan, null, 0);
+        // pcie io (only where a card has a throughput source)
+        if (spdChartN == 3) {
+            blitSpeedChart(canvas, 2, dash.pcieYMax, pPcieFill, pPcieLine,
+                    host.fillCyan(), theme.cyan, pPcieMeanLine, theme.warn);
+        }
+    }
+
+    /** One speed chart cell: legend strip, y-axis chrome and series, each
+     *  a layer blit. Bakes run lazily on their trigger state (geometry via
+     *  host.layersDirty(), data via ChartLayer.valid, chrome additionally on
+     *  a y-range change), so the steady-state frame only blits. */
+    private void blitSpeedChart(Canvas canvas, int i, double yMax, Path fill,
+                                Path line, int fillCol, int lineCol,
+                                Path mean, int meanCol) {
+        float x = spdChartX[i];
+        float cw = spdChartW[i];
+        float plotX = x + axisGutterW;
+        float plotW = cw - axisGutterW;
+        float plotY = spdPlotTop[i];
+        float plotH = spdPlotH[i];
+        blitSpeedLegend(canvas, i);
+        host.blitChromeLayer(canvas, spdChrome, i, x, plotY - chartLegPad, cw,
+                plotH + 2 * chartLegPad, plotX, plotY, plotW, plotH, 0.0,
+                yMax, spdAxisF, true);
+        host.blitPlainSeries(canvas, spdSeries, i, plotX, plotY, plotW, plotH,
+                pxPerSecSpd, fill, line, fillCol, lineCol, mean, meanCol);
+    }
+
+    /** Legend strip layer of one speed chart: the stacked rows above the
+     *  plot (swatch + label + live value), rebaked per snapshot. */
+    private void blitSpeedLegend(Canvas canvas, int i) {
+        ChartLayer lg = ChartLayer.at(spdLegend, i, Math.round(spdChartW[i]),
+                Math.round(2 * spdLegendRowH));
+        if (!lg.valid || host.layersDirty()) {
+            bakeSpeedLegend(lg, i);
+            lg.valid = true;
+        }
+        canvas.drawBitmap(lg.bmp, spdChartX[i], spdChartTop, null);
+    }
+
+    /** Bakes one speed chart's legend rows into its layer canvas. */
+    private void bakeSpeedLegend(ChartLayer lg, int i) {
+        lg.clear();
+        Canvas c = lg.cnv;
+        c.save();
+        c.translate(-spdChartX[i], -spdChartTop);
+        if (i == 0) {
+            host.drawLegendChip(c, spdChartX[0], spdChartTop, theme.ok, strings.lgAnswer,
+                    lastVal(rAnsPlot), 1, spdLegendF);
+            host.drawLegendChip(c, spdChartX[0], spdChartTop + spdLegendRowH,
+                    theme.warn, strings.lgMeanToks, lastVal(rAnsMean), 1, spdLegendF);
+        } else if (i == 1) {
+            host.drawLegendChip(c, spdChartX[1], spdChartTop, theme.cyan, strings.lgPrefill,
+                    lastVal(rPrePlot), 0, spdLegendF);
+        } else {
+            host.drawLegendChip(c, spdChartX[2], spdChartTop, theme.cyan, strings.lgPcie,
+                    lastVal(rPcie), 0, spdLegendF);
+            host.drawLegendChip(c, spdChartX[2], spdChartTop + spdLegendRowH,
+                    theme.warn, strings.lgMeanMib, lastVal(rPcieMean), 0, spdLegendF);
+        }
+        c.restore();
+    }
+
+    /** Same alpha mask as the facade's (coordinator decision: the helper
+     *  stays duplicated rather than extracted). */
+    private static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | (alpha << 24);
+    }
+
+    /** Live operation flag (== MonitorView liveActive): a state that is
+     *  neither null nor idle nor unloaded. */
+    private static boolean liveActive(Snapshot.Live live) {
+        String st = live != null ? live.state : null;
+        return st != null && !"idle".equals(st) && !"unloaded".equals(st);
+    }
+
+    /** Newest value of a ring (legend chips); NaN when the ring is empty.
+     *  Same source as the facade's legend values (insertion order, not
+     *  array order). */
+    private static double lastVal(Ring ring) {
+        if (ring.count == 0) {
+            return Double.NaN;
+        }
+        int idx = ring.head - 1;
+        if (idx < 0) {
+            idx += ring.ts.length;
+        }
+        return ring.v[idx];
+    }
+}

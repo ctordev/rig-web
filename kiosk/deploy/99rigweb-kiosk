@@ -1,0 +1,302 @@
+#!/system/bin/sh
+# rigweb-kiosk boot glue (tablet provisioning; installed as
+# /system/etc/init.d/99rigweb-kiosk). Jobs:
+#
+# 1. Wi-Fi deploy path: keep adbd on :5555 across reboots so the host can
+#    deploy over Wi-Fi without USB. These lines run first on purpose: even
+#    if everything below breaks, the adb path survives.
+# 2. Autostart: wait for sys.boot_completed, clear the keyguard if one is
+#    up, then launch the dashboard once. The app is registered as HOME, but
+#    with the stock launcher disabled the system does not raise it on its
+#    own after a reboot, and a locked screen keeps it hidden behind the
+#    keyguard.
+# 3. File-watcher daemon (the old self-update job lives here too): the
+#    kiosk app never uses su -- it drops request files on shared storage
+#    and this root daemon does the privileged work:
+#    - kiosk-update.apk: the rig's release APK, staged complete by the
+#      app -> install silently and bring the dashboard back;
+#    - kiosk-screen-ctl: "off" / "on" -> sysfs backlight 0 / restore
+#      (screen stage 2, REQUIREMENTS 3.2: while the rig stays unreachable
+#      the app writes "off" and the screen turns off FOR REAL; the saved
+#      original brightness is restored on "on"). The backlight node is
+#      auto-discovered under /sys/class/backlight/*/brightness (SM-T210:
+#      /sys/class/backlight/panel/brightness); KIOSK_BACKLIGHT_DIR
+#      overrides it for test rigs without a sysfs node (emulator).
+#    - kiosk-dekiosk: one-shot request (the app's "Выйти из режима
+#      киоска") -> find the disabled launcher package, pm enable it,
+#      start its HOME intent, remove the request, log.
+#
+#    Dry-run: KIOSK_DRYRUN=1 in the environment, or "dryrun:1" as the
+#    first line of the kiosk-dekiosk request file -- everything is
+#    logged, but pm/am/sysfs are NOT touched. Test entry point without
+#    boot side effects (no adbd restart, no autostart):
+#        sh 99rigweb-kiosk watchers
+#
+# Root note: the kiosk app itself never uses su (user decision
+# 2026-12-20). The ROM hands a root shell to this init.d script, and all
+# privileged work happens here, at boot.
+#
+# Device shell note (SM-T210, Android 4.4 toolbox): no head/sed -- file
+# reads use the read builtin and cat; string surgery uses mksh parameter
+# expansion (${var#prefix}).
+
+SCREEN_CTL=/sdcard/kiosk-screen-ctl
+# Scoped-storage fallback location: the only shared path a targetSdk 29+
+# app may write on modern Android (the app tries both, first success
+# wins; the daemon watches both, in this order).
+SCREEN_CTL_ALT=/sdcard/Android/data/org.rigweb.kiosk/files/kiosk-screen-ctl
+DEKIOSK_REQ=/sdcard/kiosk-dekiosk
+DEKIOSK_REQ_ALT=/sdcard/Android/data/org.rigweb.kiosk/files/kiosk-dekiosk
+UPDATE_REQ=/sdcard/kiosk-update.apk
+# Saved original backlight value while the screen is policy-off (the
+# daemon restores it on "on"; cleared at boot: after a reboot the
+# backlight sits at the system default, the old value is meaningless).
+BACKLIGHT_STATE=/sdcard/kiosk-backlight.orig
+LOG=/sdcard/kiosk-daemon.log
+LOG_ALT=/data/local/tmp/kiosk-daemon.log
+
+# Last processed screen-ctl content: keeps the 3 s poll from re-acting on
+# (or re-logging) an unchanged request.
+screen_ctl_last=""
+
+log_line() {
+    # Append to the daemon log and echo for manual runs. Best effort: a
+    # missing /sdcard (early boot) falls back to /data/local/tmp.
+    local line="$(date '+%Y-%m-%d %H:%M:%S') $1"
+    echo "$line" >> "$LOG" 2>/dev/null || echo "$line" >> "$LOG_ALT" 2>/dev/null
+    echo "$line"
+}
+
+find_backlight() {
+    # Echo the backlight directory holding a writable brightness file.
+    # KIOSK_BACKLIGHT_DIR (test override) wins over auto-discovery.
+    if [ -n "$KIOSK_BACKLIGHT_DIR" ] && [ -f "$KIOSK_BACKLIGHT_DIR/brightness" ]; then
+        echo "$KIOSK_BACKLIGHT_DIR"
+        return 0
+    fi
+    for d in /sys/class/backlight/*/; do
+        if [ -f "${d}brightness" ]; then
+            echo "${d%/}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# ---------------------------------------------------------------- screen ctl
+# Level protocol (not edge): the app overwrites the file with "off" or
+# "on"; the daemon acts on the current content. "off" saves the original
+# brightness once and writes 0; "on" restores and clears the saved value.
+# Idempotent, so a missed poll or a reboot never desynchronises the two
+# sides (the app re-asserts the file on every dashboard resume).
+
+handle_screen_ctl() {
+    local f v bl found
+    found=""
+    for f in "$SCREEN_CTL" "$SCREEN_CTL_ALT"; do
+        if [ -f "$f" ]; then
+            found="$f"
+            break
+        fi
+    done
+    [ -n "$found" ] || return 0
+    v=""
+    read -r v < "$found" 2>/dev/null
+    v=$(echo "$v" | tr -d ' \t\r')
+    if [ "$v" = "$screen_ctl_last" ]; then
+        return 0        # unchanged: nothing to do, no log spam
+    fi
+    screen_ctl_last="$v"
+
+    case "$v" in
+    off)
+        if [ "$KIOSK_DRYRUN" = "1" ]; then
+            bl=$(find_backlight)
+            log_line "dryrun: screen off -- would save backlight '$(cat "$bl/brightness" 2>/dev/null)' and write 0 to '$bl/brightness'"
+            return 0
+        fi
+        bl=$(find_backlight)
+        if [ -z "$bl" ]; then
+            log_line "screen off: no backlight node found; stage-1 window dim remains the only effect"
+            return 0
+        fi
+        if [ ! -f "$BACKLIGHT_STATE" ]; then
+            cat "$bl/brightness" > "$BACKLIGHT_STATE" 2>/dev/null
+        fi
+        if echo 0 > "$bl/brightness" 2>/dev/null; then
+            log_line "screen off: backlight 0 (saved $(cat "$BACKLIGHT_STATE" 2>/dev/null) from $bl)"
+        else
+            log_line "screen off: FAILED to write $bl/brightness"
+        fi
+        ;;
+    on)
+        if [ ! -f "$BACKLIGHT_STATE" ]; then
+            return 0            # nothing saved: never off (or restored); silent no-op
+        fi
+        local orig
+        orig=$(cat "$BACKLIGHT_STATE" 2>/dev/null)
+        if [ "$KIOSK_DRYRUN" = "1" ]; then
+            log_line "dryrun: screen on -- would restore backlight to '$orig' and clear $BACKLIGHT_STATE"
+            return 0
+        fi
+        bl=$(find_backlight)
+        if [ -n "$bl" ] && echo "$orig" > "$bl/brightness" 2>/dev/null; then
+            rm -f "$BACKLIGHT_STATE"
+            log_line "screen on: backlight restored to $orig"
+        else
+            log_line "screen on: FAILED to restore $BACKLIGHT_STATE to $bl/brightness"
+        fi
+        ;;
+    *)
+        log_line "screen ctl: unknown content '$v' (ignored)"
+        ;;
+    esac
+}
+
+# ------------------------------------------------------------------ dekiosk
+# One-shot: the app's "Выйти из режима киоска" drops the request file;
+# the daemon finds the stock launcher among the DISABLED packages
+# (pm list packages -d), re-enables it, starts its HOME intent and
+# removes the request. Dry-run: log only (no pm enable, no am start).
+
+handle_dekiosk() {
+    local req f pkg first dry orig_dryrun
+    req=""
+    for f in "$DEKIOSK_REQ" "$DEKIOSK_REQ_ALT"; do
+        if [ -f "$f" ]; then
+            req="$f"
+            break
+        fi
+    done
+    [ -n "$req" ] || return 0
+
+    first=""
+    read -r first < "$req" 2>/dev/null
+    dry=0
+    if [ "$KIOSK_DRYRUN" = "1" ]; then
+        dry=1
+    fi
+    case "$first" in
+    *dryrun:1*) dry=1 ;;
+    esac
+
+    # Find the disabled package that carries a HOME intent filter.
+    pkg=""
+    for p in $(pm list packages -d 2>/dev/null); do
+        p=${p#package:}
+        if [ -n "$p" ] && dumpsys package "$p" 2>/dev/null | grep -q "android.intent.category.HOME"; then
+            pkg="$p"
+            break
+        fi
+    done
+
+    if [ -z "$pkg" ]; then
+        log_line "dekiosk ($req): no disabled HOME package found; request removed"
+        rm -f "$req"
+        return 0
+    fi
+
+    if [ "$dry" = "1" ]; then
+        log_line "dryrun: dekiosk ($req) -- would: pm enable $pkg; am start HOME (action.MAIN + category.HOME + category.DEFAULT); remove $req"
+    else
+        if pm enable "$pkg" 2>/dev/null; then
+            am start -a android.intent.action.MAIN \
+                -c android.intent.category.HOME \
+                -c android.intent.category.DEFAULT >/dev/null 2>&1
+            log_line "dekiosk ($req): enabled $pkg and started its HOME intent"
+        else
+            log_line "dekiosk ($req): pm enable $pkg FAILED"
+        fi
+    fi
+    # One-shot semantics: the request is gone in every branch, dry-run
+    # included (otherwise the 3 s poll would process it forever).
+    rm -f "$req"
+}
+
+# ----------------------------------------------------------------- updater
+# The original self-update job (unchanged behaviour): the rig's release
+# APK is staged complete under a temporary name and renamed into place by
+# the app; install when it appears.
+
+check_update() {
+    if [ -f "$UPDATE_REQ" ]; then
+        if [ "$KIOSK_DRYRUN" = "1" ]; then
+            log_line "dryrun: update -- would install $UPDATE_REQ, remove it and start KioskActivity"
+            return 0
+        fi
+        if pm install -r "$UPDATE_REQ" 2>/dev/null; then
+            rm -f "$UPDATE_REQ"
+            am start -n org.rigweb.kiosk/.KioskActivity >/dev/null 2>&1
+            log_line "update: installed $UPDATE_REQ"
+        else
+            mv "$UPDATE_REQ" "${UPDATE_REQ}.bad" 2>/dev/null
+            log_line "update: install of $UPDATE_REQ FAILED (moved to .bad)"
+        fi
+    fi
+}
+
+# ------------------------------------------------------------ watcher loop
+# 3 s poll: fast enough for a touch-wake ("on") to light the screen back
+# up without perceptible delay, cheap enough for a 24/7 kiosk.
+
+run_watchers() {
+    if [ -f "$BACKLIGHT_STATE" ]; then
+        # Post-reboot the backlight sits at the system default: a saved
+        # value from before the reboot is stale, drop it so a later "on"
+        # cannot restore a meaningless number.
+        if [ "$KIOSK_DRYRUN" = "1" ]; then
+            log_line "dryrun: would clear stale backlight state ($(cat "$BACKLIGHT_STATE" 2>/dev/null))"
+        else
+            log_line "boot: stale backlight state cleared ($(cat "$BACKLIGHT_STATE" 2>/dev/null))"
+            rm -f "$BACKLIGHT_STATE"
+        fi
+    fi
+    while true; do
+        check_update
+        handle_screen_ctl
+        handle_dekiosk
+        sleep 3
+    done
+}
+
+# Test/manual entry: only the file watchers (no adbd restart, no Wi-Fi
+# re-assert, no autostart side effects). The init.d boot passes no
+# arguments and takes the path below.
+if [ "${1:-}" = "watchers" ]; then
+    run_watchers
+    exit 0
+fi
+
+# ------------------------------------------------------------- boot path
+setprop service.adb.tcp.port 5555
+stop adbd
+start adbd
+
+(
+    # Wi-Fi insurance: 4.4 associates a saved network on its own, but
+    # re-assert the radio in case the framework left it off after reboot.
+    svc wifi enable
+
+    # 2. Autostart: block until the system finished booting.
+    while [ "$(getprop sys.boot_completed)" != "1" ]; do
+        sleep 2
+    done
+
+    # Keyguard insurance. With the screen lock set to "None" (the kiosk
+    # provisioning state) every step below is a harmless no-op; if a swipe
+    # lock ever reappears, wake the display and clear it. A PIN/pattern lock
+    # cannot be cleared from a script: remove it once in Settings during
+    # provisioning (Settings > Security > Screen lock > None).
+    if ! dumpsys power | grep -q "mScreenOn=true"; then
+        input keyevent 26
+        sleep 2
+    fi
+    input keyevent 82
+    sleep 1
+    input swipe 512 1500 512 400 300
+    sleep 1
+    am start -n org.rigweb.kiosk/.KioskActivity
+
+    # 3. File-watcher daemon (updater + screen control + dekiosk).
+    run_watchers
+) &

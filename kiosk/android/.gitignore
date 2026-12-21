@@ -1,0 +1,25 @@
+# Gradle
+.gradle/
+build/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+
+# Local machine configuration (SDK paths, etc.) — never commit
+local.properties
+
+# Release signing — never commit; the keystore lives outside the repository
+# (default ~/.local/share/rigweb-kiosk/, override with RIGWEB_KIOSK_KEYSTORE)
+keystore.properties
+*.jks
+*.keystore
+
+# Build artifacts
+bin/
+*.apk
+*.aab
+
+# OS
+.DS_Store
+Thumbs.db
