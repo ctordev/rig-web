@@ -25,8 +25,7 @@ import java.net.URL;
  * when the rig's versionCode is newer than ours, the APK is downloaded and
  * staged on external storage as {@link #STAGED_APK_NAME}, where the root
  * boot script (init.d updater daemon) installs it silently and brings the
- * app back. The app itself never uses "su" -- the install privilege lives
- * in the boot script, not here.
+ * app back. The install privilege lives in the boot script, not here.
  *
  * The check runs only while the tablet is a kiosk (dev/emulator instances
  * stay silent so they never pull APK traffic against a production rig) and

@@ -20,17 +20,24 @@ import java.io.FileOutputStream;
  * stage 1 — STALE_MS (10 s) without a successful poll — dims the hosting
  * window (brightness 0); stage 2 — Prefs.screenOffMs (default 1 min,
  * settings row «Экран без связи») — turns the screen off for real: the
- * app writes "off"/"on" into the control file that the root boot daemon
- * (kiosk/deploy/99rigweb-kiosk) polls and applies to the sysfs
- * backlight. The app itself never uses "su" (user decision): on devices
- * without the daemon the write is invisible and stage 1 dim remains the
- * only effect (graceful fallback, see kiosk/deploy/99rigweb-kiosk).
+ * app writes "off" into the control file that the root boot daemon
+ * (assets/kiosk/99rigweb-kiosk, installed by sys/ScriptDeployer on kiosk
+ * mode entry) polls and applies to the sysfs backlight (0). On wake the
+ * app restores its own window brightness and writes "on"; the daemon
+ * leaves the hardware level to that framework write. On devices without
+ * the daemon the control file is invisible and stage 1 dim remains the
+ * only effect (graceful fallback).
  *
  * Wake paths: a successful poll, or user activity on the dashboard
  * (touch / key event -> {@link #userWake()}); both restore the window
  * and write "on". A wake also restarts the idle clock, so while the rig
  * stays silent an untouched screen dims and turns off again after the
  * configured delay — the same behaviour as any idle timeout.
+ *
+ * Fresh start: the first visible resume in active kiosk mode with a
+ * configured rig anchors the idle clock (see {@link #anchorIdleClockIfFresh}),
+ * so a device that starts while the rig is already down still dims and
+ * turns off after the windows instead of staying lit forever.
  *
  * Active only in kiosk mode (REQUIREMENTS 4.2): outside kiosk mode every
  * entry point is a no-op and no timers or allocations happen. While the
@@ -52,7 +59,7 @@ public final class ScreenPolicy {
     /** The rig counts as offline after this long without a successful poll. */
     public static final long STALE_MS = 10_000L;
 
-    /** Control file polled by the root boot daemon (kiosk/deploy/
+    /** Control file polled by the root boot daemon (assets/kiosk/
      * 99rigweb-kiosk); its content is "off" or "on". */
     static final String CONTROL_FILE = "kiosk-screen-ctl";
 
@@ -142,10 +149,26 @@ public final class ScreenPolicy {
         if (!Prefs.kioskActive(activity)) {
             return;
         }
+        anchorIdleClockIfFresh();
         applyState();
-        // Re-sync the daemon file on every resume (idempotent: "on"
-        // without a saved backlight value is a no-op for the daemon).
+        // Re-sync the daemon file on every resume (idempotent: "off"
+        // turns the backlight off, "on" leaves it to the window
+        // brightness the activity just applied).
         writeControl(currentTarget() == STATE_OFF ? "off" : "on");
+    }
+
+    /**
+     * A fresh process in kiosk mode with a configured rig starts the idle
+     * clock at the first resume. Without this anchor a device that boots
+     * (or a dashboard that starts) while the rig is already down would
+     * stay LIT forever: the anchor-0 rule exists for the first-launch URL
+     * dialog (no URL configured yet), not for an armed kiosk.
+     */
+    private void anchorIdleClockIfFresh() {
+        if (lastSuccessMs == 0 && lastWakeMs == 0
+                && Prefs.baseUrl(activity).length() > 0) {
+            lastWakeMs = SystemClock.elapsedRealtime();
+        }
     }
 
     /** Call on every successful poll (RigClient callback). */

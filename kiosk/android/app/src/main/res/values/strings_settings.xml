@@ -71,9 +71,12 @@
     <string name="settings_kiosk_enable">Включить режим киоска</string>
     <string name="settings_kiosk_exit">Выйти из режима киоска</string>
     <string name="settings_kiosk_confirm_enable_title">Включить киоск-режим?</string>
-    <string name="settings_kiosk_confirm_enable_message">Приложение включит киоск-поведение: затемнение экрана при потере связи с риг-сервером и автообновление с рига. Отметка хранится на устройстве.</string>
+    <string name="settings_kiosk_confirm_enable_message">Приложение включит киоск-поведение: затемнение экрана при потере связи с риг-сервером и автообновление с рига. С правами root (через su) приложение развернёт системные скрипты киоска в /system/etc/init.d и запустит их демон. Отметка хранится на устройстве.</string>
     <string name="settings_kiosk_confirm_enable_ok">Включить</string>
     <string name="settings_kiosk_enabled">Киоск-режим включён</string>
+    <string name="settings_kiosk_scripts_ok">Системные скрипты киоска установлены</string>
+    <string name="settings_kiosk_scripts_failed">Системные скрипты киоска не установлены: нужен root или доступ su запрещён</string>
+    <string name="settings_kiosk_scripts_updated">Системные скрипты киоска обновлены</string>
     <string name="settings_kiosk_confirm_exit_title">Выйти из киоск-режима?</string>
     <string name="settings_kiosk_confirm_exit_message">Приложение прекратит киоск-поведение: затемнение и автообновление будут отключены.\n\nНа системном уровне приложение запишет одноразовый файл-запрос /sdcard/kiosk-dekiosk: root-демон планшета вернёт системный лаунчер на место (включит его и снова назначит HOME) и удалит файл.</string>
     <string name="settings_kiosk_confirm_exit_ok">Выйти</string>

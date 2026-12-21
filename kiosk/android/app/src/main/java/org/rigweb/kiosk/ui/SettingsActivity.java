@@ -13,6 +13,7 @@ import android.net.NetworkInfo;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -31,6 +32,7 @@ import org.rigweb.kiosk.R;
 import org.rigweb.kiosk.UiCompat;
 import org.rigweb.kiosk.net.RigClient;
 import org.rigweb.kiosk.net.Snapshot;
+import org.rigweb.kiosk.sys.ScriptDeployer;
 import org.rigweb.kiosk.sys.WifiMonitor;
 
 import java.io.BufferedReader;
@@ -54,11 +56,13 @@ import java.io.FileReader;
  * detailed dialog (what changes) and a short final "Are you sure?" dialog,
  * themed to match the active scheme.
  *
- * <p>The app never uses "su" (user decision 2026-12-20): the kiosk toggle
- * only flips the device-side flag and, on exit, stages the one-shot
- * /sdcard/kiosk-dekiosk request for the root boot-script daemon — the
- * privileged work (stock launcher, autostart) lives in the boot script,
- * never in the app. Confirmation dialogs are themed
+ * <p>Kiosk-mode entry deploys the system scripts shipped inside the APK
+ * (assets/kiosk/*) through "su" (sys/ScriptDeployer, user requirement
+ * 2026-12-21): the boot/daemon script lands in /system/etc/init.d and its
+ * watcher loop restarts, so the tablet switches over without a manual adb
+ * push. Exit flips the device-side flag and stages the one-shot
+ * /sdcard/kiosk-dekiosk request for that daemon — the privileged launcher
+ * work stays in the installed script. Confirmation dialogs are themed
  * {@link ThemedDialogs} panel cards with the bundled Noto Sans faces like
  * every other screen (user decision: one type set everywhere, the
  * dashboard is the reference; user rule 2026-12-20: no Holo chrome).
@@ -66,12 +70,13 @@ import java.io.FileReader;
 public class SettingsActivity extends Activity
         implements SettingsView.Listener {
 
+    private static final String TAG = "Settings";
     private static final long POLL_MIN_MS = 500L;
     private static final long POLL_MAX_MS = 60000L;
 
     /** One-shot kiosk-exit request for the root daemon; the protocol is
      *  "file present = command" — the daemon restores the stock launcher
-     *  and removes the file (kiosk/deploy boot-script watcher). */
+     *  and removes the file (boot-script watcher, assets/kiosk/99rigweb-kiosk). */
     private static final String DEKIOSK_REQUEST_NAME = "kiosk-dekiosk";
     /** The provisioning boot script that carries the dekiosk watcher. */
     private static final String BOOT_SCRIPT_PATH =
@@ -560,8 +565,30 @@ public class SettingsActivity extends Activity
                         Toast.makeText(SettingsActivity.this,
                                 R.string.settings_kiosk_enabled,
                                 Toast.LENGTH_SHORT).show();
+                        deployKioskScripts();
                     }
                 });
+    }
+
+    /**
+     * Kiosk-mode entry: install the scripts shipped in the APK into
+     * /system/etc/init.d and restart their watcher loop (sys/ScriptDeployer).
+     * Runs on a background thread — "su" may show the SuperSU grant prompt
+     * on screen — and reports the outcome with a toast. On a device without
+     * root the flag still flips (app-level kiosk behaviour works) and the
+     * toast says the system scripts were not installed.
+     */
+    private void deployKioskScripts() {
+        ScriptDeployer.deployAsync(this, new ScriptDeployer.Callback() {
+            @Override
+            public void onDone(boolean ok, boolean changed, String detail) {
+                Log.i(TAG, "kiosk scripts deploy: ok=" + ok + " detail=" + detail);
+                Toast.makeText(SettingsActivity.this,
+                        ok ? R.string.settings_kiosk_scripts_ok
+                                : R.string.settings_kiosk_scripts_failed,
+                        Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     /**

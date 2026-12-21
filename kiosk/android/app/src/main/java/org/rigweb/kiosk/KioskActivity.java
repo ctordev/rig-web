@@ -16,6 +16,7 @@ import org.rigweb.kiosk.net.RigClient;
 import org.rigweb.kiosk.net.Snapshot;
 import org.rigweb.kiosk.net.UpdateClient;
 import org.rigweb.kiosk.sys.ScreenPolicy;
+import org.rigweb.kiosk.sys.ScriptDeployer;
 import org.rigweb.kiosk.sys.WifiMonitor;
 import org.rigweb.kiosk.ui.ModelsActivity;
 import org.rigweb.kiosk.ui.MonitorView;
@@ -29,9 +30,11 @@ import org.rigweb.kiosk.ui.StrataActivity;
 /**
  * The kiosk shell: hosts the dashboard View, wires the polling client and
  * keeps the screen awake (REQUIREMENTS 4.3). Thin on purpose -- all drawing
- * lives in MonitorView, all version branching in UiCompat. The app itself
- * never uses "su": privileged provisioning lives in the boot script and
- * updates are pulled from the web rig (user decision 2026-12-20).
+ * lives in MonitorView, all version branching in UiCompat. The app runs
+ * "su" only to deploy the scripts shipped in its assets when kiosk mode is
+ * active (sys/ScriptDeployer); every other privileged job lives in the
+ * installed boot script's watcher daemon, and updates are pulled from the
+ * web rig.
  */
 public class KioskActivity extends Activity {
 
@@ -141,6 +144,23 @@ public class KioskActivity extends Activity {
         // First launch (or cleared URL): ask for the backend address.
         if (isBaseUrlMissing()) {
             showUrlDialog();
+        }
+
+        // The system scripts ride with the APK (user requirement
+        // 2026-12-21): a new build updates the installed boot/daemon
+        // script on the next launch in active kiosk mode. su runs only
+        // when the installed bytes differ from the bundled asset.
+        if (Prefs.kioskActive(this)) {
+            ScriptDeployer.ensureAsync(this, new ScriptDeployer.Callback() {
+                @Override
+                public void onDone(boolean ok, boolean changed, String detail) {
+                    if (ok && changed) {
+                        Toast.makeText(KioskActivity.this,
+                                R.string.settings_kiosk_scripts_updated,
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
         }
     }
 

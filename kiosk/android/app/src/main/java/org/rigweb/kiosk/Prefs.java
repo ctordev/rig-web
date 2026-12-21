@@ -223,8 +223,9 @@ public final class Prefs {
      * True while the tablet is configured as a kiosk. The settings screen
      * toggle writes this flag; it drives the app-level kiosk behaviour
      * (screen dimming, self-update). The system-level changes (stock
-     * launcher, autostart) belong to the root boot-script daemon -- the
-     * app itself never uses "su" (user decision 2026-12-20).
+     * launcher, autostart) belong to the root boot-script daemon; the app
+     * runs "su" only to deploy the bundled scripts on kiosk-mode entry
+     * (sys/ScriptDeployer).
      */
     public static boolean kioskActive(Context ctx) {
         return get(ctx).getBoolean(KEY_KIOSK_ACTIVE, false);

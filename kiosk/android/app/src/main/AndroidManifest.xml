@@ -7,7 +7,8 @@
          without this normal permission the call throws SecurityException. -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Self-update stages the rig's release APK on external storage; the
-         root boot script installs it (the app itself never uses su). -->
+         root boot script installs it. The app runs su only to deploy the
+         scripts shipped in assets/kiosk when kiosk mode is entered. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 

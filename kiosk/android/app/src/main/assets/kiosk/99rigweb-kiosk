@@ -11,14 +11,18 @@
 #    own after a reboot, and a locked screen keeps it hidden behind the
 #    keyguard.
 # 3. File-watcher daemon (the old self-update job lives here too): the
-#    kiosk app never uses su -- it drops request files on shared storage
-#    and this root daemon does the privileged work:
+#    kiosk app drops request files on shared storage and this root daemon
+#    does the privileged work:
 #    - kiosk-update.apk: the rig's release APK, staged complete by the
 #      app -> install silently and bring the dashboard back;
-#    - kiosk-screen-ctl: "off" / "on" -> sysfs backlight 0 / restore
-#      (screen stage 2, REQUIREMENTS 3.2: while the rig stays unreachable
-#      the app writes "off" and the screen turns off FOR REAL; the saved
-#      original brightness is restored on "on"). The backlight node is
+#    - kiosk-screen-ctl: "off" -> sysfs backlight 0 (screen stage 2,
+#      REQUIREMENTS 3.2: while the rig stays unreachable the app writes
+#      "off" and the screen turns off FOR REAL). "on" leaves the
+#      backlight alone: the app restores its own window brightness
+#      (the framework writes the hardware level) together with "on".
+#      Writing a saved level here would clobber that value -- what the
+#      hardware holds at "off" time is the stage-1 minimum (20 on the
+#      SM-T210), not the user's slider. The backlight node is
 #      auto-discovered under /sys/class/backlight/*/brightness (SM-T210:
 #      /sys/class/backlight/panel/brightness); KIOSK_BACKLIGHT_DIR
 #      overrides it for test rigs without a sysfs node (emulator).
@@ -32,9 +36,10 @@
 #    boot side effects (no adbd restart, no autostart):
 #        sh 99rigweb-kiosk watchers
 #
-# Root note: the kiosk app itself never uses su (user decision
-# 2026-12-20). The ROM hands a root shell to this init.d script, and all
-# privileged work happens here, at boot.
+# Root note: this script ships inside the APK (assets/kiosk/99rigweb-kiosk)
+# and the kiosk app installs it with "su" when the tablet enters kiosk
+# mode (sys/ScriptDeployer), then restarts this "watchers" loop. At boot
+# the ROM hands a root shell to this init.d script.
 #
 # Device shell note (SM-T210, Android 4.4 toolbox): no head/sed -- file
 # reads use the read builtin and cat; string surgery uses mksh parameter
@@ -48,10 +53,8 @@ SCREEN_CTL_ALT=/sdcard/Android/data/org.rigweb.kiosk/files/kiosk-screen-ctl
 DEKIOSK_REQ=/sdcard/kiosk-dekiosk
 DEKIOSK_REQ_ALT=/sdcard/Android/data/org.rigweb.kiosk/files/kiosk-dekiosk
 UPDATE_REQ=/sdcard/kiosk-update.apk
-# Saved original backlight value while the screen is policy-off (the
-# daemon restores it on "on"; cleared at boot: after a reboot the
-# backlight sits at the system default, the old value is meaningless).
-BACKLIGHT_STATE=/sdcard/kiosk-backlight.orig
+# No saved-backlight file: "on" leaves the hardware backlight to the app
+# (its window brightness override drives the framework's own write).
 LOG=/sdcard/kiosk-daemon.log
 LOG_ALT=/data/local/tmp/kiosk-daemon.log
 
@@ -85,8 +88,9 @@ find_backlight() {
 
 # ---------------------------------------------------------------- screen ctl
 # Level protocol (not edge): the app overwrites the file with "off" or
-# "on"; the daemon acts on the current content. "off" saves the original
-# brightness once and writes 0; "on" restores and clears the saved value.
+# "on"; the daemon acts on the current content. "off" writes 0 to the
+# sysfs backlight; "on" is a no-op for the hardware (the app restores its
+# window brightness, which the framework turns into the hardware level).
 # Idempotent, so a missed poll or a reboot never desynchronises the two
 # sides (the app re-asserts the file on every dashboard resume).
 
@@ -112,7 +116,7 @@ handle_screen_ctl() {
     off)
         if [ "$KIOSK_DRYRUN" = "1" ]; then
             bl=$(find_backlight)
-            log_line "dryrun: screen off -- would save backlight '$(cat "$bl/brightness" 2>/dev/null)' and write 0 to '$bl/brightness'"
+            log_line "dryrun: screen off -- would write 0 to '$bl/brightness'"
             return 0
         fi
         bl=$(find_backlight)
@@ -120,31 +124,17 @@ handle_screen_ctl() {
             log_line "screen off: no backlight node found; stage-1 window dim remains the only effect"
             return 0
         fi
-        if [ ! -f "$BACKLIGHT_STATE" ]; then
-            cat "$bl/brightness" > "$BACKLIGHT_STATE" 2>/dev/null
-        fi
         if echo 0 > "$bl/brightness" 2>/dev/null; then
-            log_line "screen off: backlight 0 (saved $(cat "$BACKLIGHT_STATE" 2>/dev/null) from $bl)"
+            log_line "screen off: backlight 0 ($bl)"
         else
             log_line "screen off: FAILED to write $bl/brightness"
         fi
         ;;
     on)
-        if [ ! -f "$BACKLIGHT_STATE" ]; then
-            return 0            # nothing saved: never off (or restored); silent no-op
-        fi
-        local orig
-        orig=$(cat "$BACKLIGHT_STATE" 2>/dev/null)
         if [ "$KIOSK_DRYRUN" = "1" ]; then
-            log_line "dryrun: screen on -- would restore backlight to '$orig' and clear $BACKLIGHT_STATE"
-            return 0
-        fi
-        bl=$(find_backlight)
-        if [ -n "$bl" ] && echo "$orig" > "$bl/brightness" 2>/dev/null; then
-            rm -f "$BACKLIGHT_STATE"
-            log_line "screen on: backlight restored to $orig"
+            log_line "dryrun: screen on -- backlight is left to the app (window brightness)"
         else
-            log_line "screen on: FAILED to restore $BACKLIGHT_STATE to $bl/brightness"
+            log_line "screen on: backlight left to the app (window brightness)"
         fi
         ;;
     *)
@@ -240,17 +230,6 @@ check_update() {
 # up without perceptible delay, cheap enough for a 24/7 kiosk.
 
 run_watchers() {
-    if [ -f "$BACKLIGHT_STATE" ]; then
-        # Post-reboot the backlight sits at the system default: a saved
-        # value from before the reboot is stale, drop it so a later "on"
-        # cannot restore a meaningless number.
-        if [ "$KIOSK_DRYRUN" = "1" ]; then
-            log_line "dryrun: would clear stale backlight state ($(cat "$BACKLIGHT_STATE" 2>/dev/null))"
-        else
-            log_line "boot: stale backlight state cleared ($(cat "$BACKLIGHT_STATE" 2>/dev/null))"
-            rm -f "$BACKLIGHT_STATE"
-        fi
-    fi
     while true; do
         check_update
         handle_screen_ctl

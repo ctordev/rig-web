@@ -14,7 +14,7 @@
 #                         needs KIOSK_ADB_TARGET=host:port of the tablet's
 #                         adb-tcp endpoint. The tablet must have adb-tcp
 #                         enabled: one-time "adb tcpip 5555" over USB, or
-#                         the tablet boot script (kiosk/deploy/99rigweb-kiosk)
+#                         the tablet boot script (shipped in the APK assets, installed on kiosk-mode entry)
 #                         keeps it on across reboots when rooted.
 #   ./build.sh shell             interactive shell inside the build container
 #
@@ -92,7 +92,7 @@ require_adb() {
         echo "It must be the tablet's adb-tcp endpoint as host:port, e.g.:" >&2
         echo "  KIOSK_ADB_TARGET=<tablet-ip>:5555 $0 deploy" >&2
         echo "Enable adb-tcp on the tablet once over USB: adb tcpip 5555" >&2
-        echo "(the tablet boot script kiosk/deploy/99rigweb-kiosk keeps it on across reboots when rooted)." >&2
+        echo "(the tablet boot script (assets/kiosk/99rigweb-kiosk) keeps it on across reboots when rooted)." >&2
         exit 1
     fi
     if ! command -v "$ADB" >/dev/null 2>&1; then
