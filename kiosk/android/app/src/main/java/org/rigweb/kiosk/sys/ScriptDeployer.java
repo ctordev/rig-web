@@ -2,6 +2,7 @@ package org.rigweb.kiosk.sys;
 
 import android.content.Context;
 import android.content.res.AssetManager;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -34,9 +35,19 @@ import java.util.Arrays;
  * the fixed package path carries no spaces, and the script names are
  * filtered to [A-Za-z0-9._-] before they reach the shell.
  *
+ * Liveness: the watcher loop refreshes a heartbeat file every 3 s poll
+ * (both shared-storage locations, mirroring the control-file protocol).
+ * An "ensure" pass treats a stale or missing heartbeat as a dead watcher
+ * and restarts it through su even when the installed bytes match, so a
+ * watcher that died at runtime is healed on the next app launch
+ * (acceptance finding C-3).
+ *
  * Threading: the sync work blocks on the su process (SuperSU may show
  * its grant prompt on screen), so {@link #deployAsync} runs it on a
- * background thread and posts the result to the main thread.
+ * background thread and posts the result to the main thread. Deploy and
+ * ensure passes are serialised through {@link #SYNC_LOCK}: two
+ * overlapping su runs could interleave their kill+start steps and leave
+ * duplicate watcher loops (acceptance finding C-2).
  */
 public final class ScriptDeployer {
 
@@ -50,11 +61,23 @@ public final class ScriptDeployer {
     static final String DAEMON_SCRIPT = "99rigweb-kiosk";
     /** Staging directory under filesDir for the extracted copies. */
     private static final String STAGE_DIR = "kiosk-deploy";
+    /** Heartbeat file the watcher loop refreshes on every 3 s poll. */
+    static final String HEARTBEAT_FILE = "kiosk-daemon.beat";
+    /**
+     * A beat older than this counts as a dead watcher: the 3 s loop gets
+     * ten missed beats before the app restarts it through su, so a slow
+     * storage device does not trigger a false restart.
+     */
+    static final long HEARTBEAT_MAX_AGE_MS = 30_000L;
+
+    /** Serialises deploy/ensure passes (see the class javadoc). */
+    private static final Object SYNC_LOCK = new Object();
 
     public interface Callback {
         /**
          * Called on the main thread. {@code changed} is true when su ran
-         * and installed the scripts (false for an up-to-date no-op).
+         * and did work (installed the scripts or restarted a dead
+         * watcher); false for an up-to-date no-op.
          */
         void onDone(boolean ok, boolean changed, String detail);
     }
@@ -78,7 +101,10 @@ public final class ScriptDeployer {
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-                final Result r = deploySync(app, onlyIfChanged);
+                final Result r;
+                synchronized (SYNC_LOCK) {
+                    r = deploySync(app, onlyIfChanged);
+                }
                 Log.i(TAG, "deploy: ok=" + r.ok + " changed=" + r.changed
                         + " detail=" + r.detail);
                 if (cb != null) {
@@ -121,8 +147,15 @@ public final class ScriptDeployer {
             return new Result(false, false,
                     "no scripts in assets/" + ASSET_DIR);
         }
-        if (onlyIfChanged && installedMatches(am, names)) {
-            return new Result(true, false, "up to date");
+        boolean bytesMatch = false;
+        if (onlyIfChanged) {
+            bytesMatch = installedMatches(am, names);
+            if (bytesMatch && heartbeatFresh(app)) {
+                return new Result(true, false, "up to date");
+            }
+            // Bytes may still differ (a new APK updated the asset) or the
+            // watcher may be dead (stale heartbeat); both paths below end
+            // in the su run, which installs and restarts in one go.
         }
         File stage = new File(app.getFilesDir(), STAGE_DIR);
         if (!stage.isDirectory() && !stage.mkdirs()) {
@@ -146,8 +179,15 @@ public final class ScriptDeployer {
             // directory is the app's private one, root can traverse it.
             out.setReadable(true, false);
         }
-        return runSu(buildSuCommand(stage.getAbsolutePath(), INITD_DIR,
+        Result r = runSu(buildSuCommand(stage.getAbsolutePath(), INITD_DIR,
                 names, DAEMON_SCRIPT));
+        if (r.ok && onlyIfChanged && bytesMatch) {
+            // The installed bytes already matched; su ran only to
+            // restart a watcher whose heartbeat went stale (C-3).
+            return new Result(true, true,
+                    "watcher restarted (stale heartbeat)");
+        }
+        return r;
     }
 
     /**
@@ -171,6 +211,56 @@ public final class ScriptDeployer {
             }
         }
         return names.length > 0;
+    }
+
+    /**
+     * True when the watcher loop is alive: the heartbeat file exists in
+     * one of the two shared-storage locations and was refreshed within
+     * HEARTBEAT_MAX_AGE_MS. The watcher (root) writes the beat on every
+     * 3 s poll; the app only stats it, so a root-only file mode does not
+     * matter. A missing or stale beat answers false and makes the ensure
+     * path restart the watcher through su even when the bytes match.
+     */
+    static boolean heartbeatFresh(Context app) {
+        File[] beats = beatFiles(app);
+        return heartbeatFresh(System.currentTimeMillis(), beats);
+    }
+
+    /** The two heartbeat locations the daemon refreshes, in protocol order. */
+    static File[] beatFiles(Context app) {
+        File[] out = new File[2];
+        try {
+            out[0] = new File(
+                    Environment.getExternalStorageDirectory(), HEARTBEAT_FILE);
+        } catch (Exception missing) {
+            out[0] = null;
+        }
+        try {
+            File dir = app.getExternalFilesDir(null);
+            out[1] = dir == null ? null : new File(dir, HEARTBEAT_FILE);
+        } catch (Exception missing) {
+            out[1] = null;
+        }
+        return out;
+    }
+
+    /**
+     * Pure freshness check over candidate beat files; null entries are
+     * skipped, a beat counts only when its mtime is within the age
+     * window (a future mtime from a clock jump does not count as fresh).
+     */
+    static boolean heartbeatFresh(long nowMs, File[] beats) {
+        for (int i = 0; i < beats.length; i++) {
+            File f = beats[i];
+            if (f == null || !f.isFile()) {
+                continue;
+            }
+            long age = nowMs - f.lastModified();
+            if (age >= 0 && age <= HEARTBEAT_MAX_AGE_MS) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Regular script names only: no hidden entries, no path separators. */

@@ -11,6 +11,9 @@
 | Метод | Путь | Назначение |
 |---|---|---|
 | GET | `/api/kiosk/state` | компактный снапшот для дашборда и экрана Страта (новый, см. ниже) |
+| GET | `/api/kiosk/history` | kiosk-проекция кольца графиков — seed для графиков киоска (новый) |
+| GET | `/api/kiosk/version` | манифест самообновления `{"versionCode":N,"versionName":"…"}` (новый) |
+| GET | `/api/kiosk/apk` | релизный APK из release-каталога рига; 404, пока релиз не выложен (новый) |
 | GET | `/api/history` | серверное кольцо графиков `{"points":[...]}` — seed для дашборд-графиков (существующий, тот же источник, чем питаются графики веб-дашборда) |
 | GET | `/api/models` | список моделей, `current`, `speeds` (существующий) |
 | POST | `/api/models/{id}/start` | старт модели → 202 (существующий) |
@@ -19,7 +22,7 @@
 
 Все мутации — существующие эндпоинты: они уже аудированы, закрыты гейтами
 (`RIG_WEB_POWER_ENABLED`, SameOriginWrites пропускает небраузерные
-клиенты). Единственный новый эндпоинт — только чтение.
+клиенты). Новые эндпоинты киоска — только чтение.
 
 ## GET /api/kiosk/state
 
@@ -94,14 +97,15 @@ payload для слабого Wi-Fi планшета, меньше парсин�
 {
   "live": {"state": "generating", "phase": "generating",
            "queued": 0, "running": 1,
-           "prompt_read": 1024, "prompt_total": 1024,
-           "generated": 123, "max_tokens": 900,
-           "elapsed_s": 5.2, "tok_s": 42.1, "tok_s_mean": 40.5,
-           "prefill_tok_s_mean": 1800.0, "reused": 700},
+           "prompt_tokens": 133729,
+           "prompt_read": null, "prompt_total": null,
+           "generated": 251, "max_tokens": 98304,
+           "elapsed_s": 3.3, "tok_s": 130.2, "tok_s_mean": 130.2,
+           "prefill_tok_s_mean": 2150.5, "reused": 130963},
   "instance": {"id": "…", "state": "ready", "server": "…",
-               "boot_time": 1734686400.0, "uptime_s": 3600},
+               "boot_time": 1734686400.0},
   "model": {"id": "…", "loaded": true, "context": 262144,
-            "parallel": 14},
+            "vision": true},
   "source": "nvml",
 
   "slots": [
@@ -117,9 +121,10 @@ payload для слабого Wi-Fi планшета, меньше парсин�
   ],
   "rates": {"answer_tok_s": 42.1, "answer_window_s": 5.0,
             "prefill_tok_s": 1800.0,
-            "output_tokens_server_counter": 999},
-  "totals": {"requests": 1234, "prompt_tokens": 567890,
-             "output_tokens": 424242},
+            "output_tokens_server_counter": 999,
+            "answer_mean_30s": 40.5, "pcie_mean_30s": 220.6},
+  "totals": {"since": 1734686400.0, "requests": 1234,
+             "prompt_tokens": 567890, "output_tokens": 424242},
   "recent": [
     {"id": "…", "time": 1734689983.0, "finish": "stop",
      "duration_s": 2.7, "prompt_tokens": 900, "reused": 700,
@@ -131,7 +136,8 @@ payload для слабого Wi-Fi планшета, меньше парсин�
                "ram": {"used": 75000000000, "total": 134000000000},
                "stages": [{"stage": 0, "layer_start": 0, "layer_end": 15,
                            "engine_ordinal": 0, "device_index": 0}],
-               "source": "nvml", "resolved": true},
+               "source": "nvml", "resolved": true,
+               "replica_devices": [], "replica_stages": []},
   "devices": [
     {"index": 0, "name": "V100-SXM2-32GB",
      "mem_used": 16000000000, "mem_total": 34300000000,
@@ -261,9 +267,10 @@ public final class Snapshot {
 ### Новые блоки для порта веб-дашборда (2026-12-20)
 
 ```java
-public static final class Totals {   // monitor.totals как есть
+public static final class Totals {   // monitor.totals как есть (since не читается)
     public final long promptTokens;   // 0 при null/отсутствии
     public final long requests;       // 0 при null/отсутствии
+    public final long outputTokens;   // 0 при null/отсутствии
 }
 
 public static final class Procs {
@@ -289,7 +296,8 @@ public static final class Proc {
 - `Disk`: `DiskTopProc[] top`, `DiskFs[] fs`
   (`DiskTopProc`: pid, cmd, readMibS, writeMibS;
   `DiskFs`: mount, device, fstype, freeGib, totalGib, pct);
-- `Rates`: `outputTokensServerCounter` (NaN при null);
+- `Rates`: `outputTokensServerCounter`, `answerMean30s`, `pcieMean30s`
+  (NaN при null — gap; полные блоки — выше);
 - `HistoryPoint`: `memAvailGiB`, `diskReadMibS`, `diskWriteMibS`,
   `diskIoPct`, `double[] gpuPcie` (rx+tx по точке, NaN — разрыв) и —
   волна 2026-12-20 (приёмка A-2/A-12/A-13) —
@@ -319,6 +327,12 @@ Live {
     String state, phase;                 // nullable
     int queued, running;
     long promptRead, promptTotal, generated, maxTokens, reused;
+    long promptTokens;                   // 0 при null
+    boolean promptTokensKnown;           // presence-флаги для ??-цепочки
+    boolean promptReadKnown;             // ctx-бара (web: prompt_tokens ??
+                                         // prompt_read ?? null): wire несёт
+                                         // prompt_tokens, а prompt_read/
+                                         // prompt_total в генерации — null
     double elapsedS, tokS, tokSMean, prefillTokS;
 }
 
@@ -350,23 +364,44 @@ QueueInfo {
 
 Instance {                               // monitor.instance как есть
     String id, state, server;            // nullable
-    double bootTime, uptimeS;            // NaN если null
+    double bootTime;                     // epoch-секунды, NaN если null
+    double uptimeS;                      // на wire отсутствует → всегда
+                                         // NaN; время аптайма UI считает
+                                         // как ts − bootTime
 }
 
 ModelInfo {                              // monitor.model как есть
     String id;                           // nullable
     boolean loaded;                      // false если ключа нет
     boolean loadedKnown;                 // presence-флаг
-    int context, parallel;
+    int context;
+    int parallel;                        // на wire отсутствует (у модели
+                                         // есть vision) → 0; карточки
+                                         // используют engine.parallel
 }
 
-Rates { double answerTokS, answerWindowS, prefillTokS; }
+Rates {
+    double answerTokS, answerWindowS, prefillTokS;
+    double outputTokensServerCounter;    // счётчик IO-реестра (NaN при null)
+    double answerMean30s, pcieMean30s;   // скользящее среднее 30 с,
+                                         // gap → NaN (волна offload
+                                         // 2026-12-20; секция /api/kiosk/history)
+}
 
 Topology {
     String mode, configuredSplit;        // nullable
     int[] selectedDevices;               // никогда не null
     int[] engineDevs;                    // никогда не null
     double ramUsed, ramTotal;            // bytes, NaN если null
+    Stage[] stages;                      // никогда не null; подсказка
+                                         // «stage N: слои X–Y → GPU D»
+    String source;                       // nullable; источник разрешения
+    boolean resolved;                    // топология вообще разрешена
+}
+
+Stage {
+    int stage, layerStart, layerEnd;
+    int engineOrdinal, deviceIndex;
 }
 
 MonitorDevice {
@@ -466,8 +501,8 @@ public final class RigClient {
 ```
 
 Поведение: полл `GET {base}/api/kiosk/state` раз в `Prefs.pollMs()`
-(по умолчанию 2000); таймауты connect 3 s / read 5 s; при ошибках —
-экспоненциальный backoff 2→4→…→15 с, успех сбрасывает; `onConnectionError`
+(по умолчанию 1000, `Prefs.DEFAULT_POLL_MS`); таймауты connect 3 s / read 5 s;
+при ошибках — экспоненциальный backoff 2→4→…→15 с, успех сбрасывает; `onConnectionError`
 вызывается на КАЖДУЮ ошибку (порог баннера — в UI); коллбэки действий
  маппят HTTP-коды: 2xx и `{ok: true}` (в т.ч. `{ok: true, fake: true}`)
  → `ok=true`; 400/403/404/409/502/503 и сетевые ошибки → `ok=false` с
@@ -510,6 +545,31 @@ seed (REQUIREMENTS 2.5): `fetchHistory` при старте и после вос
 далее буфер дополняется точками из живых polled-снапшотов (≤ 1 точка в
 секунду). Пропущенные сенсоры — `null` → в Java-модели `HistoryPoint`
 превращаются в `NaN` (разрыв линии, не ноль).
+
+## GET /api/kiosk/version и /api/kiosk/apk — самообновление киоска
+
+Пара эндпоинтов релизного каталога рига (`config.KIOSK_RELEASE_DIR`,
+`server/app.py`); клиент — `net/UpdateClient`:
+
+- `GET /api/kiosk/version` → `{"versionCode": N, "versionName": "…"}` —
+  самый новый versionCode, который держит риг. Каталог или манифест
+  отсутствуют → `{"versionCode": 0, "versionName": ""}` («нет
+  обновления»), а не 500.
+- `GET /api/kiosk/apk` → релизный APK
+  (`application/vnd.android.package-archive`); пока релиз не выложен —
+  404 `{"error": "no release staged"}`.
+
+Цикл клиента (только в активном киоск-режиме, не чаще раза в
+`CHECK_INTERVAL_MS` = 10 мин): versionCode рига больше локального →
+APK скачивается в cache и стейджится на внешнем хранилище как
+`kiosk-update.apk` (сначала запись под временным именем, потом
+`rename` — демон видит только полный файл; sidecar `kiosk-update.ver`
+с versionCode и URL рига защищает от повторной загрузки, пока
+стейдж не выбран). Root-демон (watcher boot-скрипта, job
+`kiosk-update.apk`) ставит APK молча (`pm install -r`) и поднимает
+`KioskActivity` обратно; при ошибке установки файл уезжает в
+`kiosk-update.apk.bad`. Привилегия установки живёт в boot-скрипте,
+приложение само ничего не устанавливает.
 
 ## Деплой по сети (adb over Wi-Fi)
 

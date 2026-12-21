@@ -190,22 +190,39 @@ EOF
         case "$mode" in
             debug)
                 APK="$DEBUG_OUTPUT"
+                BUILT="$DEBUG_APK"
                 ;;
             release)
                 APK="$RELEASE_OUTPUT"
+                BUILT="$RELEASE_APK"
                 ;;
             *)
                 echo "usage: $0 deploy [debug|release]" >&2
                 exit 2
                 ;;
         esac
-        if [ ! -f "$APK" ]; then
-            echo "==> $APK not found; building it first"
-            if [ "$mode" = "debug" ]; then
-                "$ROOT/build.sh" apk
+        # bin/ can drift from the gradle output: a bare
+        # "./build.sh gradle assembleDebug" updates app/build/outputs but
+        # not bin/, and deploy installs bin/. Sync bin/ from the gradle
+        # output (the source of truth) instead of silently shipping a
+        # stale artifact (acceptance finding C-1).
+        if [ ! -f "$BUILT" ]; then
+            if [ ! -f "$APK" ]; then
+                echo "==> no APK found; building it first"
+                if [ "$mode" = "debug" ]; then
+                    "$ROOT/build.sh" apk
+                else
+                    "$ROOT/build.sh" release
+                fi
             else
-                "$ROOT/build.sh" release
+                echo "warning: $BUILT not found; cannot verify freshness of" >&2
+                echo "warning: $(basename "$APK") against the gradle output;" >&2
+                echo "warning: installing it as-is" >&2
             fi
+        elif [ ! -f "$APK" ] || ! cmp -s "$APK" "$BUILT"; then
+            echo "==> syncing $(basename "$APK") from the gradle output"
+            mkdir -p "$(dirname "$APK")"
+            cp "$BUILT" "$APK"
         fi
         echo "==> connecting to $ADB_TARGET"
         for attempt in 1 2 3 4 5; do

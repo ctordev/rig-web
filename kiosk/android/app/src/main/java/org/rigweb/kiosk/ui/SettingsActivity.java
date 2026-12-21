@@ -638,25 +638,46 @@ public class SettingsActivity extends Activity
     /**
      * Writes the one-shot exit request for the tablet's root daemon: the
      * protocol is "file present = command" — the daemon puts the stock
-     * launcher back and removes the file. Best effort: when external
-     * storage is unavailable (no SD card, scoped storage on modern
-     * Android) the flag is still turned off and the dialog's adb text is
-     * the way back.
+     * launcher back and removes the file. The daemon watches both
+     * shared-storage locations (the boot script's DEKIOSK_REQ top-level
+     * and DEKIOSK_REQ_ALT under the app's external directory), so the
+     * app tries the same order and the first success wins (acceptance
+     * finding C-8: on targetSdk 29+ devices the top-level path is not
+     * writable and the request used to be lost). Best effort: when
+     * external storage is unavailable entirely the flag is still turned
+     * off and the dialog's adb text is the way back.
      */
     private boolean writeDekioskRequest() {
+        File ext = null;
         try {
-            File ext = Environment.getExternalStorageDirectory();
-            if (ext == null || !ext.canWrite()) {
-                return false;
-            }
-            File req = new File(ext, DEKIOSK_REQUEST_NAME);
-            if (req.exists()) {
-                return true;   // a request is already pending
-            }
-            return req.createNewFile();
-        } catch (Exception e) {
-            return false;
+            ext = Environment.getExternalStorageDirectory();
+        } catch (Exception missing) {
+            // no external storage reference at all; fall through
         }
+        File appDir = null;
+        try {
+            appDir = getExternalFilesDir(null);
+        } catch (Exception missing) {
+            // same
+        }
+        File[] dirs = {ext, appDir};
+        for (int i = 0; i < dirs.length; i++) {
+            if (dirs[i] == null) {
+                continue;
+            }
+            File req = new File(dirs[i], DEKIOSK_REQUEST_NAME);
+            try {
+                if (req.exists()) {
+                    return true;   // a request is already pending
+                }
+                if (req.createNewFile()) {
+                    return true;
+                }
+            } catch (Exception failure) {
+                Log.w(TAG, "dekiosk request: " + req + " failed: " + failure);
+            }
+        }
+        return false;
     }
 
     /**

@@ -29,6 +29,9 @@
 #    - kiosk-dekiosk: one-shot request (the app's "Выйти из режима
 #      киоска") -> find the disabled launcher package, pm enable it,
 #      start its HOME intent, remove the request, log.
+#    The loop also refreshes a heartbeat file (kiosk-daemon.beat) on
+#    every poll; the app treats a stale beat as a dead watcher and
+#    restarts the loop through su on its next launch.
 #
 #    Dry-run: KIOSK_DRYRUN=1 in the environment, or "dryrun:1" as the
 #    first line of the kiosk-dekiosk request file -- everything is
@@ -57,6 +60,14 @@ UPDATE_REQ=/sdcard/kiosk-update.apk
 # (its window brightness override drives the framework's own write).
 LOG=/sdcard/kiosk-daemon.log
 LOG_ALT=/data/local/tmp/kiosk-daemon.log
+# Heartbeat: the watcher loop refreshes both files on every 3 s poll;
+# the app (sys/ScriptDeployer) stats them on launch and restarts this
+# loop through su when the beat is stale or missing, so a watcher that
+# died at runtime is healed without a reboot (acceptance finding C-3).
+# The locations mirror the control-file protocol: the app tries the
+# top-level shared storage first, then its own external directory.
+BEAT=/sdcard/kiosk-daemon.beat
+BEAT_ALT=/sdcard/Android/data/org.rigweb.kiosk/files/kiosk-daemon.beat
 
 # Last processed screen-ctl content: keeps the 3 s poll from re-acting on
 # (or re-logging) an unchanged request.
@@ -231,6 +242,12 @@ check_update() {
 
 run_watchers() {
     while true; do
+        # Heartbeat for the app's script sync (sys/ScriptDeployer): a
+        # stale or missing beat means this loop is dead and the app
+        # restarts the watcher through su on its next launch. Best
+        # effort in both locations; the loop itself never depends on it.
+        date '+%s' > "$BEAT" 2>/dev/null
+        date '+%s' > "$BEAT_ALT" 2>/dev/null
         check_update
         handle_screen_ctl
         handle_dekiosk

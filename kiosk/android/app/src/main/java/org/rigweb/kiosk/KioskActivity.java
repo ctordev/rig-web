@@ -149,12 +149,20 @@ public class KioskActivity extends Activity {
         // The system scripts ride with the APK (user requirement
         // 2026-12-21): a new build updates the installed boot/daemon
         // script on the next launch in active kiosk mode. su runs only
-        // when the installed bytes differ from the bundled asset.
+        // when the installed bytes differ from the bundled asset or the
+        // watcher heartbeat is stale (a dead loop gets restarted).
         if (Prefs.kioskActive(this)) {
             ScriptDeployer.ensureAsync(this, new ScriptDeployer.Callback() {
                 @Override
                 public void onDone(boolean ok, boolean changed, String detail) {
-                    if (ok && changed) {
+                    if (!ok) {
+                        // Silence hides a broken system layer
+                        // (acceptance finding C-7): the enable flow in
+                        // Settings reports the same outcome with a toast.
+                        Toast.makeText(KioskActivity.this,
+                                R.string.settings_kiosk_scripts_ensure_failed,
+                                Toast.LENGTH_LONG).show();
+                    } else if (changed) {
                         Toast.makeText(KioskActivity.this,
                                 R.string.settings_kiosk_scripts_updated,
                                 Toast.LENGTH_SHORT).show();
