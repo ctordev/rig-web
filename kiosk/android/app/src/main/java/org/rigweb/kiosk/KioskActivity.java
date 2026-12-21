@@ -89,6 +89,27 @@ public class KioskActivity extends Activity {
             }
         });
 
+        // Quick panel (double-tap on the dashboard, user feature
+        // 2026-12-21): brightness and theme go through the same
+        // persisted values and the same window call the Settings screen
+        // uses, so every screen picks a change up on its next resume.
+        monitorView.setQuickListener(new MonitorView.QuickListener() {
+            @Override
+            public void onBrightness(float frac) {
+                UiCompat.applyBrightness(KioskActivity.this, frac);
+                Prefs.setBrightness(KioskActivity.this, frac);
+            }
+
+            @Override
+            public void onToggleTheme() {
+                String next = Prefs.THEME_LIGHT.equals(
+                        Prefs.theme(KioskActivity.this))
+                        ? Prefs.THEME_DARK : Prefs.THEME_LIGHT;
+                Prefs.setTheme(KioskActivity.this, next);
+                monitorView.setThemeMode(next);
+            }
+        });
+
         screenPolicy = new ScreenPolicy(this);
         updater = new UpdateClient(this);
         wifiMonitor = new WifiMonitor();

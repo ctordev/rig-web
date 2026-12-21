@@ -623,11 +623,11 @@ public final class Row3Panel {
             float barX = ix + fsMountW;
             float spaceW = fsPctW + Math.max(60f, 76f * u);
             float barW = Math.max(10f, rightX - spaceW - barX - 2f * fsBarH);
-            pTrack.setColor(theme.card2);
+            pTrack.setColor(theme.trackBg);
             pFill.setColor(barCol);
             Draw.bar(canvas, pTrack, pFill, barX, cy - fsBarH / 2f, barW,
                     fsBarH, Double.isNaN(f.pct) ? 0f : (float) (f.pct / 100.0),
-                    fsBarH / 2f);
+                    fsBarH / 2f, theme.border);
             sb1.setLength(0);
             Draw.fmtFixed(sb1, f.freeGib, 1);
             sb1.append(" / ");

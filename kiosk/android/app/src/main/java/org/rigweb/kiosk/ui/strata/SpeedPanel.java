@@ -319,12 +319,13 @@ public final class SpeedPanel {
         Draw.textRight(canvas, pText, sb2, spX + spW - geo.innerPad,
                 Draw.baseline(pText, spCtxHeadY));
 
-        pTrack.setColor(theme.card2);
+        pTrack.setColor(theme.trackBg);
         pFill.setColor(!Double.isNaN(pct) && pct >= 90.0
                 ? theme.errSolid : theme.accent);
         Draw.bar(canvas, pTrack, pFill, spX + geo.innerPad, spCtxBarY,
                 spW - 2 * geo.innerPad, geo.barH,
-                Double.isNaN(pct) ? -1f : (float) (pct / 100.0), geo.barH / 2f);
+                Double.isNaN(pct) ? -1f : (float) (pct / 100.0),
+                geo.barH / 2f, theme.border);
     }
 
     /**

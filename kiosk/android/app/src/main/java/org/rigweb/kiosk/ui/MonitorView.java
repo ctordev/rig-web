@@ -7,8 +7,10 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 import org.rigweb.kiosk.Prefs;
 import org.rigweb.kiosk.R;
@@ -30,6 +32,7 @@ import org.rigweb.kiosk.ui.dash.SpeedHost;
 import org.rigweb.kiosk.ui.dash.Row3Panel;
 import org.rigweb.kiosk.ui.dash.Ring;
 import org.rigweb.kiosk.ui.dash.Smooth;
+import org.rigweb.kiosk.ui.settings.SettingsInput;
 
 /**
  * Kiosk dashboard: a 1:1 port of the rig-web dashboard
@@ -90,6 +93,17 @@ public class MonitorView extends View implements Chrome,
         void onUserActivity();
     }
 
+    /** Quick-panel contract (double-tap overlay, user feature
+     *  2026-12-21): the kiosk shell applies the brightness (window +
+     *  Prefs) and swaps the persisted theme exactly like the Settings
+     *  screen does, so every screen picks a change up on its next
+     *  resume. */
+    public interface QuickListener {
+        void onBrightness(float frac);
+
+        void onToggleTheme();
+    }
+
     // ------------------------------------------------------------- history
 
     // The window can be 900 s and the server ticks at 0.5 s; 4 points per
@@ -114,6 +128,13 @@ public class MonitorView extends View implements Chrome,
     /** Auto-hide delay of the swipe-revealed nav panel (user decision
      *  2026-12-20: the panel hides when no button was pressed). */
     private static final long NAV_HIDE_MS = 5000L;
+    /** Double-tap window of the quick panel (user feature 2026-12-21):
+     *  the second stationary tap must land within this many ms of the
+     *  first (inclusive; ViewConfiguration-style timeout). */
+    private static final long DOUBLE_TAP_TIMEOUT_MS = 300L;
+    /** Auto-hide delay of the quick panel, restarted by every slider
+     *  move and theme tap so a slow drag is never cut mid-way. */
+    private static final long QUICK_HIDE_MS = 5000L;
     private static final long STALE_AFTER_SEC = 10L;
     /** Engine status pill states. */
     private static final int ST_CONNECTING = 0;
@@ -140,6 +161,10 @@ public class MonitorView extends View implements Chrome,
     private Theme theme;
     private NavListener navListener;
     private WakeListener wakeListener;
+    private QuickListener quickListener;
+    /** Live theme mode (Prefs-backed); the quick panel's toggle icon
+     *  shows the theme a tap switches TO (user feature 2026-12-21). */
+    private String themeMode;
     /** tablet charge for the CPU strip (sticky ACTION_BATTERY_CHANGED). */
     private final BatteryMonitor battery = new BatteryMonitor();
     /** Engine-idle dim (user feature 2026-12-21): the view feeds the
@@ -353,6 +378,36 @@ public class MonitorView extends View implements Chrome,
     private float downX;
     private float downY;
     private boolean swipeTracking;
+
+    // quick panel (double-tap, user feature 2026-12-21): brightness
+    // slider + theme toggle in one card, the nav panel's bottom slot —
+    // the two panels never share the screen. Same contract as the nav
+    // panel: dashboard gestures idle while it is up, auto-hide when
+    // idle. Geometry is computed in computeLayout like the nav panel's.
+    private boolean quickPanelVisible;
+    private boolean quickSliderDrag;
+    /** A multi-finger press never counts towards a double tap (the
+     *  three-finger settings hold owns those gestures). */
+    private boolean multiTouchGesture;
+    private final DoubleTapDetector doubleTap;
+    private float quickPanelX;
+    private float quickPanelY;
+    private float quickPanelW;
+    private float quickPanelH;
+    private float quickSliderX;
+    private float quickSliderW;
+    private float quickSliderCy;
+    private float quickTrackH;
+    private float quickThumbR;
+    private float quickBtnX;
+    private float quickBtnY;
+    private float quickBtnSize;
+    private float quickGlyphCx;
+    private float quickGlyphCy;
+    private float quickGlyphSize;
+    /** Live slider value in percent (Prefs-synced on show, updated by
+     *  the drag); the draw path only ever reads this field. */
+    private int quickBrightPct = -1;
 
     // ---- clamp scroll (acceptance P2-1): on small viewports the card stack
     // is content taller than the viewport, so a vertical drag scrolls it while
@@ -691,6 +746,13 @@ public class MonitorView extends View implements Chrome,
         pChartLine.setStrokeWidth(1.5f);
         pText.setTextAlign(Paint.Align.LEFT);
 
+        // Double-tap detection (quick panel, user feature 2026-12-21):
+        // the device-calibrated touch slop is the tap tolerance; the
+        // second tap of the pair may land twice as far from the first.
+        ViewConfiguration vc = ViewConfiguration.get(context);
+        doubleTap = new DoubleTapDetector(DOUBLE_TAP_TIMEOUT_MS,
+                vc.getScaledTouchSlop(), vc.getScaledTouchSlop() * 2f);
+
         strRunning = context.getString(R.string.status_running);
         strLoading = context.getString(R.string.status_loading);
         strStopped = context.getString(R.string.status_stopped);
@@ -818,7 +880,8 @@ public class MonitorView extends View implements Chrome,
             pGpuPcieFill[i] = new Path();
         }
 
-        theme = Theme.get(Prefs.theme(context));
+        themeMode = Prefs.theme(context);
+        theme = Theme.get(themeMode);
         // chart window lives in Settings now (toolbar removed 2026-12-20)
         setWindowIndex(Prefs.chartWindow(context));
         applyTheme();
@@ -836,6 +899,7 @@ public class MonitorView extends View implements Chrome,
         ui.removeCallbacks(chartTick);
         ui.removeCallbacks(settingsHold);
         ui.removeCallbacks(navHide);
+        ui.removeCallbacks(quickHide);
         chartRunning = false;
         battery.unregister(getContext());
         super.onDetachedFromWindow();
@@ -850,6 +914,7 @@ public class MonitorView extends View implements Chrome,
         if (visibility == VISIBLE) {
             startChartTick();
             hideNavPanel();
+            hideQuickPanel();
         }
     }
 
@@ -934,6 +999,7 @@ public class MonitorView extends View implements Chrome,
 
     /** "dark" / "light": swaps the palette; geometry is untouched. */
     public void setThemeMode(String mode) {
+        themeMode = mode;
         theme = Theme.get(mode);
         applyTheme();
         invalidate();
@@ -947,14 +1013,18 @@ public class MonitorView extends View implements Chrome,
         wakeListener = l;
     }
 
+    public void setQuickListener(QuickListener l) {
+        quickListener = l;
+    }
+
     // ------------------------------------------------------------ theming
 
     private void applyTheme() {
         pCard.setColor(theme.panel);
         pBorder.setColor(theme.border);
         pText.setColor(theme.text);
-        pTrack.setColor(theme.card2);       // bar tracks
-        pGpuTrack.setColor(theme.bgSoft);   // GPU side-bar grooves (--bg-soft)
+        pTrack.setColor(theme.trackBg);     // bar tracks: one gray, both orientations
+        pGpuTrack.setColor(theme.trackBg);  // GPU grooves share it (user 2026-12-21)
         pFill.setColor(theme.accent);
         pGrid.setColor(theme.borderSoft);   // chart gridlines
         cFillGreen = withAlpha(theme.ok, FILL_ALPHA);
@@ -1718,8 +1788,38 @@ public class MonitorView extends View implements Chrome,
         footerMidY = footerTextY - fTiny * 0.4f;
         footerBarW = Math.min(mainW * 0.16f, 130f * u);
 
-        // ---- swipe nav panel: Models | Strata | Settings pills in a rounded
-        // card, centered above the footer (drawn only while visible)
+        // ---- quick panel (double-tap, user feature 2026-12-21): the
+        // nav panel's bottom slot, the two never share the screen. Both
+        // popup panels share ONE height (user correction 2026-12-21: the
+        // brightness panel keeps its original generous strip and the nav
+        // panel grows to match it — compacting the brightness panel was
+        // the opposite of the request). The slider mirrors the settings
+        // screen (track, accent fill, thumb with a panel-coloured ring);
+        // the theme button is a chip-radius square on the right; the bulb
+        // glyph labels the slider on the left (user 2026-12-21: the sun
+        // glyph was confused with the theme button's sun).
+        quickPanelH = Math.max(44f, 56f * u);
+        quickPanelW = Math.min(w - 2f * pad, 460f * u);
+        quickPanelX = (w - quickPanelW) / 2f;
+        quickPanelY = footerY - quickPanelH - gap;
+        float qPad = Math.max(10f, 14f * u);
+        float qGap = Math.max(10f, 12f * u);
+        quickBtnSize = Math.max(30f, 36f * u);
+        quickBtnX = quickPanelX + quickPanelW - qPad - quickBtnSize;
+        quickBtnY = quickPanelY + (quickPanelH - quickBtnSize) / 2f;
+        quickGlyphSize = Math.max(16f, 20f * u);
+        quickGlyphCx = quickPanelX + qPad + quickGlyphSize / 2f;
+        quickGlyphCy = quickPanelY + quickPanelH / 2f;
+        quickTrackH = Math.max(5f, 5f * u);
+        quickThumbR = Math.max(8f, 10f * u);
+        quickSliderX = quickGlyphCx + quickGlyphSize / 2f + qGap;
+        quickSliderW = Math.max(40f, quickBtnX - qGap - quickSliderX);
+        quickSliderCy = quickPanelY + quickPanelH / 2f;
+
+        // ---- swipe nav panel: Models | Strata | Settings pills in a
+        // rounded card, centered above the footer (drawn only while
+        // visible); the SAME height as the quick panel — one popup size
+        // for both slots.
         navBtnPadX = Math.max(8f, 12f * u);
         float btnGap = Math.max(6f, 10f * u);
         pText.setTextSize(fLabel);
@@ -1733,7 +1833,7 @@ public class MonitorView extends View implements Chrome,
         }
         buttonsW += 2 * btnGap;
         navPanelW = buttonsW + 2 * navBtnPadX;
-        navPanelH = Math.max(24f, 34f * u);
+        navPanelH = quickPanelH;
         navPanelX = (w - navPanelW) / 2f;
         navPanelY = footerY - navPanelH - gap;
         float bx = navPanelX + navBtnPadX;
@@ -1741,6 +1841,7 @@ public class MonitorView extends View implements Chrome,
             navBtnX[i] = bx;
             bx += navBtnW[i] + btnGap;
         }
+
         // every cached chart number moved: layers rebake on the next draw
         invalidateChartLayers(true);
         // P2-1: the content bottom (and with it the scroll clamp) moved too
@@ -1833,6 +1934,12 @@ public class MonitorView extends View implements Chrome,
             pText.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(msgWaiting, getWidth() / 2f, getHeight() / 2f, pText);
             pText.setTextAlign(Paint.Align.LEFT);
+            // the quick panel is a control surface: it stays drawn even
+            // while the dashboard waits for its first snapshot (the nav
+            // panel does not — it is a transient gesture result)
+            if (quickPanelVisible) {
+                drawQuickPanel(canvas);
+            }
             return;
         }
         cpuPanel.draw(canvas, s, theme, cpuAvgLive, battery);
@@ -1847,6 +1954,9 @@ public class MonitorView extends View implements Chrome,
         canvas.restore();
         if (navPanelVisible) {
             drawNavPanel(canvas);
+        }
+        if (quickPanelVisible) {
+            drawQuickPanel(canvas);
         }
         drawScrollIndicator(canvas);
         // every layer had its chance to bake this frame; the waiting-screen
@@ -2279,7 +2389,7 @@ public class MonitorView extends View implements Chrome,
             float frac = !Double.isNaN(cp.pct) ? (float) (cp.pct / 100.0) : 0f;
             pFill.setColor(theme.accent);
             Draw.bar(canvas, pTrack, pFill, lx, footerMidY - barH / 2f,
-                    footerBarW, barH, frac, barH / 2f);
+                    footerBarW, barH, frac, barH / 2f, theme.border);
             sb2.setLength(0);
             if (Double.isNaN(cp.pct)) {
                 sb2.append(Draw.DASH);      // no "—%" next to an empty bar
@@ -2296,9 +2406,11 @@ public class MonitorView extends View implements Chrome,
     }
 
     /** Swipe-revealed nav panel: Models | Strata | Settings pills in a
-     *  rounded card above the footer; auto-hides when no button is pressed. */
+     *  rounded card above the footer; auto-hides when no button is
+     *  pressed. Amber popup frame shared with the quick panel (user
+     *  2026-12-21: popups must not blend into the background). */
     private void drawNavPanel(Canvas canvas) {
-        pBorder.setColor(theme.border);
+        pBorder.setColor(theme.warn);
         pBorder.setStrokeWidth(borderW);
         Draw.card(canvas, pCard, pBorder, navPanelX, navPanelY, navPanelW,
                 navPanelH, chipRadius(navPanelH), borderW);
@@ -2356,6 +2468,121 @@ public class MonitorView extends View implements Chrome,
         }
     };
 
+    /**
+     * Quick panel (double-tap, user feature 2026-12-21): brightness
+     * slider + theme toggle button in one compact strip above the
+     * footer — the nav panel's visual grammar (card frame, chip radius,
+     * shared paints), with the amber popup frame so the overlay never
+     * blends into the background (user 2026-12-21). The slider mirrors
+     * the settings screen (track, accent fill, thumb with a
+     * panel-coloured ring); the button shows the icon of the theme a
+     * tap switches TO (sun while dark, moon while light). Zero
+     * allocations in the draw path: the only reads are the cached
+     * geometry fields and quickBrightPct.
+     */
+    private void drawQuickPanel(Canvas canvas) {
+        // amber popup frame: warn token — bright amber on dark, deep
+        // amber on light; the nav panel carries the same rim (one popup
+        // slot, one grammar)
+        pBorder.setColor(theme.warn);
+        pBorder.setStrokeWidth(borderW);
+        Draw.card(canvas, pCard, pBorder, quickPanelX, quickPanelY,
+                quickPanelW, quickPanelH, chipRadius(quickPanelH), borderW);
+        // bulb glyph: static affordance labelling the slider
+        pText.setColor(theme.textDim);
+        Draw.iconBulb(canvas, pText, quickGlyphCx, quickGlyphCy,
+                quickGlyphSize);
+        // slider track + fill (the settings screen's 5..100 % mapping)
+        float frac = quickBrightPct / 100f;
+        pTrack.setColor(theme.trackBg);
+        pFill.setColor(theme.accent);
+        Draw.bar(canvas, pTrack, pFill, quickSliderX,
+                quickSliderCy - quickTrackH / 2f, quickSliderW, quickTrackH,
+                frac, quickTrackH / 2f, theme.border);
+        // thumb + its panel-coloured ring (SettingsChrome rhythm)
+        float thumbCx = quickSliderX + quickSliderW * frac;
+        pFill.setColor(theme.accent);
+        canvas.drawCircle(thumbCx, quickSliderCy, quickThumbR, pFill);
+        pBorder.setColor(theme.panel);
+        pBorder.setStrokeWidth(Math.max(2f, 2f * u));
+        canvas.drawCircle(thumbCx, quickSliderCy, quickThumbR, pBorder);
+        pBorder.setStrokeWidth(borderW);
+        // theme toggle button: slot-coloured chip + the target icon,
+        // amber-rimmed so the control reads against the panel
+        pCard.setColor(theme.card2);
+        pBorder.setColor(theme.warn);
+        pBorder.setStrokeWidth(borderW);
+        Draw.card(canvas, pCard, pBorder, quickBtnX, quickBtnY,
+                quickBtnSize, quickBtnSize, chipRadius(quickBtnSize), borderW);
+        float iconCx = quickBtnX + quickBtnSize / 2f;
+        float iconCy = quickBtnY + quickBtnSize / 2f;
+        float iconSize = quickBtnSize * 0.62f;
+        pText.setColor(theme.text);
+        if (Prefs.THEME_LIGHT.equals(themeMode)) {
+            Draw.iconMoon(canvas, pText, iconCx, iconCy, iconSize);
+        } else {
+            Draw.iconSun(canvas, pText, iconCx, iconCy, iconSize);
+        }
+    }
+
+    /** Double-tap opened the quick panel (user feature 2026-12-21):
+     *  the nav panel steps aside — one bottom panel at a time — and the
+     *  slider starts from the persisted brightness. */
+    private void showQuickPanel() {
+        hideNavPanel();
+        quickPanelVisible = true;
+        quickBrightPct = Math.round(Prefs.brightness(getContext()) * 100f);
+        scheduleQuickHide();
+        invalidate();
+    }
+
+    private void hideQuickPanel() {
+        quickPanelVisible = false;
+        quickSliderDrag = false;
+        ui.removeCallbacks(quickHide);
+        invalidate();
+    }
+
+    /** Restarts the auto-hide timer (every interaction pushes it back,
+     *  so a slow slider drag is never cut mid-way). */
+    private void scheduleQuickHide() {
+        ui.removeCallbacks(quickHide);
+        ui.postDelayed(quickHide, QUICK_HIDE_MS);
+    }
+
+    private final Runnable quickHide = new Runnable() {
+        @Override
+        public void run() {
+            quickPanelVisible = false;
+            quickSliderDrag = false;
+            invalidate();
+        }
+    };
+
+    /**
+     * Quick-panel slider drag: the settings screen's 5..100 % mapping
+     * (SettingsInput.clampPct — one source for the scale), applied
+     * through the listener only when the rounded percent changed, so a
+     * still thumb never re-fires.
+     */
+    private void applyQuickSlider(float x) {
+        float frac = (x - quickSliderX) / quickSliderW;
+        if (frac < 0f) {
+            frac = 0f;
+        } else if (frac > 1f) {
+            frac = 1f;
+        }
+        int pct = SettingsInput.clampPct(Math.round(5f + frac * 95f));
+        scheduleQuickHide();
+        if (pct == quickBrightPct) {
+            return;
+        }
+        quickBrightPct = pct;
+        if (quickListener != null) {
+            quickListener.onBrightness(pct / 100f);
+        }
+    }
+
     // --------------------------------------------------------------- touch
 
     @Override
@@ -2373,6 +2600,35 @@ public class MonitorView extends View implements Chrome,
             idleDim.touch();
             float x = e.getX();
             float y = e.getY();
+            if (quickPanelVisible) {
+                // quick panel wins while it is up: the theme button
+                // fires on down, the slider zone starts a drag (a tap
+                // on the track jumps the thumb, like Settings), any
+                // other touch closes the panel — dashboard gestures
+                // stay idle while it is up, the nav panel's contract.
+                if (x >= quickBtnX && x <= quickBtnX + quickBtnSize
+                        && y >= quickBtnY && y <= quickBtnY + quickBtnSize) {
+                    if (quickListener != null) {
+                        quickListener.onToggleTheme();
+                    }
+                    scheduleQuickHide();
+                    return true;
+                }
+                // the drag band never leaves the compact panel: a tap
+                // just outside it still closes the panel
+                float sliderBand = Math.min(Math.max(16f, 20f * u),
+                        quickPanelH / 2f);
+                if (x >= quickSliderX - quickThumbR
+                        && x <= quickSliderX + quickSliderW + quickThumbR
+                        && y >= quickSliderCy - sliderBand
+                        && y <= quickSliderCy + sliderBand) {
+                    quickSliderDrag = true;
+                    applyQuickSlider(x);
+                    return true;
+                }
+                hideQuickPanel();
+                return true;
+            }
             if (navPanelVisible) {
                 // panel buttons win while the panel is up
                 if (y >= navPanelY && y <= navPanelY + navPanelH) {
@@ -2399,13 +2655,22 @@ public class MonitorView extends View implements Chrome,
             swipeTracking = !navPanelVisible;
             scrollTracking = false;
             settingsFingers = 1;
+            multiTouchGesture = false;
+            doubleTap.down(x, y);
             return true;
         }
         if (action == MotionEvent.ACTION_MOVE) {
+            if (quickPanelVisible) {
+                if (quickSliderDrag) {
+                    applyQuickSlider(e.getX());
+                }
+                return true;
+            }
             if (navPanelVisible) {
                 // panel up: its buttons were handled on down, gestures idle
                 return true;
             }
+            doubleTap.move(e.getX(), e.getY());
             // dominant-axis arbitration (acceptance P2-1): a horizontal
             // swipe reveals the nav panel (user decision 2026-12-20), a
             // vertical drag scrolls the content; until one axis wins the
@@ -2443,6 +2708,10 @@ public class MonitorView extends View implements Chrome,
             return true;
         }
         if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            // the three-finger settings hold owns multi-finger presses:
+            // they never count towards a double tap
+            multiTouchGesture = true;
+            doubleTap.reset();
             settingsFingers++;
             if (settingsFingers >= 3) {
                 // alternative settings gesture: three-finger hold (ARCHITECTURE)
@@ -2462,6 +2731,28 @@ public class MonitorView extends View implements Chrome,
             }
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (quickPanelVisible) {
+                // the drag ended (or was cancelled): push the auto-hide
+                // back so the panel survives the gesture's aftermath
+                quickSliderDrag = false;
+                if (action == MotionEvent.ACTION_UP) {
+                    scheduleQuickHide();
+                }
+                return true;
+            }
+            // a stationary single-finger press is a tap candidate: the
+            // double-tap detector decides whether it opens the quick
+            // panel (user feature 2026-12-21). Swipes, scrolls and
+            // multi-finger holds are excluded by the tracking flags.
+            boolean tapCandidate = action == MotionEvent.ACTION_UP
+                    && swipeTracking && !scrollTracking && !multiTouchGesture;
+            boolean doubleTapNow = false;
+            if (tapCandidate && !doubleTap.moved()) {
+                doubleTapNow = doubleTap.up(SystemClock.uptimeMillis(),
+                        e.getX(), e.getY());
+            } else {
+                doubleTap.reset();
+            }
             swipeTracking = false;
             scrollTracking = false;
             settingsFingers = 0;
@@ -2469,6 +2760,10 @@ public class MonitorView extends View implements Chrome,
                 settingsPressing = false;
                 ui.removeCallbacks(settingsHold);
             }
+            if (doubleTapNow) {
+                showQuickPanel();
+            }
+            return true;
         }
         return super.onTouchEvent(e);
     }

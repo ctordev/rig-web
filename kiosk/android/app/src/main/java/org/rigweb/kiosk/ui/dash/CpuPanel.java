@@ -168,7 +168,7 @@ public final class CpuPanel {
         pFill.setColor(theme.blue);
         Draw.bar(canvas, pTrack, pFill, cpuBarX, cpuBarY, cpuBarW, barH,
                 Double.isNaN(load) ? -1f : clamp01((float) load) / 100f,
-                barH / 2f);
+                barH / 2f, theme.border);
 
         pText.setColor(theme.text);
         pText.setTextSize(fLabel);
@@ -191,7 +191,8 @@ public final class CpuPanel {
             int tempCol = theme.tempLut[Theme.tempBucket(temp)];
             pFill.setColor(tempCol);
             Draw.bar(canvas, pTrack, pFill, tempBarX, cpuBarY, tempBarW, barH,
-                    frac < 0f ? 0f : (frac > 1f ? 1f : frac), barH / 2f);
+                    frac < 0f ? 0f : (frac > 1f ? 1f : frac), barH / 2f,
+                    theme.border);
             pText.setColor(tempCol);
             pText.setTypeface(ScreenFonts.bold());
             Draw.text(canvas, pText, sbStat(temp, 0, " °C"), tempValX,
@@ -223,7 +224,7 @@ public final class CpuPanel {
             }
             pFill.setColor(col);
             Draw.bar(canvas, pTrack, pFill, batBarX, cpuBarY, batBarW, barH,
-                    pct / 100f, barH / 2f);
+                    pct / 100f, barH / 2f, theme.border);
             pText.setColor(theme.text);
             pText.setTextSize(fLabel);
             pText.setTypeface(ScreenFonts.bold());

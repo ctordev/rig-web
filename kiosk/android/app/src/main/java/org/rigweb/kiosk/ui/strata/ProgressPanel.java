@@ -480,7 +480,7 @@ public final class ProgressPanel {
         // the track is always there (web: the row must not grow mid-flight);
         // the web fill is the .progress accent→violet gradient — solid accent
         // here (the kiosk bar convention; no per-frame shader allocation)
-        pTrack.setColor(theme.card2);
+        pTrack.setColor(theme.trackBg);
         pFill.setColor(theme.accent);
         int bar = -1;
         if ("reading".equals(state) && readPct >= 0) {
@@ -490,7 +490,7 @@ public final class ProgressPanel {
             bar = genPct;
         }
         Draw.bar(canvas, pTrack, pFill, bodyX, barY, bodyW, geo.barH,
-                bar < 0 ? -1f : bar / 100f, geo.barH / 2f);
+                bar < 0 ? -1f : bar / 100f, geo.barH / 2f, theme.border);
         // row separator (web .task-row border-bottom: --border-soft; the
         // last row keeps none)
         if (!lastRow) {

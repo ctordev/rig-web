@@ -39,8 +39,17 @@ public final class Theme {
     public final int border;
     /** Soft border: chart gridlines, table hairlines (--border-soft). */
     public final int borderSoft;
-    /** Sunken surface: bar tracks, the GPU side-bar grooves (--bg-soft). */
-    public final int bgSoft;
+    /** Bar tracks — ONE identical gray for every orientation (user
+     *  decision 2026-12-21, supersedes the web split --track-bg /
+     *  --bg-soft): horizontal bars (CPU, context, disk, progress,
+     *  sliders) and the vertical GPU grooves. Dark #24282C (a touch
+     *  darker than the old --track-bg grey, a touch lighter than the
+     *  old --bg-soft black), light #EBEDEF (the midpoint of the two
+     *  old greys, visible over the white panel). card2 is NOT a
+     *  substitute: on the dark palette it sits ~3 % above the panel
+     *  and the track reads as no track at all (user bug 2026-12-21,
+     *  BOARD D-1). */
+    public final int trackBg;
 
     // ----------------------------------------------------------------- inks
 
@@ -119,7 +128,7 @@ public final class Theme {
     public final int heatFillAlpha;
 
     private Theme(int bg, int panel, int card2, int border, int borderSoft,
-                  int bgSoft,
+                  int trackBg,
                   int text, int textDim, int textFaint,
                   int accent, int accentText, int accentTint,
                   int ok, int warn, int warnText, int warnTint,
@@ -134,7 +143,7 @@ public final class Theme {
         this.card2 = card2;
         this.border = border;
         this.borderSoft = borderSoft;
-        this.bgSoft = bgSoft;
+        this.trackBg = trackBg;
         this.text = text;
         this.textDim = textDim;
         this.textFaint = textFaint;
@@ -170,7 +179,7 @@ public final class Theme {
      */
     public static final Theme DARK = new Theme(
             0xFF0E1113, 0xFF161A1D, 0xFF1D2226, 0xFF2A3036, 0xFF22272C,
-            0xFF0A0C0E,
+            0xFF24282C,
             0xFFEEF1F3, 0xFFC7CDD3, 0xFF8E979F,
             0xFF34D399, 0xFF4ADE80, 0x1F34D399,
             0xFF34D399, 0xFFF5B53D, 0xFFF5B53D, 0x21F5B53D,
@@ -191,7 +200,7 @@ public final class Theme {
      */
     public static final Theme LIGHT = new Theme(
             0xFFF9FAFB, 0xFFFFFFFF, 0xFFF4F6F8, 0xFFDEE5EE, 0xFFE8ECF1,
-            0xFFEEF1F4,
+            0xFFEBEDEF,
             0xFF221E1F, 0xFF454E59, 0xFF6F6F6F,
             0xFF10B981, 0xFF0C8A60, 0xFFECFDF5,
             0xFF10B981, 0xFFD97706, 0xFFD97706, 0x24D97706,

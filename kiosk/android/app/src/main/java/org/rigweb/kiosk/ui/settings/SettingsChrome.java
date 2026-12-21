@@ -134,11 +134,11 @@ public final class SettingsChrome {
     public void drawSlider(Canvas canvas, Theme theme, float frac) {
         float sliderCy = sections.sliderCy;
         float trackH = 5f * sections.u;
-        pTrack.setColor(theme.card2);
+        pTrack.setColor(theme.trackBg);
         pFill.setColor(theme.accent);
         Draw.bar(canvas, pTrack, pFill, sections.sliderX,
                 sliderCy - trackH / 2f, sections.sliderW, trackH, frac,
-                trackH / 2f);
+                trackH / 2f, theme.border);
         float thumbCx = sections.sliderX + sections.sliderW * frac;
         pThumb.setColor(theme.accent);
         canvas.drawCircle(thumbCx, sliderCy, 7f * sections.u, pThumb);

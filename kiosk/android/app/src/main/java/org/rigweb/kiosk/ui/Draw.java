@@ -132,10 +132,32 @@ public final class Draw {
      * Horizontal bar: track + fill for {@code frac} clamped to [0, 1].
      * The fill is skipped entirely at ~zero so idle bars stay clean.
      */
+    /** Scratch stroke paint for the bar outline (single-threaded draw
+     *  path, like {@link #sRound}). */
+    private static final Paint sBarStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+
     public static void bar(Canvas c, Paint track, Paint fill,
                            float x, float y, float w, float h,
                            float frac, float radius) {
+        bar(c, track, fill, x, y, w, h, frac, radius, 0);
+    }
+
+    /** The same bar with an optional barely-visible outline around the
+     *  track (strokeCol 0 = none). User decision 2026-12-21: the outline
+     *  reads the border token (user correction 2026-12-21: borderSoft
+     *  sits 1–3 steps from the track in both themes and read as no
+     *  outline at all; border gives a barely-visible edge that is
+     *  actually there). */
+    public static void bar(Canvas c, Paint track, Paint fill,
+                           float x, float y, float w, float h,
+                           float frac, float radius, int strokeCol) {
         Draw.roundRect(c, track, x, y, x + w, y + h, radius, radius);
+        if (strokeCol != 0) {
+            sBarStroke.setColor(strokeCol);
+            sBarStroke.setStyle(Paint.Style.STROKE);
+            sBarStroke.setStrokeWidth(1f);
+            Draw.roundRect(c, sBarStroke, x, y, x + w, y + h, radius, radius);
+        }
         float f = frac;
         if (f < 0f) {
             f = 0f;
@@ -157,7 +179,22 @@ public final class Draw {
     public static void vbar(Canvas c, Paint track, Paint fill,
                             float x, float yTop, float w, float h,
                             float frac, float radius) {
+        vbar(c, track, fill, x, yTop, w, h, frac, radius, 0);
+    }
+
+    /** The same vertical bar with the optional barely-visible track
+     *  outline (strokeCol 0 = none; see {@link #bar}). */
+    public static void vbar(Canvas c, Paint track, Paint fill,
+                            float x, float yTop, float w, float h,
+                            float frac, float radius, int strokeCol) {
         Draw.roundRect(c, track, x, yTop, x + w, yTop + h, radius, radius);
+        if (strokeCol != 0) {
+            sBarStroke.setColor(strokeCol);
+            sBarStroke.setStyle(Paint.Style.STROKE);
+            sBarStroke.setStrokeWidth(1f);
+            Draw.roundRect(c, sBarStroke, x, yTop, x + w, yTop + h,
+                    radius, radius);
+        }
         if (frac < 0f) {
             return;
         }
@@ -178,6 +215,13 @@ public final class Draw {
 
     private static final Path sChipIcon = new Path();
     private static final Path sBoltIcon = new Path();
+    private static final Path sSunIcon = new Path();
+    private static final Path sMoonIcon = new Path();
+    private static final Path sBulbIcon = new Path();
+    /** Scratch oval for {@link Path#arcTo(RectF, float, float)} during
+     *  the static path construction (the crescent and the bulb glass);
+     *  kept off the draw path like {@link #sRound}. */
+    private static final RectF sMoonArc = new RectF();
 
     /** API 19 has no Path.addRoundRect (API 21+): the rounded rect is
      *  built from lines and quads, which exist since API 1. */
@@ -222,6 +266,44 @@ public final class Draw {
         sBoltIcon.lineTo(12.5f, 6.5f);
         sBoltIcon.lineTo(9f, 6.5f);
         sBoltIcon.close();
+        // Sun icon (quick-panel brightness glyph / switch-to-light
+        // theme): stroked centre circle + eight rays, unit 16x16.
+        sSunIcon.addCircle(8f, 8f, 3.1f, Path.Direction.CW);
+        for (int k = 0; k < 8; k++) {
+            double a = Math.PI / 4.0 * k;
+            float cx = (float) Math.cos(a);
+            float cy = (float) Math.sin(a);
+            sSunIcon.moveTo(8f + cx * 4.8f, 8f + cy * 4.8f);
+            sSunIcon.lineTo(8f + cx * 6.6f, 8f + cy * 6.6f);
+        }
+        // Moon icon (quick-panel switch-to-dark theme): the crescent is
+        // ONE filled path — the outer arc and the concave bite arc meet
+        // at the tips — so no background-coloured "bite" circle is
+        // needed and the icon works on any backdrop. The angles come
+        // from the two defining circles: outer centre (7.5, 8.5) r 5.6,
+        // bite centre (10.3, 5.7) r 5.0; their intersection points are
+        // (6.03, 3.10) and (12.90, 9.97).
+        sMoonIcon.moveTo(6.03f, 3.1f);
+        sMoonArc.set(1.9f, 2.9f, 13.1f, 14.1f);
+        sMoonIcon.arcTo(sMoonArc, 254.8f, -239.6f);
+        sMoonArc.set(5.3f, 0.7f, 15.3f, 10.7f);
+        sMoonIcon.arcTo(sMoonArc, 58.6f, 152.7f);
+        sMoonIcon.close();
+        // Bulb icon (quick-panel brightness glyph, user 2026-12-21:
+        // the slider's sun was confused with the theme button's sun):
+        // the glass arc over the top, two neck lines and the screw
+        // base — unit 16x16, stroked like the sun. The glass circle is
+        // centre (8, 6.5) r 3.5; the neck lines meet it at 110°/70°
+        // ((6.80, 9.79) and (9.20, 9.79)).
+        sBulbIcon.moveTo(6.8f, 11.5f);
+        sBulbIcon.lineTo(6.8f, 9.79f);
+        sMoonArc.set(4.5f, 3.0f, 11.5f, 10.0f);
+        sBulbIcon.arcTo(sMoonArc, 110f, 320f);
+        sBulbIcon.lineTo(9.2f, 11.5f);
+        sBulbIcon.moveTo(6.6f, 11.5f);
+        sBulbIcon.lineTo(9.4f, 11.5f);
+        sBulbIcon.moveTo(7.2f, 13.1f);
+        sBulbIcon.lineTo(8.8f, 13.1f);
     }
 
     /** Chip icon (memory bar): stroked square with pin ticks, unit 16x16.
@@ -256,6 +338,56 @@ public final class Draw {
         c.restore();
         p.setStyle(prevStyle);
         p.setStrokeWidth(prevW);
+    }
+
+    /** Sun icon (quick-panel brightness glyph / switch-to-light theme):
+     *  stroked centre circle + eight rays, unit 16x16 (paint restored,
+     *  as iconChip). */
+    public static void iconSun(Canvas c, Paint p, float cx, float cy, float size) {
+        float s = size / 16f;
+        Paint.Style prevStyle = p.getStyle();
+        float prevW = p.getStrokeWidth();
+        c.save();
+        c.translate(cx - size / 2f, cy - size / 2f);
+        c.scale(s, s);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.3f / s);
+        c.drawPath(sSunIcon, p);
+        c.restore();
+        p.setStyle(prevStyle);
+        p.setStrokeWidth(prevW);
+    }
+
+    /** Bulb icon (quick-panel brightness glyph): stroked glass arc +
+     *  neck + screw base, unit 16x16 (paint restored, as iconSun). */
+    public static void iconBulb(Canvas c, Paint p, float cx, float cy, float size) {
+        float s = size / 16f;
+        Paint.Style prevStyle = p.getStyle();
+        float prevW = p.getStrokeWidth();
+        c.save();
+        c.translate(cx - size / 2f, cy - size / 2f);
+        c.scale(s, s);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.3f / s);
+        c.drawPath(sBulbIcon, p);
+        c.restore();
+        p.setStyle(prevStyle);
+        p.setStrokeWidth(prevW);
+    }
+
+    /** Moon icon (quick-panel switch-to-dark theme): filled crescent,
+     *  unit 16x16 (paint restored, as iconChip). One path, no bite
+     *  circle: the icon works on any backdrop. */
+    public static void iconMoon(Canvas c, Paint p, float cx, float cy, float size) {
+        float s = size / 16f;
+        Paint.Style prevStyle = p.getStyle();
+        c.save();
+        c.translate(cx - size / 2f, cy - size / 2f);
+        c.scale(s, s);
+        p.setStyle(Paint.Style.FILL);
+        c.drawPath(sMoonIcon, p);
+        c.restore();
+        p.setStyle(prevStyle);
     }
 
     // ---------------------------------------------------------------- pills

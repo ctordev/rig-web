@@ -710,8 +710,9 @@ public final class GpuPanel {
         float trackH = bodyBot - trackTop;
 
         // memory: violet, chip icon; no reading -> empty track. The groove
-        // carries --bg-soft (theme.bgSoft): the web .gpu-bar-track is a
-        // sunken darker groove, not the raised --card-2 surface.
+        // carries theme.trackBg: the user decision 2026-12-21 gives every
+        // bar track — horizontal and vertical alike — one identical gray
+        // (the web's --bg-soft split is superseded here).
         long memUsed = g.memUsedMib;
         long memTotal = g.memTotalMib;
         double memPct = memTotal > 0 ? memUsed * 100.0 / memTotal : Double.NaN;
@@ -719,7 +720,7 @@ public final class GpuPanel {
         Draw.iconChip(canvas, pFill, trackX0 + gpuTrackW / 2f, iconCy, gpuIconS);
         Draw.vbar(canvas, pGpuTrack, pFill, trackX0, trackTop, gpuTrackW, trackH,
                 Double.isNaN(memPct) ? -1f : (float) (memPct / 100.0),
-                gpuTrackW / 2f);
+                gpuTrackW / 2f, theme.border);
 
         // power: pink, bolt icon
         double powPct = !Double.isNaN(g.powerW) && g.powerLimit > 0
@@ -728,7 +729,7 @@ public final class GpuPanel {
         Draw.iconBolt(canvas, pFill, trackX1 + gpuTrackW / 2f, iconCy, gpuIconS);
         Draw.vbar(canvas, pGpuTrack, pFill, trackX1, trackTop, gpuTrackW, trackH,
                 Double.isNaN(powPct) ? -1f : (float) (powPct / 100.0),
-                gpuTrackW / 2f);
+                gpuTrackW / 2f, theme.border);
     }
 
     private float gpuTrackTopOff(int k) {

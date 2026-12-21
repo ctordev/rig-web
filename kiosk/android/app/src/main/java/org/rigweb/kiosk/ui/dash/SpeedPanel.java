@@ -438,12 +438,13 @@ public final class SpeedPanel {
                 Draw.baseline(pText, ctxHeadY));
 
         // progress bar: accent, danger-solid at >= 90 % (CtxBar FULL)
-        pTrack.setColor(theme.card2);
+        pTrack.setColor(theme.trackBg);
         pFill.setColor(!Double.isNaN(pct) && pct >= 90.0
                 ? theme.errSolid : theme.accent);
         Draw.bar(canvas, pTrack, pFill, spdX + innerPad, ctxBarY,
                 spdW - 2 * innerPad, ctxBarH,
-                Double.isNaN(pct) ? -1f : (float) (pct / 100.0), ctxBarH / 2f);
+                Double.isNaN(pct) ? -1f : (float) (pct / 100.0),
+                ctxBarH / 2f, theme.border);
     }
 
     /** TaskChips row: the engine's own words, lit by the derived states. */
