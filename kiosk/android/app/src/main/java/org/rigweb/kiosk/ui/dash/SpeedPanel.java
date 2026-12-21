@@ -281,7 +281,10 @@ public final class SpeedPanel {
         // the head text keeps ~9u above the bar, the next row ~10u below
         // +2u over the old max(7, 9u) (user decision 2026-12-20, second
         // note): the ctx label and the bar must not merge at tablet scale
-        ctxBarY = ctxHeadY + Math.max(9f, 11f * u);
+        // +2 more (user 2026-12-21: the right-aligned digits still read
+        // «впритык» over the track) — the chart below is bottom-anchored
+        // and absorbs the shift, nothing clips
+        ctxBarY = ctxHeadY + Math.max(11f, 13f * u);
         float bodyTop2 = ctxBarY + ctxBarH + Math.max(8f, 10f * u);
 
         // chip height from the REAL chip font metrics (descender-safe on
