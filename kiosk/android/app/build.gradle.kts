@@ -29,8 +29,8 @@ android {
         // exists on the device's API level). Version-specific behaviour
         // differences live in UiCompat only.
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 6
+        versionName = "0.5.1"
     }
 
     signingConfigs {
