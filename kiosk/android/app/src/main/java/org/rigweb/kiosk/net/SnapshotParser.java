@@ -553,6 +553,11 @@ public final class SnapshotParser {
      * JSONException carrying the server text — RigClient maps it to the
      * error callback. A missing/empty points array yields a zero-length
      * array.
+     *
+     * This whole-body path is the semantic reference for the streamed
+     * parser (E-5 phase 2): {@link HistoryStreamParser} consumes the same
+     * body chunk-by-chunk into the same ring and funnels every point
+     * through the shared {@link #historyPoint(JSONObject)} conversion.
      */
     public static HistoryPoint[] parseHistory(String json) throws JSONException {
         JSONObject root = object(json);
@@ -572,7 +577,10 @@ public final class SnapshotParser {
         return out;
     }
 
-    private static HistoryPoint historyPoint(JSONObject o) {
+    /** Package-private (E-5 phase 2): the streamed parser funnels every
+     *  point object through this very conversion — one shared field
+     *  semantics, no second copy to drift. */
+    static HistoryPoint historyPoint(JSONObject o) {
         JSONObject cpu = o.optJSONObject("cpu");
         JSONObject mem = o.optJSONObject("mem");
         JSONObject disk = o.optJSONObject("disk");
@@ -644,7 +652,10 @@ public final class SnapshotParser {
                 dbl(net, "tx_mib_s"));
     }
 
-    private static HistoryPoint emptyHistoryPoint() {
+    /** Package-private (E-5 phase 2): the streamed parser maps
+     *  non-object array elements to the same empty point (the
+     *  optJSONObject(i) == null fallback of parseHistory). */
+    static HistoryPoint emptyHistoryPoint() {
         return new HistoryPoint(0.0,
                 Double.NaN, Double.NaN, Double.NaN, Double.NaN,
                 new float[0],

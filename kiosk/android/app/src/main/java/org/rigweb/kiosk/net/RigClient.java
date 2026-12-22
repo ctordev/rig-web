@@ -1,6 +1,9 @@
 package org.rigweb.kiosk.net;
 
+import android.app.Application;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -37,6 +40,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * Pure SDK classes only (HttpURLConnection + org.json + SharedPreferences):
  * no third-party runtime dependencies.
+ *
+ * Memory resilience (E-5, research 2026-12-21): every background worker
+ * catches {@code Throwable} and degrades instead of letting an Error (OOM
+ * et al.) kill the process; the poll worker restarts with a bounded
+ * backoff if its loop machinery ever dies; response bodies are capped per
+ * endpoint with the cap enforced BEFORE accumulation and the buffer
+ * pre-sized from Content-Length; and the history seed is deferred while
+ * the framework reports memory pressure (onTrimMemory delivered through
+ * the Application context, so no screen code is involved).
  */
 public final class RigClient {
 
@@ -47,6 +59,16 @@ public final class RigClient {
      *  API.md «GET /api/kiosk/history»): no cores_pct, per-point
      *  strata.monitor.rates carries answer_mean_30s / pcie_mean_30s. */
     private static final String HISTORY_PATH = "/api/kiosk/history";
+    /** E-5 phase 3 (API.md «window_s»): the seed asks for the trailing
+     *  window the charts actually draw instead of the whole ring —
+     *  widest dashboard window 900 s (MonitorView.WINDOW_SEC = {60,
+     *  300, 900}) plus a 60 s margin: LEAD_SEC 6 s (the left-edge
+     *  lead), VIEW_DELAY 1.2 s, the 5 s draw lead (Smooth), seed
+     *  freshness and one poll interval (strictly ≈15 s), rounded up.
+     *  An old server ignores the unknown parameter and answers the
+     *  full ring — the parser accepts any point count, so the seed
+     *  degrades gracefully against a not-yet-updated rig. */
+    private static final int HISTORY_WINDOW_S = 960;
     private static final String MODELS_PATH = "/api/models";
     private static final String POWER_PATH = "/api/power";
 
@@ -75,6 +97,50 @@ public final class RigClient {
     public static void setEcoPollFloor(boolean low) {
         ecoPollFloor = low;
     }
+
+    /** Memory-pressure flag (E-5 F4): while the framework reports low
+     *  memory, {@link #fetchHistory} defers the history seed instead of
+     *  running its ~6 MB body into a tight heap — the largest transient
+     *  allocation of the app (research E-5 §2). Set from the trim levels
+     *  below, cleared on TRIM_MEMORY_UI_HIDDEN and on every successful
+     *  poll. Static volatile like {@link #ecoPollFloor}: the singleton
+     *  outlives every screen, and the flag is advisory (worst case one
+     *  extra fetch, caught by the worker guards). */
+    private static volatile boolean memoryPressure;
+
+    /** Maps the framework memory levels onto {@link #memoryPressure}
+     *  (E-5 F4). Registered on the Application context: on API 19 the
+     *  platform delivers trim memory to every Application instance
+     *  (ActivityThread.handleTrimMemory -> collectComponentCallbacks ->
+     *  Application.onTrimMemory -> registered ComponentCallbacks2,
+     *  verified against the android-4.4_r1 sources), so the net layer
+     *  hears pressure signals without any screen code. BACKGROUND and
+     *  MODERATE are deliberately ignored: they describe the background
+     *  LRU position, not memory pressure, and the kiosk spends long
+     *  stretches backgrounded behind other screens. */
+    private final ComponentCallbacks2 trimCallback = new ComponentCallbacks2() {
+        @Override
+        public void onTrimMemory(int level) {
+            if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+                memoryPressure = false; // UI gone: a fresh visit re-decides
+            } else if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                    || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+                    || level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
+                memoryPressure = true;
+            }
+        }
+
+        @Override
+        public void onLowMemory() {
+            memoryPressure = true; // legacy pressure signal: same handling
+        }
+
+        @Override
+        public void onConfigurationChanged(Configuration newConfig) {
+            // not interested
+        }
+    };
+
     /** Upper bound of the worker join in stop(): read timeout + slack. */
     private static final long STOP_JOIN_MS = 6000;
 
@@ -122,6 +188,12 @@ public final class RigClient {
 
     private RigClient(Context appCtx) {
         this.ctx = appCtx;
+        // E-5 F4: hear the framework trim signals on the net layer itself
+        // (the application context IS the Application instance; see
+        // trimCallback for the delivery chain on API 19).
+        if (appCtx instanceof Application) {
+            ((Application) appCtx).registerComponentCallbacks(trimCallback);
+        }
     }
 
     /** Start the polling loop (no-op when already running). */
@@ -135,7 +207,34 @@ public final class RigClient {
         worker = new Thread(new Runnable() {
             @Override
             public void run() {
-                pollLoop(gen);
+                // E-5 F3: a kiosk device must degrade, never die. The loop
+                // body already counts every Throwable as a poll failure;
+                // this guard covers failures of the loop machinery itself
+                // (an Error escaping pollLoop, e.g. inside the sleep or the
+                // settings path). Restart while this generation is current,
+                // with an exponential backoff so a hard failure cannot spin
+                // the CPU or flood logcat.
+                long restartBackoffMs = BACKOFF_MIN_MS;
+                int restarts = 0;
+                while (running && gen == generation) {
+                    try {
+                        pollLoop(gen);
+                        return; // clean exit: stop() or a newer start()
+                    } catch (Throwable t) {
+                        restarts++;
+                        Log.e(TAG, "poll worker died (restart #" + restarts
+                                + "), retrying in " + restartBackoffMs
+                                + " ms", t);
+                        try {
+                            Thread.sleep(restartBackoffMs);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            return; // stop() interrupted the backoff
+                        }
+                        restartBackoffMs =
+                                Math.min(restartBackoffMs * 2, BACKOFF_MAX_MS);
+                    }
+                }
             }
         }, "rigclient-poll");
         worker.start();
@@ -262,7 +361,7 @@ public final class RigClient {
 
     /** GET /api/models (async; safe to call repeatedly). */
     public void fetchModels(final ModelsListener l) {
-        fetchAsync(MODELS_PATH, new FetchCallback() {
+        fetchAsync(MODELS_PATH, MAX_BODY_CHARS_SMALL, new FetchCallback() {
             @Override
             public void onBody(String body) {
                 try {
@@ -297,29 +396,110 @@ public final class RigClient {
      * GET /api/kiosk/history (async; safe to call repeatedly — every call
      * gets its own thread). Not part of the poll loop: the caller decides
      * when to seed the charts (startup, connectivity recovery).
+     *
+     * E-5 phase 2: the body is consumed as a STREAM ({@link
+     * HistoryStreamParser}) straight into the {@link HistoryPoint} ring —
+     * the ~6 MB body is never materialized as a String and no full-body
+     * org.json DOM is built (the largest transient drops from ~50 MB to
+     * the ring plus one point's DOM and the 64 KiB read window). The
+     * defences around the largest transient allocation of the app: the
+     * seed is deferred while the framework reports memory pressure (F4),
+     * the stream is capped at its own endpoint limit with the check
+     * strictly before each char is consumed (F2), and the selection is
+     * logged with the Dalvik heap level at both ends for the acceptance
+     * measurements (F5).
+     *
+     * E-5 phase 3: the request is limited to the chart window
+     * ({@link #historyPath()} sends window_s=960), so the seed carries
+     * what the charts actually draw instead of the whole ring; an old
+     * server ignores the unknown parameter and answers the full ring —
+     * the parser accepts any point count, the seed degrades gracefully.
      */
     public void fetchHistory(final HistoryListener l) {
-        fetchAsync(HISTORY_PATH, new FetchCallback() {
+        if (memoryPressure) {
+            // E-5 F4: the seed would run into a tight heap right at the
+            // moment of shortage; the charts fill from live polls
+            // anyway, so skipping the seed is the harmless degradation
+            // (both callers already ignore the history error by design).
+            Log.i(TAG, "history seed deferred: memory pressure, "
+                    + heapText());
+            postHistoryError(l, "history seed deferred: memory pressure");
+            return;
+        }
+        // E-5 F5: heap level at the selection moment; the worker's
+        // "history parsed" line reports the level after the parse peak.
+        Log.i(TAG, "history fetch: " + heapText());
+        Thread t = new Thread(new Runnable() {
             @Override
-            public void onBody(String body) {
-                try {
-                    final HistoryPoint[] points = SnapshotParser.parseHistory(body);
-                    main.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            l.onHistory(points);
-                        }
-                    });
-                } catch (JSONException e) {
-                    postHistoryError(l, "bad history payload: " + e.getMessage());
-                }
+            public void run() {
+                fetchHistoryStream(l);
             }
+        }, "rigclient-history");
+        t.start();
+    }
 
-            @Override
-            public void onFailure(String detail) {
-                postHistoryError(l, detail);
+    /**
+     * The streaming history worker (E-5 phase 2): consumes the response
+     * body chunk-by-chunk into the ring — no full-body String, no
+     * full-body DOM. Exactly one terminal callback per selection:
+     * onHistory on success, onHistoryError on a bad payload, a stream
+     * failure or the cap abort. The connection is always disconnected.
+     */
+    private void fetchHistoryStream(final HistoryListener l) {
+        HttpURLConnection c = null;
+        try {
+            String url = baseUrl();
+            if (url.length() == 0) {
+                postHistoryError(l, "rig URL not configured");
+                return;
             }
-        });
+            c = open(url + historyPath());
+            c.setRequestMethod("GET");
+            c.setUseCaches(false);
+            int code = c.getResponseCode();
+            String message = c.getResponseMessage();
+            if (code >= 200 && code < 300) {
+                // E-5 F2: the cap is enforced per char inside the parser,
+                // strictly before anything accumulates.
+                HistoryStreamParser.Result r = HistoryStreamParser.parse(
+                        c.getInputStream(), MAX_BODY_CHARS_HISTORY);
+                // E-5 F5: one line per selection — consumed chars, point
+                // count and the heap right after the parse peak (on
+                // Dalvik maxMemory() is the growth limit).
+                Log.i(TAG, "history parsed: chars=" + r.chars
+                        + " consumed, points=" + r.points.length + ", "
+                        + heapText());
+                final HistoryPoint[] points = r.points;
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        l.onHistory(points);
+                    }
+                });
+            } else {
+                // Error bodies stay small: the SMALL cap applies, and the
+                // existing failureText mapping produces the detail.
+                HttpResult r = new HttpResult(code, readStream(
+                        c.getErrorStream(), c.getContentLength(),
+                        MAX_BODY_CHARS_SMALL), message);
+                postHistoryError(l, failureText(r));
+            }
+        } catch (JSONException e) {
+            postHistoryError(l, "bad history payload: " + e.getMessage());
+        } catch (IOException e) {
+            // Covers the stream failure and the cap abort alike.
+            postHistoryError(l, describe(e));
+        } catch (Throwable err) {
+            // E-5 F3: an Error (OOM et al.) anywhere in the selection is
+            // reported as a history failure instead of killing the
+            // process.
+            Log.e(TAG, "history worker failed", err);
+            postHistoryError(l, describe(err));
+        } finally {
+            if (c != null) {
+                c.disconnect();
+            }
+        }
     }
 
     // ----------------------------------------------------------- poll loop
@@ -337,31 +517,42 @@ public final class RigClient {
 
             Snapshot snapshot = null;
             String error = null;
-            String url = baseUrl();
-            if (url.length() == 0) {
-                error = "rig URL not configured";
-            } else {
-                try {
-                    HttpResult r = httpGet(url + STATE_PATH);
-                    if (r.isOk()) {
-                        try {
-                            if (lastSnapshot != null
-                                    && r.body.equals(lastRawBody)) {
-                                snapshot = lastSnapshot;   // idle feed: no parse
-                            } else {
-                                snapshot = SnapshotParser.parse(r.body);
-                                lastRawBody = r.body;
-                                lastSnapshot = snapshot;
+            try {
+                String url = baseUrl();
+                if (url.length() == 0) {
+                    error = "rig URL not configured";
+                } else {
+                    try {
+                        HttpResult r = httpGet(url + STATE_PATH,
+                                MAX_BODY_CHARS_SMALL);
+                        if (r.isOk()) {
+                            try {
+                                if (lastSnapshot != null
+                                        && r.body.equals(lastRawBody)) {
+                                    snapshot = lastSnapshot;   // idle feed: no parse
+                                } else {
+                                    snapshot = SnapshotParser.parse(r.body);
+                                    lastRawBody = r.body;
+                                    lastSnapshot = snapshot;
+                                }
+                            } catch (JSONException e) {
+                                error = "bad state payload: " + e.getMessage();
                             }
-                        } catch (JSONException e) {
-                            error = "bad state payload: " + e.getMessage();
+                        } else {
+                            error = failureText(r);
                         }
-                    } else {
-                        error = failureText(r);
+                    } catch (IOException e) {
+                        error = describe(e);
                     }
-                } catch (IOException e) {
-                    error = describe(e);
                 }
+            } catch (Throwable t) {
+                // E-5 F3: any Error (OOM et al.) inside the request or the
+                // parse counts as a poll failure — back off and retry
+                // instead of letting it kill the process. The kiosk
+                // degrades (connection banner), never dies.
+                Log.e(TAG, "poll iteration failed", t);
+                error = describe(t);
+                snapshot = null;
             }
 
             if (!running) {
@@ -374,6 +565,9 @@ public final class RigClient {
             if (snapshot != null) {
                 consecutive = 0;
                 backoffMs = BACKOFF_MIN_MS;
+                // E-5 F4: a successful poll means the heap copes again —
+                // lift the history-seed deferral (research E-5 §5.1 F4).
+                memoryPressure = false;
                 postSnapshot(snapshot);
                 sleepUntil(System.currentTimeMillis() + interval);
             } else {
@@ -421,25 +615,36 @@ public final class RigClient {
         void onFailure(String detail);
     }
 
-    /** One-shot async GET {base}{path} on its own thread (fire-and-forget). */
-    private void fetchAsync(final String path, final FetchCallback cb) {
+    /** One-shot async GET {base}{path} on its own thread (fire-and-forget).
+     *  {@code maxChars} is the endpoint body cap (E-5 F2). */
+    private void fetchAsync(final String path, final int maxChars,
+                            final FetchCallback cb) {
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-                String url = baseUrl();
-                if (url.length() == 0) {
-                    cb.onFailure("rig URL not configured");
-                    return;
-                }
                 try {
-                    HttpResult r = httpGet(url + path);
-                    if (r.isOk()) {
-                        cb.onBody(r.body);
-                    } else {
-                        cb.onFailure(failureText(r));
+                    String url = baseUrl();
+                    if (url.length() == 0) {
+                        cb.onFailure("rig URL not configured");
+                        return;
                     }
-                } catch (IOException e) {
-                    cb.onFailure(describe(e));
+                    try {
+                        HttpResult r = httpGet(url + path, maxChars);
+                        if (r.isOk()) {
+                            cb.onBody(r.body);
+                        } else {
+                            cb.onFailure(failureText(r));
+                        }
+                    } catch (IOException e) {
+                        cb.onFailure(describe(e));
+                    }
+                } catch (Throwable err) {
+                    // E-5 F3: an Error (OOM et al.) anywhere in the fetch —
+                    // including inside the callback's parse path — is
+                    // reported as a normal failure instead of killing the
+                    // process.
+                    Log.e(TAG, "fetch worker failed", err);
+                    cb.onFailure(describe(err));
                 }
             }
         }, "rigclient-fetch");
@@ -456,21 +661,30 @@ public final class RigClient {
                 boolean ok = false;
                 int code = 0;
                 String serverError = null;
-                String url = baseUrl();
-                if (url.length() == 0) {
-                    serverError = "rig URL not configured";
-                } else {
-                    try {
-                        HttpResult r = httpPost(url + path, body);
-                        code = r.code;
-                        if (r.isOk() && bodyOk(r.body)) {
-                            ok = true;
-                        } else {
-                            serverError = failureText(r);
+                try {
+                    String url = baseUrl();
+                    if (url.length() == 0) {
+                        serverError = "rig URL not configured";
+                    } else {
+                        try {
+                            HttpResult r = httpPost(url + path, body,
+                                    MAX_BODY_CHARS_SMALL);
+                            code = r.code;
+                            if (r.isOk() && bodyOk(r.body)) {
+                                ok = true;
+                            } else {
+                                serverError = failureText(r);
+                            }
+                        } catch (IOException e) {
+                            serverError = describe(e);
                         }
-                    } catch (IOException e) {
-                        serverError = describe(e);
                     }
+                } catch (Throwable err) {
+                    // E-5 F3: an Error anywhere in the action path is
+                    // reported as a failed action, never a dead process.
+                    Log.e(TAG, "action worker failed", err);
+                    postResult(l, false, 0, describe(err));
+                    return;
                 }
                 postResult(l, ok, code, serverError);
             }
@@ -520,7 +734,19 @@ public final class RigClient {
         return c;
     }
 
-    private static HttpResult httpGet(String url) throws IOException {
+    /**
+     * The history request path with the window parameter (E-5 phase 3,
+     * API.md «GET /api/kiosk/history» → «window_s»): the seed asks for
+     * its chart window instead of the whole ring. Package-private and
+     * side-effect free so the JVM tests pin the exact wire shape (the
+     * Prefs.coercePollMs pattern).
+     */
+    static String historyPath() {
+        return HISTORY_PATH + "?window_s=" + HISTORY_WINDOW_S;
+    }
+
+    private static HttpResult httpGet(String url, int maxChars)
+            throws IOException {
         HttpURLConnection c = open(url);
         try {
             c.setRequestMethod("GET");
@@ -529,14 +755,15 @@ public final class RigClient {
             String message = c.getResponseMessage();
             String body = readStream(
                     code >= 200 && code < 300
-                            ? c.getInputStream() : c.getErrorStream());
+                            ? c.getInputStream() : c.getErrorStream(),
+                    c.getContentLength(), maxChars);
             return new HttpResult(code, body, message);
         } finally {
             c.disconnect();
         }
     }
 
-    private static HttpResult httpPost(String url, String body)
+    private static HttpResult httpPost(String url, String body, int maxChars)
             throws IOException {
         HttpURLConnection c = open(url);
         try {
@@ -553,36 +780,63 @@ public final class RigClient {
             }
             int code = c.getResponseCode();
             String resp = readStream(code >= 200 && code < 300
-                    ? c.getInputStream() : c.getErrorStream());
+                    ? c.getInputStream() : c.getErrorStream(),
+                    c.getContentLength(), maxChars);
             return new HttpResult(code, resp, c.getResponseMessage());
         } finally {
             c.disconnect();
         }
     }
 
-    /** Response bodies above this are refused: a broken or hostile rig
-     *  streaming an endless body must not OOM the 1 GB kiosk tablet. The
-     *  bound sits above the largest legitimate payload (/api/history with
-     *  a full server ring measured ~6 MB) with 2.5x headroom. */
-    private static final int MAX_BODY_CHARS = 16 * 1024 * 1024;
+    /** Per-endpoint response body caps (E-5 F2). The old single 16M cap
+     *  let one body occupy a 32 MB char[] — a quarter of the tablet's
+     *  ~128 MiB heap growth limit — and refused the body only after the
+     *  full accumulation. The caps are now endpoint-tight and enforced
+     *  before each chunk is appended; a body above the cap fails with an
+     *  IOException (the existing degradation path: the charts seed from
+     *  live polls). Small endpoints (state/models/action replies) carry
+     *  tens of kilobytes in practice, so 1M chars is a 10-100x headroom;
+     *  the history ring measured ~6M chars (API.md), so its cap keeps a
+     *  +33% headroom for a bigger HISTORY_SEC or more GPUs
+     *  (research E-5 §2, §5.1 F2). */
+    private static final int MAX_BODY_CHARS_SMALL = 1024 * 1024;
+    private static final int MAX_BODY_CHARS_HISTORY = 8 * 1024 * 1024;
 
-    private static String readStream(InputStream in) throws IOException {
+    /**
+     * Reads a UTF-8 response body, refusing anything above
+     * {@code maxChars} BEFORE the overflowing chunk is appended (the old
+     * code accumulated first, then refused). When the Content-Length
+     * header is known and fits under the cap, the buffer is pre-sized to
+     * it so the body transits in ONE allocation instead of ~20 doubling
+     * steps (E-5 F1: the history fetch's last doubling step alone was a
+     * 24 MB transient — old char[2^22] + new char[2^23] — on a ~128 MiB
+     *  heap). A lying or oversized Content-Length never triggers the big
+     *  allocation: the pre-size is skipped and the incremental char
+     *  counter refuses the body instead.
+     */
+    private static String readStream(InputStream in, int contentLength,
+                                     int maxChars) throws IOException {
         if (in == null) {
             return "";
         }
         BufferedReader r =
                 new BufferedReader(new InputStreamReader(in, "UTF-8"));
         try {
-            StringBuilder sb = new StringBuilder();
+            int initial = 1024;
+            if (contentLength > 0 && contentLength <= maxChars) {
+                initial = Math.min(contentLength + 64, maxChars);
+            }
+            StringBuilder sb = new StringBuilder(initial);
             char[] buf = new char[4096];
             int n;
             int total = 0;
             while ((n = r.read(buf)) >= 0) {
-                total += n;
-                if (total > MAX_BODY_CHARS) {
+                int next = total + n;
+                if (next > maxChars) {
                     throw new IOException("response body exceeds "
-                            + MAX_BODY_CHARS + " chars");
+                            + maxChars + " chars");
                 }
+                total = next;
                 sb.append(buf, 0, n);
             }
             return sb.toString();
@@ -647,6 +901,18 @@ public final class RigClient {
         return m == null || m.length() == 0
                 ? e.getClass().getSimpleName()
                 : e.getClass().getSimpleName() + ": " + m;
+    }
+
+    /** Dalvik heap level for the E-5 F5 diagnostics logs: on Dalvik
+     *  totalMemory() tracks the current heap size and maxMemory() the
+     *  growth limit, so one line tells whether a selection ran into a
+     *  tight heap (research E-5 §5.1 F5). */
+    private static String heapText() {
+        Runtime rt = Runtime.getRuntime();
+        long mib = 1024 * 1024;
+        return "heap total=" + (rt.totalMemory() / mib)
+                + "MiB free=" + (rt.freeMemory() / mib)
+                + "MiB max=" + (rt.maxMemory() / mib) + "MiB";
     }
 
     // ------------------------------------------------------- base url + posts

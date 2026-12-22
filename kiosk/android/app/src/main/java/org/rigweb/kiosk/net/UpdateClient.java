@@ -13,6 +13,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -45,6 +46,11 @@ public final class UpdateClient {
     private static final int CONNECT_TIMEOUT_MS = 8000;
     private static final int READ_TIMEOUT_MS = 60000;
     private static final int COPY_BUFFER = 8192;
+    /** Upper bound of the version-manifest body: the manifest is one small
+     *  object, so a broken or hostile stream must not accumulate memory in
+     *  the update worker without limit (E-5 F2, same rationale as the
+     *  RigClient per-endpoint caps). */
+    private static final int MAX_MANIFEST_CHARS = 1024 * 1024;
 
     /** File name the boot script's updater daemon picks up on external storage. */
     public static final String STAGED_APK_NAME = "kiosk-update.apk";
@@ -101,9 +107,12 @@ public final class UpdateClient {
             public void run() {
                 try {
                     checkAndStage();
-                } catch (Exception failure) {
+                } catch (Throwable failure) {
                     // A broken rig must never take the dashboard down; the
-                    // next interval simply tries again.
+                    // next interval simply tries again. Throwable, not
+                    // Exception (E-5 F3): an Error (OOM et al.) in the
+                    // update path must degrade the same way instead of
+                    // killing the process.
                     Log.w(TAG, "update check failed: " + failure);
                 } finally {
                     checking = false;
@@ -155,6 +164,14 @@ public final class UpdateClient {
             StringBuilder body = new StringBuilder();
             String line;
             while ((line = r.readLine()) != null) {
+                // E-5 F2: bound the accumulation BEFORE the line is
+                // appended (the manifest is one small object; anything
+                // larger is a broken or hostile stream). Checking after
+                // the append let one oversized line through first.
+                if (body.length() + line.length() > MAX_MANIFEST_CHARS) {
+                    throw new IOException("version manifest exceeds "
+                            + MAX_MANIFEST_CHARS + " chars");
+                }
                 body.append(line);
             }
             r.close();
