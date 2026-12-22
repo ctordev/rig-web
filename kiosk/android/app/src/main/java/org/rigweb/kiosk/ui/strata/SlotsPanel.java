@@ -364,6 +364,11 @@ public final class SlotsPanel {
                     ix + (c % slCols) * (slCellW + slGap),
                     slGridTop + (c / slCols) * (slCellH + slGap), theme);
         }
+        // leave the paint clean for the cards: the cells tinted pCard per
+        // plate (the idle opacity rides in the color), and the live/recent
+        // cards draw after this panel while the next frame's cards read it
+        // without re-coloring — applyTheme is the only other writer
+        pCard.setColor(theme.panel);
 
         // the two hint pills (web: two div.hint blocks under the grid)
         chrome.drawHintPill(canvas, ix, rightX, slHintTop, slHintLines);

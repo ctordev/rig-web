@@ -2563,6 +2563,12 @@ public class MonitorView extends View implements Chrome,
         pBorder.setStrokeWidth(borderW);
         Draw.card(canvas, pCard, pBorder, quickBtnX, quickBtnY,
                 quickBtnSize, quickBtnSize, chipRadius(quickBtnSize), borderW);
+        // leave the paint clean for the cards (user bug 2026-12-22): the
+        // button chip tinted pCard, and applyTheme is the only other
+        // writer — the dashboard panels draw their card fills without
+        // re-coloring pCard, so a leaked card2 tint brightened every card
+        // until the next resume re-ran applyTheme
+        pCard.setColor(theme.panel);
         float iconCx = quickBtnX + quickBtnSize / 2f;
         float iconCy = quickBtnY + quickBtnSize / 2f;
         float iconSize = quickBtnSize * 0.62f;
