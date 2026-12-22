@@ -323,7 +323,9 @@ public class GpuPanelTest {
             assertEquals(f.row2HAvail, ret, 0f);
             float kh = (f.row2HAvail - (rows - 1) * f.gap) / rows;
             assertEquals(kh, panel.gridKH(), 0f);
-            // non-compact plot heights (formulas unchanged by the fix)
+            // non-compact plot heights (the branch formulas are unchanged
+            // by P3-1; the temp reserve below is the E-4 3.2 fix: -0.6 em
+            // keeps the bottom tick's ink off the card trim)
             float headOff = f.innerPad + f.fLabel * 0.85f;
             float badgeBot = headOff - f.fLabel * 0.30f + f.fBadge * 0.875f;
             float bodyTopOff = badgeBot + Math.max(4f, 6f * f.u);
@@ -334,7 +336,8 @@ public class GpuPanelTest {
             float row2H = bodyH - utilH - gapG;
             assertEquals(Math.max(16f, utilH - legendH - 2f * f.chartLegPad),
                     panel.plotHUtil(), 0f);
-            assertEquals(Math.max(16f, row2H - legendH - f.chartLegPad),
+            assertEquals(Math.max(16f, row2H - legendH - f.chartLegPad
+                            - 0.6f * f.fTiny),
                     panel.plotHTemp(), 0f);
         }
     }

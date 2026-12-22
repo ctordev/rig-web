@@ -50,19 +50,20 @@ public final class QueuePanel {
     private float qValue2Y;
     private float qCellW;
 
-    // cell labels (resource reads, once by the facade)
-    private final String strCardQueue;
-    private final String badgeInQueue;
-    private final String lblQueued;
-    private final String lblActive;
-    private final String qWaiting;
-    private final String qOccupied;
-    private final String qOutside;
-    private final String qOldest;
-    private final String qRejected;
-    private final String qTimeouts;
-    private final String qCancels;
-    private final String strUnitS;
+    // cell labels (resource reads; the facade refreshes them on a
+    // language switch — E-2, never in the draw path)
+    private String strCardQueue;
+    private String badgeInQueue;
+    private String lblQueued;
+    private String lblActive;
+    private String qWaiting;
+    private String qOccupied;
+    private String qOutside;
+    private String qOldest;
+    private String qRejected;
+    private String qTimeouts;
+    private String qCancels;
+    private String strUnitS;
 
     public QueuePanel(Paint pCard, Paint pBorder, Paint pText,
                       StringBuilder sb1, Chrome chrome, Geometry geo,
@@ -77,6 +78,19 @@ public final class QueuePanel {
         this.sb1 = sb1;
         this.chrome = chrome;
         this.geo = geo;
+        setStrings(strCardQueue, badgeInQueue, lblQueued, lblActive,
+                qWaiting, qOccupied, qOutside, qOldest, qRejected,
+                qTimeouts, qCancels, strUnitS);
+    }
+
+    /** Language-switch refresh (E-2): the facade re-reads the resources
+     *  and pushes them in; the draw path only reads the fields. */
+    public void setStrings(String strCardQueue, String badgeInQueue,
+                           String lblQueued, String lblActive,
+                           String qWaiting, String qOccupied,
+                           String qOutside, String qOldest,
+                           String qRejected, String qTimeouts,
+                           String qCancels, String strUnitS) {
         this.strCardQueue = strCardQueue;
         this.badgeInQueue = badgeInQueue;
         this.lblQueued = lblQueued;

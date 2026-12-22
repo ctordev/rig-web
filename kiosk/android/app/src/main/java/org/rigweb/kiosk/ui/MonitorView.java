@@ -753,6 +753,33 @@ public class MonitorView extends View implements Chrome,
         doubleTap = new DoubleTapDetector(DOUBLE_TAP_TIMEOUT_MS,
                 vc.getScaledTouchSlop(), vc.getScaledTouchSlop() * 2f);
 
+        readStrings();
+
+        for (int i = 0; i < MAX_GPU_SERIES; i++) {
+            rGpuUtil[i] = new Ring(HIST_CAP);
+            rGpuTemp[i] = new Ring(HIST_CAP);
+            rGpuPcie[i] = new Ring(HIST_CAP);
+            pGpuUtilRamp[i] = new RampLine();
+            pGpuTempRamp[i] = new RampLine();
+            pGpuPcieLine[i] = new Path();
+            pGpuPcieFill[i] = new Path();
+        }
+
+        themeMode = Prefs.theme(context);
+        theme = Theme.get(themeMode);
+        // chart window lives in Settings now (toolbar removed 2026-12-20)
+        setWindowIndex(Prefs.chartWindow(context));
+        applyTheme();
+    }
+
+    /**
+     * Re-reads every localized string into the cached fields and pushes
+     * them into the dash panel holders (E-2). Called from the
+     * constructor and from {@link #reloadStrings()}; getString never
+     * runs in the draw path.
+     */
+    private void readStrings() {
+        Context context = getContext();
         strRunning = context.getString(R.string.status_running);
         strLoading = context.getString(R.string.status_loading);
         strStopped = context.getString(R.string.status_stopped);
@@ -869,22 +896,6 @@ public class MonitorView extends View implements Chrome,
         speedStrings.lgMeanMib = lgMeanMib;
         speedStrings.lgPcie = lgPcie;
         unitW = context.getString(R.string.dash_unit_w);
-
-        for (int i = 0; i < MAX_GPU_SERIES; i++) {
-            rGpuUtil[i] = new Ring(HIST_CAP);
-            rGpuTemp[i] = new Ring(HIST_CAP);
-            rGpuPcie[i] = new Ring(HIST_CAP);
-            pGpuUtilRamp[i] = new RampLine();
-            pGpuTempRamp[i] = new RampLine();
-            pGpuPcieLine[i] = new Path();
-            pGpuPcieFill[i] = new Path();
-        }
-
-        themeMode = Prefs.theme(context);
-        theme = Theme.get(themeMode);
-        // chart window lives in Settings now (toolbar removed 2026-12-20)
-        setWindowIndex(Prefs.chartWindow(context));
-        applyTheme();
     }
 
     @Override
@@ -1002,6 +1013,40 @@ public class MonitorView extends View implements Chrome,
         themeMode = mode;
         theme = Theme.get(mode);
         applyTheme();
+        invalidate();
+    }
+
+    /**
+     * Language switch without recreating the view (E-2): re-read every
+     * string, rebuild the state-dependent caches (status label, badges)
+     * and re-resolve the text-driven geometry (the nav panel buttons are
+     * measured by label width). The chart data is untouched — the graphs
+     * stay continuous, no scroll reset, no flicker.
+     */
+    public void reloadStrings() {
+        readStrings();
+        // The cached badge strings were formatted in the old language:
+        // invalidate the change keys so the refresh below (and the next
+        // snapshot) rebuilds them in the new one.
+        badgeMode = -1;
+        badgeProcsShown = -1;
+        badgeSwapVal = Double.NaN;
+        badgeTotalGib = Double.NaN;
+        if (snapshot != null) {
+            refreshStatus(snapshot);
+            refreshSpeedBadge(snapshot);
+            refreshBadgeCounts(snapshot);
+        } else {
+            statusState = ST_CONNECTING;
+            statusLabel = strConnecting;
+            statusColor = theme.textDim;
+        }
+        // the legend chips bake into the chart layers: mark them stale
+        invalidateChartLayers(false);
+        // the nav buttons follow the new label widths
+        if (getWidth() > 0 && getHeight() > 0) {
+            computeLayout(getWidth(), getHeight());
+        }
         invalidate();
     }
 
@@ -1803,7 +1848,11 @@ public class MonitorView extends View implements Chrome,
         quickPanelX = (w - quickPanelW) / 2f;
         quickPanelY = footerY - quickPanelH - gap;
         float qPad = Math.max(10f, 14f * u);
-        float qGap = Math.max(10f, 12f * u);
+        // max(12, 14u) (E-4 3.7): the thumb ring reaches quickThumbR +
+        // max(2,2u)/2 = 11 px at u=1, so the old max(10, 12u) left only
+        // ~1 px to the bulb glyph and the theme button; this keeps 3 px of
+        // air on both sides (quickSliderW is derived, nothing overflows)
+        float qGap = Math.max(12f, 14f * u);
         quickBtnSize = Math.max(30f, 36f * u);
         quickBtnX = quickPanelX + quickPanelW - qPad - quickBtnSize;
         quickBtnY = quickPanelY + (quickPanelH - quickBtnSize) / 2f;

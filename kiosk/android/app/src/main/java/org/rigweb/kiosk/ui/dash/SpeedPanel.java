@@ -344,6 +344,15 @@ public final class SpeedPanel {
         availH = spdChartBot - top0;
         plotH = Math.min(availH, capH);
         float freeH = Math.max(0f, availH - plotH);
+        // the bottom tick label pokes 0.594 em below the plot bottom; when
+        // the 16:9 cap leaves no free height the plot sits right on
+        // spdChartBot and its «0» label crosses the card trim (E-4 3.3).
+        // Lift the plot by the deficit so the poke always has room.
+        float deficit = 0.6f * spdAxisF - freeH;
+        if (deficit > 0f) {
+            plotH = Math.max(20f, plotH - deficit);
+            freeH = Math.max(0f, availH - plotH);
+        }
         float plotTop = top0 + freeH * 0.5f;
         float plotHF = Math.max(20f, plotH);
         for (int i = 0; i < n; i++) {
@@ -698,8 +707,13 @@ public final class SpeedPanel {
     /** Legend strip layer of one speed chart: the stacked rows above the
      *  plot (swatch + label + live value), rebaked per snapshot. */
     private void blitSpeedLegend(Canvas canvas, int i) {
+        // +0.25 em tail: the second row's baseline sits at yTop + font, so
+        // its descender ink reaches 1.244 em below the row top while the old
+        // 2-row bitmap ended at 1.0 em + the row gap — the «р» of «среднее»
+        // got cropped (E-4 3.1). The tail stays far above the chart top
+        // (legendPad separates the bitmap from the chrome layer).
         ChartLayer lg = ChartLayer.at(spdLegend, i, Math.round(spdChartW[i]),
-                Math.round(2 * spdLegendRowH));
+                Math.round(2 * spdLegendRowH + 0.25f * spdLegendF));
         if (!lg.valid || host.layersDirty()) {
             bakeSpeedLegend(lg, i);
             lg.valid = true;

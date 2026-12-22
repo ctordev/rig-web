@@ -59,6 +59,10 @@ public class ModelsActivity extends Activity {
 
     private Theme theme;
     private String appliedTheme;
+    /** The language the screen was built with (E-2): the header and the
+     *  cached row labels bake at create time, so a resume mismatch
+     *  recreates the screen (same contract as the theme). */
+    private String appliedLang;
     private float uRow = 1f;
 
     private LinearLayout listContainer;
@@ -123,13 +127,22 @@ public class ModelsActivity extends Activity {
     // cached strings
     private String strUnitToks;
     private String strGroupOther;
+    // meta-row abbreviations (engine vocabulary, E-2: resources so the
+    // two dictionaries stay the single source; identical in both)
+    private String strModelsCtx;
+    private String strModelsSlots;
+    private String strModelsMt;
 
     private RigClient.Callback engineCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // First line (E-2): every getString below (header, cached row
+        // labels) reads the picked dictionary, never the system locale.
+        Lang.apply(this);
         appliedTheme = Prefs.theme(this);
+        appliedLang = Prefs.language(this);
         setTheme(Prefs.THEME_LIGHT.equals(appliedTheme)
                 ? R.style.Kiosk_Light : R.style.Kiosk_Dark);
         theme = Theme.get(appliedTheme);
@@ -150,6 +163,9 @@ public class ModelsActivity extends Activity {
 
         strUnitToks = getString(R.string.unit_toks);
         strGroupOther = getString(R.string.models_group_other);
+        strModelsCtx = getString(R.string.models_ctx);
+        strModelsSlots = getString(R.string.models_slots);
+        strModelsMt = getString(R.string.models_mt);
 
         int pad = dp(12f);
         LinearLayout content = new LinearLayout(this);
@@ -248,8 +264,12 @@ public class ModelsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // Theme may have changed in Settings while we paused.
-        if (!Prefs.theme(this).equals(appliedTheme)) {
+        Lang.apply(this);   // self-heal: resources follow the persisted choice
+        // Theme or language may have changed in Settings while we paused.
+        // The header and the cached row labels bake at create time, so a
+        // mismatch recreates the screen (same contract as the theme).
+        if (!Prefs.theme(this).equals(appliedTheme)
+                || !Prefs.language(this).equals(appliedLang)) {
             recreate();
             return;
         }
@@ -473,9 +493,12 @@ public class ModelsActivity extends Activity {
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
         name.setTextColor(theme.text);
+        // width 0 + weight 1 (E-4 3.6): the name takes the space left
+        // after the CURRENT badge, so a long name ellipsises instead of
+        // pushing the badge off the row (the badge sits at the name-line's
+        // right edge either way)
         nameLine.addView(name, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         if (current) {
             TextView badge = newChip(getString(R.string.models_current_badge),
                     9f, theme.accentTint, theme.accent, theme.accentText, true);
@@ -493,8 +516,10 @@ public class ModelsActivity extends Activity {
         TextView meta = new TextView(this);
         sb.setLength(0);
         sb.append(item.id != null ? item.id : Draw.DASH);
-        sb.append(" · ctx ").append(item.context);
-        sb.append(" · ").append(item.parallel).append(" slots");
+        sb.append(" · ").append(strModelsCtx).append(' ')
+                .append(item.context);
+        sb.append(" · ").append(item.parallel).append(' ')
+                .append(strModelsSlots);
         meta.setText(sb.toString());
         meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * uRow);
         meta.setTypeface(ScreenFonts.regular());
@@ -514,7 +539,7 @@ public class ModelsActivity extends Activity {
             Draw.fmtFixed(sb, speed.tpsStream, 1);
             sb.append(' ').append(strUnitToks);
             if (!Double.isNaN(speed.tps) && speed.tps > 0) {
-                sb.append("  ·  MT ");
+                sb.append("  ·  ").append(strModelsMt).append(' ');
                 Draw.fmtFixed(sb, speed.tps, 1);
                 sb.append(' ').append(strUnitToks);
             }

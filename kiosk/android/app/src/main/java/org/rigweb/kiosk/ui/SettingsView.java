@@ -44,8 +44,8 @@ import org.rigweb.kiosk.ui.settings.SettingsSections;
  *
  * <p>Rules honoured: zero allocations in onDraw (paints, rects and strings
  * are cached; layout math lives in {@link SettingsSections#computeLayout}),
- * API ≤19 outside {@link UiCompat}, section labels Russian 1:1
- * (strings_settings.xml).
+ * API ≤19 outside {@link UiCompat}, section labels follow the picked
+ * dictionary (strings_settings.xml + values-ru, E-2).
  */
 public class SettingsView extends FrameLayout
         implements SettingsInput.Host {
@@ -57,6 +57,11 @@ public class SettingsView extends FrameLayout
         void onSaveUrl();
 
         void onThemePick(String mode);
+
+        /** Language row pill pair (E-2): Prefs.LANG_EN / Prefs.LANG_RU;
+         *  the activity persists, re-applies ui.Lang and reloads the
+         *  strings in place (no recreate). */
+        void onLanguagePick(String lang);
 
         void onChartWindow(int idx);
 
@@ -86,6 +91,9 @@ public class SettingsView extends FrameLayout
 
     private Theme theme;
     private String themeMode;
+    /** Prefs.LANG_EN / Prefs.LANG_RU: which pill pair carries the tint;
+     *  re-read from Prefs on every {@link #reloadStrings()}. */
+    private String lang;
 
     // cached paints (configured per draw; never reallocated)
     private final Paint pBg = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -111,6 +119,7 @@ public class SettingsView extends FrameLayout
     private CharSequence sTitleAbout;
     private CharSequence sPollLabel;
     private CharSequence sThemeLabel;
+    private CharSequence sLangLabel;
     private CharSequence sWinLabel;
     private CharSequence sScreenOffLabel;
     private CharSequence sIdleDimLabel;
@@ -159,7 +168,37 @@ public class SettingsView extends FrameLayout
                 Math.round(Prefs.brightness(ctx) * 100f));
         screenOffIdx = Prefs.screenOffIndex(Prefs.screenOffMs(ctx));
         idleDimOn = Prefs.idleDimEnabled(ctx);
+        readStrings();
 
+        chrome = new SettingsChrome(pBg, pCard, pBorder, pSlot, pPillBg,
+                pPillTx, pTx, pTxTitle, pDot, pTrack, pFill, pThumb,
+                pThumbRing, sections);
+        input = new SettingsInput(this, sections, this);
+
+        urlEdit = newInput(ctx, InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_URI);
+        urlEdit.setHint(ctx.getString(R.string.settings_url_hint));
+        urlEdit.setSingleLine(true);
+        addView(urlEdit);
+        pollEdit = newInput(ctx, InputType.TYPE_CLASS_NUMBER);
+        pollEdit.setSingleLine(true);
+        addView(pollEdit);
+        // Focus sink for the screen: a pill press (or the activity on
+        // resume) parks focus here so no field keeps the keyboard up.
+        setFocusableInTouchMode(true);
+    }
+
+    private static String caps(String s) {
+        return s.toUpperCase();
+    }
+
+    /**
+     * Re-reads every localized string into the cached fields and the
+     * measured holders (E-2). Called from the constructor and from
+     * {@link #reloadStrings()}; getString never runs in the draw path.
+     */
+    private void readStrings() {
+        Context ctx = getContext();
         sTitleConnection = caps(ctx.getString(R.string.settings_sec_connection));
         sTitleDisplay = caps(ctx.getString(R.string.settings_sec_display));
         sTitleKiosk = caps(ctx.getString(R.string.settings_sec_kiosk));
@@ -171,6 +210,9 @@ public class SettingsView extends FrameLayout
         in.sBrightLabel = ctx.getString(R.string.settings_brightness);
         in.sBrightValue = brightLabel(brightPct);
         sThemeLabel = ctx.getString(R.string.settings_theme);
+        sLangLabel = ctx.getString(R.string.settings_lang);
+        in.sLangEn = ctx.getString(R.string.settings_lang_en);
+        in.sLangRu = ctx.getString(R.string.settings_lang_ru);
         sWinLabel = ctx.getString(R.string.settings_chart_window);
         in.sThemeDark = ctx.getString(R.string.settings_theme_dark_label);
         in.sThemeLight = ctx.getString(R.string.settings_theme_light_label);
@@ -198,27 +240,21 @@ public class SettingsView extends FrameLayout
         in.sIdleDimOff = ctx.getString(R.string.settings_idle_dim_off);
         sBuild = ctx.getString(R.string.settings_about_build_unknown);
         sVersion = ctx.getString(R.string.settings_version_format, "?");
-
-        chrome = new SettingsChrome(pBg, pCard, pBorder, pSlot, pPillBg,
-                pPillTx, pTx, pTxTitle, pDot, pTrack, pFill, pThumb,
-                pThumbRing, sections);
-        input = new SettingsInput(this, sections, this);
-
-        urlEdit = newInput(ctx, InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_VARIATION_URI);
-        urlEdit.setHint(ctx.getString(R.string.settings_url_hint));
-        urlEdit.setSingleLine(true);
-        addView(urlEdit);
-        pollEdit = newInput(ctx, InputType.TYPE_CLASS_NUMBER);
-        pollEdit.setSingleLine(true);
-        addView(pollEdit);
-        // Focus sink for the screen: a pill press (or the activity on
-        // resume) parks focus here so no field keeps the keyboard up.
-        setFocusableInTouchMode(true);
+        // the activity always pushes the live state right after a
+        // reload (relanguage), so the defaults above never stick
+        lang = Prefs.language(ctx);
     }
 
-    private static String caps(String s) {
-        return s.toUpperCase();
+    /**
+     * Language switch without recreate (E-2): re-read every string, then
+     * re-measure — the pill widths follow the new labels, so the layout
+     * runs again before the next draw. State (slider, selections) is
+     * untouched.
+     */
+    public void reloadStrings() {
+        readStrings();
+        requestLayout();
+        invalidate();
     }
 
     private EditText newInput(Context ctx, int inputType) {
@@ -482,6 +518,23 @@ public class SettingsView extends FrameLayout
         chrome.drawPill(canvas, theme, SettingsSections.ID_THEME_LIGHT,
                 in.sThemeLight, lightOn ? theme.accentTint : theme.card2,
                 lightOn ? theme.accentText : theme.textDim);
+        // language row (E-2): the theme row's shape and tones — label
+        // left, the picked language's pill carries the accent tint
+        float langCy = sections.rect(SettingsSections.ID_LANG_EN).y
+                + pillH / 2f;
+        pTx.setColor(theme.textDim);
+        pTx.setTextSize(sections.fLabel);
+        pTx.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pTx, sLangLabel, sections.x0,
+                Draw.baseline(pTx, langCy));
+        boolean enOn = Prefs.LANG_EN.equals(lang);
+        boolean ruOn = Prefs.LANG_RU.equals(lang);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_LANG_EN,
+                in.sLangEn, enOn ? theme.accentTint : theme.card2,
+                enOn ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_LANG_RU,
+                in.sLangRu, ruOn ? theme.accentTint : theme.card2,
+                ruOn ? theme.accentText : theme.textDim);
         float winCy = sections.rect(SettingsSections.ID_WIN_0).y + pillH / 2f;
         Draw.text(canvas, pTx, sWinLabel, sections.x0,
                 Draw.baseline(pTx, winCy));

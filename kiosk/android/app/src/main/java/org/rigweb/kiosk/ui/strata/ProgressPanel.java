@@ -63,21 +63,22 @@ public final class ProgressPanel {
     private float pgRowGap;
     private int pgPerLine = 2;
 
-    // labels (resource reads, once by the facade)
-    private final String strCardProgress;
-    private final String badgeInWork;
-    private final String idleSimple;
-    private final String chipIdle;
-    private final String chipQueued;
-    private final String chipReading;
-    private final String chipThinking;
-    private final String chipGenerating;
-    private final String chipError;
-    private final String strBannerNoConn;
-    private final String strBannerStale;
-    private final String unitTokens;
-    private final String lblPrompt;
-    private final String strUnitS;
+    // labels (resource reads; the facade refreshes them on a language
+    // switch — E-2, never in the draw path)
+    private String strCardProgress;
+    private String badgeInWork;
+    private String idleSimple;
+    private String chipIdle;
+    private String chipQueued;
+    private String chipReading;
+    private String chipThinking;
+    private String chipGenerating;
+    private String chipError;
+    private String strBannerNoConn;
+    private String strBannerStale;
+    private String unitTokens;
+    private String lblPrompt;
+    private String strUnitS;
 
     public ProgressPanel(Paint pCard, Paint pBorder, Paint pText,
                          Paint pFill, Paint pTrack, Paint pStroke, Paint pDot,
@@ -101,6 +102,21 @@ public final class ProgressPanel {
         this.sb2 = sb2;
         this.chrome = chrome;
         this.geo = geo;
+        setStrings(strCardProgress, badgeInWork, idleSimple, chipIdle,
+                chipQueued, chipReading, chipThinking, chipGenerating,
+                chipError, strBannerNoConn, strBannerStale, unitTokens,
+                lblPrompt, strUnitS);
+    }
+
+    /** Language-switch refresh (E-2): the facade re-reads the resources
+     *  and pushes them in; the draw path only reads the fields. */
+    public void setStrings(String strCardProgress, String badgeInWork,
+                           String idleSimple, String chipIdle,
+                           String chipQueued, String chipReading,
+                           String chipThinking, String chipGenerating,
+                           String chipError, String strBannerNoConn,
+                           String strBannerStale, String unitTokens,
+                           String lblPrompt, String strUnitS) {
         this.strCardProgress = strCardProgress;
         this.badgeInWork = badgeInWork;
         this.idleSimple = idleSimple;

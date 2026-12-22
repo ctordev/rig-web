@@ -70,19 +70,21 @@ public final class SpeedPanel {
     private float mStatValue;
     private float mLegendF;
 
-    private final String strCardSpeed;
-    private final String statAnswerTok;
-    private final String statPrefillTok;
-    private final String statWindow;
-    private final String lblCtxLabel;
-    private final String lblOutputTotal;
-    private final String lgAnswer;
-    private final String lgMeanToks;
-    private final String lgPrefill;
-    private final String lgActive;
-    private final String lgPcie;
-    private final String lgMeanMib;
-    private final String strUnitS;
+    // card strings (resource reads; the facade refreshes them on a
+    // language switch — E-2, never in the draw path)
+    private String strCardSpeed;
+    private String statAnswerTok;
+    private String statPrefillTok;
+    private String statWindow;
+    private String lblCtxLabel;
+    private String lblOutputTotal;
+    private String lgAnswer;
+    private String lgMeanToks;
+    private String lgPrefill;
+    private String lgActive;
+    private String lgPcie;
+    private String lgMeanMib;
+    private String strUnitS;
 
     private SpeedCharts charts;
 
@@ -106,6 +108,19 @@ public final class SpeedPanel {
         this.sb3 = sb3;
         this.chrome = chrome;
         this.geo = geo;
+        setStrings(strCardSpeed, statAnswerTok, statPrefillTok, statWindow,
+                lblCtxLabel, lblOutputTotal, lgAnswer, lgMeanToks,
+                lgPrefill, lgActive, lgPcie, lgMeanMib, strUnitS);
+    }
+
+    /** Language-switch refresh (E-2): the facade re-reads the resources
+     *  and pushes them in; the draw path only reads the fields. */
+    public void setStrings(String strCardSpeed, String statAnswerTok,
+                           String statPrefillTok, String statWindow,
+                           String lblCtxLabel, String lblOutputTotal,
+                           String lgAnswer, String lgMeanToks,
+                           String lgPrefill, String lgActive, String lgPcie,
+                           String lgMeanMib, String strUnitS) {
         this.strCardSpeed = strCardSpeed;
         this.statAnswerTok = statAnswerTok;
         this.statPrefillTok = statPrefillTok;
@@ -174,10 +189,18 @@ public final class SpeedPanel {
             }
         }
         // the legend band holds TWO chip lines (the web Strata legend stacks
-        // one chip per line): row 1 baseline at 0.95 em, row 2 at 2.2 em,
-        // the band adds a descender gap so the second line never touches the
-        // top gridline of a narrow cell
-        float legendH = mLegendF * 2.2f + Math.max(4f, 6f * geo.u);
+        // one chip per line): row 1 baseline at 0.95 em, row 2 at 2.2 em.
+        // The band must also clear the plot TOP: the second line's descender
+        // ink sits 0.586 em below its centre (Draw.baseline centring, Noto
+        // Sans metrics) and the top gridline's tick digits rise 0.378 em
+        // above the plot top, so both reserves go into legendH plus a real
+        // gap — the old fixed max(4, 6u) shrank faster than the fonts and
+        // let «среднее, …» collide with the «150» tick (E-4 rank 1,
+        // confirmed by crop-str-speedcard.png)
+        float legendH = mLegendF * 2.2f
+                + 0.586f * mLegendF
+                + 0.378f * charts.spAxisF
+                + Math.max(3f, 4f * geo.u);
         float plotH = Math.max(44f, 68f * geo.u);
         int spRows = (nCharts + spCols - 1) / spCols;
         for (int row = 0; row < spRows; row++) {

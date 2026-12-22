@@ -32,6 +32,10 @@ public final class GpuPanel {
      *  into an unreadable strip (see computeGpuGrid / scrollY). */
     private static final float GPU_PLOT_MIN = 44f;
 
+    /** Ellipsis glyph for the head-line truncation (shared convention:
+     *  strata/SpeedPanel, InstancePanel). */
+    private static final String strEllipsis = "…";
+
     /** Immutable references the panel draws with. */
     public static final class Inputs {
         public final Chrome chrome;
@@ -488,7 +492,12 @@ public final class GpuPanel {
             // with the legend row above and the card trim below (user:
             // «налипает»)
             gpuPlotHUtil = Math.max(16f, gpuUtilH - gpuLegendH - 2f * chartLegPad);
-            gpuPlotHTemp = Math.max(16f, gpuRow2H - gpuLegendH - chartLegPad);
+            // -0.6 em bottom reserve (mirrors the util chart's second pad):
+            // the temp/PCIe bottom tick pokes 0.594 em below the plot
+            // bottom, and without the reserve the poke crossed the card
+            // trim at 800x480 and in portrait (E-4 3.2)
+            gpuPlotHTemp = Math.max(16f, gpuRow2H - gpuLegendH - chartLegPad
+                    - 0.6f * fTiny);
         }
         gpuTempWFull = gpuChartsW;
         gpuTempWHalf = (gpuChartsW - gapG) * 0.5f;
@@ -536,18 +545,47 @@ public final class GpuPanel {
         pBorder.setColor(theme.border);
         Draw.card(canvas, pCard, pBorder, cx, cy, gpuKW, gpuKH, cardR, borderW);
 
-        // head: «GPU idx · name» + util badge (ok above 50 %, else dim)
+        // head: «GPU idx · name» + util badge (ok above 50 %, else dim);
+        // the GPU word is the lbl_gpu resource (E-2: no literal words in
+        // the draw path — the holder field reads, identical in both
+        // dictionaries). The head budgets against the widest possible util
+        // badge («100 %», drawBadge metrics: tw + 2*padX + 2u) and
+        // ellipsises instead of sliding under the badge on narrow columns
+        // (E-4 3.4)
+        sb2.setLength(0);
+        sb2.append("100 %");
+        pText.setTextSize(fBadge);
+        pText.setTypeface(ScreenFonts.bold());
+        float badgeW = pText.measureText(sb2, 0, sb2.length())
+                + 2f * (fBadge * 0.95f) + 2f * u;
+        float headBudget = gpuKW - 2f * innerPad - badgeW
+                - Math.max(6f, 8f * u);
         pText.setColor(theme.text);
         pText.setTextSize(fLabel);
         pText.setTypeface(ScreenFonts.bold());
         sb1.setLength(0);
-        sb1.append("GPU ").append(g.idx).append(" · ");
+        sb1.append(strings.lblGpu).append(' ').append(g.idx).append(" · ");
         if (g.name != null) {
             sb1.append(g.name);
         } else {
             sb1.append(strings.lblGpu);
         }
-        Draw.text(canvas, pText, sb1, cx + innerPad, cy + gpuHeadOff);
+        if (pText.measureText(sb1, 0, sb1.length()) <= headBudget) {
+            Draw.text(canvas, pText, sb1, cx + innerPad, cy + gpuHeadOff);
+        } else {
+            // ellipsis: breakText measures the prefix, no substring
+            // allocation (same pattern as the strata legend chips)
+            float ellW = pText.measureText(strEllipsis, 0, 1);
+            int fit = pText.breakText(sb1, 0, sb1.length(), true,
+                    Math.max(1f, headBudget - ellW), null);
+            if (fit < 1) {
+                fit = 1;
+            }
+            canvas.drawText(sb1, 0, fit, cx + innerPad, cy + gpuHeadOff, pText);
+            canvas.drawText(strEllipsis, 0, 1,
+                    cx + innerPad + pText.measureText(sb1, 0, fit),
+                    cy + gpuHeadOff, pText);
+        }
         sb2.setLength(0);
         if (!Double.isNaN(g.utilPct)) {
             Draw.fmtFixed(sb2, g.utilPct, 0);

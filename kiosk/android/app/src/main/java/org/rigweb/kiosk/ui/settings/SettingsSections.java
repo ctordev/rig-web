@@ -42,7 +42,10 @@ public final class SettingsSections {
     public static final int ID_SOFF_4 = 19;
     public static final int ID_IDLE_DIM_ON = 20;
     public static final int ID_IDLE_DIM_OFF = 21;
-    public static final int ID_COUNT = 22;
+    /** Language row pills (E-2): the pair picks the UI dictionary. */
+    public static final int ID_LANG_EN = 22;
+    public static final int ID_LANG_RU = 23;
+    public static final int ID_COUNT = 24;
 
     /** One resolved rectangle; filled in computeLayout, read in onDraw. */
     public static final class Rect4 {
@@ -64,6 +67,8 @@ public final class SettingsSections {
         public CharSequence sBrightValue;
         public CharSequence sThemeDark;
         public CharSequence sThemeLight;
+        public CharSequence sLangEn;
+        public CharSequence sLangRu;
         public CharSequence sWin0;
         public CharSequence sWin1;
         public CharSequence sWin2;
@@ -143,6 +148,10 @@ public final class SettingsSections {
         float wifiOpenW = pillWidth(pPillTx, in.sOpenWifi);
         float themeW = Math.max(pillWidth(pPillTx, in.sThemeDark),
                 pillWidth(pPillTx, in.sThemeLight));
+        // language row (E-2): uniform pill width = the wider of the two
+        // autonyms (English / Русский)
+        float langW = Math.max(pillWidth(pPillTx, in.sLangEn),
+                pillWidth(pPillTx, in.sLangRu));
         float winW = Math.max(pillWidth(pPillTx, in.sWin0),
                 Math.max(pillWidth(pPillTx, in.sWin1),
                         pillWidth(pPillTx, in.sWin2)));
@@ -184,8 +193,10 @@ public final class SettingsSections {
         y += h + gap;
 
         // ----------------------------------------------------- display card
+        // rows: brightness slider, theme pair, language pair (E-2),
+        // chart-window trio, screen-off quint, engine-idle dim pair
         h = pad + titleH + sliderRowH + rowGap + pillH + rowGap + pillH
-                + rowGap + pillH + rowGap + pillH + pad;
+                + rowGap + pillH + rowGap + pillH + rowGap + pillH + pad;
         cardTop[n] = y;
         cardH[n] = h;
         ry = y + pad + titleH;
@@ -194,6 +205,13 @@ public final class SettingsSections {
         setRect(ID_THEME_DARK, x0 + innerW - 2f * themeW - 8f * u, ry,
                 themeW, pillH);
         setRect(ID_THEME_LIGHT, x0 + innerW - themeW, ry, themeW, pillH);
+        ry += pillH + rowGap;
+        // language row (E-2, user decision 2026-12-21): the same
+        // right-aligned pill pair shape as the theme row; the selected
+        // language carries the accent tint (drawn below)
+        setRect(ID_LANG_EN, x0 + innerW - 2f * langW - 8f * u, ry,
+                langW, pillH);
+        setRect(ID_LANG_RU, x0 + innerW - langW, ry, langW, pillH);
         ry += pillH + rowGap;
         setRect(ID_WIN_0, x0 + innerW - 3f * winW - 2f * 8f * u, ry, winW,
                 pillH);

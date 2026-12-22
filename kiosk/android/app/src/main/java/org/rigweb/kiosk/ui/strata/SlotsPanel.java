@@ -122,27 +122,28 @@ public final class SlotsPanel {
     private long slCacheTokens = -1;   // -1: not every slot reports held
     private int slActiveCount;
 
-    // plate/legend strings (resource reads, once by the facade)
-    private final String slKHeld;
-    private final String slKToks;
-    private final String slKPrompt;
-    private final String slKGen;
-    private final String slKTime;
-    private final String slKReq;
-    private final String slIdleWait;
-    private final String slLgCache;
-    private final String slHintCache;
-    private final String slHintCurves;
-    private final String strataSoloHintSuffix;
-    private final String strUnitTok;
-    private final String lgDecoding;
-    private final String slotsTitleFmt;
-    private final String strSoloBadgeFmt;
-    private final String strSlotGroupFmt;
-    private final String strSlotGroupNone;   // «G–» (group unknown/absent)
-    private final String chipIdle;
-    private final String chipReading;
-    private final String strUnitS;
+    // plate/legend strings (resource reads; the facade refreshes them
+    // on a language switch — E-2, never in the draw path)
+    private String slKHeld;
+    private String slKToks;
+    private String slKPrompt;
+    private String slKGen;
+    private String slKTime;
+    private String slKReq;
+    private String slIdleWait;
+    private String slLgCache;
+    private String slHintCache;
+    private String slHintCurves;
+    private String strataSoloHintSuffix;
+    private String strUnitTok;
+    private String lgDecoding;
+    private String slotsTitleFmt;
+    private String strSoloBadgeFmt;
+    private String strSlotGroupFmt;
+    private String strSlotGroupNone;   // «G–» (group unknown/absent)
+    private String chipIdle;
+    private String chipReading;
+    private String strUnitS;
 
     public SlotsPanel(Paint pCard, Paint pBorder, Paint pText, Paint pFill,
                       Paint pStroke, StringBuilder sb1, StringBuilder sb2,
@@ -164,6 +165,25 @@ public final class SlotsPanel {
         this.sb2 = sb2;
         this.chrome = chrome;
         this.geo = geo;
+        setStrings(slKHeld, slKToks, slKPrompt, slKGen, slKTime, slKReq,
+                slIdleWait, slLgCache, slHintCache, slHintCurves,
+                strataSoloHintSuffix, strUnitTok, lgDecoding, slotsTitleFmt,
+                strSoloBadgeFmt, strSlotGroupFmt, strSlotGroupNone,
+                chipIdle, chipReading, strUnitS);
+    }
+
+    /** Language-switch refresh (E-2): the facade re-reads the resources
+     *  and pushes them in; the draw path only reads the fields. */
+    public void setStrings(String slKHeld, String slKToks,
+                           String slKPrompt, String slKGen, String slKTime,
+                           String slKReq, String slIdleWait,
+                           String slLgCache, String slHintCache,
+                           String slHintCurves,
+                           String strataSoloHintSuffix, String strUnitTok,
+                           String lgDecoding, String slotsTitleFmt,
+                           String strSoloBadgeFmt, String strSlotGroupFmt,
+                           String strSlotGroupNone, String chipIdle,
+                           String chipReading, String strUnitS) {
         this.slKHeld = slKHeld;
         this.slKToks = slKToks;
         this.slKPrompt = slKPrompt;

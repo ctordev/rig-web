@@ -14,11 +14,11 @@ import java.util.Calendar;
  * Draw throws «not mocked» — and the plan requires this helper to be
  * tested in app/src/test.
  *
- * The view-bound siblings are deliberately NOT copied: fmtDurationRu
- * reads the strUnitS string field and sbStat reads the sb3 StringBuilder
- * field, so neither is a self-contained identical copy (plan §2.2
- * condition: identical copies only, «почти одинаковое» stays a
- * duplicate). */
+ * The view-bound siblings are deliberately NOT copied:
+ * InstancePanel.fmtDuration reads the strUnit* string fields and sbStat
+ * reads the sb3 StringBuilder field, so neither is a self-contained
+ * identical copy (plan §2.2 condition: identical copies only, «почти
+ * одинаковое» stays a duplicate). */
 public final class Fmt {
 
     /** web fmtClock (format.ts): the local wall clock «HH:MM:SS» of an epoch

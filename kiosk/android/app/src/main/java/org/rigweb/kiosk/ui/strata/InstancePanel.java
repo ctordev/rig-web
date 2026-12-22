@@ -41,6 +41,14 @@ public final class InstancePanel {
     // strata-specific font size (facade refreshes it per layout)
     private float mStatValue;
 
+    // Card-local readability font sizes (user 2026-12-21: the block text
+    // was practically unreadable at the shared strata sizes; sanctioned
+    // deviation, geometry only). Resolved in setMetrics from the shared
+    // metrics, so layout() and draw() agree on one source.
+    private float mTitleF;
+    private float mLabelF;
+    private float mValueF;
+
     // card geometry (panel-owned state)
     private float inX;
     private float inY;
@@ -57,22 +65,26 @@ public final class InstancePanel {
     private String inBootTime = Draw.DASH;
     private double inBootLast = Double.NaN;
 
-    // head-line and cell labels (resource reads, once by the facade)
-    private final String strCardInstance;
-    private final String badgeLoaded;
-    private final String badgeNotLoaded;
-    private final String badgeUnknown;
-    private final String statIdModel;
-    private final String statContext;
-    private final String statSlots;
-    private final String statGroups;
-    private final String statUptime;
-    private final String statRequestsSince;
-    private final String statPromptToks;
-    private final String statOutputToks;
-    private final String statBootTime;
-    private final String statSource;
-    private final String strUnitS;
+    // head-line and cell labels (resource reads; the facade refreshes
+    // them on a language switch — E-2, never in the draw path)
+    private String strCardInstance;
+    private String badgeLoaded;
+    private String badgeNotLoaded;
+    private String badgeUnknown;
+    private String statIdModel;
+    private String statContext;
+    private String statSlots;
+    private String statGroups;
+    private String statUptime;
+    private String statRequestsSince;
+    private String statPromptToks;
+    private String statOutputToks;
+    private String statBootTime;
+    private String statSource;
+    private String strUnitS;
+    private String strUnitD;
+    private String strUnitH;
+    private String strUnitMin;
 
     public InstancePanel(Paint pCard, Paint pBorder, Paint pText,
                          StringBuilder sb1, Chrome chrome, Geometry geo,
@@ -83,13 +95,32 @@ public final class InstancePanel {
                          String statUptime, String statRequestsSince,
                          String statPromptToks, String statOutputToks,
                          String statBootTime, String statSource,
-                         String strUnitS) {
+                         String strUnitS, String strUnitD, String strUnitH,
+                         String strUnitMin) {
         this.pCard = pCard;
         this.pBorder = pBorder;
         this.pText = pText;
         this.sb1 = sb1;
         this.chrome = chrome;
         this.geo = geo;
+        setStrings(strCardInstance, badgeLoaded, badgeNotLoaded,
+                badgeUnknown, statIdModel, statContext, statSlots,
+                statGroups, statUptime, statRequestsSince, statPromptToks,
+                statOutputToks, statBootTime, statSource, strUnitS,
+                strUnitD, strUnitH, strUnitMin);
+    }
+
+    /** Language-switch refresh (E-2): the facade re-reads the resources
+     *  and pushes them in; the draw path only reads the fields. */
+    public void setStrings(String strCardInstance, String badgeLoaded,
+                           String badgeNotLoaded, String badgeUnknown,
+                           String statIdModel, String statContext,
+                           String statSlots, String statGroups,
+                           String statUptime, String statRequestsSince,
+                           String statPromptToks, String statOutputToks,
+                           String statBootTime, String statSource,
+                           String strUnitS, String strUnitD,
+                           String strUnitH, String strUnitMin) {
         this.strCardInstance = strCardInstance;
         this.badgeLoaded = badgeLoaded;
         this.badgeNotLoaded = badgeNotLoaded;
@@ -105,11 +136,21 @@ public final class InstancePanel {
         this.statBootTime = statBootTime;
         this.statSource = statSource;
         this.strUnitS = strUnitS;
+        this.strUnitD = strUnitD;
+        this.strUnitH = strUnitH;
+        this.strUnitMin = strUnitMin;
     }
 
     /** Layout-time refresh of the strata-specific font size. */
     public void setMetrics(float fStatValue) {
         mStatValue = fStatValue;
+        // Readability scale for this card only (user 2026-12-21): the
+        // labels carry the shared fTiny (8-10 px), which the user could
+        // not read on the tablet. Floors keep 800x480 readable; the
+        // hierarchy (title > value > label) survives at every u.
+        mTitleF = Math.max(13f, 1.25f * geo.fLabel);
+        mLabelF = Math.max(12f, 1.4f * geo.fTiny);
+        mValueF = Math.max(14f, 1.15f * fStatValue);
     }
 
     /**
@@ -131,13 +172,14 @@ public final class InstancePanel {
             inBootLast = boot;
             inBootTime = Fmt.fmtClockRu(boot);
         }
-        inUptime = fmtDurationRu(s.ts - boot);
+        inUptime = fmtDuration(s.ts - boot);
     }
 
     /** web fmtDuration (format.ts): days+hours, hours+minutes,
-     *  minutes+seconds or bare seconds, Russian unit abbreviations; the
-     *  seconds stay inside the minute range. */
-    private String fmtDurationRu(double sec) {
+     *  minutes+seconds or bare seconds; the unit abbreviations are the
+     *  str_unit_* resources (E-2), the seconds stay inside the minute
+     *  range. */
+    private String fmtDuration(double sec) {
         if (Double.isNaN(sec) || sec < 0) {
             return Draw.DASH;
         }
@@ -147,11 +189,14 @@ public final class InstancePanel {
         long m = (s % 3600L) / 60L;
         StringBuilder sb = new StringBuilder(24);
         if (d > 0) {
-            sb.append(d).append(" д").append(' ').append(h).append(" ч");
+            sb.append(d).append(' ').append(strUnitD).append(' ')
+                    .append(h).append(' ').append(strUnitH);
         } else if (h > 0) {
-            sb.append(h).append(" ч").append(' ').append(m).append(" мин");
+            sb.append(h).append(' ').append(strUnitH).append(' ')
+                    .append(m).append(' ').append(strUnitMin);
         } else if (m > 0) {
-            sb.append(m).append(" мин").append(' ').append(s % 60L).append(" с");
+            sb.append(m).append(' ').append(strUnitMin).append(' ')
+                    .append(s % 60L).append(' ').append(strUnitS);
         } else {
             sb.append(s).append(' ').append(strUnitS);
         }
@@ -169,16 +214,18 @@ public final class InstancePanel {
         inX = geo.pad;
         inW = cardW;
         inY = y;
-        inLabelY = inY + innerPad + geo.fLabel * 0.85f;
+        // the card-local fonts (setMetrics) drive every vertical step, so
+        // the taller text keeps its air instead of clipping
+        inLabelY = inY + innerPad + mTitleF * 0.85f;
         float iy = inLabelY + Math.max(5f, 8f * u);
-        inRow1LabelY = iy + geo.fTiny * 0.9f;
+        inRow1LabelY = iy + mLabelF * 0.9f;
         inRow1ValueY = inRow1LabelY + Math.max(2f, 3f * u)
-                + mStatValue * 0.9f;
+                + mValueF * 0.9f;
         iy = inRow1ValueY + Math.max(6f, 10f * u);
-        inRow2LabelY = iy + geo.fTiny * 0.9f;
+        inRow2LabelY = iy + mLabelF * 0.9f;
         inRow2ValueY = inRow2LabelY + Math.max(2f, 3f * u)
-                + mStatValue * 0.9f;
-        inH = (inRow2ValueY + mStatValue * 0.25f + innerPad) - inY;
+                + mValueF * 0.9f;
+        inH = (inRow2ValueY + mValueF * 0.25f + innerPad) - inY;
         return inH;
     }
 
@@ -202,7 +249,6 @@ public final class InstancePanel {
         float innerPad = geo.innerPad;
         float borderW = geo.borderW;
         float u = geo.u;
-        float fTiny = geo.fTiny;
         pBorder.setColor(theme.border);
         pBorder.setStrokeWidth(borderW);
         Draw.card(canvas, pCard, pBorder, inX, inY, inW, inH, geo.cardR,
@@ -210,7 +256,7 @@ public final class InstancePanel {
         float ix = inX + innerPad;
 
         pText.setColor(theme.textDim);
-        pText.setTextSize(geo.fLabel);
+        pText.setTextSize(mTitleF);
         pText.setTypeface(ScreenFonts.bold());
         Draw.text(canvas, pText, strCardInstance, ix, inLabelY);
 
@@ -232,23 +278,71 @@ public final class InstancePanel {
         chrome.drawBadge(canvas, sb1, tone, inX + inW - innerPad, inLabelY);
 
         Snapshot.Engine eng = s.engine;
-        float cellW = (inW - 2 * innerPad) / 5f;
-        // row 1: id модели / контекст / слоты / групп / аптайм. The model
-        // id is the one unbounded string of the row: at the kiosk widths a
-        // long id overflows into the «контекст» cell, so it gets an
-        // ellipsis instead (breakText measurement, no substring allocation;
-        // the web .stat-value is nowrap on a wide card and never hits it)
+        // Column geometry (user 2026-12-21: the model id was cut at a fifth
+        // of the card while the right side sat empty). Cells 1..4 size to
+        // the widest of their two rows' label/value and pack right-to-left;
+        // cell 0 — the one unbounded string (the model id) — takes
+        // whatever is left, so it is ellipsised only when the remainder
+        // really runs out. Paint.measureText/breakText only: no allocations.
+        float innerW = inW - 2 * innerPad;
+        float colGap = Math.max(8f, 12f * u);
+        int ctx = mi != null && mi.context > 0 ? mi.context : eng.context;
+        int effective = s.queue.slotsEffective > 0
+                ? s.queue.slotsEffective : eng.parallel;
+        String modelId = mi != null && mi.id != null ? mi.id : eng.modelId;
+        String source = s.source != null ? s.source : Draw.DASH;
+        // measure pass — labels (bold) and values (regular) of both rows
+        pText.setTypeface(ScreenFonts.bold());
+        pText.setTextSize(mLabelF);
+        float w1 = Math.max(pText.measureText(statContext, 0,
+                        statContext.length()),
+                pText.measureText(statPromptToks, 0,
+                        statPromptToks.length()));
+        float w2 = Math.max(pText.measureText(statSlots, 0,
+                        statSlots.length()),
+                pText.measureText(statOutputToks, 0,
+                        statOutputToks.length()));
+        float w3 = Math.max(pText.measureText(statGroups, 0,
+                        statGroups.length()),
+                pText.measureText(statBootTime, 0, statBootTime.length()));
+        float w4 = Math.max(pText.measureText(statUptime, 0,
+                        statUptime.length()),
+                pText.measureText(statSource, 0, statSource.length()));
+        pText.setTypeface(ScreenFonts.regular());
+        pText.setTextSize(mValueF);
+        sb1.setLength(0);
+        Draw.fmtContext(sb1, ctx);
+        w1 = Math.max(w1, pText.measureText(sb1, 0, sb1.length()));
+        sb1.setLength(0);
+        sb1.append(effective).append(" / ").append(eng.parallel);
+        w2 = Math.max(w2, pText.measureText(sb1, 0, sb1.length()));
+        sb1.setLength(0);
+        sb1.append(s.queue.groups);
+        w3 = Math.max(w3, pText.measureText(sb1, 0, sb1.length()));
+        w3 = Math.max(w3, pText.measureText(inBootTime, 0,
+                inBootTime.length()));
+        w4 = Math.max(w4, pText.measureText(inUptime, 0, inUptime.length()));
+        sb1.setLength(0);
+        sb1.append(source);
+        w4 = Math.max(w4, pText.measureText(sb1, 0, sb1.length()));
+        float x4 = ix + innerW - w4;
+        float x3 = x4 - colGap - w3;
+        float x2 = x3 - colGap - w2;
+        float x1 = x2 - colGap - w1;
+        // the bounded columns keep the remainder far above any real id at
+        // the kiosk widths; a pathological remainder only shortens the id
+        // (the ellipsis below), it never pushes the columns out
+        float idAvail = x1 - colGap - ix - 4f * u;
+        // row 1: id модели / контекст / слоты / групп / аптайм
         pText.setColor(theme.textFaint);
-        pText.setTextSize(fTiny);
+        pText.setTextSize(mLabelF);
         pText.setTypeface(ScreenFonts.bold());
         Draw.text(canvas, pText, statIdModel, ix, inRow1LabelY);
         pText.setColor(theme.text);
-        pText.setTextSize(mStatValue);
+        pText.setTextSize(mValueF);
         pText.setTypeface(ScreenFonts.regular());
         sb1.setLength(0);
-        String modelId = mi != null && mi.id != null ? mi.id : eng.modelId;
         sb1.append(modelId != null ? modelId : Draw.DASH);
-        float idAvail = cellW - 4f * u;
         float ellW = pText.measureText(strEllipsis, 0, 1);
         if (pText.measureText(sb1, 0, sb1.length()) <= idAvail) {
             Draw.text(canvas, pText, sb1, ix, inRow1ValueY);
@@ -264,41 +358,55 @@ public final class InstancePanel {
                     pText);
         }
         sb1.setLength(0);
-        Draw.fmtContext(sb1,
-                mi != null && mi.context > 0 ? mi.context : eng.context);
-        chrome.drawStatCell(canvas, ix + cellW, inRow1LabelY, inRow1ValueY,
-                statContext, sb1);
-        int effective = s.queue.slotsEffective > 0
-                ? s.queue.slotsEffective : eng.parallel;
+        Draw.fmtContext(sb1, ctx);
+        drawCell(canvas, theme, x1, inRow1LabelY, inRow1ValueY, statContext,
+                sb1);
         sb1.setLength(0);
         sb1.append(effective).append(" / ").append(eng.parallel);
-        chrome.drawStatCell(canvas, ix + 2 * cellW, inRow1LabelY, inRow1ValueY,
-                statSlots, sb1);
+        drawCell(canvas, theme, x2, inRow1LabelY, inRow1ValueY, statSlots,
+                sb1);
         sb1.setLength(0);
         sb1.append(s.queue.groups);
-        chrome.drawStatCell(canvas, ix + 3 * cellW, inRow1LabelY, inRow1ValueY,
-                statGroups, sb1);
-        chrome.drawStatCell(canvas, ix + 4 * cellW, inRow1LabelY, inRow1ValueY,
-                statUptime, inUptime);
+        drawCell(canvas, theme, x3, inRow1LabelY, inRow1ValueY, statGroups,
+                sb1);
+        drawCell(canvas, theme, x4, inRow1LabelY, inRow1ValueY, statUptime,
+                inUptime);
         // row 2: запросов с загрузки / prompt / output токенов / boot time /
-        // источник
+        // источник — the same column boundaries as row 1
         sb1.setLength(0);
         Draw.fmtCount(sb1, s.totals.requests);
-        chrome.drawStatCell(canvas, ix, inRow2LabelY, inRow2ValueY,
+        drawCell(canvas, theme, ix, inRow2LabelY, inRow2ValueY,
                 statRequestsSince, sb1);
         sb1.setLength(0);
         Draw.fmtCount(sb1, s.totals.promptTokens);
-        chrome.drawStatCell(canvas, ix + cellW, inRow2LabelY, inRow2ValueY,
-                statPromptToks, sb1);
+        drawCell(canvas, theme, x1, inRow2LabelY, inRow2ValueY, statPromptToks,
+                sb1);
         sb1.setLength(0);
         Draw.fmtCount(sb1, s.totals.outputTokens);
-        chrome.drawStatCell(canvas, ix + 2 * cellW, inRow2LabelY, inRow2ValueY,
-                statOutputToks, sb1);
-        chrome.drawStatCell(canvas, ix + 3 * cellW, inRow2LabelY, inRow2ValueY,
-                statBootTime, inBootTime);
+        drawCell(canvas, theme, x2, inRow2LabelY, inRow2ValueY, statOutputToks,
+                sb1);
+        drawCell(canvas, theme, x3, inRow2LabelY, inRow2ValueY, statBootTime,
+                inBootTime);
         sb1.setLength(0);
-        sb1.append(s.source != null ? s.source : Draw.DASH);
-        chrome.drawStatCell(canvas, ix + 4 * cellW, inRow2LabelY, inRow2ValueY,
-                statSource, sb1);
+        sb1.append(source);
+        drawCell(canvas, theme, x4, inRow2LabelY, inRow2ValueY, statSource,
+                sb1);
+    }
+
+    /** One stat cell in this card's readability fonts (the shared
+     *  drawStatCell chrome draws at the screen-wide sizes the user could
+     *  not read on this block — 2026-12-21). The value is a caller-owned
+     *  StringBuilder, consumed by this call. */
+    private void drawCell(Canvas canvas, Theme theme, float x,
+                          float labelY, float valueY, CharSequence label,
+                          CharSequence value) {
+        pText.setColor(theme.textFaint);
+        pText.setTextSize(mLabelF);
+        pText.setTypeface(ScreenFonts.bold());
+        Draw.text(canvas, pText, label, x, labelY);
+        pText.setColor(theme.text);
+        pText.setTextSize(mValueF);
+        pText.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pText, value, x, valueY);
     }
 }

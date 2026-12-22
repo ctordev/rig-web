@@ -93,10 +93,18 @@ public class SettingsActivity extends Activity
      *  registered with the activity lifecycle (onResume .. onPause). */
     private WifiMonitor wifiMonitor;
     private boolean wifiMonitorRegistered;
+    /** The language this screen was built with (E-2): the header and the
+     *  body bake their strings at create/reload time, so a mismatch on
+     *  resume re-reads them in place (see {@link #relanguage()}). */
+    private String appliedLang;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // First line (E-2): every getString below — the header, the body
+        // view — must read the picked dictionary, never the system locale.
+        Lang.apply(this);
+        appliedLang = Prefs.language(this);
         setTheme(themeStyleRes());
 
         // Bundled Noto Sans (the dashboard's faces) for the header widgets;
@@ -204,6 +212,7 @@ public class SettingsActivity extends Activity
             scroll.requestFocus();
         }
         retheme();
+        relanguage();
         UiCompat.applyBrightness(this, Prefs.brightness(this));
         // Register BEFORE the first read: any connectivity change after
         // this point re-reads the row, and the read below picks up the
@@ -342,6 +351,30 @@ public class SettingsActivity extends Activity
         retheme();
     }
 
+    // ----------------------------------------------------------- language
+
+    /**
+     * Language switch (E-2, user decision 2026-12-21): persist the
+     * choice, point the resources at the picked dictionary and re-read
+     * every string in place — no recreate(), the same contract as the
+     * theme row. The strings that are pushed into the view from here
+     * (Wi-Fi row, kiosk status, about lines) are re-read after the
+     * body reload, so nothing keeps the old language.
+     */
+    private void relanguage() {
+        String lang = Prefs.language(this);
+        if (lang.equals(appliedLang)) {
+            return;   // nothing changed; the screens are already in sync
+        }
+        appliedLang = lang;
+        Lang.apply(this);
+        view.reloadStrings();
+        rebuildHeader();
+        updateWifiStatus();
+        updateKioskStatus();
+        updateAboutBuild();
+    }
+
     // ------------------------------------------------------ view callbacks
 
     @Override
@@ -366,6 +399,15 @@ public class SettingsActivity extends Activity
     @Override
     public void onThemePick(String mode) {
         applyTheme(mode);
+    }
+
+    @Override
+    public void onLanguagePick(String lang) {
+        if (lang.equals(Prefs.language(this))) {
+            return;   // the picked pill is already the active language
+        }
+        Prefs.setLanguage(this, lang);
+        relanguage();
     }
 
     @Override

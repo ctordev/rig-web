@@ -63,17 +63,18 @@ public final class RecentReqPanel {
     private String[] rcHintLines = new String[0];
     private final String[] rcCols;
 
-    // head/column labels (resource reads, once by the facade)
-    private final String strRecentTitle;
-    private final String strRecentEmpty;
-    private final String strRecentHintReuse;
-    private final String finStop;
-    private final String finLength;
-    private final String finCancel;
-    private final String finDisconnect;
-    private final String finError;
-    private final String finTimeout;
-    private final String strUnitS;
+    // head/column labels (resource reads; the facade refreshes them on
+    // a language switch — E-2, never in the draw path)
+    private String strRecentTitle;
+    private String strRecentEmpty;
+    private String strRecentHintReuse;
+    private String finStop;
+    private String finLength;
+    private String finCancel;
+    private String finDisconnect;
+    private String finError;
+    private String finTimeout;
+    private String strUnitS;
 
     public RecentReqPanel(Paint pCard, Paint pBorder, Paint pText,
                           Paint pSoftFill, StringBuilder sb1, Chrome chrome,
@@ -89,6 +90,21 @@ public final class RecentReqPanel {
         this.sb1 = sb1;
         this.chrome = chrome;
         this.geo = geo;
+        this.rcCols = rcCols;
+        setStrings(strRecentTitle, strRecentEmpty, strRecentHintReuse,
+                finStop, finLength, finCancel, finDisconnect, finError,
+                finTimeout, strUnitS, rcCols);
+    }
+
+    /** Language-switch refresh (E-2): the facade re-reads the resources
+     *  and pushes them in; the draw path only reads the fields. The
+     *  column array is mutated in place (the reference stays final). */
+    public void setStrings(String strRecentTitle, String strRecentEmpty,
+                           String strRecentHintReuse, String finStop,
+                           String finLength, String finCancel,
+                           String finDisconnect, String finError,
+                           String finTimeout, String strUnitS,
+                           String[] rcCols) {
         this.strRecentTitle = strRecentTitle;
         this.strRecentEmpty = strRecentEmpty;
         this.strRecentHintReuse = strRecentHintReuse;
@@ -99,7 +115,9 @@ public final class RecentReqPanel {
         this.finError = finError;
         this.finTimeout = finTimeout;
         this.strUnitS = strUnitS;
-        this.rcCols = rcCols;
+        for (int i = 0; i < rcCols.length && i < this.rcCols.length; i++) {
+            this.rcCols[i] = rcCols[i];
+        }
     }
 
     /** Layout-time refresh of the hint line height (slHintLineH). */

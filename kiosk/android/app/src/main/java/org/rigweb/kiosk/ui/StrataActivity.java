@@ -34,11 +34,19 @@ public class StrataActivity extends Activity {
      *  a mismatch on resume recreates the screen — the same contract as
      *  ModelsActivity. */
     private String appliedTheme;
+    /** The language the screen was built with (E-2): the header bar and
+     *  the view strings bake at create time, so a mismatch recreates —
+     *  the same contract as the theme above. */
+    private String appliedLang;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // First line (E-2): every getString below reads the picked
+        // dictionary, never the system locale.
+        Lang.apply(this);
         appliedTheme = Prefs.theme(this);
+        appliedLang = Prefs.language(this);
         setTheme(Prefs.THEME_LIGHT.equals(appliedTheme)
                 ? R.style.Kiosk_Light : R.style.Kiosk_Dark);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -140,12 +148,14 @@ public class StrataActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // Theme may have changed in Settings while we paused. The header
-        // bar (title + Back pill + root background) is built once in
-        // onCreate with the create-time palette: on a mismatch recreate
+        Lang.apply(this);   // self-heal: resources follow the persisted choice
+        // Theme or language may have changed in Settings while we paused.
+        // The header bar (title + Back pill + root background) and the
+        // baked strings are built once in onCreate: on a mismatch recreate
         // the whole screen instead of re-theming the canvas alone — the
-        // mirror of ModelsActivity (audit S6).
-        if (!Prefs.theme(this).equals(appliedTheme)) {
+        // mirror of ModelsActivity (audit S6, E-2).
+        if (!Prefs.theme(this).equals(appliedTheme)
+                || !Prefs.language(this).equals(appliedLang)) {
             recreate();
             return;
         }

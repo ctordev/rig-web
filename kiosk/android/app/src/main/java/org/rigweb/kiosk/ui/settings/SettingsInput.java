@@ -147,6 +147,12 @@ public final class SettingsInput {
             case SettingsSections.ID_THEME_LIGHT:
                 listener.onThemePick(Prefs.THEME_LIGHT);
                 break;
+            case SettingsSections.ID_LANG_EN:
+                listener.onLanguagePick(Prefs.LANG_EN);
+                break;
+            case SettingsSections.ID_LANG_RU:
+                listener.onLanguagePick(Prefs.LANG_RU);
+                break;
             case SettingsSections.ID_WIN_0:
                 listener.onChartWindow(0);
                 break;

@@ -18,6 +18,7 @@ public final class Prefs {
     public static final String KEY_POLL_MS = "poll_ms";
     public static final String KEY_BRIGHTNESS = "brightness";
     public static final String KEY_THEME = "theme";
+    public static final String KEY_LANGUAGE = "language";
     public static final String KEY_KIOSK_ACTIVE = "kiosk_active";
     public static final String KEY_CHART_WINDOW = "chart_window";
     public static final String KEY_SCREEN_OFF_MS = "screen_off_ms";
@@ -31,6 +32,14 @@ public final class Prefs {
     public static final float DEFAULT_BRIGHTNESS = 0.8f;
     public static final String THEME_DARK = "dark";
     public static final String THEME_LIGHT = "light";
+
+    /** UI language codes (E-2, user decision 2026-12-21): "en" selects the
+     *  values/ dictionary, "ru" the values-ru/ one; see ui.Lang. */
+    public static final String LANG_EN = "en";
+    public static final String LANG_RU = "ru";
+    /** English is the default: a fresh install never follows the system
+     *  locale (the kiosk carries its own language choice). */
+    public static final String DEFAULT_LANGUAGE = LANG_EN;
 
     /** How long the rig may stay silent before the screen is truly turned
      *  off (backlight 0 via the root boot daemon, REQUIREMENTS 3.2 stage 2).
@@ -151,6 +160,17 @@ public final class Prefs {
 
     public static void setTheme(Context ctx, String mode) {
         get(ctx).edit().putString(KEY_THEME, mode).apply();
+    }
+
+    // ------------------------------------------------------------- language
+
+    /** "en" or "ru"; see LANG_EN / LANG_RU and ui.Lang. */
+    public static String language(Context ctx) {
+        return get(ctx).getString(KEY_LANGUAGE, DEFAULT_LANGUAGE);
+    }
+
+    public static void setLanguage(Context ctx, String lang) {
+        get(ctx).edit().putString(KEY_LANGUAGE, lang).apply();
     }
 
     // -------------------------------------------------------- chart window

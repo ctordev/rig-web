@@ -58,19 +58,20 @@ public final class EarlyPanel {
     private String[] esHintMonitorLines = new String[0];
     private final float[] esStatW = new float[4];
 
-    // head-line and Stats strings (resource reads, once by the facade)
-    private final String strInstanceState;
-    private final String strEngineBadgePrefix;
-    private final String strMonitorDownTitle;
-    private final String strEngineDownTitle;
-    private final String strEngineUnknownTitle;
-    private final String strStateStopped;
-    private final String strStateUnknown;
-    private final String statState;
-    private final String statModel;
-    private final String statModelId;
-    private final String statContext;
-    private final String statSlots;
+    // head-line and Stats strings (resource reads; the facade refreshes
+    // them on a language switch — E-2, never in the draw path)
+    private String strInstanceState;
+    private String strEngineBadgePrefix;
+    private String strMonitorDownTitle;
+    private String strEngineDownTitle;
+    private String strEngineUnknownTitle;
+    private String strStateStopped;
+    private String strStateUnknown;
+    private String statState;
+    private String statModel;
+    private String statModelId;
+    private String statContext;
+    private String statSlots;
 
     public EarlyPanel(Paint pCard, Paint pBorder, Paint pText,
                       StringBuilder sb1, Chrome chrome, Geometry geo,
@@ -86,6 +87,23 @@ public final class EarlyPanel {
         this.sb1 = sb1;
         this.chrome = chrome;
         this.geo = geo;
+        setStrings(strInstanceState, strEngineBadgePrefix,
+                strMonitorDownTitle, strEngineDownTitle,
+                strEngineUnknownTitle, strStateStopped, strStateUnknown,
+                statState, statModel, statModelId, statContext, statSlots);
+    }
+
+    /** Language-switch refresh (E-2): the facade re-reads the resources
+     *  and pushes them in; the draw path only reads the fields. */
+    public void setStrings(String strInstanceState,
+                           String strEngineBadgePrefix,
+                           String strMonitorDownTitle,
+                           String strEngineDownTitle,
+                           String strEngineUnknownTitle,
+                           String strStateStopped, String strStateUnknown,
+                           String statState, String statModel,
+                           String statModelId, String statContext,
+                           String statSlots) {
         this.strInstanceState = strInstanceState;
         this.strEngineBadgePrefix = strEngineBadgePrefix;
         this.strMonitorDownTitle = strMonitorDownTitle;

@@ -57,21 +57,22 @@ public final class DevicesPanel {
     private final float[] dvColX = new float[6];
     private final float[] dvColW = new float[6];
 
-    // cell labels and units (resource reads, once by the facade)
-    private final String strCardDevices;
-    private final String colMem;
-    private final String colUtil;
-    private final String colTemp;
-    private final String colPower;
-    private final String colPcie;
-    private final String topoMax;
-    private final String topoLayers;
-    private final String topoSource;
-    private final String msgNoDevices;
-    private final String strUnitGiBRu;
-    private final String strUnitW;
-    private final String strUnitC;
-    private final String lblGpu;
+    // cell labels and units (resource reads; the facade refreshes them
+    // on a language switch — E-2, never in the draw path)
+    private String strCardDevices;
+    private String colMem;
+    private String colUtil;
+    private String colTemp;
+    private String colPower;
+    private String colPcie;
+    private String topoMax;
+    private String topoLayers;
+    private String topoSource;
+    private String msgNoDevices;
+    private String strUnitGiBRu;
+    private String strUnitW;
+    private String strUnitC;
+    private String lblGpu;
 
     public DevicesPanel(Paint pCard, Paint pBorder, Paint pText,
                         StringBuilder sb1, StringBuilder sb2, Chrome chrome,
@@ -88,6 +89,20 @@ public final class DevicesPanel {
         this.sb2 = sb2;
         this.chrome = chrome;
         this.geo = geo;
+        setStrings(strCardDevices, colMem, colUtil, colTemp, colPower,
+                colPcie, topoMax, topoLayers, topoSource, msgNoDevices,
+                strUnitGiBRu, strUnitW, strUnitC, lblGpu);
+    }
+
+    /** Language-switch refresh (E-2): the facade re-reads the resources
+     *  and pushes them in; the draw path only reads the fields. */
+    public void setStrings(String strCardDevices, String colMem,
+                           String colUtil, String colTemp, String colPower,
+                           String colPcie, String topoMax,
+                           String topoLayers, String topoSource,
+                           String msgNoDevices, String strUnitGiBRu,
+                           String strUnitW, String strUnitC,
+                           String lblGpu) {
         this.strCardDevices = strCardDevices;
         this.colMem = colMem;
         this.colUtil = colUtil;

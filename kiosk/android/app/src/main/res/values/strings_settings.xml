@@ -1,112 +1,120 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Russian strings for the kiosk settings screen (user-facing UI, redrawn
-     2026-12-20 in the app's canvas language) plus the first-run URL dialog
-     owned by KioskActivity. Keys are prefixed settings_ so they never
-     collide with the dashboard strings.xml. -->
+<!-- Settings-screen strings and the first-run URL dialog owned by
+     KioskActivity — the DEFAULT (English) dictionary (E-2, user decision
+     2026-12-21): values-ru/strings_settings.xml holds the Russian text of
+     every key here. Keys are prefixed settings_ so they never collide with
+     the dashboard strings.xml. The screen was redrawn 2026-12-20 in the
+     app canvas language. -->
 <resources>
 
     <!-- Common dialog actions -->
     <string name="settings_ok">OK</string>
-    <string name="settings_cancel">Отмена</string>
-    <string name="settings_save">Сохранить</string>
-    <string name="settings_confirm_final_title">Вы уверены?</string>
+    <string name="settings_cancel">Cancel</string>
+    <string name="settings_save">Save</string>
+    <string name="settings_confirm_final_title">Are you sure?</string>
 
     <!-- Screen header (2026-12-20: Back button parity with the
-         Strata/Models screens; the settings screen stays Russian
-         1:1 like the web) -->
-    <string name="settings_title">Настройки</string>
-    <string name="settings_back">Назад</string>
+          Strata/Models screens) -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_back">Back</string>
 
     <!-- First-launch URL dialog (KioskActivity) -->
-    <string name="settings_url_dialog_title">Адрес бэкенда рига</string>
-    <string name="settings_url_dialog_message">Введите адрес бэкенда рига, за которым следит этот киоск. Адрес хранится на устройстве и может быть изменён позже в настройках.</string>
+    <string name="settings_url_dialog_title">Rig backend address</string>
+    <string name="settings_url_dialog_message">Enter the address of the rig backend this kiosk watches. The address is stored on the device and can be changed later in settings.</string>
     <string name="settings_url_dialog_hint">http://host:port</string>
-    <string name="settings_url_invalid">Введите адрес бэкенда в формате http://host:port</string>
-    <string name="settings_url_saved">Адрес сохранён</string>
+    <string name="settings_url_invalid">Enter the backend address as http://host:port</string>
+    <string name="settings_url_saved">Address saved</string>
 
     <!-- Connection section -->
-    <string name="settings_sec_connection">Подключение</string>
+    <string name="settings_sec_connection">Connection</string>
     <string name="settings_url_hint">http://host:port</string>
-    <string name="settings_poll_interval">Интервал опроса</string>
-    <string name="settings_ms_unit">мс</string>
-    <string name="settings_poll_invalid">Интервал опроса должен быть от 500 до 60000 мс.</string>
-    <string name="settings_wifi_checking">Проверка соединения...</string>
-    <string name="settings_wifi_connected">Wi-Fi подключён</string>
-    <string name="settings_wifi_disconnected">Wi-Fi не подключён</string>
+    <string name="settings_poll_interval">Poll interval</string>
+    <string name="settings_ms_unit">ms</string>
+    <string name="settings_poll_invalid">The poll interval must be between 500 and 60000 ms.</string>
+    <string name="settings_wifi_checking">Checking connection...</string>
+    <string name="settings_wifi_connected">Wi-Fi connected</string>
+    <string name="settings_wifi_disconnected">Wi-Fi not connected</string>
     <string name="settings_wifi_ssid_format">SSID: %1$s</string>
-    <string name="settings_wifi_ssid_unknown">SSID: неизвестен</string>
-    <string name="settings_open_wifi">Открыть настройки Wi-Fi</string>
-    <string name="settings_wifi_unavailable">Настройки Wi-Fi недоступны на этом устройстве</string>
+    <string name="settings_wifi_ssid_unknown">SSID: unknown</string>
+    <string name="settings_open_wifi">Open Wi-Fi settings</string>
+    <string name="settings_wifi_unavailable">Wi-Fi settings are unavailable on this device</string>
 
     <!-- Display section -->
-    <string name="settings_sec_display">Экран</string>
-    <string name="settings_brightness">Яркость</string>
+    <string name="settings_sec_display">Screen</string>
+    <string name="settings_brightness">Brightness</string>
     <string name="settings_brightness_format">%1$d %%</string>
-    <string name="settings_theme">Тема</string>
-    <string name="settings_theme_dark_label">Тёмная</string>
-    <string name="settings_theme_light_label">Светлая</string>
-    <string name="settings_chart_window">Окно графиков</string>
+    <string name="settings_theme">Theme</string>
+    <string name="settings_theme_dark_label">Dark</string>
+    <string name="settings_theme_light_label">Light</string>
+    <!-- Language row (E-2): the pill pair picks the UI language at runtime.
+          The two autonyms are identical in both dictionaries — the user
+          picks a language by reading its own spelling (the same trick as
+          the engine vocabulary). -->
+    <string name="settings_lang">Language</string>
+    <string name="settings_lang_en">English</string>
+    <string name="settings_lang_ru">Русский</string>
+    <string name="settings_chart_window">Chart window</string>
     <!-- Screen without rig (REQUIREMENTS 3.2 stage 2): how long the rig
-         may stay silent before the screen turns off for real (backlight
-         0 through the root boot daemon); «Выкл» keeps the window dim
-         only. Default: 1 мин. -->
-    <string name="settings_screen_off">Экран без связи</string>
-    <string name="settings_screenoff_disabled">Выкл</string>
-    <string name="settings_screenoff_30s">30 с</string>
-    <string name="settings_screenoff_1m">1 мин</string>
-    <string name="settings_screenoff_2m">2 мин</string>
-    <string name="settings_screenoff_5m">5 мин</string>
+          may stay silent before the screen turns off for real (backlight
+          0 through the root boot daemon); «Off» keeps the window dim
+          only. Default: 1 min. -->
+    <string name="settings_screen_off">Screen without rig</string>
+    <string name="settings_screenoff_disabled">Off</string>
+    <string name="settings_screenoff_30s">30 s</string>
+    <string name="settings_screenoff_1m">1 min</string>
+    <string name="settings_screenoff_2m">2 min</string>
+    <string name="settings_screenoff_5m">5 min</string>
     <!-- Engine-idle dim (user feature 2026-12-21): while the engine is
-         inactive for a minute the window fades to 20 % brightness; any
-         engine activity or touch restores it instantly. The pill pair is
-         the on/off switch (default on); kiosk mode only. -->
-    <string name="settings_idle_dim">Гасить яркость при простое движка</string>
-    <string name="settings_idle_dim_on">Вкл</string>
-    <string name="settings_idle_dim_off">Выкл</string>
+          inactive for a minute the window fades to 20 % brightness; any
+          engine activity or touch restores it instantly. The pill pair is
+          the on/off switch (default on); kiosk mode only. -->
+    <string name="settings_idle_dim">Dim brightness when the engine is idle</string>
+    <string name="settings_idle_dim_on">On</string>
+    <string name="settings_idle_dim_off">Off</string>
 
     <!-- Kiosk mode section -->
-    <string name="settings_sec_kiosk">Киоск-режим</string>
-    <string name="settings_kiosk_status_active">Киоск-режим: активен</string>
-    <string name="settings_kiosk_status_inactive">Киоск-режим: неактивен (обычный режим приложения)</string>
-    <string name="settings_kiosk_enable">Включить режим киоска</string>
-    <string name="settings_kiosk_exit">Выйти из режима киоска</string>
-    <string name="settings_kiosk_confirm_enable_title">Включить киоск-режим?</string>
-    <string name="settings_kiosk_confirm_enable_message">Приложение включит киоск-поведение: затемнение экрана при потере связи с риг-сервером и автообновление с рига. С правами root (через su) приложение развернёт системные скрипты киоска в /system/etc/init.d и запустит их демон. Отметка хранится на устройстве.</string>
-    <string name="settings_kiosk_confirm_enable_ok">Включить</string>
-    <string name="settings_kiosk_enabled">Киоск-режим включён</string>
-    <string name="settings_kiosk_scripts_ok">Системные скрипты киоска установлены</string>
-    <string name="settings_kiosk_scripts_failed">Системные скрипты киоска не установлены: нужен root или доступ su запрещён</string>
-    <string name="settings_kiosk_scripts_updated">Системные скрипты киоска обновлены</string>
-    <string name="settings_kiosk_scripts_ensure_failed">Системные скрипты киоска не обновлены: нужен root или доступ su запрещён</string>
-    <string name="settings_kiosk_confirm_exit_title">Выйти из киоск-режима?</string>
-    <string name="settings_kiosk_confirm_exit_message">Приложение прекратит киоск-поведение: затемнение и автообновление будут отключены.\n\nНа системном уровне приложение запишет одноразовый файл-запрос /sdcard/kiosk-dekiosk: root-демон планшета вернёт системный лаунчер на место (включит его и снова назначит HOME) и удалит файл.</string>
-    <string name="settings_kiosk_confirm_exit_ok">Выйти</string>
-    <string name="settings_kiosk_exit_manual">На этом устройстве демона нет — оно не переведено в киоск-режим. Отметка выключится, но системный лаунчер верните вручную: на компьютере выполните\n\nadb shell su -c "pm enable %1$s"\n\nзатем нажмите Home и выберите системный лаунчер по умолчанию.</string>
-    <string name="settings_kiosk_exit_manual_generic">На этом устройстве демона нет — оно не переведено в киоск-режим. Отметка выключится, но системный лаунчер верните вручную: включите его через adb (pm enable) и снова назначьте HOME.</string>
-    <string name="settings_kiosk_exit_queued">Киоск-режим выключен. Запрос на возврат лаунчера записан.</string>
-    <string name="settings_kiosk_exit_not_queued">Киоск-режим выключен. Файл-запрос записать не удалось — верните лаунчер вручную (команды adb были в диалоге).</string>
+    <string name="settings_sec_kiosk">Kiosk mode</string>
+    <string name="settings_kiosk_status_active">Kiosk mode: active</string>
+    <string name="settings_kiosk_status_inactive">Kiosk mode: inactive (normal app mode)</string>
+    <string name="settings_kiosk_enable">Enable kiosk mode</string>
+    <string name="settings_kiosk_exit">Exit kiosk mode</string>
+    <string name="settings_kiosk_confirm_enable_title">Enable kiosk mode?</string>
+    <string name="settings_kiosk_confirm_enable_message">The app will turn on kiosk behaviour: screen dimming when the connection to the rig server is lost, and auto-update from the rig. With root rights (via su) the app deploys the kiosk system scripts into /system/etc/init.d and starts their daemon. The flag is stored on the device.</string>
+    <string name="settings_kiosk_confirm_enable_ok">Enable</string>
+    <string name="settings_kiosk_enabled">Kiosk mode enabled</string>
+    <string name="settings_kiosk_scripts_ok">Kiosk system scripts installed</string>
+    <string name="settings_kiosk_scripts_failed">Kiosk system scripts not installed: root is required or su access is denied</string>
+    <string name="settings_kiosk_scripts_updated">Kiosk system scripts updated</string>
+    <string name="settings_kiosk_scripts_ensure_failed">Kiosk system scripts not updated: root is required or su access is denied</string>
+    <string name="settings_kiosk_confirm_exit_title">Exit kiosk mode?</string>
+    <string name="settings_kiosk_confirm_exit_message">The app will stop kiosk behaviour: dimming and auto-update will be disabled.\n\nAt the system level the app writes a one-shot request file /sdcard/kiosk-dekiosk: the tablet root daemon restores the system launcher (enables it and sets it HOME again) and deletes the file.</string>
+    <string name="settings_kiosk_confirm_exit_ok">Exit</string>
+    <string name="settings_kiosk_exit_manual">This device has no daemon — it was never turned into kiosk mode. The flag will turn off, but restore the system launcher manually: on a computer run\n\nadb shell su -c "pm enable %1$s"\n\nthen press Home and pick the system launcher as the default.</string>
+    <string name="settings_kiosk_exit_manual_generic">This device has no daemon — it was never turned into kiosk mode. The flag will turn off, but restore the system launcher manually: enable it via adb (pm enable) and set it HOME again.</string>
+    <string name="settings_kiosk_exit_queued">Kiosk mode off. The launcher-restore request was written.</string>
+    <string name="settings_kiosk_exit_not_queued">Kiosk mode off. The request file could not be written — restore the launcher manually (the adb commands were in the dialog).</string>
 
     <!-- Power section -->
-    <string name="settings_sec_power">Питание</string>
-    <string name="settings_power_reboot">Перезагрузить риг</string>
-    <string name="settings_power_shutdown">Выключить риг</string>
-    <string name="settings_power_confirm_reboot_title">Перезагрузить риг?</string>
-    <string name="settings_power_confirm_reboot_message">Риг перезагрузится сейчас. Все запущенные сессии будут сброшены.</string>
-    <string name="settings_power_confirm_shutdown_title">Выключить риг?</string>
-    <string name="settings_power_confirm_shutdown_message">Риг выключится сейчас и останется выключенным, пока его не включат вручную.</string>
-    <string name="settings_power_sent">Команда питания принята риг-сервером.</string>
-    <string name="settings_power_failed">Команда питания не удалась: %1$s</string>
-    <string name="settings_power_failed_generic">Команда питания не удалась.</string>
+    <string name="settings_sec_power">Power</string>
+    <string name="settings_power_reboot">Reboot rig</string>
+    <string name="settings_power_shutdown">Shutdown rig</string>
+    <string name="settings_power_confirm_reboot_title">Reboot rig?</string>
+    <string name="settings_power_confirm_reboot_message">The rig will reboot now. All running sessions will be dropped.</string>
+    <string name="settings_power_confirm_shutdown_title">Shutdown rig?</string>
+    <string name="settings_power_confirm_shutdown_message">The rig will shut down now and stay off until it is powered on manually.</string>
+    <string name="settings_power_sent">Power command accepted by the rig server.</string>
+    <string name="settings_power_failed">Power command failed: %1$s</string>
+    <string name="settings_power_failed_generic">Power command failed.</string>
 
     <!-- Navigation section -->
-    <string name="settings_sec_navigation">Навигация</string>
-    <string name="settings_nav_strata">Открыть Strata</string>
-    <string name="settings_nav_models">Открыть Models</string>
+    <string name="settings_sec_navigation">Navigation</string>
+    <string name="settings_nav_strata">Open Strata</string>
+    <string name="settings_nav_models">Open Models</string>
 
     <!-- About section -->
-    <string name="settings_sec_about">О приложении</string>
-    <string name="settings_about_build_unknown">Сборка рига: неизвестна</string>
-    <string name="settings_build_format">Сборка рига: %1$s</string>
-    <string name="settings_version_format">Версия приложения %1$s</string>
+    <string name="settings_sec_about">About</string>
+    <string name="settings_about_build_unknown">Rig build: unknown</string>
+    <string name="settings_build_format">Rig build: %1$s</string>
+    <string name="settings_version_format">App version %1$s</string>
 
 </resources>

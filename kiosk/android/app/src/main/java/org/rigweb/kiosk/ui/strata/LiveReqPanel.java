@@ -63,13 +63,14 @@ public final class LiveReqPanel {
     private float lvHintTop;
     private String[] lvHintLines = new String[0];
 
-    // head/column labels (resource reads, once by the facade)
-    private final String strLiveTitle;
-    private final String strLiveEmpty;
-    private final String strLiveHint;
-    private final String strRouteSolo;
-    private final String strRouteGroupPrefix;
-    private final String strUnitS;
+    // head/column labels (resource reads; the facade refreshes them on
+    // a language switch — E-2, never in the draw path)
+    private String strLiveTitle;
+    private String strLiveEmpty;
+    private String strLiveHint;
+    private String strRouteSolo;
+    private String strRouteGroupPrefix;
+    private String strUnitS;
     private final String[] lvCols = new String[7];
 
     public LiveReqPanel(Paint pCard, Paint pBorder, Paint pText,
@@ -87,6 +88,20 @@ public final class LiveReqPanel {
         this.sb2 = sb2;
         this.chrome = chrome;
         this.geo = geo;
+        setStrings(strLiveTitle, strLiveEmpty, strLiveHint, strRouteSolo,
+                strRouteGroupPrefix, strUnitS,
+                lvCol0, lvCol1, lvCol2, lvCol3, lvCol4, lvCol5, lvCol6);
+    }
+
+    /** Language-switch refresh (E-2): the facade re-reads the resources
+     *  and pushes them in; the draw path only reads the fields. The
+     *  column array is mutated in place (the reference stays final). */
+    public void setStrings(String strLiveTitle, String strLiveEmpty,
+                           String strLiveHint, String strRouteSolo,
+                           String strRouteGroupPrefix, String strUnitS,
+                           String lvCol0, String lvCol1, String lvCol2,
+                           String lvCol3, String lvCol4, String lvCol5,
+                           String lvCol6) {
         this.strLiveTitle = strLiveTitle;
         this.strLiveEmpty = strLiveEmpty;
         this.strLiveHint = strLiveHint;

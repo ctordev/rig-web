@@ -18,6 +18,7 @@ import org.rigweb.kiosk.net.UpdateClient;
 import org.rigweb.kiosk.sys.ScreenPolicy;
 import org.rigweb.kiosk.sys.ScriptDeployer;
 import org.rigweb.kiosk.sys.WifiMonitor;
+import org.rigweb.kiosk.ui.Lang;
 import org.rigweb.kiosk.ui.ModelsActivity;
 import org.rigweb.kiosk.ui.MonitorView;
 import org.rigweb.kiosk.ui.Pill;
@@ -47,10 +48,18 @@ public class KioskActivity extends Activity {
     private RigClient.Callback rigCallback;
     /** Set on the first failed poll; the next snapshot refills the charts. */
     private boolean wasOffline;
+    /** The language the dashboard was built with (E-2): on a resume
+     *  mismatch the view re-reads its strings in place (no recreate —
+     *  the charts must stay continuous). */
+    private String appliedLang;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // First line (E-2): MonitorView below reads its strings from the
+        // picked dictionary, never from the system locale.
+        Lang.apply(this);
+        appliedLang = Prefs.language(this);
 
         // The screen must never dim while the app is in use (REQUIREMENTS 4.3).
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -196,8 +205,13 @@ public class KioskActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // Theme, brightness and the chart window may have changed in
-        // Settings while we paused.
+        // Theme, brightness, language and the chart window may have
+        // changed in Settings while we paused.
+        Lang.apply(this);   // self-heal: resources follow the persisted choice
+        if (!Prefs.language(this).equals(appliedLang)) {
+            appliedLang = Prefs.language(this);
+            monitorView.reloadStrings();
+        }
         monitorView.setThemeMode(Prefs.theme(this));
         monitorView.setWindowIndex(Prefs.chartWindow(this));
         UiCompat.applyBrightness(this, Prefs.brightness(this));

@@ -129,6 +129,17 @@ public class StrataMonitorView extends View implements Chrome {
     private String msgEarlyWaiting;
     private String strUnitToks;
     private String strUnitC;
+    // uptime units (InstancePanel fmtDuration; E-2)
+    private String strUnitD;
+    private String strUnitH;
+    private String strUnitMin;
+    // progress-card head strings (E-2: fields, not constructor locals,
+    // so reloadStrings can refresh them)
+    private String lblPrompt;
+    private String strCardProgress;
+    private String badgeInWork;
+    private String idleSimple;
+    private String unitTokens;
     // early-return states (web Strata.tsx «Состояние инстанса» block, 1:1)
     private String strInstanceState;
     private String strEngineDownTitle;
@@ -192,6 +203,11 @@ public class StrataMonitorView extends View implements Chrome {
     // the legend keeps reading these)
     private String chipIdle;
     private String chipReading;
+    // the remaining lamp words (ProgressPanel takes them; E-2 fields)
+    private String chipQueued;
+    private String chipThinking;
+    private String chipGenerating;
+    private String chipError;
     private float chipGap;
     private float slHintLineH;
     // SlotsPanel strings (resource reads, once; the panel caches them)
@@ -222,6 +238,22 @@ public class StrataMonitorView extends View implements Chrome {
     // them
     private String strLiveBadge;        // «N в работе» (shape path)
     private String strLiveShown;        // «показано 8 из N …» (shape path)
+    // live-request table head strings (E-2: fields, not constructor
+    // locals, so reloadStrings can refresh them)
+    private String strLiveTitle;
+    private String lvCol0;
+    private String lvCol1;
+    private String lvCol2;
+    private String lvCol3;
+    private String lvCol4;
+    private String lvCol5;
+    private String lvCol6;
+    private String strLiveEmpty;
+    private String strLiveHint;
+    private String strRouteSolo;
+    private String strRouteGroupPrefix;
+    private String strBannerNoConn;
+    private String strBannerStale;
 
     // «Последние запросы» card: geometry and the draw live in
     // RecentReqPanel (wave B s6); the время cells are wall-clock formats
@@ -230,6 +262,27 @@ public class StrataMonitorView extends View implements Chrome {
     private String[] rcTime = new String[RecentReqPanel.RECENT_ROWS];
     private String strRecentBadge;      // «N в кольце» (shape path)
     private String strRecentShown;      // «показаны последние 10 из N …»
+    // recent-request table head strings (E-2: fields, not constructor
+    // locals, so reloadStrings can refresh them)
+    private String strRecentTitle;
+    private String rcCol0;
+    private String rcCol1;
+    private String rcCol2;
+    private String rcCol3;
+    private String rcCol4;
+    private String rcCol5;
+    private String rcCol6;
+    private String rcCol7;
+    private String rcCol8;
+    private String rcCol9;
+    private String strRecentEmpty;
+    private String strRecentHintReuse;
+    private String finStop;
+    private String finLength;
+    private String finCancel;
+    private String finDisconnect;
+    private String finError;
+    private String finTimeout;
 
     // «Инстанс · модель» card: geometry, the uptime/boot-time cache and
     // the draw live in InstancePanel (wave B s3)
@@ -389,147 +442,7 @@ public class StrataMonitorView extends View implements Chrome {
         pArea.setAntiAlias(true);
         pText.setTextAlign(Paint.Align.LEFT);
 
-        final String lblPrompt = context.getString(R.string.lbl_prompt);
-
-        lblQueued = context.getString(R.string.lbl_queued);
-        lblActive = context.getString(R.string.lbl_active);
-        strCardInstance = context.getString(R.string.strata_card_instance);
-        badgeLoaded = context.getString(R.string.strata_badge_loaded);
-        badgeNotLoaded = context.getString(R.string.strata_badge_not_loaded);
-        badgeUnknown = context.getString(R.string.strata_badge_unknown);
-        statIdModel = context.getString(R.string.strata_stat_id_model);
-        statGroups = context.getString(R.string.strata_stat_groups);
-        statUptime = context.getString(R.string.strata_stat_uptime);
-        statBootTime = context.getString(R.string.strata_stat_boot_time);
-        statSource = context.getString(R.string.strata_stat_source);
-        statRequestsSince = context.getString(R.string.strata_stat_requests_since);
-        statPromptToks = context.getString(R.string.strata_stat_prompt_toks);
-        statOutputToks = context.getString(R.string.strata_stat_output_toks);
-        strCardQueue = context.getString(R.string.strata_card_queue);
-        badgeInQueue = context.getString(R.string.strata_badge_in_queue);
-        qWaiting = context.getString(R.string.strata_q_waiting);
-        qOccupied = context.getString(R.string.strata_q_occupied);
-        qOutside = context.getString(R.string.strata_q_outside);
-        qOldest = context.getString(R.string.strata_q_oldest);
-        qRejected = context.getString(R.string.strata_q_rejected);
-        qTimeouts = context.getString(R.string.strata_q_timeouts);
-        qCancels = context.getString(R.string.strata_q_cancels);
-        strUnitS = context.getString(R.string.str_unit_s);
-        strCardDevices = context.getString(R.string.strata_card_devices);
-        colMem = context.getString(R.string.strata_col_mem);
-        colUtil = context.getString(R.string.strata_col_util);
-        colTemp = context.getString(R.string.strata_col_temp);
-        colPower = context.getString(R.string.strata_col_power);
-        colPcie = context.getString(R.string.strata_col_pcie);
-        topoMax = context.getString(R.string.strata_topo_max);
-        topoLayers = context.getString(R.string.strata_topo_layers);
-        topoSource = context.getString(R.string.strata_topo_source);
-        msgNoDevices = context.getString(R.string.strata_msg_no_devices);
-        strUnitGiBRu = context.getString(R.string.strata_unit_gib);
-        strUnitW = context.getString(R.string.strata_unit_w);
-        lblGpu = context.getString(R.string.lbl_gpu);
-        strCardSpeed = context.getString(R.string.strata_card_speed);
-        statAnswerTok = context.getString(R.string.strata_stat_answer_tok);
-        statPrefillTok = context.getString(R.string.strata_stat_prefill_tok);
-        statWindow = context.getString(R.string.strata_stat_window);
-        lgActive = context.getString(R.string.strata_lg_active);
-        lblCtxLabel = context.getString(R.string.dash_ctx);
-        lblOutputTotal = context.getString(R.string.dash_tok_output);
-        lgAnswer = context.getString(R.string.dash_lg_answer);
-        lgMeanToks = context.getString(R.string.dash_lg_mean_toks);
-        lgPrefill = context.getString(R.string.dash_lg_prefill);
-        lgPcie = context.getString(R.string.dash_lg_pcie);
-        lgMeanMib = context.getString(R.string.dash_lg_mean_mib);
-        chipIdle = context.getString(R.string.dash_chip_idle);
-        final String chipQueued = context.getString(R.string.dash_chip_queued);
-        chipReading = context.getString(R.string.dash_chip_reading);
-        final String chipThinking = context.getString(R.string.dash_chip_thinking);
-        final String chipGenerating = context.getString(R.string.dash_chip_generating);
-        final String chipError = context.getString(R.string.dash_chip_error);
-        final String strCardProgress = context.getString(R.string.strata_card_progress);
-        final String badgeInWork = context.getString(R.string.strata_badge_in_work);
-        final String idleSimple = context.getString(R.string.strata_idle_simple);
-        final String unitTokens = context.getString(R.string.strata_unit_tokens);
-        slKHeld = context.getString(R.string.sl_k_held);
-        slKToks = context.getString(R.string.sl_k_toks);
-        slKPrompt = context.getString(R.string.sl_k_prompt);
-        slKGen = context.getString(R.string.sl_k_gen);
-        slKTime = context.getString(R.string.sl_k_time);
-        slKReq = context.getString(R.string.sl_k_req);
-        slIdleWait = context.getString(R.string.sl_idle_wait);
-        slLgCache = context.getString(R.string.strata_lg_cache);
-        slHintCache = context.getString(R.string.sl_hint_cache);
-        slHintCurves = context.getString(R.string.sl_hint_curves);
-        strataSoloHintSuffix =
-                context.getString(R.string.strata_solo_hint_suffix);
-        strUnitTok = context.getString(R.string.strata_unit_tok);
-        lgDecoding = context.getString(R.string.strata_lg_decoding);
-        slotsTitleFmt = context.getString(R.string.strata_slots_title);
-        strSoloBadgeFmt = context.getString(R.string.strata_solo_badge);
-        strSlotGroupFmt = context.getString(R.string.strata_slot_group);
-        strSlotGroupNone = context.getString(R.string.strata_slot_group_none);
-
-        // «Живые запросы» (S8) + «Последние запросы» (S9): web Strata.tsx
-        // 705-854. The counter-carrying badge/shown strings are formatted on
-        // the shape path (computeContent); onDraw only reads them.
-        final String strLiveTitle = context.getString(R.string.strata_live_title);
-        final String lvCol0 = context.getString(R.string.strata_live_col_id);
-        final String lvCol1 = context.getString(R.string.strata_live_col_state);
-        final String lvCol2 = context.getString(R.string.strata_live_col_route);
-        final String lvCol3 = context.getString(R.string.strata_live_col_prompt);
-        final String lvCol4 = context.getString(R.string.strata_live_col_out);
-        final String lvCol5 = context.getString(R.string.strata_live_col_ts);
-        final String lvCol6 = context.getString(R.string.strata_live_col_first);
-        final String strLiveEmpty = context.getString(R.string.strata_live_empty);
-        final String strLiveHint = context.getString(R.string.strata_live_hint);
-        final String strRouteSolo = context.getString(R.string.strata_route_solo);
-        // the route fragment « · G%1$d»: the prefix before the placeholder is
-        // what the row builder appends (the group number goes in via
-        // StringBuilder, so no String.format allocation per frame)
-        String routeGroupFmt = context.getString(R.string.strata_route_group);
-        int routeGroupPct = routeGroupFmt.indexOf('%');
-        final String strRouteGroupPrefix = routeGroupPct > 0
-                ? routeGroupFmt.substring(0, routeGroupPct) : routeGroupFmt;
-        final String strRecentTitle = context.getString(R.string.strata_recent_title);
-        final String rcCol0 = context.getString(R.string.strata_recent_col_time);
-        final String rcCol1 = context.getString(R.string.strata_recent_col_id);
-        final String rcCol2 = context.getString(R.string.strata_recent_col_status);
-        final String rcCol3 = context.getString(R.string.strata_recent_col_dur);
-        final String rcCol4 = context.getString(R.string.strata_recent_col_prompt);
-        final String rcCol5 = context.getString(R.string.strata_recent_col_reuse);
-        final String rcCol6 = context.getString(R.string.strata_recent_col_out);
-        final String rcCol7 = context.getString(R.string.strata_recent_col_prefill);
-        final String rcCol8 = context.getString(R.string.strata_recent_col_decode);
-        final String rcCol9 = context.getString(R.string.strata_recent_col_first);
-        final String strRecentEmpty = context.getString(R.string.strata_recent_empty);
-        final String strRecentHintReuse = context.getString(R.string.strata_recent_hint_reuse);
-        final String finStop = context.getString(R.string.strata_fin_stop);
-        final String finLength = context.getString(R.string.strata_fin_length);
-        final String finCancel = context.getString(R.string.strata_fin_cancel);
-        final String finDisconnect = context.getString(R.string.strata_fin_disconnect);
-        final String finError = context.getString(R.string.strata_fin_error);
-        final String finTimeout = context.getString(R.string.strata_fin_timeout);
-
-        msgEarlyWaiting = context.getString(R.string.strata_early_waiting);
-        strUnitToks = context.getString(R.string.unit_toks);
-        strUnitC = context.getString(R.string.unit_c);
-        final String strBannerNoConn = context.getString(R.string.banner_no_connection);
-        final String strBannerStale = context.getString(R.string.banner_stale);
-        strInstanceState = context.getString(R.string.strata_instance_state);
-        strEngineDownTitle = context.getString(R.string.strata_engine_down_title);
-        strEngineDownHint = context.getString(R.string.strata_engine_down_hint);
-        strEngineUnknownTitle = context.getString(R.string.strata_engine_unknown_title);
-        strEngineUnknownHint = context.getString(R.string.strata_engine_unknown_hint);
-        strMonitorDownTitle = context.getString(R.string.strata_monitor_down_title);
-        strMonitorDownHint = context.getString(R.string.strata_monitor_down_hint);
-        strEngineBadgePrefix = context.getString(R.string.strata_engine_badge);
-        statState = context.getString(R.string.strata_stat_state);
-        statModel = context.getString(R.string.strata_stat_model);
-        statModelId = context.getString(R.string.strata_stat_model_id);
-        statContext = context.getString(R.string.strata_stat_context);
-        statSlots = context.getString(R.string.strata_stat_slots);
-        strStateUnknown = context.getString(R.string.strata_state_unknown);
-        strStateStopped = context.getString(R.string.strata_state_stopped);
+        readStrings();
 
         // strata panels (wave B): shared chrome/paints/geometry in, the
         // panel owns its card geometry and caches
@@ -542,7 +455,8 @@ public class StrataMonitorView extends View implements Chrome {
                 strCardInstance, badgeLoaded, badgeNotLoaded, badgeUnknown,
                 statIdModel, statContext, statSlots, statGroups, statUptime,
                 statRequestsSince, statPromptToks, statOutputToks,
-                statBootTime, statSource, strUnitS);
+                statBootTime, statSource, strUnitS, strUnitD, strUnitH,
+                strUnitMin);
         queue = new QueuePanel(pCard, pBorder, pText, sb1, this, geo,
                 strCardQueue, badgeInQueue, lblQueued, lblActive, qWaiting,
                 qOccupied, qOutside, qOldest, qRejected, qTimeouts,
@@ -586,6 +500,162 @@ public class StrataMonitorView extends View implements Chrome {
 
         theme = Theme.get(Prefs.theme(context));
         applyTheme();
+    }
+
+    /**
+     * Re-reads every localized string into the cached fields (E-2).
+     * Called from the constructor (before the panels are built) and
+     * from {@link #reloadStrings()}; getString never runs in the draw
+     * path. The counter-carrying badge/shown strings stay on the shape
+     * path (computeContent formats them through ctx.getString).
+     */
+    private void readStrings() {
+        lblPrompt = ctx.getString(R.string.lbl_prompt);
+
+        lblQueued = ctx.getString(R.string.lbl_queued);
+        lblActive = ctx.getString(R.string.lbl_active);
+        strCardInstance = ctx.getString(R.string.strata_card_instance);
+        badgeLoaded = ctx.getString(R.string.strata_badge_loaded);
+        badgeNotLoaded = ctx.getString(R.string.strata_badge_not_loaded);
+        badgeUnknown = ctx.getString(R.string.strata_badge_unknown);
+        statIdModel = ctx.getString(R.string.strata_stat_id_model);
+        statGroups = ctx.getString(R.string.strata_stat_groups);
+        statUptime = ctx.getString(R.string.strata_stat_uptime);
+        statBootTime = ctx.getString(R.string.strata_stat_boot_time);
+        statSource = ctx.getString(R.string.strata_stat_source);
+        statRequestsSince = ctx.getString(R.string.strata_stat_requests_since);
+        statPromptToks = ctx.getString(R.string.strata_stat_prompt_toks);
+        statOutputToks = ctx.getString(R.string.strata_stat_output_toks);
+        strCardQueue = ctx.getString(R.string.strata_card_queue);
+        badgeInQueue = ctx.getString(R.string.strata_badge_in_queue);
+        qWaiting = ctx.getString(R.string.strata_q_waiting);
+        qOccupied = ctx.getString(R.string.strata_q_occupied);
+        qOutside = ctx.getString(R.string.strata_q_outside);
+        qOldest = ctx.getString(R.string.strata_q_oldest);
+        qRejected = ctx.getString(R.string.strata_q_rejected);
+        qTimeouts = ctx.getString(R.string.strata_q_timeouts);
+        qCancels = ctx.getString(R.string.strata_q_cancels);
+        strUnitS = ctx.getString(R.string.str_unit_s);
+        strUnitD = ctx.getString(R.string.str_unit_d);
+        strUnitH = ctx.getString(R.string.str_unit_h);
+        strUnitMin = ctx.getString(R.string.str_unit_min);
+        strCardDevices = ctx.getString(R.string.strata_card_devices);
+        colMem = ctx.getString(R.string.strata_col_mem);
+        colUtil = ctx.getString(R.string.strata_col_util);
+        colTemp = ctx.getString(R.string.strata_col_temp);
+        colPower = ctx.getString(R.string.strata_col_power);
+        colPcie = ctx.getString(R.string.strata_col_pcie);
+        topoMax = ctx.getString(R.string.strata_topo_max);
+        topoLayers = ctx.getString(R.string.strata_topo_layers);
+        topoSource = ctx.getString(R.string.strata_topo_source);
+        msgNoDevices = ctx.getString(R.string.strata_msg_no_devices);
+        strUnitGiBRu = ctx.getString(R.string.strata_unit_gib);
+        strUnitW = ctx.getString(R.string.strata_unit_w);
+        lblGpu = ctx.getString(R.string.lbl_gpu);
+        strCardSpeed = ctx.getString(R.string.strata_card_speed);
+        statAnswerTok = ctx.getString(R.string.strata_stat_answer_tok);
+        statPrefillTok = ctx.getString(R.string.strata_stat_prefill_tok);
+        statWindow = ctx.getString(R.string.strata_stat_window);
+        lgActive = ctx.getString(R.string.strata_lg_active);
+        lblCtxLabel = ctx.getString(R.string.dash_ctx);
+        lblOutputTotal = ctx.getString(R.string.dash_tok_output);
+        lgAnswer = ctx.getString(R.string.dash_lg_answer);
+        lgMeanToks = ctx.getString(R.string.dash_lg_mean_toks);
+        lgPrefill = ctx.getString(R.string.dash_lg_prefill);
+        lgPcie = ctx.getString(R.string.dash_lg_pcie);
+        lgMeanMib = ctx.getString(R.string.dash_lg_mean_mib);
+        chipIdle = ctx.getString(R.string.dash_chip_idle);
+        chipQueued = ctx.getString(R.string.dash_chip_queued);
+        chipReading = ctx.getString(R.string.dash_chip_reading);
+        chipThinking = ctx.getString(R.string.dash_chip_thinking);
+        chipGenerating = ctx.getString(R.string.dash_chip_generating);
+        chipError = ctx.getString(R.string.dash_chip_error);
+        strCardProgress = ctx.getString(R.string.strata_card_progress);
+        badgeInWork = ctx.getString(R.string.strata_badge_in_work);
+        idleSimple = ctx.getString(R.string.strata_idle_simple);
+        unitTokens = ctx.getString(R.string.strata_unit_tokens);
+        slKHeld = ctx.getString(R.string.sl_k_held);
+        slKToks = ctx.getString(R.string.sl_k_toks);
+        slKPrompt = ctx.getString(R.string.sl_k_prompt);
+        slKGen = ctx.getString(R.string.sl_k_gen);
+        slKTime = ctx.getString(R.string.sl_k_time);
+        slKReq = ctx.getString(R.string.sl_k_req);
+        slIdleWait = ctx.getString(R.string.sl_idle_wait);
+        slLgCache = ctx.getString(R.string.strata_lg_cache);
+        slHintCache = ctx.getString(R.string.sl_hint_cache);
+        slHintCurves = ctx.getString(R.string.sl_hint_curves);
+        strataSoloHintSuffix =
+                ctx.getString(R.string.strata_solo_hint_suffix);
+        strUnitTok = ctx.getString(R.string.strata_unit_tok);
+        lgDecoding = ctx.getString(R.string.strata_lg_decoding);
+        slotsTitleFmt = ctx.getString(R.string.strata_slots_title);
+        strSoloBadgeFmt = ctx.getString(R.string.strata_solo_badge);
+        strSlotGroupFmt = ctx.getString(R.string.strata_slot_group);
+        strSlotGroupNone = ctx.getString(R.string.strata_slot_group_none);
+
+        // «Живые запросы» (S8) + «Последние запросы» (S9): web Strata.tsx
+        // 705-854. The counter-carrying badge/shown strings are formatted on
+        // the shape path (computeContent); onDraw only reads them.
+        strLiveTitle = ctx.getString(R.string.strata_live_title);
+        lvCol0 = ctx.getString(R.string.strata_live_col_id);
+        lvCol1 = ctx.getString(R.string.strata_live_col_state);
+        lvCol2 = ctx.getString(R.string.strata_live_col_route);
+        lvCol3 = ctx.getString(R.string.strata_live_col_prompt);
+        lvCol4 = ctx.getString(R.string.strata_live_col_out);
+        lvCol5 = ctx.getString(R.string.strata_live_col_ts);
+        lvCol6 = ctx.getString(R.string.strata_live_col_first);
+        strLiveEmpty = ctx.getString(R.string.strata_live_empty);
+        strLiveHint = ctx.getString(R.string.strata_live_hint);
+        strRouteSolo = ctx.getString(R.string.strata_route_solo);
+        // the route fragment « · G%1$d»: the prefix before the placeholder is
+        // what the row builder appends (the group number goes in via
+        // StringBuilder, so no String.format allocation per frame). The
+        // EN/RU values keep the «prefix before %» structure; the prefix is
+        // re-derived here on every language switch (E-2).
+        String routeGroupFmt = ctx.getString(R.string.strata_route_group);
+        int routeGroupPct = routeGroupFmt.indexOf('%');
+        strRouteGroupPrefix = routeGroupPct > 0
+                ? routeGroupFmt.substring(0, routeGroupPct) : routeGroupFmt;
+        strRecentTitle = ctx.getString(R.string.strata_recent_title);
+        rcCol0 = ctx.getString(R.string.strata_recent_col_time);
+        rcCol1 = ctx.getString(R.string.strata_recent_col_id);
+        rcCol2 = ctx.getString(R.string.strata_recent_col_status);
+        rcCol3 = ctx.getString(R.string.strata_recent_col_dur);
+        rcCol4 = ctx.getString(R.string.strata_recent_col_prompt);
+        rcCol5 = ctx.getString(R.string.strata_recent_col_reuse);
+        rcCol6 = ctx.getString(R.string.strata_recent_col_out);
+        rcCol7 = ctx.getString(R.string.strata_recent_col_prefill);
+        rcCol8 = ctx.getString(R.string.strata_recent_col_decode);
+        rcCol9 = ctx.getString(R.string.strata_recent_col_first);
+        strRecentEmpty = ctx.getString(R.string.strata_recent_empty);
+        strRecentHintReuse = ctx.getString(R.string.strata_recent_hint_reuse);
+        finStop = ctx.getString(R.string.strata_fin_stop);
+        finLength = ctx.getString(R.string.strata_fin_length);
+        finCancel = ctx.getString(R.string.strata_fin_cancel);
+        finDisconnect = ctx.getString(R.string.strata_fin_disconnect);
+        finError = ctx.getString(R.string.strata_fin_error);
+        finTimeout = ctx.getString(R.string.strata_fin_timeout);
+
+        msgEarlyWaiting = ctx.getString(R.string.strata_early_waiting);
+        strUnitToks = ctx.getString(R.string.unit_toks);
+        strUnitC = ctx.getString(R.string.unit_c);
+        strBannerNoConn = ctx.getString(R.string.banner_no_connection);
+        strBannerStale = ctx.getString(R.string.banner_stale);
+        strInstanceState = ctx.getString(R.string.strata_instance_state);
+        strEngineDownTitle = ctx.getString(R.string.strata_engine_down_title);
+        strEngineDownHint = ctx.getString(R.string.strata_engine_down_hint);
+        strEngineUnknownTitle = ctx.getString(R.string.strata_engine_unknown_title);
+        strEngineUnknownHint = ctx.getString(R.string.strata_engine_unknown_hint);
+        strMonitorDownTitle = ctx.getString(R.string.strata_monitor_down_title);
+        strMonitorDownHint = ctx.getString(R.string.strata_monitor_down_hint);
+        strEngineBadgePrefix = ctx.getString(R.string.strata_engine_badge);
+        statState = ctx.getString(R.string.strata_stat_state);
+        statModel = ctx.getString(R.string.strata_stat_model);
+        statModelId = ctx.getString(R.string.strata_stat_model_id);
+        statContext = ctx.getString(R.string.strata_stat_context);
+        statSlots = ctx.getString(R.string.strata_stat_slots);
+        strStateUnknown = ctx.getString(R.string.strata_state_unknown);
+        strStateStopped = ctx.getString(R.string.strata_state_stopped);
     }
 
     @Override
@@ -661,6 +731,58 @@ public class StrataMonitorView extends View implements Chrome {
         invalidate();
     }
 
+    /**
+     * Language switch without recreating the view (E-2): re-read every
+     * string, push them into the panels, re-wrap the hint caches and
+     * re-stack the content — the counter-carrying badge strings (shape
+     * path) and the text-measured slot geometry follow the new language.
+     * The chart data and the scroll position are untouched.
+     */
+    public void reloadStrings() {
+        readStrings();
+        early.setStrings(strInstanceState, strEngineBadgePrefix,
+                strMonitorDownTitle, strEngineDownTitle,
+                strEngineUnknownTitle, strStateStopped, strStateUnknown,
+                statState, statModel, statModelId, statContext, statSlots);
+        instance.setStrings(strCardInstance, badgeLoaded, badgeNotLoaded,
+                badgeUnknown, statIdModel, statContext, statSlots,
+                statGroups, statUptime, statRequestsSince, statPromptToks,
+                statOutputToks, statBootTime, statSource, strUnitS,
+                strUnitD, strUnitH, strUnitMin);
+        queue.setStrings(strCardQueue, badgeInQueue, lblQueued, lblActive,
+                qWaiting, qOccupied, qOutside, qOldest, qRejected,
+                qTimeouts, qCancels, strUnitS);
+        devices.setStrings(strCardDevices, colMem, colUtil, colTemp,
+                colPower, colPcie, topoMax, topoLayers, topoSource,
+                msgNoDevices, strUnitGiBRu, strUnitW, strUnitC, lblGpu);
+        progress.setStrings(strCardProgress, badgeInWork, idleSimple,
+                chipIdle, chipQueued, chipReading, chipThinking,
+                chipGenerating, chipError, strBannerNoConn, strBannerStale,
+                unitTokens, lblPrompt, strUnitS);
+        live.setStrings(strLiveTitle, strLiveEmpty, strLiveHint,
+                strRouteSolo, strRouteGroupPrefix, strUnitS,
+                lvCol0, lvCol1, lvCol2, lvCol3, lvCol4, lvCol5, lvCol6);
+        recent.setStrings(strRecentTitle, strRecentEmpty, strRecentHintReuse,
+                finStop, finLength, finCancel, finDisconnect, finError,
+                finTimeout, strUnitS,
+                new String[] {rcCol0, rcCol1, rcCol2, rcCol3, rcCol4,
+                        rcCol5, rcCol6, rcCol7, rcCol8, rcCol9});
+        slots.setStrings(slKHeld, slKToks, slKPrompt, slKGen, slKTime,
+                slKReq, slIdleWait, slLgCache, slHintCache, slHintCurves,
+                strataSoloHintSuffix, strUnitTok, lgDecoding, slotsTitleFmt,
+                strSoloBadgeFmt, strSlotGroupFmt, strSlotGroupNone,
+                chipIdle, chipReading, strUnitS);
+        speed.setStrings(strCardSpeed, statAnswerTok, statPrefillTok,
+                statWindow, lblCtxLabel, lblOutputTotal, lgAnswer,
+                lgMeanToks, lgPrefill, lgActive, lgPcie, lgMeanMib,
+                strUnitS);
+        if (viewW > 0 && viewH > 0) {
+            refreshHintWrappers();
+            computeContent();
+        }
+        invalidate();
+    }
+
     private void applyTheme() {
         pCard.setColor(theme.panel);
         pBorder.setColor(theme.border);
@@ -732,33 +854,9 @@ public class StrataMonitorView extends View implements Chrome {
         speed.setMetrics(fStatValue, spLegendF);
         charts.setAxisF(spAxisF);
 
-        // wrap the static EmptyState hints for this width (layout time only;
-        // onDraw draws the cached lines)
-        float hintMaxW = Math.min(520f * u, w - 2 * pad - 2 * innerPad);
-        if (hintMaxW < fEmptyHint) {
-            hintMaxW = fEmptyHint;
-        }
-        pText.setTextSize(fEmptyHint);
-        early.refreshHintLines(hintMaxW, pText,
-                strEngineDownHint, strEngineUnknownHint,
-                strMonitorDownHint);
-
-        // the slot plate hints (div.hint: 12.5px text-faint, 1.5 line-height,
-        // card-2 pill with its own padding) — wrapped for this width once
-        // (the panel owns the lines; slHintLineH stays here for the Chrome
-        // drawHintPill)
-        slHintLineH = fTiny * 1.5f;
-        float slHintMaxW = w - 2 * pad - 2 * innerPad
-                - 2 * Math.max(7f, 9f * u);
-        if (slHintMaxW < fTiny) {
-            slHintMaxW = fTiny;
-        }
-        slots.refreshHintLines(slHintMaxW, pText);
-        // the two request-table hints (S8/S9) share the same pill width
-        live.refreshHintLines(slHintMaxW, pText);
-        recent.refreshHintLines(slHintMaxW, pText);
-        live.setMetrics(slHintLineH);
-        recent.setMetrics(slHintLineH);
+        // wrap the static hints for this width (layout time only; also
+        // re-run on a language switch — E-2)
+        refreshHintWrappers();
 
         opX = pad;
         opW = w - 2 * pad;
@@ -776,6 +874,42 @@ public class StrataMonitorView extends View implements Chrome {
         slots.setMetrics(slHintLineH, spLegendF, fBadge, chipGap);
 
         computeContent();
+    }
+
+    /**
+     * Wraps the static EmptyState / slot-plate / request-table hints for
+     * the current width (moved verbatim out of computeLayout, E-2): the
+     * wrapped lines are a layout-time cache, but the strings behind them
+     * change with the language, so reloadStrings re-runs this too.
+     */
+    private void refreshHintWrappers() {
+        // wrap the static EmptyState hints for this width (layout time only;
+        // onDraw draws the cached lines)
+        float hintMaxW = Math.min(520f * u, viewW - 2 * pad - 2 * innerPad);
+        if (hintMaxW < fEmptyHint) {
+            hintMaxW = fEmptyHint;
+        }
+        pText.setTextSize(fEmptyHint);
+        early.refreshHintLines(hintMaxW, pText,
+                strEngineDownHint, strEngineUnknownHint,
+                strMonitorDownHint);
+
+        // the slot plate hints (div.hint: 12.5px text-faint, 1.5 line-height,
+        // card-2 pill with its own padding) — wrapped for this width once
+        // (the panel owns the lines; slHintLineH stays here for the Chrome
+        // drawHintPill)
+        slHintLineH = fTiny * 1.5f;
+        float slHintMaxW = viewW - 2 * pad - 2 * innerPad
+                - 2 * Math.max(7f, 9f * u);
+        if (slHintMaxW < fTiny) {
+            slHintMaxW = fTiny;
+        }
+        slots.refreshHintLines(slHintMaxW, pText);
+        // the two request-table hints (S8/S9) share the same pill width
+        live.refreshHintLines(slHintMaxW, pText);
+        recent.refreshHintLines(slHintMaxW, pText);
+        live.setMetrics(slHintLineH);
+        recent.setMetrics(slHintLineH);
     }
 
     /**
