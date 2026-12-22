@@ -216,9 +216,12 @@ def _stamp_loading(snap: dict) -> None:
         engine["loading"] = models_ctl.loading_state()
 
 
-def history_points() -> list:
-    """Compact chart history, oldest first."""
-    return list(_HISTORY)
+def history_points(window_s: float | None = None) -> list:
+    """Compact chart history, oldest first. ``window_s`` (E-5 phase 3):
+    the trailing slice within window_s seconds of the newest finite ts
+    (``_slice_window``); None keeps the whole ring — the default
+    contract of kiosk/API.md."""
+    return _slice_window(list(_HISTORY), window_s)
 
 
 # The trailing mean window of the kiosk's 30 s average series (user decision
@@ -233,6 +236,39 @@ def _finite_or_none(value):
     if isinstance(value, (int, float)) and math.isfinite(value):
         return float(value)
     return None
+
+
+def _slice_window(points: list, window_s: float | None) -> list:
+    """The trailing slice of a chronological ring within a time window
+    (E-5 phase 3, kiosk/API.md «window_s»): the seed only needs its
+    chart window, not the whole ring.
+
+    The anchor is the newest finite ts in the ring — not wall-clock now:
+    a stalled hub then answers with its freshest data instead of an empty
+    window, and the slice stays deterministic under test. Points within
+    ``[anchor - window_s, anchor]`` (inclusive) are kept; a point without
+    a usable ts cannot be placed on the time axis and falls outside
+    every window. ``window_s`` None or non-positive returns the list
+    unchanged — the default contract is the full ring (the routes
+    normalize junk to None before calling, the defense here keeps the
+    events-level API lenient the same way)."""
+    if window_s is None or window_s <= 0 or not points:
+        return points
+    anchor = None
+    for p in reversed(points):
+        t = _finite_or_none(p.get("ts"))
+        if t is not None:
+            anchor = t
+            break
+    if anchor is None:
+        return []
+    cutoff = anchor - window_s
+    out = []
+    for p in points:
+        t = _finite_or_none(p.get("ts"))
+        if t is not None and t >= cutoff:
+            out.append(p)
+    return out
 
 
 def _point_answer(point: dict):
@@ -292,12 +328,18 @@ def _ring_series(points: list):
             [_point_pcie(p) for p in points], ts)
 
 
-def kiosk_history() -> list:
+def kiosk_history(window_s: float | None = None) -> list:
     """The kiosk seed history: the chart ring minus the dead core grid
     (the kiosk dashboard removed the cores card — cores_pct was 30-40% of
     the seed payload for nothing) and plus the trailing 30 s means baked
     into each point's rates block. Nested blocks are rebuilt, never
-    mutated: the ring stays owned by the hub."""
+    mutated: the ring stays owned by the hub.
+
+    ``window_s`` (E-5 phase 3, kiosk/API.md): return only the trailing
+    slice within window_s seconds of the newest finite ts. The means are
+    computed over the FULL ring before the slice, so every returned
+    point carries exactly the mean of the full response — the window
+    never truncates a mean's 30 s look-back."""
     points = list(_HISTORY)
     ans, pcie, ts = _ring_series(points)
     out = []
@@ -322,7 +364,7 @@ def kiosk_history() -> list:
             strata["monitor"] = mon
         p["strata"] = strata
         out.append(p)
-    return out
+    return _slice_window(out, window_s)
 
 
 def current_means_30s() -> dict:

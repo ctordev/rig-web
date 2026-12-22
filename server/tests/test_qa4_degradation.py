@@ -63,7 +63,9 @@ class FiniteJsonTests(unittest.TestCase):
     @needs_app
     def test_history_nan_and_inf_are_serialized_as_null(self):
         old = app_module.history_points
-        app_module.history_points = lambda: [
+        # the route passes the parsed window_s (E-5 phase 3); the stub
+        # keeps the parameter shape and answers one fixed point
+        app_module.history_points = lambda window_s=None: [
             {"ts": float("nan"), "cpu": {"load1": float("inf")}}]
         try:
             status, _headers, body = http_asgi(

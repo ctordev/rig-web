@@ -219,10 +219,15 @@ def api_kiosk_state():
 
 
 @api.get("/api/kiosk/history")
-def api_kiosk_history():
+def api_kiosk_history(window_s: str | None = Query(None)):
     """The kiosk seed history: the chart ring without the dead core grid
-    and with the trailing 30 s means baked in (contract: kiosk/API.md)."""
-    return JSONResponse({"points": finite_json(kiosk_history())})
+    and with the trailing 30 s means baked in (contract: kiosk/API.md).
+
+    Optional ``window_s`` (E-5 phase 3): the trailing window in seconds
+    anchored at the newest ring point; missing, junk or non-positive
+    falls back to the full ring — the default contract."""
+    return JSONResponse(
+        {"points": finite_json(kiosk_history(_opt_window(window_s)))})
 
 
 # ------------------------------------------------------- kiosk self-update
@@ -254,9 +259,13 @@ def api_kiosk_apk():
 
 # ------------------------------------------------------------------ history
 @api.get("/api/history")
-def api_history():
-    """Chart history kept server-side: a fresh page opens with filled charts."""
-    return JSONResponse({"points": finite_json(history_points())})
+def api_history(window_s: str | None = Query(None)):
+    """Chart history kept server-side: a fresh page opens with filled
+    charts. Optional ``window_s`` (E-5 phase 3): the same trailing-window
+    semantics as /api/kiosk/history; the web dashboard does not pass it —
+    the default answers the full ring."""
+    return JSONResponse(
+        {"points": finite_json(history_points(_opt_window(window_s)))})
 
 
 # ---------------------------------------------------------------- statistics
@@ -271,6 +280,18 @@ def _opt_float(value: str | None) -> float | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return parsed if math.isfinite(parsed) else None
+
+
+def _opt_window(value: str | None) -> float | None:
+    """window_s query parsing (E-5 phase 3, kiosk/API.md): positive
+    finite floats only. Missing, junk, zero or negative falls back to
+    None — the default contract is the full ring. Hand-parsed for the
+    same reason as _opt_float: a float type in the route signature would
+    make FastAPI answer 422 instead of the fallback."""
+    parsed = _opt_float(value)
+    if parsed is None or parsed <= 0.0:
+        return None
+    return parsed
 
 
 @api.get("/api/stats")
