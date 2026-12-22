@@ -157,6 +157,13 @@ public final class RecentReqPanel {
         return rcH;
     }
 
+    /** Viewport culling gate (wave E E-1 R1): true while the visible
+     *  content band [top, bottom) intersects this card's cached rect;
+     *  the facade skips a card that sits fully outside the viewport. */
+    public boolean visible(float top, float bottom) {
+        return rcY < bottom && rcY + rcH > top;
+    }
+
     /** Draws the card (moved verbatim). */
     public void draw(Canvas canvas, Snapshot s, Theme theme,
                      String[] rcTime, String strRecentBadge,

@@ -182,6 +182,13 @@ public final class InstancePanel {
         return inH;
     }
 
+    /** Viewport culling gate (wave E E-1 R1): true while the visible
+     *  content band [top, bottom) intersects this card's cached rect;
+     *  the facade skips a card that sits fully outside the viewport. */
+    public boolean visible(float top, float bottom) {
+        return inY < bottom && inY + inH > top;
+    }
+
     /**
      * Draws the card (moved verbatim). The model badge mirrors
      * monitor.model.loaded (the 2026-12-20 contract carries the whole

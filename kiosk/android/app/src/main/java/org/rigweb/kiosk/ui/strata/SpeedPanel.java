@@ -197,6 +197,12 @@ public final class SpeedPanel {
         return spH;
     }
 
+    /** Viewport culling (wave E E-1 R1): true while the visible content
+     *  band [top, bottom) intersects this card's cached rect. */
+    public boolean visible(float top, float bottom) {
+        return spY < bottom && spY + spH > top;
+    }
+
     public void draw(Canvas canvas, Snapshot s, Theme theme) {
         drawSpeedCard(canvas, s, theme);
     }

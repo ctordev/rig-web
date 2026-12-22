@@ -206,6 +206,13 @@ public final class LiveReqPanel {
         return lvH;
     }
 
+    /** Viewport culling gate (wave E E-1 R1): true while the visible
+     *  content band [top, bottom) intersects this card's cached rect;
+     *  the facade skips a card that sits fully outside the viewport. */
+    public boolean visible(float top, float bottom) {
+        return lvY < bottom && lvY + lvH > top;
+    }
+
     /**
      * Draws the card (moved verbatim). The think-hold state
      * (actThinking / actThinkingIdx / thinkHoldUntilMs / actTrackedIdx)

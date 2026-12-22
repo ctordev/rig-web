@@ -175,6 +175,13 @@ public final class ProgressPanel {
         return (color & 0x00FFFFFF) | (alpha << 24);
     }
 
+    /** Viewport culling gate (wave E E-1 R1): true while the visible
+     *  content band [top, bottom) intersects this card's cached rect;
+     *  the facade skips a card that sits fully outside the viewport. */
+    public boolean visible(float top, float bottom) {
+        return pgY < bottom && pgY + pgH > top;
+    }
+
     /**
      * Draws the card (moved verbatim). The connectivity chips win the
      * title row when the link is broken (the kiosk has no topbar state).

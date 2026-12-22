@@ -292,6 +292,10 @@ public class StrataMonitorView extends View implements Chrome {
     // scroll state
     private float scrollY;
     private float lastTouchY;
+    // drag flag (wave E E-1 R4): while a finger is down the ticker skips
+    // the sysfs battery reads — a second-granular value aging by the
+    // gesture length is harmless, the reads on the main thread are not.
+    private boolean scrolling;
 
     // Chart glide ticker (web ticker.ts: the viewport edge rides WALL CLOCK,
     // not the data arrival). The kiosk polls at 1 s (2 s eco floor), so
@@ -318,8 +322,12 @@ public class StrataMonitorView extends View implements Chrome {
                 // Battery state re-read from sysfs every tick (the
                 // MonitorView chartTick rule): this view's BatteryMonitor
                 // instance keeps its lowPower() direction/level fresh
-                // between the rare broadcasts on this board.
-                battery.refresh();
+                // between the rare broadcasts on this board. Skipped during
+                // a drag (wave E E-1 R4): two sysfs reads on the main thread
+                // per tick, and the value only ages by the gesture length.
+                if (!scrolling) {
+                    battery.refresh();
+                }
                 // Eco poll floor (audit S5): the app-wide RigClient flag
                 // used to be written only by the dashboard ticker, so on
                 // this screen it kept the dashboard's last battery verdict
@@ -583,12 +591,21 @@ public class StrataMonitorView extends View implements Chrome {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        // a fresh attach never inherits a drag: the input stream is
+        // per-attach, so a stale flag from a previous session would
+        // latch the ticker's battery skip (E-1a remark §3.4, symmetry)
+        scrolling = false;
         ui.removeCallbacks(tick);
         ui.postDelayed(tick, 1000L);
     }
 
     @Override
     protected void onDetachedFromWindow() {
+        // a drag cannot survive the window: if ACTION_UP/CANCEL never
+        // arrived (visibility lost mid-gesture), clearing the flag here
+        // keeps the ticker's battery skip from latching forever
+        // (E-1a remark §3.4)
+        scrolling = false;
         ui.removeCallbacks(tick);
         super.onDetachedFromWindow();
     }
@@ -853,11 +870,7 @@ public class StrataMonitorView extends View implements Chrome {
                 strRecentShown != null) + gap;
 
         contentH = y + pad;
-        float max = Math.max(0f, contentH - viewH);
-        if (scrollY > max) {
-            scrollY = max;
-            scrollTo(0, (int) scrollY);
-        }
+        clampScroll();
     }
 
     private int lastShapeSlots = -1;
@@ -954,6 +967,13 @@ public class StrataMonitorView extends View implements Chrome {
         drawnWinFrom = charts.winFrom();
         drawnSec = nowMs / 1000L;
         drawnDataVersion = charts.dataVersion();
+        // Viewport translate instead of View.scrollTo (wave E E-1 R2/R3):
+        // a float offset the framework no longer quantises, the drag path
+        // invalidates explicitly, and the scrollbar stays pinned to the
+        // viewport because it is drawn after restore() (the MonitorView
+        // pattern, MonitorView.java:1926-1961).
+        canvas.save();
+        canvas.translate(0f, -scrollY);
         Snapshot s = snapshot;
         if (s == null) {
             // web: Card «Strata» + muted «ожидание данных…» — the Activity
@@ -964,30 +984,59 @@ public class StrataMonitorView extends View implements Chrome {
             pText.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(msgEarlyWaiting, viewW / 2f, viewH / 2f, pText);
             pText.setTextAlign(Paint.Align.LEFT);
+            canvas.restore();
             return;
         }
         if (!s.engine.up) {
             early.draw(canvas, s, theme, false);
+            canvas.restore();
             return;
         }
         if (s.topology == null) {
             early.draw(canvas, s, theme, true);
+            canvas.restore();
             return;
         }
-        instance.draw(canvas, s, theme);
-        queue.draw(canvas, s, theme);
-        devices.draw(canvas, s, theme);
-        speed.draw(canvas, s, theme);
-        progress.draw(canvas, s, theme, nowMs, upMs, connectionErrors,
-                actIdle, actReading, actGenerating, actThinking,
-                actThinkingIdx, actTrackedIdx, thinkHoldSlot,
-                thinkHoldUntilMs, errors120);
-        slots.draw(canvas, s, theme);
-        live.draw(canvas, s, theme, upMs, strLiveBadge, strLiveShown,
-                actTrackedIdx, actThinking, actThinkingIdx,
-                thinkHoldUntilMs);
-        recent.draw(canvas, s, theme, rcTime, strRecentBadge,
-                strRecentShown);
+        // Viewport culling (wave E E-1 R1): cards whose cached rect misses
+        // [scrollY, scrollY + viewH] are skipped wholesale — the drag path
+        // used to record the invisible 50-75 % of the content into the
+        // display list every frame. Culling never clips visible pixels: a
+        // block fully outside the band contributes nothing to it.
+        float vTop = scrollY;
+        float vBot = scrollY + viewH;
+        if (instance.visible(vTop, vBot)) {
+            instance.draw(canvas, s, theme);
+        }
+        if (queue.visible(vTop, vBot)) {
+            queue.draw(canvas, s, theme);
+        }
+        if (devices.visible(vTop, vBot)) {
+            devices.draw(canvas, s, theme);
+        }
+        if (speed.visible(vTop, vBot)) {
+            speed.draw(canvas, s, theme);
+        }
+        if (progress.visible(vTop, vBot)) {
+            progress.draw(canvas, s, theme, nowMs, upMs, connectionErrors,
+                    actIdle, actReading, actGenerating, actThinking,
+                    actThinkingIdx, actTrackedIdx, thinkHoldSlot,
+                    thinkHoldUntilMs, errors120);
+        }
+        if (slots.visible(vTop, vBot)) {
+            slots.draw(canvas, s, theme);
+        }
+        if (live.visible(vTop, vBot)) {
+            live.draw(canvas, s, theme, upMs, strLiveBadge, strLiveShown,
+                    actTrackedIdx, actThinking, actThinkingIdx,
+                    thinkHoldUntilMs);
+        }
+        if (recent.visible(vTop, vBot)) {
+            recent.draw(canvas, s, theme, rcTime, strRecentBadge,
+                    strRecentShown);
+        }
+        canvas.restore();
+        // pinned to the viewport, outside the content translate (R3): the
+        // old scrollTo path translated the indicator away with the content.
         drawScrollbar(canvas);
     }
 
@@ -1002,11 +1051,7 @@ public class StrataMonitorView extends View implements Chrome {
         // in the same order as before the split (esCardY == pad)
         float esCardH = early.layout(s);
         contentH = pad + esCardH + pad;
-        float max = Math.max(0f, contentH - viewH);
-        if (scrollY > max) {
-            scrollY = max;
-            scrollTo(0, (int) scrollY);
-        }
+        clampScroll();
     }
 
     // ------------------------------------------- current-task progress card
@@ -1320,6 +1365,20 @@ public class StrataMonitorView extends View implements Chrome {
         Draw.text(canvas, pText, value, x, valueY);
     }
 
+    /**
+     * Scroll clamp on content-shape change (was duplicated in computeContent
+     * and computeEarlyContent; wave E E-1 R7). The translate-based scroll
+     * needs no scrollTo: invalidate() keeps the old repaint-on-clamp without
+     * the framework's postInvalidateOnAnimation indirection.
+     */
+    private void clampScroll() {
+        float max = Math.max(0f, contentH - viewH);
+        if (scrollY > max) {
+            scrollY = max;
+            invalidate();
+        }
+    }
+
     private void drawScrollbar(Canvas canvas) {
         float max = contentH - viewH;
         if (max <= 0f) {
@@ -1343,6 +1402,7 @@ public class StrataMonitorView extends View implements Chrome {
                 // instantly and restarts the 60 s idle clock (the same
                 // activity the dashboard wake hook counts).
                 idleDim.touch();
+                scrolling = true;
                 lastTouchY = e.getY();
                 if (getParent() != null) {
                     getParent().requestDisallowInterceptTouchEvent(true);
@@ -1360,14 +1420,29 @@ public class StrataMonitorView extends View implements Chrome {
                         next = max;
                     }
                     if (next != scrollY) {
+                        // exact float compare is safe here: both sides are
+                        // arithmetic of the same running value (wave E R7)
                         scrollY = next;
-                        scrollTo(0, (int) scrollY);
+                        // explicit invalidate (wave E E-1 R2): the old
+                        // scrollTo hid a postInvalidateOnAnimation inside
+                        // the framework and quantised the offset to int
+                        invalidate();
                     }
                 }
                 return true;
             }
+            case MotionEvent.ACTION_POINTER_DOWN:
+                // secondary finger: ignore, it must not corrupt lastTouchY
+                return true;
+            case MotionEvent.ACTION_POINTER_UP:
+                // the primary lift ends the drag; a secondary lift does not
+                if (e.getActionIndex() == 0) {
+                    scrolling = false;
+                }
+                return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
+                scrolling = false;
                 return true;
             default:
                 return super.onTouchEvent(e);
