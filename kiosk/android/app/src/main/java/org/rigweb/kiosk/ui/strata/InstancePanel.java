@@ -65,6 +65,18 @@ public final class InstancePanel {
     private String inBootTime = Draw.DASH;
     private double inBootLast = Double.NaN;
 
+    // stat-column geometry, resolved once per frame by computeColumns and
+    // only read by draw: col[0..3] = the four column widths (w1..w4),
+    // col[4..7] = x4,x3,x2,x1, col[8] = idAvail (the cell-0 remainder the
+    // model id / requests count ellipsise to). The array is allocated once
+    // by the field initializer, so onDraw stays allocation-free.
+    // Package-private so the geometry test can read the resolved numbers.
+    final float[] col = new float[9];
+    private int colCtx;
+    private int colEffective;
+    private String colModelId;
+    private String colSource;
+
     // head-line and cell labels (resource reads; the facade refreshes
     // them on a language switch — E-2, never in the draw path)
     private String strCardInstance;
@@ -248,7 +260,6 @@ public final class InstancePanel {
     public void draw(Canvas canvas, Snapshot s, Theme theme) {
         float innerPad = geo.innerPad;
         float borderW = geo.borderW;
-        float u = geo.u;
         pBorder.setColor(theme.border);
         pBorder.setStrokeWidth(borderW);
         Draw.card(canvas, pCard, pBorder, inX, inY, inW, inH, geo.cardR,
@@ -278,61 +289,21 @@ public final class InstancePanel {
         chrome.drawBadge(canvas, sb1, tone, inX + inW - innerPad, inLabelY);
 
         Snapshot.Engine eng = s.engine;
-        // Column geometry (user 2026-12-21: the model id was cut at a fifth
-        // of the card while the right side sat empty). Cells 1..4 size to
-        // the widest of their two rows' label/value and pack right-to-left;
-        // cell 0 — the one unbounded string (the model id) — takes
-        // whatever is left, so it is ellipsised only when the remainder
-        // really runs out. Paint.measureText/breakText only: no allocations.
-        float innerW = inW - 2 * innerPad;
-        float colGap = Math.max(8f, 12f * u);
-        int ctx = mi != null && mi.context > 0 ? mi.context : eng.context;
-        int effective = s.queue.slotsEffective > 0
-                ? s.queue.slotsEffective : eng.parallel;
-        String modelId = mi != null && mi.id != null ? mi.id : eng.modelId;
-        String source = s.source != null ? s.source : Draw.DASH;
-        // measure pass — labels (bold) and values (regular) of both rows
-        pText.setTypeface(ScreenFonts.bold());
-        pText.setTextSize(mLabelF);
-        float w1 = Math.max(pText.measureText(statContext, 0,
-                        statContext.length()),
-                pText.measureText(statPromptToks, 0,
-                        statPromptToks.length()));
-        float w2 = Math.max(pText.measureText(statSlots, 0,
-                        statSlots.length()),
-                pText.measureText(statOutputToks, 0,
-                        statOutputToks.length()));
-        float w3 = Math.max(pText.measureText(statGroups, 0,
-                        statGroups.length()),
-                pText.measureText(statBootTime, 0, statBootTime.length()));
-        float w4 = Math.max(pText.measureText(statUptime, 0,
-                        statUptime.length()),
-                pText.measureText(statSource, 0, statSource.length()));
-        pText.setTypeface(ScreenFonts.regular());
-        pText.setTextSize(mValueF);
-        sb1.setLength(0);
-        Draw.fmtContext(sb1, ctx);
-        w1 = Math.max(w1, pText.measureText(sb1, 0, sb1.length()));
-        sb1.setLength(0);
-        sb1.append(effective).append(" / ").append(eng.parallel);
-        w2 = Math.max(w2, pText.measureText(sb1, 0, sb1.length()));
-        sb1.setLength(0);
-        sb1.append(s.queue.groups);
-        w3 = Math.max(w3, pText.measureText(sb1, 0, sb1.length()));
-        w3 = Math.max(w3, pText.measureText(inBootTime, 0,
-                inBootTime.length()));
-        w4 = Math.max(w4, pText.measureText(inUptime, 0, inUptime.length()));
-        sb1.setLength(0);
-        sb1.append(source);
-        w4 = Math.max(w4, pText.measureText(sb1, 0, sb1.length()));
-        float x4 = ix + innerW - w4;
-        float x3 = x4 - colGap - w3;
-        float x2 = x3 - colGap - w2;
-        float x1 = x2 - colGap - w1;
-        // the bounded columns keep the remainder far above any real id at
-        // the kiosk widths; a pathological remainder only shortens the id
-        // (the ellipsis below), it never pushes the columns out
-        float idAvail = x1 - colGap - ix - 4f * u;
+        // Column geometry is resolved by computeColumns: each cell sizes
+        // to the widest of its two rows' label/value (the row-2 token
+        // counts included — they are the widest values on the card), cells
+        // 1..4 pack right-to-left and cell 0 (the model id / requests
+        // count) takes the remainder. See computeColumns for the details.
+        computeColumns(s);
+        int ctx = colCtx;
+        int effective = colEffective;
+        String modelId = colModelId;
+        String source = colSource;
+        float x4 = col[4];
+        float x3 = col[5];
+        float x2 = col[6];
+        float x1 = col[7];
+        float idAvail = col[8];
         // row 1: id модели / контекст / слоты / групп / аптайм
         pText.setColor(theme.textFaint);
         pText.setTextSize(mLabelF);
@@ -373,10 +344,32 @@ public final class InstancePanel {
                 inUptime);
         // row 2: запросов с загрузки / prompt / output токенов / boot time /
         // источник — the same column boundaries as row 1
+        // The requests count is bounded to the same remainder as the model
+        // id (row 1): the left block has no hard column of its own, so a
+        // long count must ellipsise instead of running into the
+        // prompt-tokens column (the FAKE-data worst case)
+        pText.setColor(theme.textFaint);
+        pText.setTextSize(mLabelF);
+        pText.setTypeface(ScreenFonts.bold());
+        Draw.text(canvas, pText, statRequestsSince, ix, inRow2LabelY);
+        pText.setColor(theme.text);
+        pText.setTextSize(mValueF);
+        pText.setTypeface(ScreenFonts.regular());
         sb1.setLength(0);
         Draw.fmtCount(sb1, s.totals.requests);
-        drawCell(canvas, theme, ix, inRow2LabelY, inRow2ValueY,
-                statRequestsSince, sb1);
+        if (pText.measureText(sb1, 0, sb1.length()) <= idAvail) {
+            Draw.text(canvas, pText, sb1, ix, inRow2ValueY);
+        } else {
+            int fit = pText.breakText(sb1, 0, sb1.length(), true,
+                    idAvail - ellW, null);
+            if (fit < 1) {
+                fit = 1;
+            }
+            canvas.drawText(sb1, 0, fit, ix, inRow2ValueY, pText);
+            canvas.drawText(strEllipsis, 0, 1,
+                    ix + pText.measureText(sb1, 0, fit), inRow2ValueY,
+                    pText);
+        }
         sb1.setLength(0);
         Draw.fmtCount(sb1, s.totals.promptTokens);
         drawCell(canvas, theme, x1, inRow2LabelY, inRow2ValueY, statPromptToks,
@@ -391,6 +384,97 @@ public final class InstancePanel {
         sb1.append(source);
         drawCell(canvas, theme, x4, inRow2LabelY, inRow2ValueY, statSource,
                 sb1);
+    }
+
+    /**
+     * Resolve the two stat rows' column geometry (extracted from draw so
+     * the geometry test can drive the real numbers without a Canvas).
+     * Each cell sizes to the widest of its two rows' label (bold) and
+     * value (regular); cells 1..4 pack right-to-left from the card's right
+     * inner edge and cell 0 — the model id (row 1) and the requests count
+     * (row 2) — takes whatever is left ({@code idAvail}). Uses only
+     * Paint.measureText and the shared sb1: no allocations.
+     *
+     * The row-2 token counts are measured into their columns as well:
+     * they are the widest values on the card, and a column that does not
+     * reserve their width lets a long count run into the neighbour (the
+     * FAKE-data collision: a 12-digit output count reaching the boot-time
+     * column). The model id stays the one unbounded string — it ellipsises
+     * against idAvail in draw, it never pushes the columns out.
+     */
+    void computeColumns(Snapshot s) {
+        float innerPad = geo.innerPad;
+        float u = geo.u;
+        float innerW = inW - 2 * innerPad;
+        float colGap = Math.max(8f, 12f * u);
+        float ix = inX + innerPad;
+        Snapshot.ModelInfo mi = s.model;
+        Snapshot.Engine eng = s.engine;
+        int ctx = mi != null && mi.context > 0 ? mi.context : eng.context;
+        int effective = s.queue.slotsEffective > 0
+                ? s.queue.slotsEffective : eng.parallel;
+        String modelId = mi != null && mi.id != null ? mi.id : eng.modelId;
+        String source = s.source != null ? s.source : Draw.DASH;
+        colCtx = ctx;
+        colEffective = effective;
+        colModelId = modelId;
+        colSource = source;
+        // measure pass — labels (bold) and values (regular) of both rows
+        pText.setTypeface(ScreenFonts.bold());
+        pText.setTextSize(mLabelF);
+        float w1 = Math.max(pText.measureText(statContext, 0,
+                        statContext.length()),
+                pText.measureText(statPromptToks, 0,
+                        statPromptToks.length()));
+        float w2 = Math.max(pText.measureText(statSlots, 0,
+                        statSlots.length()),
+                pText.measureText(statOutputToks, 0,
+                        statOutputToks.length()));
+        float w3 = Math.max(pText.measureText(statGroups, 0,
+                        statGroups.length()),
+                pText.measureText(statBootTime, 0, statBootTime.length()));
+        float w4 = Math.max(pText.measureText(statUptime, 0,
+                        statUptime.length()),
+                pText.measureText(statSource, 0, statSource.length()));
+        pText.setTypeface(ScreenFonts.regular());
+        pText.setTextSize(mValueF);
+        sb1.setLength(0);
+        Draw.fmtContext(sb1, ctx);
+        w1 = Math.max(w1, pText.measureText(sb1, 0, sb1.length()));
+        sb1.setLength(0);
+        Draw.fmtCount(sb1, s.totals.promptTokens);
+        w1 = Math.max(w1, pText.measureText(sb1, 0, sb1.length()));
+        sb1.setLength(0);
+        sb1.append(effective).append(" / ").append(eng.parallel);
+        w2 = Math.max(w2, pText.measureText(sb1, 0, sb1.length()));
+        sb1.setLength(0);
+        Draw.fmtCount(sb1, s.totals.outputTokens);
+        w2 = Math.max(w2, pText.measureText(sb1, 0, sb1.length()));
+        sb1.setLength(0);
+        sb1.append(s.queue.groups);
+        w3 = Math.max(w3, pText.measureText(sb1, 0, sb1.length()));
+        w3 = Math.max(w3, pText.measureText(inBootTime, 0,
+                inBootTime.length()));
+        w4 = Math.max(w4, pText.measureText(inUptime, 0, inUptime.length()));
+        sb1.setLength(0);
+        sb1.append(source);
+        w4 = Math.max(w4, pText.measureText(sb1, 0, sb1.length()));
+        col[0] = w1;
+        col[1] = w2;
+        col[2] = w3;
+        col[3] = w4;
+        float x4 = ix + innerW - w4;
+        float x3 = x4 - colGap - w3;
+        float x2 = x3 - colGap - w2;
+        float x1 = x2 - colGap - w1;
+        col[4] = x4;
+        col[5] = x3;
+        col[6] = x2;
+        col[7] = x1;
+        // the bounded columns keep the remainder far above any real id at
+        // the kiosk widths; a pathological remainder only shortens the id
+        // (the ellipsis in draw), it never pushes the columns out
+        col[8] = x1 - colGap - ix - 4f * u;
     }
 
     /** One stat cell in this card's readability fonts (the shared

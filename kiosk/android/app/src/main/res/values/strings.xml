@@ -26,7 +26,7 @@
     <string name="banner_stale">STALE DATA</string>
 
     <!-- dashboard: window toolbar (Dashboard.tsx WINDOWS) -->
-    <string name="dash_window">window</string>
+    <string name="dash_window">Window</string>
     <string name="dash_win_1">1 min</string>
     <string name="dash_win_5">5 min</string>
     <string name="dash_win_15">15 min</string>
@@ -40,19 +40,19 @@
     <string name="lbl_gpu">GPU</string>
 
     <!-- dashboard: CPU card stats row and core grid -->
-    <string name="dash_stat_load">load</string>
-    <string name="dash_stat_load1">load 1</string>
-    <string name="dash_stat_load5">load 5</string>
-    <string name="dash_stat_load15">load 15</string>
+    <string name="dash_stat_load">Load</string>
+    <string name="dash_stat_load1">Load 1</string>
+    <string name="dash_stat_load5">Load 5</string>
+    <string name="dash_stat_load15">Load 15</string>
     <string name="dash_cores_badge">%s cores</string>
-    <string name="dash_no_cores">no core data</string>
+    <string name="dash_no_cores">No core data</string>
 
     <!-- dashboard: speed card — CtxBar label and the engine IO ledger -->
-    <string name="dash_ctx">context</string>
-    <string name="dash_tok_output">output total</string>
-    <string name="dash_tok_input">input</string>
-    <string name="dash_tok_cache">cache</string>
-    <string name="dash_tok_requests">requests</string>
+    <string name="dash_ctx">Context</string>
+    <string name="dash_tok_output">Output total</string>
+    <string name="dash_tok_input">Input</string>
+    <string name="dash_tok_cache">Cache</string>
+    <string name="dash_tok_requests">Requests</string>
 
     <!-- dashboard: speed-card badge texts (engine vocabulary, English) -->
     <string name="dash_bd_unknown">Engine unknown</string>
@@ -73,33 +73,33 @@
     <string name="dash_chip_live">Live</string>
 
     <!-- dashboard: chart legends (Dashboard.tsx series labels, exact) -->
-    <string name="dash_lg_answer">answer, tok/s</string>
-    <string name="dash_lg_mean_toks">mean, tok/s</string>
-    <string name="dash_lg_prefill">prefill, tok/s</string>
-    <string name="dash_lg_pcie">pcie io, MiB/s</string>
-    <string name="dash_lg_mean_mib">mean, MiB/s</string>
-    <string name="dash_lg_load">load, %</string>
-    <string name="dash_lg_temp">temp, °C</string>
-    <string name="dash_lg_mem_used">used, GiB</string>
-    <string name="dash_lg_mem_avail">avail, GiB</string>
-    <string name="dash_lg_huge">hugepages, GiB</string>
-    <string name="dash_lg_net_rx">rx, MiB/s</string>
-    <string name="dash_lg_net_tx">tx, MiB/s</string>
-    <string name="dash_lg_disk_read">read, MiB/s</string>
-    <string name="dash_lg_disk_write">write, MiB/s</string>
+    <string name="dash_lg_answer">Answer, tok/s</string>
+    <string name="dash_lg_mean_toks">Mean, tok/s</string>
+    <string name="dash_lg_prefill">Prefill, tok/s</string>
+    <string name="dash_lg_pcie">PCIe io, MiB/s</string>
+    <string name="dash_lg_mean_mib">Mean, MiB/s</string>
+    <string name="dash_lg_load">Load, %</string>
+    <string name="dash_lg_temp">Temp, °C</string>
+    <string name="dash_lg_mem_used">Used, GiB</string>
+    <string name="dash_lg_mem_avail">Avail, GiB</string>
+    <string name="dash_lg_huge">Hugepages, GiB</string>
+    <string name="dash_lg_net_rx">Rx, MiB/s</string>
+    <string name="dash_lg_net_tx">Tx, MiB/s</string>
+    <string name="dash_lg_disk_read">Read, MiB/s</string>
+    <string name="dash_lg_disk_write">Write, MiB/s</string>
     <string name="dash_lg_disk_io">%io</string>
 
     <!-- dashboard: RAM card badge (swap warning vs. the total) -->
-    <string name="dash_swap_badge">swap %s GiB</string>
-    <string name="dash_total_badge">total %s GiB</string>
+    <string name="dash_swap_badge">Swap %s GiB</string>
+    <string name="dash_total_badge">Total %s GiB</string>
 
     <!-- dashboard: processes table columns and badge -->
     <string name="dash_col_pid">PID</string>
-    <string name="dash_col_proc">process</string>
+    <string name="dash_col_proc">Process</string>
     <string name="dash_col_cpu">CPU, %</string>
     <string name="dash_col_ram">RAM, %</string>
     <string name="dash_col_rss">RSS, MiB</string>
-    <string name="dash_procs_badge">showing %1$d of %2$d (%3$d total)</string>
+    <string name="dash_procs_badge">Showing %1$d of %2$d (%3$d total)</string>
 
     <!-- dashboard: empty states (Dashboard.tsx muted rows) -->
     <string name="msg_no_gpus">no GPUs detected</string>
@@ -110,8 +110,8 @@
     <string name="dash_unit_w">W</string>
 
     <!-- dashboard: footer and navigation -->
-    <string name="lbl_build">build</string>
-    <string name="lbl_poll">poll</string>
+    <string name="lbl_build">Build</string>
+    <string name="lbl_poll">Poll</string>
     <string name="comfy_label">ComfyUI</string>
     <string name="comfy_error">ComfyUI: error</string>
     <string name="msg_waiting">Waiting for rig data\u2026</string>
@@ -134,48 +134,48 @@
 
     <!-- strata screen: early-return states (web Strata.tsx 1:1; the engine
          vocabulary — state fallbacks — stays English per the header rule) -->
-    <string name="strata_early_waiting">waiting for data\u2026</string>
+    <string name="strata_early_waiting">Waiting for data\u2026</string>
     <string name="strata_instance_state">Instance state</string>
     <string name="strata_engine_down_title">Engine stopped</string>
     <string name="strata_engine_down_hint">Strata is not responding — start a model on the Models tab. The system metrics on the Dashboard tab keep coming in.</string>
     <string name="strata_engine_unknown_title">Engine state unknown</string>
     <string name="strata_engine_unknown_hint">Strata did not answer the poll (timeout or malformed reply) — this is not a confirmed stop. Retrying in a few seconds; starting and stopping models is blocked while the state is unknown.</string>
     <string name="strata_monitor_down_title">Monitor unavailable, engine not responding</string>
-    <string name="strata_monitor_down_hint">the engine did not serve /v1/telemetry (loading or not answering requests). The data refreshes as soon as the monitor recovers.</string>
-    <string name="strata_engine_badge">engine:</string>
-    <string name="strata_stat_state">STATE</string>
-    <string name="strata_stat_model">MODEL</string>
-    <string name="strata_stat_model_id">MODEL_ID</string>
-    <string name="strata_stat_context">CONTEXT</string>
-    <string name="strata_stat_slots">SLOTS</string>
-    <string name="strata_state_unknown">unknown</string>
-    <string name="strata_state_stopped">stopped</string>
+    <string name="strata_monitor_down_hint">The engine did not serve /v1/telemetry (loading or not answering requests). The data refreshes as soon as the monitor recovers.</string>
+    <string name="strata_engine_badge">Engine:</string>
+    <string name="strata_stat_state">State</string>
+    <string name="strata_stat_model">Model</string>
+    <string name="strata_stat_model_id">Model ID</string>
+    <string name="strata_stat_context">Context</string>
+    <string name="strata_stat_slots">Slots</string>
+    <string name="strata_state_unknown">Unknown</string>
+    <string name="strata_state_stopped">Stopped</string>
 
     <!-- strata screen: instance + queue cards (web Strata.tsx 1:1). The
          contract wave 2026-12-20 carries instance/model/source and the
          extended queue counters, so every web stat of the two cards is
          drawn (labels uppercased like the web .stat-label CSS). -->
     <string name="strata_card_instance">Instance · model</string>
-    <string name="strata_badge_loaded">loaded</string>
-    <string name="strata_badge_not_loaded">model not loaded</string>
-    <string name="strata_badge_unknown">unknown</string>
-    <string name="strata_stat_id_model">MODEL ID</string>
-    <string name="strata_stat_groups">GROUPS</string>
-    <string name="strata_stat_uptime">UPTIME</string>
-    <string name="strata_stat_requests_since">REQUESTS SINCE LOAD</string>
-    <string name="strata_stat_prompt_toks">PROMPT TOKENS</string>
-    <string name="strata_stat_output_toks">OUTPUT TOKENS</string>
-    <string name="strata_stat_boot_time">BOOT TIME</string>
-    <string name="strata_stat_source">SOURCE</string>
+    <string name="strata_badge_loaded">Loaded</string>
+    <string name="strata_badge_not_loaded">Model not loaded</string>
+    <string name="strata_badge_unknown">Unknown</string>
+    <string name="strata_stat_id_model">Model ID</string>
+    <string name="strata_stat_groups">Groups</string>
+    <string name="strata_stat_uptime">Uptime</string>
+    <string name="strata_stat_requests_since">Requests since load</string>
+    <string name="strata_stat_prompt_toks">Prompt tokens</string>
+    <string name="strata_stat_output_toks">Output tokens</string>
+    <string name="strata_stat_boot_time">Boot time</string>
+    <string name="strata_stat_source">Source</string>
     <string name="strata_card_queue">Queue</string>
-    <string name="strata_badge_in_queue">in queue</string>
-    <string name="strata_q_waiting">WAITING</string>
-    <string name="strata_q_occupied">BUSY SLOTS</string>
-    <string name="strata_q_outside">OUTSIDE SLOTS</string>
-    <string name="strata_q_oldest">OLDEST IN QUEUE</string>
-    <string name="strata_q_rejected">ADMISSION REJECTED</string>
-    <string name="strata_q_timeouts">QUEUE TIMEOUTS</string>
-    <string name="strata_q_cancels">CLIENT DISCONNECT CANCELS</string>
+    <string name="strata_badge_in_queue">In queue</string>
+    <string name="strata_q_waiting">Waiting</string>
+    <string name="strata_q_occupied">Busy slots</string>
+    <string name="strata_q_outside">Outside slots</string>
+    <string name="strata_q_oldest">Oldest in queue</string>
+    <string name="strata_q_rejected">Admission rejected</string>
+    <string name="strata_q_timeouts">Queue timeouts</string>
+    <string name="strata_q_cancels">Client disconnect cancels</string>
     <string name="str_unit_s">s</string>
     <!-- uptime units (InstancePanel fmtDuration): d/h/min/s; the seconds
          stay inside the minute range, like the web fmtDuration -->
@@ -188,76 +188,76 @@
          contract wave). «stage» and «GPU» are the web's own words inside
          the stage line. -->
     <string name="strata_card_devices">Engine devices</string>
-    <string name="strata_col_mem">MEMORY</string>
-    <string name="strata_col_util">UTIL</string>
-    <string name="strata_col_temp">TEMP</string>
-    <string name="strata_col_power">POWER</string>
+    <string name="strata_col_mem">Memory</string>
+    <string name="strata_col_util">Util</string>
+    <string name="strata_col_temp">Temp</string>
+    <string name="strata_col_power">Power</string>
     <string name="strata_col_pcie">PCIe</string>
-    <string name="strata_msg_no_devices">no device data</string>
+    <string name="strata_msg_no_devices">No device data</string>
     <string name="strata_unit_gib">GiB</string>
     <string name="strata_unit_w">W</string>
-    <string name="strata_topo_max">max</string>
-    <string name="strata_topo_layers">layers</string>
-    <string name="strata_topo_source">source</string>
+    <string name="strata_topo_max">Max</string>
+    <string name="strata_topo_layers">Layers</string>
+    <string name="strata_topo_source">Source</string>
 
     <!-- strata screen: speed card (web Strata.tsx «Скорость» 1:1). The
          legend labels reuse the dashboard strings (dash_lg_*), the ctx label
          dash_ctx and the badge prefix dash_tok_output — same web texts. -->
     <string name="strata_card_speed">Speed</string>
-    <string name="strata_stat_answer_tok">ANSWER, TOK/S</string>
-    <string name="strata_stat_prefill_tok">PREFILL, TOK/S</string>
-    <string name="strata_stat_window">MEASUREMENT WINDOW</string>
-    <string name="strata_lg_active">active requests</string>
+    <string name="strata_stat_answer_tok">Answer, tok/s</string>
+    <string name="strata_stat_prefill_tok">Prefill, tok/s</string>
+    <string name="strata_stat_window">Measurement window</string>
+    <string name="strata_lg_active">Active requests</string>
 
     <!-- strata screen: current-task progress card (web Strata.tsx 485-589).
          The state lamps reuse the dashboard chip strings (dash_chip_*). -->
     <string name="strata_card_progress">Current task progress</string>
-    <string name="strata_badge_in_work">in flight</string>
-    <string name="strata_idle_simple">idle</string>
-    <string name="strata_unit_tokens">tokens</string>
+    <string name="strata_badge_in_work">In flight</string>
+    <string name="strata_idle_simple">Idle</string>
+    <string name="strata_unit_tokens">Tokens</string>
 
     <!-- strata screen: slot plate («Слоты (занято A из B)», web Strata.tsx
          594-703). The state words and the row keys stay the engine's own
          (English, as on the web); the hint texts carry both languages. -->
     <string name="strata_slots_title">Slots (%1$d of %2$d busy)</string>
     <string name="strata_lg_decoding">Decoding</string>
-    <string name="strata_lg_cache">cache</string>
-    <string name="strata_unit_tok">tok</string>
-    <string name="sl_k_held">held</string>
+    <string name="strata_lg_cache">Cache</string>
+    <string name="strata_unit_tok">Tok</string>
+    <string name="sl_k_held">Held</string>
     <string name="sl_k_toks">tok/s</string>
-    <string name="sl_k_prompt">prompt</string>
-    <string name="sl_k_gen">gen</string>
-    <string name="sl_k_time">time</string>
-    <string name="sl_k_req">req</string>
+    <string name="sl_k_prompt">Prompt</string>
+    <string name="sl_k_gen">Gen</string>
+    <string name="sl_k_time">Time</string>
+    <string name="sl_k_req">Req</string>
     <string name="sl_idle_wait">waiting</string>
     <string name="sl_hint_cache">cache — dialogue tokens held by the slot between requests (prompt cache); a lone request without parallel engines takes the solo path (GEN) and occupies no slot — its speed shows on the Speed cards</string>
     <!-- the second slot hint, web Strata.tsx:697-701 (1:1); the solo suffix
          strata_solo_hint_suffix appends while a request runs outside slots -->
     <string name="sl_hint_curves">the curves in the plates are the slot post-stop speed, tok/s · 60 s of history · the monitor refreshes once a second · reading gaps are drawn as breaks</string>
-    <string name="lbl_dev">dev</string>
-    <string name="lbl_elapsed">elapsed</string>
-    <string name="lbl_reused">reused</string>
-    <string name="lbl_requests">REQUESTS</string>
+    <string name="lbl_dev">Dev</string>
+    <string name="lbl_elapsed">Elapsed</string>
+    <string name="lbl_reused">Reused</string>
+    <string name="lbl_requests">Requests</string>
     <string name="col_id">ID</string>
-    <string name="col_prompt_gen">PROMPT / GEN</string>
-    <string name="col_first_tok">FIRST TOK</string>
-    <string name="col_queue_time">QUEUE TIME</string>
-    <string name="lbl_admission">ADMISSION</string>
-    <string name="lbl_queued">QUEUED</string>
-    <string name="lbl_rejected">REJECTED</string>
-    <string name="lbl_oldest">OLDEST IN QUEUE</string>
-    <string name="lbl_active">ACTIVE</string>
-    <string name="lbl_topology">TOPOLOGY</string>
-    <string name="lbl_mode">mode</string>
-    <string name="lbl_split">split</string>
-    <string name="lbl_selected">selected</string>
-    <string name="lbl_engine_devs">engine</string>
+    <string name="col_prompt_gen">Prompt / gen</string>
+    <string name="col_first_tok">First tok</string>
+    <string name="col_queue_time">Queue time</string>
+    <string name="lbl_admission">Admission</string>
+    <string name="lbl_queued">Queued</string>
+    <string name="lbl_rejected">Rejected</string>
+    <string name="lbl_oldest">Oldest in queue</string>
+    <string name="lbl_active">Active</string>
+    <string name="lbl_topology">Topology</string>
+    <string name="lbl_mode">Mode</string>
+    <string name="lbl_split">Split</string>
+    <string name="lbl_selected">Selected</string>
+    <string name="lbl_engine_devs">Engine</string>
     <string name="lbl_ram">RAM</string>
-    <string name="col_slot">SLOT</string>
-    <string name="col_state">STATE</string>
-    <string name="lbl_mean">mean</string>
-    <string name="lbl_prompt">prompt</string>
-    <string name="lbl_prefill">prefill</string>
+    <string name="col_slot">Slot</string>
+    <string name="col_state">State</string>
+    <string name="lbl_mean">Mean</string>
+    <string name="lbl_prompt">Prompt</string>
+    <string name="lbl_prefill">Prefill</string>
     <string name="msg_monitor_idle">Monitor idle — engine reports no work</string>
     <string name="msg_no_requests">No active requests</string>
     <string name="msg_no_topology">Topology unavailable</string>
@@ -296,43 +296,43 @@
 
     <!-- Strata S7-b / S8 / S9 (agent wave 2026-12-20): labels 1:1 with
          web/src/views/Strata.tsx; engine vocabulary stays English. -->
-    <string name="strata_solo_badge">solo: %1$s outside slots</string>
+    <string name="strata_solo_badge">Solo: %1$s outside slots</string>
     <string name="strata_slot_group">G%1$s</string>
     <string name="strata_slot_group_none">G–</string>
     <string name="strata_solo_hint_suffix"> · a solo request runs outside slots now — the curves stay empty</string>
 
     <string name="strata_live_title">Live requests</string>
     <string name="strata_live_badge">%1$d in flight</string>
-    <string name="strata_live_col_id">id</string>
-    <string name="strata_live_col_state">state</string>
-    <string name="strata_live_col_route">route</string>
-    <string name="strata_live_col_prompt">prompt</string>
-    <string name="strata_live_col_out">out</string>
+    <string name="strata_live_col_id">Id</string>
+    <string name="strata_live_col_state">State</string>
+    <string name="strata_live_col_route">Route</string>
+    <string name="strata_live_col_prompt">Prompt</string>
+    <string name="strata_live_col_out">Out</string>
     <string name="strata_live_col_ts">t/s</string>
     <string name="strata_live_col_first">1st token</string>
-    <string name="strata_live_empty">no active requests — the engine is idle</string>
-    <string name="strata_live_shown">showing %1$d of %2$d — the rest are hidden</string>
-    <string name="strata_live_hint">live engine requests (the monitor REQUESTS panel); state comes from telemetry, while out and the solo-path t/s come from /metrics live, where the engine keeps those counters</string>
-    <string name="strata_route_solo">solo</string>
+    <string name="strata_live_empty">No active requests — the engine is idle</string>
+    <string name="strata_live_shown">Showing %1$d of %2$d — the rest are hidden</string>
+    <string name="strata_live_hint">Live engine requests (the monitor REQUESTS panel); state comes from telemetry, while out and the solo-path t/s come from /metrics live, where the engine keeps those counters</string>
+    <string name="strata_route_solo">Solo</string>
     <string name="strata_route_fmt">R%1$d/S%2$d</string>
     <string name="strata_route_group"> · G%1$d</string>
 
     <string name="strata_recent_title">Recent requests</string>
     <string name="strata_recent_badge">%1$d in the ring</string>
-    <string name="strata_recent_disclosure">last %1$d</string>
-    <string name="strata_recent_col_time">time</string>
-    <string name="strata_recent_col_id">id</string>
-    <string name="strata_recent_col_status">status</string>
-    <string name="strata_recent_col_dur">dur</string>
-    <string name="strata_recent_col_prompt">prompt</string>
-    <string name="strata_recent_col_reuse">cache reuse</string>
-    <string name="strata_recent_col_out">output</string>
-    <string name="strata_recent_col_prefill">prefill, t/s</string>
-    <string name="strata_recent_col_decode">decode, t/s</string>
+    <string name="strata_recent_disclosure">Last %1$d</string>
+    <string name="strata_recent_col_time">Time</string>
+    <string name="strata_recent_col_id">Id</string>
+    <string name="strata_recent_col_status">Status</string>
+    <string name="strata_recent_col_dur">Dur</string>
+    <string name="strata_recent_col_prompt">Prompt</string>
+    <string name="strata_recent_col_reuse">Cache reuse</string>
+    <string name="strata_recent_col_out">Output</string>
+    <string name="strata_recent_col_prefill">Prefill, t/s</string>
+    <string name="strata_recent_col_decode">Decode, t/s</string>
     <string name="strata_recent_col_first">1st token</string>
-    <string name="strata_recent_empty">no requests yet</string>
-    <string name="strata_recent_shown">showing the last 10 of %1$d in the ring</string>
-    <string name="strata_recent_hint_reuse">cache reuse — the share of prompt tokens reused from the prompt cache</string>
+    <string name="strata_recent_empty">No requests yet</string>
+    <string name="strata_recent_shown">Showing the last 10 of %1$d in the ring</string>
+    <string name="strata_recent_hint_reuse">Cache reuse — the share of prompt tokens reused from the prompt cache</string>
     <string name="strata_fin_stop">Done</string>
     <string name="strata_fin_length">Max tokens</string>
     <string name="strata_fin_cancel">Stopped</string>

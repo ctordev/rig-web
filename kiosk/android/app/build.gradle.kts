@@ -72,6 +72,13 @@ android {
         abortOnError = true
         checkReleaseBuilds = true
     }
+    testOptions {
+        // Unit tests run against the mockable android.jar, whose methods
+        // throw "not mocked" by default. Geometry tests instantiate stubbed
+        // classes (Paint) and override the methods they exercise, so the
+        // stub defaults must not abort them (InstancePanelTest.WidthPaint).
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
