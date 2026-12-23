@@ -185,7 +185,7 @@ public class GpuPanelTest {
 
         @Override
         public void drawCardHead(android.graphics.Canvas canvas,
-                float cardX, float cardW, float headY, String title,
+                float cardX, float cardW, float headY, CharSequence title,
                 CharSequence badge, int tone) {
             throw new AssertionError("draw path in a geometry test");
         }

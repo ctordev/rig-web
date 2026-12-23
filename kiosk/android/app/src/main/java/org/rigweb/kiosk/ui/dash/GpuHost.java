@@ -31,9 +31,10 @@ public interface GpuHost {
     void drawLegendChip(Canvas canvas, float x, float yTop, int color,
                         String label, double value, int decimals, float font);
 
-    /** Card head: title + optional badge pill, right-aligned. */
+    /** Card head: title + optional badge pill, right-aligned. The title
+     *  budgets against the badge and ellipsises when it does not fit. */
     void drawCardHead(Canvas canvas, float cardX, float cardW, float headY,
-                      String title, CharSequence badge, int tone);
+                      CharSequence title, CharSequence badge, int tone);
 
     /** Chrome layer blit (y axis grid + tick labels + optional frame). */
     void blitChromeLayer(Canvas canvas, ChartLayer[] arr, int slot,

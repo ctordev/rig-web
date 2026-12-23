@@ -367,13 +367,38 @@ public final class SpeedPanel {
     private void drawSpeedCard(Canvas canvas, Snapshot s, long nowMs) {
         pBorder.setColor(theme.border);
         Draw.card(canvas, pCard, pBorder, spdX, spdY, spdW, spdH, cardR, borderW);
-        host.drawCardHead(canvas, spdX, spdW, spdHeadY, strings.lblStrataSpeed,
+        // The head title carries the served model name (user request
+        // 2026-12-23): «Strata · скорость · <model>». The name drops out
+        // entirely when the engine has none (down/unknown); the facade
+        // head ellipsises the title against the badge pill (E-4 3.4), so
+        // a long model id never slides under the badge.
+        sb1.setLength(0);
+        sb1.append(strings.lblStrataSpeed);
+        String name = modelName(s);
+        if (name != null) {
+            sb1.append(" · ").append(name);
+        }
+        host.drawCardHead(canvas, spdX, spdW, spdHeadY, sb1,
                 dash.speedBadgeText, dash.speedBadgeTone);
 
         drawCtxBar(canvas, s);
         drawTaskChips(canvas, s, nowMs);
         drawTokHints(canvas, s);
         drawSpeedCharts(canvas);
+    }
+
+    /** The served model name the head title carries: monitor.model.id
+     *  (the loaded model) first, engine.model_id (the served id) second;
+     *  null when the engine has none (down / unknown / not loaded yet).
+     *  The snapshot owns both strings — the draw path only reads
+     *  references (zero allocations). */
+    static String modelName(Snapshot s) {
+        Snapshot.ModelInfo mi = s.model;
+        if (mi != null && mi.id != null && mi.id.length() > 0) {
+            return mi.id;
+        }
+        String id = s.engine.modelId;
+        return (id != null && id.length() > 0) ? id : null;
     }
 
     /** CtxBar: how much of the context window the busiest request holds. */
