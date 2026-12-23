@@ -42,6 +42,16 @@ public interface SpeedHost {
     void drawCardHead(Canvas canvas, float cardX, float cardW, float headY,
                       CharSequence title, CharSequence badge, int tone);
 
+    /** Card head with a colored tail: the title plus a tail drawn in
+     *  tailColor right after it (the speed card's served model name,
+     *  amber). Title and tail share one budget against the badge pill and
+     *  ellipsis together — the tail gives way first, the title ellipsises
+     *  only when it alone exceeds the budget (E-4 3.4). An empty tail
+     *  draws the title alone. */
+    void drawCardHeadTail(Canvas canvas, float cardX, float cardW, float headY,
+                          CharSequence title, CharSequence tail, int tailColor,
+                          CharSequence badge, int tone);
+
     /** Chrome layer blit (y axis grid + tick labels + optional frame). */
     void blitChromeLayer(Canvas canvas, ChartLayer[] arr, int slot,
                          float x, float y, float w, float h,

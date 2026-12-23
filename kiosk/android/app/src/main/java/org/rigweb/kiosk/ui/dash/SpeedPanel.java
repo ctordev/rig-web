@@ -367,18 +367,19 @@ public final class SpeedPanel {
     private void drawSpeedCard(Canvas canvas, Snapshot s, long nowMs) {
         pBorder.setColor(theme.border);
         Draw.card(canvas, pCard, pBorder, spdX, spdY, spdW, spdH, cardR, borderW);
-        // The head title carries the served model name (user request
-        // 2026-12-23): «Strata · скорость · <model>». The name drops out
-        // entirely when the engine has none (down/unknown); the facade
-        // head ellipsises the title against the badge pill (E-4 3.4), so
-        // a long model id never slides under the badge.
+        // The head carries the served model name (user request
+        // 2026-12-23) as an amber tail after «Strata · скорость»: the
+        // name drops out entirely when the engine has none (down/
+        // unknown). Title and tail share the facade head budget against
+        // the badge pill (E-4 3.4); the amber tail gives way first
+        // (ellipsis, then drop) when it does not fit.
         sb1.setLength(0);
-        sb1.append(strings.lblStrataSpeed);
         String name = modelName(s);
         if (name != null) {
             sb1.append(" · ").append(name);
         }
-        host.drawCardHead(canvas, spdX, spdW, spdHeadY, sb1,
+        host.drawCardHeadTail(canvas, spdX, spdW, spdHeadY,
+                strings.lblStrataSpeed, sb1, theme.warn,
                 dash.speedBadgeText, dash.speedBadgeTone);
 
         drawCtxBar(canvas, s);

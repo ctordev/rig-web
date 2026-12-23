@@ -2047,22 +2047,38 @@ public class MonitorView extends View implements Chrome,
 
     /**
      * Card head: title left, badge right (styles.css .card-head). The
-     * title budgets against the badge pill (the drawBadge metrics:
-     * tw + 2*padX + 2u) plus a gap and ellipsises instead of sliding
-     * under the badge — the GPU-card head pattern (E-4 3.4). The speed
-     * card rides its served model name through the same title, which is
-     * what makes the budget necessary (a long model id must not reach
-     * the badge on narrow cards).
+     * single-tone form: delegates to the two-tone head with no tail.
      */
     @Override
     public void drawCardHead(Canvas canvas, float cardX, float cardW,
                               float headY, CharSequence title,
                               CharSequence badge, int tone) {
+        drawCardHeadTail(canvas, cardX, cardW, headY, title, null, 0,
+                badge, tone);
+    }
+
+    /**
+     * Card head with a colored tail: the title plus a tail drawn in
+     * tailColor right after it — the speed card's served model name in
+     * amber (user request 2026-12-23). Title and tail share one budget
+     * against the badge pill (the drawBadge metrics: tw + 2*padX + 2u)
+     * plus a gap, and ellipsis together instead of sliding under the
+     * badge — the GPU-card head pattern (E-4 3.4). When the tail does
+     * not fit it gives way first (the title keeps its full width); the
+     * title ellipsis only when it alone exceeds the budget, so a card
+     * title survives narrow cards.
+     */
+    @Override
+    public void drawCardHeadTail(Canvas canvas, float cardX, float cardW,
+                                  float headY, CharSequence title,
+                                  CharSequence tail, int tailColor,
+                                  CharSequence badge, int tone) {
         pText.setColor(theme.text);
         pText.setTextSize(fLabel);
         pText.setTypeface(ScreenFonts.bold());
+        boolean hasBadge = badge != null && badge.length() > 0;
         float budget = cardW - 2f * innerPad;
-        if (badge != null && badge.length() > 0) {
+        if (hasBadge) {
             // the pill width with the drawBadge metrics (fBadge bold);
             // the measure switches back to the title size below
             pText.setTextSize(fBadge);
@@ -2072,23 +2088,49 @@ public class MonitorView extends View implements Chrome,
             budget -= badgeW + Math.max(6f, 8f * u);
         }
         budget = Math.max(1f, budget);
-        if (pText.measureText(title, 0, title.length()) <= budget) {
-            Draw.text(canvas, pText, title, cardX + innerPad, headY);
+        float x = cardX + innerPad;
+        float titleW = pText.measureText(title, 0, title.length());
+        if (titleW <= budget) {
+            Draw.text(canvas, pText, title, x, headY);
+            x += titleW;
+            if (tail != null && tail.length() > 0) {
+                float rem = budget - titleW;
+                pText.setColor(tailColor);
+                if (pText.measureText(tail, 0, tail.length()) <= rem) {
+                    Draw.text(canvas, pText, tail, x, headY);
+                } else {
+                    // tail ellipsis first: breakText measures the prefix,
+                    // no substring allocation (same pattern as the GPU
+                    // head / legend chips)
+                    float ellW = pText.measureText(strEllipsis, 0, 1);
+                    if (rem >= ellW + 1f) {
+                        int fit = pText.breakText(tail, 0, tail.length(),
+                                true, Math.max(1f, rem - ellW), null);
+                        if (fit < 1) {
+                            fit = 1;
+                        }
+                        canvas.drawText(tail, 0, fit, x, headY, pText);
+                        canvas.drawText(strEllipsis, 0, 1,
+                                x + pText.measureText(tail, 0, fit),
+                                headY, pText);
+                    }
+                    // rem < ellW + 1: no room for even one char plus the
+                    // ellipsis — drop the tail entirely
+                }
+            }
         } else {
-            // ellipsis: breakText measures the prefix, no substring
-            // allocation (same pattern as the GPU head / legend chips)
+            // the title alone exceeds the budget: ellipsis it, no tail
             float ellW = pText.measureText(strEllipsis, 0, 1);
             int fit = pText.breakText(title, 0, title.length(), true,
                     Math.max(1f, budget - ellW), null);
             if (fit < 1) {
                 fit = 1;
             }
-            canvas.drawText(title, 0, fit, cardX + innerPad, headY, pText);
+            canvas.drawText(title, 0, fit, x, headY, pText);
             canvas.drawText(strEllipsis, 0, 1,
-                    cardX + innerPad + pText.measureText(title, 0, fit),
-                    headY, pText);
+                    x + pText.measureText(title, 0, fit), headY, pText);
         }
-        if (badge != null && badge.length() > 0) {
+        if (hasBadge) {
             drawBadge(canvas, badge, tone, cardX + cardW - innerPad,
                     headY - fLabel * 0.30f);
         }
