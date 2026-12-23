@@ -100,17 +100,28 @@ public class IdleDimPolicyTest {
     // ------------------------------------------------------------- dimTargetFor
 
     @Test
-    public void dimTargetIsTheMinimumOfSetAndTwentyPercent() {
-        assertEquals(IdleDimPolicy.IDLE_DIM_TARGET,
-                IdleDimPolicy.dimTargetFor(0.8f), EPS);
-        assertEquals(IdleDimPolicy.IDLE_DIM_TARGET,
-                IdleDimPolicy.dimTargetFor(1.0f), EPS);
-        // at the target: the fade is a no-op (target == set)
-        assertEquals(IdleDimPolicy.IDLE_DIM_TARGET,
-                IdleDimPolicy.dimTargetFor(0.20f), EPS);
-        // below the target: the min keeps the user value (no-op too)
-        assertEquals(0.10f, IdleDimPolicy.dimTargetFor(0.10f), EPS);
-        assertEquals(0.05f, IdleDimPolicy.dimTargetFor(0.05f), EPS);
+    public void dimTargetIsTheMinimumOfSetAndLevel() {
+        // default level 20 %: the usual fade down
+        assertEquals(0.20f, IdleDimPolicy.dimTargetFor(0.8f, 0.20f), EPS);
+        assertEquals(0.20f, IdleDimPolicy.dimTargetFor(1.0f, 0.20f), EPS);
+        // at the level: the fade is a no-op (target == set)
+        assertEquals(0.20f, IdleDimPolicy.dimTargetFor(0.20f, 0.20f), EPS);
+        // below the level: the min keeps the user value (no-op too) —
+        // the screen never brightens while the policy runs (user
+        // request 2026-12-23 point 1)
+        assertEquals(0.10f, IdleDimPolicy.dimTargetFor(0.10f, 0.20f), EPS);
+        assertEquals(0.05f, IdleDimPolicy.dimTargetFor(0.05f, 0.20f), EPS);
+    }
+
+    @Test
+    public void dimTargetFollowsACustomLevel() {
+        // a darker configured level dims deeper…
+        assertEquals(0.05f, IdleDimPolicy.dimTargetFor(0.8f, 0.05f), EPS);
+        assertEquals(0.05f, IdleDimPolicy.dimTargetFor(0.08f, 0.05f), EPS);
+        // …but the min still wins over the level: never above the user
+        // brightness at any configured level
+        assertEquals(0.03f, IdleDimPolicy.dimTargetFor(0.03f, 0.05f), EPS);
+        assertEquals(0.8f, IdleDimPolicy.dimTargetFor(0.8f, 1.0f), EPS);
     }
 
     // --------------------------------------------------------------- fadeValue
@@ -135,14 +146,13 @@ public class IdleDimPolicyTest {
             assertTrue("fade must not rise at t=" + t, v <= prev + EPS);
             prev = v;
         }
-        assertEquals(IdleDimPolicy.IDLE_DIM_TARGET, prev, EPS);
+        assertEquals(0.2f, prev, EPS);
     }
 
     @Test
     public void fadeHandlesTheNoOpTarget() {
-        // set at the dim target: from == to — every step stays put
-        assertEquals(IdleDimPolicy.IDLE_DIM_TARGET,
-                IdleDimPolicy.fadeValue(0.2f, 0.2f, 1_000L), EPS);
+        // set at the dim level: from == to — every step stays put
+        assertEquals(0.2f, IdleDimPolicy.fadeValue(0.2f, 0.2f, 1_000L), EPS);
     }
 
     // ------------------------------------------------------------ engineActive

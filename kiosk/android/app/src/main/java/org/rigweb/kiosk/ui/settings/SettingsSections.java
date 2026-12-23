@@ -45,7 +45,14 @@ public final class SettingsSections {
     /** Language row pills (E-2): the pair picks the UI dictionary. */
     public static final int ID_LANG_EN = 22;
     public static final int ID_LANG_RU = 23;
-    public static final int ID_COUNT = 24;
+    /** Engine-idle dim level pills (user request 2026-12-23): the
+     *  quint picks Prefs.IDLE_DIM_CHOICES[idx]. */
+    public static final int ID_IDIM_0 = 24;
+    public static final int ID_IDIM_1 = 25;
+    public static final int ID_IDIM_2 = 26;
+    public static final int ID_IDIM_3 = 27;
+    public static final int ID_IDIM_4 = 28;
+    public static final int ID_COUNT = 29;
 
     /** One resolved rectangle; filled in computeLayout, read in onDraw. */
     public static final class Rect4 {
@@ -79,6 +86,11 @@ public final class SettingsSections {
         public CharSequence sSoff4;
         public CharSequence sIdleDimOn;
         public CharSequence sIdleDimOff;
+        public CharSequence sIdim0;
+        public CharSequence sIdim1;
+        public CharSequence sIdim2;
+        public CharSequence sIdim3;
+        public CharSequence sIdim4;
         public CharSequence sSave;
         public CharSequence sOpenWifi;
         public CharSequence sKioskEnable;
@@ -166,6 +178,13 @@ public final class SettingsSections {
         // labels (Вкл / Выкл)
         float idleW = Math.max(pillWidth(pPillTx, in.sIdleDimOn),
                 pillWidth(pPillTx, in.sIdleDimOff));
+        // engine-idle dim level row (user request 2026-12-23): uniform
+        // pill width = the widest of the five percentage labels
+        float dimW = Math.max(pillWidth(pPillTx, in.sIdim0),
+                Math.max(pillWidth(pPillTx, in.sIdim1),
+                        Math.max(pillWidth(pPillTx, in.sIdim2),
+                                Math.max(pillWidth(pPillTx, in.sIdim3),
+                                        pillWidth(pPillTx, in.sIdim4)))));
 
         int n = 0;
         float y = margin;
@@ -194,9 +213,11 @@ public final class SettingsSections {
 
         // ----------------------------------------------------- display card
         // rows: brightness slider, theme pair, language pair (E-2),
-        // chart-window trio, screen-off quint, engine-idle dim pair
+        // chart-window trio, screen-off quint, engine-idle dim pair,
+        // engine-idle dim level quint (user request 2026-12-23)
         h = pad + titleH + sliderRowH + rowGap + pillH + rowGap + pillH
-                + rowGap + pillH + rowGap + pillH + rowGap + pillH + pad;
+                + rowGap + pillH + rowGap + pillH + rowGap + pillH
+                + rowGap + pillH + pad;
         cardTop[n] = y;
         cardH[n] = h;
         ry = y + pad + titleH;
@@ -236,6 +257,19 @@ public final class SettingsSections {
         setRect(ID_IDLE_DIM_ON, x0 + innerW - 2f * idleW - 8f * u, ry,
                 idleW, pillH);
         setRect(ID_IDLE_DIM_OFF, x0 + innerW - idleW, ry, idleW, pillH);
+        ry += pillH + rowGap;
+        // engine-idle dim level row (user request 2026-12-23): five
+        // pills like the screen-off row; the selected level carries the
+        // accent tint (drawn below)
+        setRect(ID_IDIM_0, x0 + innerW - 5f * dimW - 4f * 8f * u, ry,
+                dimW, pillH);
+        setRect(ID_IDIM_1, x0 + innerW - 4f * dimW - 3f * 8f * u, ry,
+                dimW, pillH);
+        setRect(ID_IDIM_2, x0 + innerW - 3f * dimW - 2f * 8f * u, ry,
+                dimW, pillH);
+        setRect(ID_IDIM_3, x0 + innerW - 2f * dimW - 8f * u, ry,
+                dimW, pillH);
+        setRect(ID_IDIM_4, x0 + innerW - dimW, ry, dimW, pillH);
         n++;
         y += h + gap;
 

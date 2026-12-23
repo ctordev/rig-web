@@ -441,6 +441,19 @@ public class SettingsActivity extends Activity
         view.setIdleDim(enabled);
     }
 
+    /**
+     * Engine-idle dim level (user request 2026-12-23). Applied live: the
+     * IdleDimPolicy re-reads Prefs on every ticker tick, so the new
+     * level governs the next fade without a restart — and the policy
+     * still applies min(level, user brightness), so a level above the
+     * brightness never raises the screen.
+     */
+    @Override
+    public void onIdleDimLevel(int idx) {
+        Prefs.setIdleDimLevel(this, Prefs.IDLE_DIM_CHOICES[idx]);
+        view.setIdleDimLevel(idx);
+    }
+
     @Override
     public void onBrightness(float frac) {
         UiCompat.applyBrightness(this, frac);

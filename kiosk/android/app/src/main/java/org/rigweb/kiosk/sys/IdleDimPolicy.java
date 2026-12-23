@@ -13,7 +13,8 @@ import org.rigweb.kiosk.net.Snapshot;
 /**
  * Engine-idle screen dimmer (user feature 2026-12-21): while the engine
  * shows no activity for {@link #IDLE_DIM_DELAY_MS} the hosted window
- * fades from the user's brightness down to {@link #IDLE_DIM_TARGET} over
+ * fades from the user's brightness down to the configured dim level
+ * ({@link Prefs#idleDimLevel}, default 20 %) over
  * {@link #IDLE_DIM_FADE_MS}; any engine activity or any touch on the
  * screen snaps the brightness back to the user value instantly. The
  * behaviour can be switched off in Settings («Гасить яркость при простое
@@ -21,10 +22,11 @@ import org.rigweb.kiosk.net.Snapshot;
  * (REQUIREMENTS 4.2 analog): outside kiosk mode every entry point is a
  * no-op.
  *
- * Fade target: min(user brightness, {@link #IDLE_DIM_TARGET}). When the
- * user brightness is already at or below the dim target the fade is a
- * no-op — there is nothing to dim; the state machine still runs and the
- * window simply never changes.
+ * Fade target: min(user brightness, the dim level). When the user
+ * brightness is already at or below the level the fade is a no-op —
+ * there is nothing to dim and the screen never brightens while the
+ * policy runs (user request 2026-12-23 point 1); the state machine
+ * still runs and the window simply never changes.
  *
  * Hold-back: when the rig is unreachable the connectivity policy owns
  * the screen ({@link ScreenPolicy} stale dim / stage-2 off). The idle
@@ -48,8 +50,6 @@ public final class IdleDimPolicy {
 
     /** Engine inactivity that starts the fade. */
     public static final long IDLE_DIM_DELAY_MS = 60_000L;
-    /** Dimmed brightness (fraction of the window maximum). */
-    public static final float IDLE_DIM_TARGET = 0.20f;
     /** Fade duration (down only; the wake is instant). */
     public static final long IDLE_DIM_FADE_MS = 2_000L;
 
@@ -129,13 +129,14 @@ public final class IdleDimPolicy {
     }
 
     /**
-     * Fade target for a user brightness: min(value, IDLE_DIM_TARGET).
-     * A user value already at or below the dim target makes the fade a
-     * no-op (target == the value itself; the wrapper detects it and
-     * never touches the window).
+     * Fade target: min(user brightness, the configured dim level). A
+     * user value already at or below the level makes the fade a no-op
+     * (target == the value itself; the wrapper detects it and never
+     * touches the window) — the screen never brightens while the policy
+     * runs (user request 2026-12-23 point 1).
      */
-    static float dimTargetFor(float setBrightness) {
-        return Math.min(setBrightness, IDLE_DIM_TARGET);
+    static float dimTargetFor(float setBrightness, float dimLevel) {
+        return Math.min(setBrightness, dimLevel);
     }
 
     /**
@@ -280,17 +281,17 @@ public final class IdleDimPolicy {
 
     /** BRIGHT -> FADING (or straight to DIMMED for the no-op fade):
      *  the fade runs from the user's current brightness down to
-     *  min(set, IDLE_DIM_TARGET). */
+     *  min(set, the configured dim level). */
     private void beginFade(long now) {
         float set = Prefs.brightness(activity);
-        float dimTo = dimTargetFor(set);
+        float dimTo = dimTargetFor(set, Prefs.idleDimLevel(activity));
         if (dimTo >= set) {
-            // User brightness already at/below the dim target: the fade
+            // User brightness already at/below the dim level: the fade
             // is a no-op (nothing to dim); the state runs, the window
             // never changes.
             state = STATE_DIMMED;
             Log.i(TAG, "fade no-op: set=" + set
-                    + " <= " + IDLE_DIM_TARGET + ", window untouched");
+                    + " <= dim level " + dimTo + ", window untouched");
             return;
         }
         state = STATE_FADING;
@@ -305,7 +306,7 @@ public final class IdleDimPolicy {
     private void stepFade(long now) {
         long elapsed = now - fadeStartMs;
         float set = Prefs.brightness(activity);
-        float dimTo = dimTargetFor(set);
+        float dimTo = dimTargetFor(set, Prefs.idleDimLevel(activity));
         UiCompat.applyBrightness(activity, fadeValue(fadeFrom, dimTo, elapsed));
         if (elapsed >= IDLE_DIM_FADE_MS) {
             state = STATE_DIMMED;

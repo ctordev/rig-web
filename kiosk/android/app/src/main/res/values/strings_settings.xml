@@ -71,6 +71,12 @@
     <string name="settings_idle_dim">Dim brightness when the engine is idle</string>
     <string name="settings_idle_dim_on">On</string>
     <string name="settings_idle_dim_off">Off</string>
+    <string name="settings_idle_dim_level">Idle dim level</string>
+    <string name="settings_idle_dim_5">5 %</string>
+    <string name="settings_idle_dim_10">10 %</string>
+    <string name="settings_idle_dim_15">15 %</string>
+    <string name="settings_idle_dim_20">20 %</string>
+    <string name="settings_idle_dim_30">30 %</string>
 
     <!-- Kiosk mode section -->
     <string name="settings_sec_kiosk">Kiosk mode</string>

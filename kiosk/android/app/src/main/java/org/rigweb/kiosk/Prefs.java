@@ -23,6 +23,7 @@ public final class Prefs {
     public static final String KEY_CHART_WINDOW = "chart_window";
     public static final String KEY_SCREEN_OFF_MS = "screen_off_ms";
     public static final String KEY_IDLE_DIM_ENABLED = "idle_dim_enabled";
+    public static final String KEY_IDLE_DIM_LEVEL = "idle_dim_level";
 
     /** Full-mode poll default (user A4 lag fix: 2 s made the chart edge
      *  freeze for a whole poll interval between snapshots). Existing
@@ -58,6 +59,21 @@ public final class Prefs {
     /** Engine-idle dim default: ON (user feature 2026-12-21 — the
      *  behaviour ships enabled; the settings row switches it off). */
     public static final boolean DEFAULT_IDLE_DIM_ENABLED = true;
+
+    /** Engine-idle dim level default: 20 % — the value the policy used as
+     *  its fixed fade target before the level became configurable (user
+     *  request 2026-12-23), so existing installs keep the old behaviour
+     *  and fresh installs start there too. */
+    public static final float DEFAULT_IDLE_DIM_LEVEL = 0.20f;
+
+    /** The settings row offers exactly these dim levels, in order; kept
+     *  here so the settings view, the policy and the tests share one
+     *  vocabulary (the SCREEN_OFF_CHOICES_MS pattern). The policy always
+     *  applies min(level, user brightness) — a level above the brightness
+     *  never raises the screen (user request 2026-12-23 point 1). */
+    public static final float[] IDLE_DIM_CHOICES = {
+            0.05f, 0.10f, 0.15f, 0.20f, 0.30f,
+    };
 
     private Prefs() {
     }
@@ -235,6 +251,40 @@ public final class Prefs {
 
     public static void setIdleDimEnabled(Context ctx, boolean enabled) {
         get(ctx).edit().putBoolean(KEY_IDLE_DIM_ENABLED, enabled).apply();
+    }
+
+    /**
+     * The engine-idle dim level (fraction of the window maximum; the
+     * settings row writes one of {@link #IDLE_DIM_CHOICES}, user request
+     * 2026-12-23). Read by IdleDimPolicy on every ticker tick, so a
+     * settings change applies live; the policy still applies
+     * min(level, user brightness), so a level above the brightness never
+     * raises the screen.
+     */
+    public static float idleDimLevel(Context ctx) {
+        return get(ctx).getFloat(KEY_IDLE_DIM_LEVEL, DEFAULT_IDLE_DIM_LEVEL);
+    }
+
+    public static void setIdleDimLevel(Context ctx, float level) {
+        get(ctx).edit().putFloat(KEY_IDLE_DIM_LEVEL, level).apply();
+    }
+
+    /** Index of a stored level inside {@link #IDLE_DIM_CHOICES}; unknown
+     *  or foreign values fall back to the default choice (20 %) instead
+     *  of selecting nothing in the settings row (the screenOffIndex
+     *  pattern). */
+    public static int idleDimIndex(float level) {
+        for (int i = 0; i < IDLE_DIM_CHOICES.length; i++) {
+            if (IDLE_DIM_CHOICES[i] == level) {
+                return i;
+            }
+        }
+        for (int i = 0; i < IDLE_DIM_CHOICES.length; i++) {
+            if (IDLE_DIM_CHOICES[i] == DEFAULT_IDLE_DIM_LEVEL) {
+                return i;
+            }
+        }
+        return 0;
     }
 
     // ---------------------------------------------------------- kiosk state

@@ -82,6 +82,13 @@ public class SettingsView extends FrameLayout
          *  policies read it on every tick, so the change applies live). */
         void onIdleDimPick(boolean enabled);
 
+        /** Display card pill quint: engine-idle dim level index into
+         *  Prefs.IDLE_DIM_CHOICES (user request 2026-12-23; the policy
+         *  reads it on every tick, so the change applies live — and it
+         *  still applies min(level, brightness), never raising the
+         *  screen above the user value). */
+        void onIdleDimLevel(int idx);
+
         void onOpenStrata();
 
         void onOpenModels();
@@ -123,6 +130,7 @@ public class SettingsView extends FrameLayout
     private CharSequence sWinLabel;
     private CharSequence sScreenOffLabel;
     private CharSequence sIdleDimLabel;
+    private CharSequence sIdleDimLevelLabel;
     private CharSequence sPowerReboot;
     private CharSequence sPowerShutdown;
     private CharSequence sNavStrata;
@@ -144,6 +152,7 @@ public class SettingsView extends FrameLayout
     private int brightPct = 87;
     private int screenOffIdx;
     private boolean idleDimOn;
+    private int idleDimIdx;
     private boolean wifiOk;
     private boolean wifiKnown;
     private boolean kioskActive;
@@ -168,6 +177,7 @@ public class SettingsView extends FrameLayout
                 Math.round(Prefs.brightness(ctx) * 100f));
         screenOffIdx = Prefs.screenOffIndex(Prefs.screenOffMs(ctx));
         idleDimOn = Prefs.idleDimEnabled(ctx);
+        idleDimIdx = Prefs.idleDimIndex(Prefs.idleDimLevel(ctx));
         readStrings();
 
         chrome = new SettingsChrome(pBg, pCard, pBorder, pSlot, pPillBg,
@@ -238,6 +248,12 @@ public class SettingsView extends FrameLayout
         sIdleDimLabel = ctx.getString(R.string.settings_idle_dim);
         in.sIdleDimOn = ctx.getString(R.string.settings_idle_dim_on);
         in.sIdleDimOff = ctx.getString(R.string.settings_idle_dim_off);
+        sIdleDimLevelLabel = ctx.getString(R.string.settings_idle_dim_level);
+        in.sIdim0 = ctx.getString(R.string.settings_idle_dim_5);
+        in.sIdim1 = ctx.getString(R.string.settings_idle_dim_10);
+        in.sIdim2 = ctx.getString(R.string.settings_idle_dim_15);
+        in.sIdim3 = ctx.getString(R.string.settings_idle_dim_20);
+        in.sIdim4 = ctx.getString(R.string.settings_idle_dim_30);
         sBuild = ctx.getString(R.string.settings_about_build_unknown);
         sVersion = ctx.getString(R.string.settings_version_format, "?");
         // the activity always pushes the live state right after a
@@ -357,6 +373,16 @@ public class SettingsView extends FrameLayout
             return;
         }
         idleDimOn = on;
+        invalidate();
+    }
+
+    /** Selection state of the engine-idle dim level row
+     *  (settings -> activity). */
+    public void setIdleDimLevel(int idx) {
+        if (idx == idleDimIdx) {
+            return;
+        }
+        idleDimIdx = idx;
         invalidate();
     }
 
@@ -583,6 +609,30 @@ public class SettingsView extends FrameLayout
         chrome.drawPill(canvas, theme, SettingsSections.ID_IDLE_DIM_OFF,
                 in.sIdleDimOff, !idleDimOn ? theme.accentTint : theme.card2,
                 !idleDimOn ? theme.accentText : theme.textDim);
+        // engine-idle dim level row (user request 2026-12-23): label
+        // left, the five level pills right — the screen-off row's shape
+        float idimCy = sections.rect(SettingsSections.ID_IDIM_0).y
+                + pillH / 2f;
+        pTx.setColor(theme.textDim);
+        pTx.setTextSize(sections.fLabel);
+        pTx.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pTx, sIdleDimLevelLabel, sections.x0,
+                Draw.baseline(pTx, idimCy));
+        chrome.drawPill(canvas, theme, SettingsSections.ID_IDIM_0,
+                in.sIdim0, idleDimIdx == 0 ? theme.accentTint : theme.card2,
+                idleDimIdx == 0 ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_IDIM_1,
+                in.sIdim1, idleDimIdx == 1 ? theme.accentTint : theme.card2,
+                idleDimIdx == 1 ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_IDIM_2,
+                in.sIdim2, idleDimIdx == 2 ? theme.accentTint : theme.card2,
+                idleDimIdx == 2 ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_IDIM_3,
+                in.sIdim3, idleDimIdx == 3 ? theme.accentTint : theme.card2,
+                idleDimIdx == 3 ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_IDIM_4,
+                in.sIdim4, idleDimIdx == 4 ? theme.accentTint : theme.card2,
+                idleDimIdx == 4 ? theme.accentText : theme.textDim);
 
         chrome.drawTitle(canvas, theme, 2, sTitleKiosk);
         chrome.drawStatusRow(canvas, theme, sections.kioskRowY,

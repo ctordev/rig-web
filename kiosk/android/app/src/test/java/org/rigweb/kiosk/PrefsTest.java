@@ -53,4 +53,27 @@ public class PrefsTest {
         assertEquals(Prefs.DEFAULT_POLL_MS, Prefs.coercePollMs(Integer.valueOf(-5)));
         assertEquals(Prefs.DEFAULT_POLL_MS, Prefs.coercePollMs("-10"));
     }
+
+    @Test
+    public void idleDimIndexFindsTheStoredChoice() {
+        // the settings row writes IDLE_DIM_CHOICES[idx] verbatim, so
+        // the float equality holds exactly (the screenOffIndex pattern)
+        assertEquals(0, Prefs.idleDimIndex(Prefs.IDLE_DIM_CHOICES[0]));
+        assertEquals(3, Prefs.idleDimIndex(Prefs.IDLE_DIM_CHOICES[3]));
+        assertEquals(4, Prefs.idleDimIndex(Prefs.IDLE_DIM_CHOICES[4]));
+    }
+
+    @Test
+    public void idleDimIndexFallsBackToTheDefault() {
+        // a foreign or hand-edited value selects the default choice
+        // (20 %) instead of nothing in the settings row
+        assertEquals(Prefs.idleDimIndex(Prefs.DEFAULT_IDLE_DIM_LEVEL),
+                Prefs.idleDimIndex(0.17f));
+        assertEquals(Prefs.idleDimIndex(Prefs.DEFAULT_IDLE_DIM_LEVEL),
+                Prefs.idleDimIndex(5.0f));
+        assertEquals(Prefs.idleDimIndex(Prefs.DEFAULT_IDLE_DIM_LEVEL),
+                Prefs.idleDimIndex(Float.NaN));
+        // the default choice is the 20 % pill
+        assertEquals(3, Prefs.idleDimIndex(Prefs.DEFAULT_IDLE_DIM_LEVEL));
+    }
 }

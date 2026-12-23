@@ -198,6 +198,21 @@ public final class SettingsInput {
             case SettingsSections.ID_IDLE_DIM_OFF:
                 listener.onIdleDimPick(false);
                 break;
+            case SettingsSections.ID_IDIM_0:
+                listener.onIdleDimLevel(0);
+                break;
+            case SettingsSections.ID_IDIM_1:
+                listener.onIdleDimLevel(1);
+                break;
+            case SettingsSections.ID_IDIM_2:
+                listener.onIdleDimLevel(2);
+                break;
+            case SettingsSections.ID_IDIM_3:
+                listener.onIdleDimLevel(3);
+                break;
+            case SettingsSections.ID_IDIM_4:
+                listener.onIdleDimLevel(4);
+                break;
             default:
                 break;
         }
