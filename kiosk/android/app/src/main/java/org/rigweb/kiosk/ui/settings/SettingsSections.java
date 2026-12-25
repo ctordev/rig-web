@@ -16,6 +16,15 @@ import org.rigweb.kiosk.ui.ScreenFonts;
  * <p>computeLayout is the only place geometry is resolved (onMeasure
  * path); onDraw and the touch hit-test read the same cache. Allocation
  * happens once per width here, never in the draw path. API ≤ 19.
+ *
+ * <p>Scale (user report 2026-12-25, phone portrait): the body scale is
+ * density-normalised — {@code u = max(density, w/1024)} — so every
+ * glyph renders at least at its reference-grid physical (dp) size, the
+ * controls carry 40 dp touch floors wherever the density floor is
+ * active, and fixed-count pill rows whose group no longer fits beside
+ * their label stack (label on its own line, pills wrap below) instead
+ * of overflowing the card. The resolved constants are public fields:
+ * the draw path reads them and never re-derives sizes from {@code u}.
  */
 public final class SettingsSections {
 
@@ -152,6 +161,19 @@ public final class SettingsSections {
         public CharSequence sSeries1;
         public CharSequence sSeries2;
         public CharSequence sSidesLabel;
+        /** Row labels the stacking decision measures against (user
+         *  request 2026-12-25): computeLayout measures them, the draw
+         *  path reads the same holders back — one source per string. */
+        public CharSequence sThemeLabel;
+        public CharSequence sLangLabel;
+        public CharSequence sWinLabel;
+        public CharSequence sScreenOffLabel;
+        public CharSequence sIdleDimLabel;
+        public CharSequence sIdleDimLevelLabel;
+        public CharSequence sOrientLabel;
+        public CharSequence sDrawLabel;
+        public CharSequence sSeriesLabel;
+        public CharSequence sSafeLabel;
         public CharSequence sSide0;
         public CharSequence sSide1;
         public CharSequence sSide2;
@@ -170,7 +192,10 @@ public final class SettingsSections {
     private final float[] cardTop = new float[6];
     private final float[] cardH = new float[6];
 
-    // scale and row geometry, resolved once per width in computeLayout
+    // scale and row geometry, resolved once per width in computeLayout —
+    // the draw path (SettingsChrome/SettingsView) and the touch path
+    // (SettingsInput) read these fields and never re-derive sizes from
+    // u or the raw width (drift hazard, user report 2026-12-25)
     public float u;
     public float fTitle;
     public float fLabel;
@@ -187,6 +212,39 @@ public final class SettingsSections {
     public float updRowY;
     public int sectionCount;
     public int contentH;
+    // the design constants computeLayout resolves (the facade used to
+    // re-derive the same literals inside onDraw — pad/titleH/pillH/
+    // statusH — so draw and layout could diverge)
+    public float margin;
+    public float gap;
+    public float pad;
+    public float titleH;
+    public float inputH;
+    public float pillH;
+    public float rowGap;
+    public float statusH;
+    public float sliderRowH;
+    // chrome primitives (SettingsChrome draws from these)
+    public float cardR;
+    public float borderW;
+    public float slotR;
+    public float statusDotR;
+    public float statusTextGap;
+    public float pollLabelGap;
+    public float sliderTrackH;
+    public float thumbR;
+    public float thumbRingW;
+    /** Slider hit band: half-extents around the track (SettingsInput). */
+    public float sliderHitH;
+    public float sliderHitV;
+    /** Height of the label's own line when a row stacks (pillRow). */
+    public float labelRowH;
+
+    /** Label centre y per row anchor (labelCyArr[anchorId]). */
+    private final float[] labelCyArr = new float[ID_COUNT];
+    /** Reused id buffer for pillRow; keeps the per-measure allocation
+     *  at zero (computeLayout runs on every measure pass). */
+    private final int[] rowBuf = new int[5];
 
     public SettingsSections() {
         for (int i = 0; i < ID_COUNT; i++) {
@@ -195,27 +253,66 @@ public final class SettingsSections {
     }
 
     /**
-     * Resolves every rect from the width; the only place geometry is
-     * computed, so onDraw and the touch hit-test read the same cache.
-     * The paint fields are the facade's shared caches (measurements
-     * happen here, drawing later) — mutated in the same order as before.
+     * Resolves every rect from the width and the display density; the
+     * only place geometry is computed, so onDraw and the touch hit-test
+     * read the same cache. The paint fields are the facade's shared
+     * caches (measurements happen here, drawing later) — mutated in the
+     * same order as before.
      */
-    public void computeLayout(int w, Paint pPillTx, Paint pTx, In in) {
-        u = w / 1024f;
+    public void computeLayout(int w, float density, Paint pPillTx, Paint pTx,
+                              In in) {
+        // Scale (user report 2026-12-25, phone portrait): the reference
+        // grid is 1024x600 at density 1.0, where design px == dp. The
+        // old width-only u = w/1024 shrank every glyph below physical
+        // legibility on a portrait phone (720 px at density 2.0 gave
+        // u=0.70 — a 13 px label at 4.6 dp). The scale is now the
+        // LARGER of the density — the physical floor: design px x
+        // density keeps every glyph at its reference-grid dp size on
+        // any display — and the width ratio (the reference proportion
+        // on wider screens). It never shrinks a layout: on the
+        // reference tablet u = 1 as before, and on any density-1
+        // display u >= w/1024 (the old value). The 1024x600@160 tablet
+        // identity is pinned by SettingsSectionsTest.
+        u = Math.max(density, w / 1024f);
         fTitle = 12f * u;
         fLabel = 13f * u;
-        float margin = 12f * u;
-        float gap = 10f * u;
-        float pad = 12f * u;
-        float titleH = 22f * u;
-        float inputH = 34f * u;
+        // Physical touch floors (Material's 40 dp minimum) apply
+        // wherever the density floor lifts the layout off the reference
+        // grid. On a density-1 display px == dp and the reference
+        // design stays frozen (the 1024x600@160 AVD regression guard
+        // pins it — its inputH is 34 px), so the floor is inactive
+        // there; on phones the controls meet 40 dp even where the width
+        // ratio alone would shrink them below it.
+        float touch = density > 1f ? density : 0f;
+        margin = 12f * u;
+        gap = 10f * u;
+        pad = 12f * u;
+        titleH = 22f * u;
+        inputH = Math.max(34f * u, 40f * touch);
         pPillTx.setTextSize(fLabel);
         pPillTx.setTypeface(ScreenFonts.bold());
-        float pillH = Math.max(30f * u,
-                Draw.chipH(pPillTx, Math.max(3f * u, 3f), 0f));
-        float rowGap = 8f * u;
-        float statusH = 24f * u;
-        float sliderRowH = 30f * u;
+        pillH = Math.max(Math.max(30f * u,
+                Draw.chipH(pPillTx, Math.max(3f * u, 3f), 0f)), 40f * touch);
+        rowGap = 8f * u;
+        statusH = 24f * u;
+        sliderRowH = Math.max(30f * u, 40f * touch);
+        cardR = 10f * u;
+        borderW = 1f * u;
+        slotR = 8f * u;
+        statusDotR = 3f * u;
+        statusTextGap = 12f * u;
+        pollLabelGap = 10f * u;
+        sliderTrackH = 5f * u;
+        thumbR = Math.max(7f * u, 10f * touch);
+        thumbRingW = 2f * u;
+        // slider hit band: the vertical half covers the 40 dp row; the
+        // horizontal slack never falls inside the thumb overhang
+        sliderHitV = Math.max(12f * u, 20f * touch);
+        sliderHitH = Math.max(8f * u, thumbR);
+        labelRowH = 1.4f * fLabel;
+        // label-to-pill gutter of a single-line row (the slider row's
+        // label gutter — one rhythm for every labelled row)
+        float labelGutter = 12f * u;
         x0 = margin + pad;
         innerW = w - 2f * x0;
         pTx.setTypeface(ScreenFonts.regular());
@@ -319,121 +416,107 @@ public final class SettingsSections {
         // engine-idle dim level quint (user request 2026-12-23),
         // orientation quint, safe-edge sides quart and safe-edge quint
         // (user request 2026-12-23), draw-rate trio and series-draw
-        // trio (kiosk-perf 0.7.1) — eleven pill rows under the slider
-        h = pad + titleH + sliderRowH + rowGap + pillH + rowGap + pillH
-                + rowGap + pillH + rowGap + pillH + rowGap + pillH
-                + rowGap + pillH + rowGap + pillH + rowGap + pillH
-                + rowGap + pillH + rowGap + pillH
-                + rowGap + pillH + pad;
+        // trio (kiosk-perf 0.7.1) — eleven pill rows under the slider.
+        // The row heights ACCUMULATE instead of a fixed formula: a
+        // stacked narrow-portrait row (pillRow) is taller than a
+        // single-line one, and the card frame follows the accumulation
+        // (user request 2026-12-25).
         cardTop[n] = y;
-        cardH[n] = h;
         ry = y + pad + titleH;
         sliderCy = ry + sliderRowH / 2f;
         ry += sliderRowH + rowGap;
-        setRect(ID_THEME_DARK, x0 + innerW - 2f * themeW - 8f * u, ry,
-                themeW, pillH);
-        setRect(ID_THEME_LIGHT, x0 + innerW - themeW, ry, themeW, pillH);
-        ry += pillH + rowGap;
+        // theme pair
+        rowBuf[0] = ID_THEME_DARK;
+        rowBuf[1] = ID_THEME_LIGHT;
+        ry += pillRow(pTx, rowBuf, 2, themeW, ry, in.sThemeLabel,
+                labelGutter) + rowGap;
         // language row (E-2, user decision 2026-12-21): the same
         // right-aligned pill pair shape as the theme row; the selected
         // language carries the accent tint (drawn below)
-        setRect(ID_LANG_EN, x0 + innerW - 2f * langW - 8f * u, ry,
-                langW, pillH);
-        setRect(ID_LANG_RU, x0 + innerW - langW, ry, langW, pillH);
-        ry += pillH + rowGap;
-        setRect(ID_WIN_0, x0 + innerW - 3f * winW - 2f * 8f * u, ry, winW,
-                pillH);
-        setRect(ID_WIN_1, x0 + innerW - 2f * winW - 8f * u, ry, winW, pillH);
-        setRect(ID_WIN_2, x0 + innerW - winW, ry, winW, pillH);
-        ry += pillH + rowGap;
+        rowBuf[0] = ID_LANG_EN;
+        rowBuf[1] = ID_LANG_RU;
+        ry += pillRow(pTx, rowBuf, 2, langW, ry, in.sLangLabel,
+                labelGutter) + rowGap;
+        // chart-window trio
+        rowBuf[0] = ID_WIN_0;
+        rowBuf[1] = ID_WIN_1;
+        rowBuf[2] = ID_WIN_2;
+        ry += pillRow(pTx, rowBuf, 3, winW, ry, in.sWinLabel,
+                labelGutter) + rowGap;
         // screen-off row (REQUIREMENTS 3.2 stage 2): five pills, the
         // selected delay carries the accent tint (drawn below)
-        setRect(ID_SOFF_0, x0 + innerW - 5f * soffW - 4f * 8f * u, ry,
-                soffW, pillH);
-        setRect(ID_SOFF_1, x0 + innerW - 4f * soffW - 3f * 8f * u, ry,
-                soffW, pillH);
-        setRect(ID_SOFF_2, x0 + innerW - 3f * soffW - 2f * 8f * u, ry,
-                soffW, pillH);
-        setRect(ID_SOFF_3, x0 + innerW - 2f * soffW - 8f * u, ry,
-                soffW, pillH);
-        setRect(ID_SOFF_4, x0 + innerW - soffW, ry, soffW, pillH);
-        ry += pillH + rowGap;
+        rowBuf[0] = ID_SOFF_0;
+        rowBuf[1] = ID_SOFF_1;
+        rowBuf[2] = ID_SOFF_2;
+        rowBuf[3] = ID_SOFF_3;
+        rowBuf[4] = ID_SOFF_4;
+        ry += pillRow(pTx, rowBuf, 5, soffW, ry, in.sScreenOffLabel,
+                labelGutter) + rowGap;
         // engine-idle dim row (user feature 2026-12-21): the same
         // right-aligned pill pair shape as the theme row; the selected
         // state carries the accent tint (drawn below)
-        setRect(ID_IDLE_DIM_ON, x0 + innerW - 2f * idleW - 8f * u, ry,
-                idleW, pillH);
-        setRect(ID_IDLE_DIM_OFF, x0 + innerW - idleW, ry, idleW, pillH);
-        ry += pillH + rowGap;
+        rowBuf[0] = ID_IDLE_DIM_ON;
+        rowBuf[1] = ID_IDLE_DIM_OFF;
+        ry += pillRow(pTx, rowBuf, 2, idleW, ry, in.sIdleDimLabel,
+                labelGutter) + rowGap;
         // engine-idle dim level row (user request 2026-12-23): five
         // pills like the screen-off row; the selected level carries the
         // accent tint (drawn below)
-        setRect(ID_IDIM_0, x0 + innerW - 5f * dimW - 4f * 8f * u, ry,
-                dimW, pillH);
-        setRect(ID_IDIM_1, x0 + innerW - 4f * dimW - 3f * 8f * u, ry,
-                dimW, pillH);
-        setRect(ID_IDIM_2, x0 + innerW - 3f * dimW - 2f * 8f * u, ry,
-                dimW, pillH);
-        setRect(ID_IDIM_3, x0 + innerW - 2f * dimW - 8f * u, ry,
-                dimW, pillH);
-        setRect(ID_IDIM_4, x0 + innerW - dimW, ry, dimW, pillH);
-        ry += pillH + rowGap;
+        rowBuf[0] = ID_IDIM_0;
+        rowBuf[1] = ID_IDIM_1;
+        rowBuf[2] = ID_IDIM_2;
+        rowBuf[3] = ID_IDIM_3;
+        rowBuf[4] = ID_IDIM_4;
+        ry += pillRow(pTx, rowBuf, 5, dimW, ry, in.sIdleDimLevelLabel,
+                labelGutter) + rowGap;
         // orientation row (user request 2026-12-23): five pills like the
         // chart-window row; the picked orientation carries the accent
-        // tint
-        setRect(ID_ORIENT_AUTO, x0 + innerW - 5f * orientW - 4f * 8f * u,
-                ry, orientW, pillH);
-        setRect(ID_ORIENT_LANDSCAPE, x0 + innerW - 4f * orientW
-                - 3f * 8f * u, ry, orientW, pillH);
-        setRect(ID_ORIENT_LANDSCAPE_REV, x0 + innerW - 3f * orientW
-                - 2f * 8f * u, ry, orientW, pillH);
-        setRect(ID_ORIENT_PORTRAIT, x0 + innerW - 2f * orientW
-                - 8f * u, ry, orientW, pillH);
-        setRect(ID_ORIENT_PORTRAIT_REV, x0 + innerW - orientW, ry, orientW,
-                pillH);
-        ry += pillH + rowGap;
+        // tint (the id order is the visual order: auto leftmost, the
+        // two 180° pairs per axis completing the four directions)
+        rowBuf[0] = ID_ORIENT_AUTO;
+        rowBuf[1] = ID_ORIENT_LANDSCAPE;
+        rowBuf[2] = ID_ORIENT_LANDSCAPE_REV;
+        rowBuf[3] = ID_ORIENT_PORTRAIT;
+        rowBuf[4] = ID_ORIENT_PORTRAIT_REV;
+        ry += pillRow(pTx, rowBuf, 5, orientW, ry, in.sOrientLabel,
+                labelGutter) + rowGap;
         // draw-rate row (kiosk-perf 0.7.1): auto / 10 Hz / 30 Hz — the
         // glide-rate override; the picked pill carries the accent tint
-        setRect(ID_DRAW_AUTO, x0 + innerW - 3f * drawW - 2f * 8f * u,
-                ry, drawW, pillH);
-        setRect(ID_DRAW_10, x0 + innerW - 2f * drawW - 8f * u, ry,
-                drawW, pillH);
-        setRect(ID_DRAW_30, x0 + innerW - drawW, ry, drawW, pillH);
-        ry += pillH + rowGap;
+        rowBuf[0] = ID_DRAW_AUTO;
+        rowBuf[1] = ID_DRAW_10;
+        rowBuf[2] = ID_DRAW_30;
+        ry += pillRow(pTx, rowBuf, 3, drawW, ry, in.sDrawLabel,
+                labelGutter) + rowGap;
         // series draw row (kiosk-perf 0.7.1): auto / vector / bitmap —
         // the series channel override; the picked pill carries the
         // accent tint
-        setRect(ID_SERIES_AUTO, x0 + innerW - 3f * seriesW
-                - 2f * 8f * u, ry, seriesW, pillH);
-        setRect(ID_SERIES_VECTOR, x0 + innerW - 2f * seriesW - 8f * u,
-                ry, seriesW, pillH);
-        setRect(ID_SERIES_BLIT, x0 + innerW - seriesW, ry, seriesW,
-                pillH);
-        ry += pillH + rowGap;
+        rowBuf[0] = ID_SERIES_AUTO;
+        rowBuf[1] = ID_SERIES_VECTOR;
+        rowBuf[2] = ID_SERIES_BLIT;
+        ry += pillRow(pTx, rowBuf, 3, seriesW, ry, in.sSeriesLabel,
+                labelGutter) + rowGap;
         // safe-edge sides row (user request 2026-12-23): four check
         // pills like the other right-aligned groups; the enabled sides
         // carry the accent tint and the ✓ prefix (drawn below)
-        setRect(ID_SAFE_TOP, x0 + innerW - 4f * sideW - 3f * 8f * u, ry,
-                sideW, pillH);
-        setRect(ID_SAFE_BOTTOM, x0 + innerW - 3f * sideW - 2f * 8f * u,
-                ry, sideW, pillH);
-        setRect(ID_SAFE_LEFT, x0 + innerW - 2f * sideW - 8f * u, ry,
-                sideW, pillH);
-        setRect(ID_SAFE_RIGHT, x0 + innerW - sideW, ry, sideW, pillH);
-        ry += pillH + rowGap;
+        rowBuf[0] = ID_SAFE_TOP;
+        rowBuf[1] = ID_SAFE_BOTTOM;
+        rowBuf[2] = ID_SAFE_LEFT;
+        rowBuf[3] = ID_SAFE_RIGHT;
+        ry += pillRow(pTx, rowBuf, 4, sideW, ry, in.sSidesLabel,
+                labelGutter) + rowGap;
         // safe-edge margin row (user request 2026-12-23): five pills like
         // the screen-off row; the picked margin carries the accent tint
-        setRect(ID_SAFE_0, x0 + innerW - 5f * safeW - 4f * 8f * u, ry,
-                safeW, pillH);
-        setRect(ID_SAFE_1, x0 + innerW - 4f * safeW - 3f * 8f * u, ry,
-                safeW, pillH);
-        setRect(ID_SAFE_2, x0 + innerW - 3f * safeW - 2f * 8f * u, ry,
-                safeW, pillH);
-        setRect(ID_SAFE_3, x0 + innerW - 2f * safeW - 8f * u, ry, safeW,
-                pillH);
-        setRect(ID_SAFE_4, x0 + innerW - safeW, ry, safeW, pillH);
+        rowBuf[0] = ID_SAFE_0;
+        rowBuf[1] = ID_SAFE_1;
+        rowBuf[2] = ID_SAFE_2;
+        rowBuf[3] = ID_SAFE_3;
+        rowBuf[4] = ID_SAFE_4;
+        ry += pillRow(pTx, rowBuf, 5, safeW, ry, in.sSafeLabel,
+                labelGutter) + rowGap;
+        float displayH = ry - y - rowGap + pad;
+        cardH[n] = displayH;
         n++;
-        y += h + gap;
+        y += displayH + gap;
 
         // slider span: between the «Яркость» label and its value
         pTx.setTypeface(ScreenFonts.regular());
@@ -443,7 +526,10 @@ public final class SettingsSections {
         float valueW = pTx.measureText(in.sBrightValue, 0,
                 in.sBrightValue.length());
         sliderX = x0 + labelW + 12f * u;
-        sliderW = innerW - labelW - valueW - 24f * u;
+        // the 40u floor keeps the track positive (and grabbable) on the
+        // narrowest layouts; at the reference grid the design value
+        // dominates and nothing changes
+        sliderW = Math.max(40f * u, innerW - labelW - valueW - 24f * u);
 
         // ------------------------------------------------------ kiosk card
         h = pad + titleH + statusH + rowGap + pillH + pad;
@@ -507,6 +593,59 @@ public final class SettingsSections {
         return pPillTx.measureText(s, 0, s.length()) + 20f * u + 2f * u;
     }
 
+    /**
+     * One labelled pill row: n uniform pills of width pw, ids filled
+     * left-to-right (ids[0] is the row anchor the draw path reads the
+     * label position from). When the group fits beside the label
+     * (gutter {@code gutter} clear), everything stays on the label's
+     * line — the shape every row had before the phone-portrait fix;
+     * otherwise the label takes its own line and the pills wrap into
+     * as many right-aligned rows as they need (user request
+     * 2026-12-25, the dashboard portrait-stack precedent — the
+     * ScrollView absorbs the taller card). The label centre is stored
+     * in labelCyArr[ids[0]] so draw and layout cannot diverge; the
+     * single-line placement is bit-identical to the old per-row
+     * right-aligned formulas. Returns the row height WITHOUT the
+     * trailing rowGap.
+     */
+    private float pillRow(Paint pTx, int[] ids, int n, float pw, float ry,
+                          CharSequence label, float gutter) {
+        pTx.setTypeface(ScreenFonts.regular());
+        pTx.setTextSize(fLabel);
+        float labelW = pTx.measureText(label, 0, label.length());
+        float groupW = n * pw + (n - 1) * rowGap;
+        if (labelW + gutter + groupW <= innerW) {
+            // single line: right-aligned group, label shares the line
+            labelCyArr[ids[0]] = ry + pillH / 2f;
+            for (int i = 0; i < n; i++) {
+                setRect(ids[i],
+                        x0 + innerW - (n - i) * pw - (n - 1 - i) * rowGap,
+                        ry, pw, pillH);
+            }
+            return pillH;
+        }
+        // stacked: the label on its own line, the pills wrap below it
+        labelCyArr[ids[0]] = ry + labelRowH / 2f;
+        int perRow = (int) ((innerW + rowGap) / (pw + rowGap));
+        if (perRow < 1) {
+            perRow = 1;
+        }
+        int rows = (n + perRow - 1) / perRow;
+        int placed = 0;
+        for (int r = 0; r < rows; r++) {
+            int cnt = Math.min(perRow, n - placed);
+            float y = ry + labelRowH + rowGap + r * (pillH + rowGap);
+            for (int i = 0; i < cnt; i++) {
+                setRect(ids[placed + i],
+                        x0 + innerW - (cnt - i) * pw - (cnt - 1 - i)
+                                * rowGap,
+                        y, pw, pillH);
+            }
+            placed += cnt;
+        }
+        return labelRowH + rowGap + rows * pillH + (rows - 1) * rowGap;
+    }
+
     private void setRect(int id, float x, float y, float w, float h) {
         Rect4 r = rects[id];
         r.x = x;
@@ -518,6 +657,16 @@ public final class SettingsSections {
     /** The resolved rect of one control (hit-test and draw read it). */
     public Rect4 rect(int id) {
         return rects[id];
+    }
+
+    /**
+     * Label centre y of the row anchored at a pill id: the pill-row
+     * centre when the row is single-line (what the draw path used to
+     * derive from the rect), the label's own line when the row stacks
+     * (narrow portrait). Resolved in computeLayout — draw reads it.
+     */
+    public float labelCy(int id) {
+        return labelCyArr[id];
     }
 
     /** Card top edge (section i) — the chrome titles align to it. */

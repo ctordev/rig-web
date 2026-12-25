@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.drawable.ColorDrawable;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
@@ -258,6 +259,23 @@ public class SettingsActivity extends Activity
         if (hasFocus) {
             UiCompat.enterImmersive(this);
         }
+    }
+
+    /**
+     * Rotation without recreate (the manifest declares configChanges
+     * "orientation|screenSize|keyboardHidden" — user report 2026-12-25,
+     * phone portrait): the header bakes its clamp scale at build time,
+     * so rebuild it against the new metrics and re-apply the safe edges.
+     * The body re-measures itself through onMeasure ->
+     * SettingsSections.computeLayout(w, density); nothing else is
+     * stateful across the rotation.
+     */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        rebuildHeader();
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
+                Prefs.safeSides(this));
     }
 
     @Override

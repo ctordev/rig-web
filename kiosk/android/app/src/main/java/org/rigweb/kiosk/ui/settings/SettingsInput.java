@@ -105,10 +105,13 @@ public final class SettingsInput {
     }
 
     private int hitTest(float x, float y) {
-        if (x >= sections.sliderX - 8f * sections.u
-                && x <= sections.sliderX + sections.sliderW + 8f * sections.u
-                && y >= sections.sliderCy - 12f * sections.u
-                && y <= sections.sliderCy + 12f * sections.u) {
+        // the hit band reads the resolved half-extents (computeLayout):
+        // >= 40 dp tall wherever the touch floors are active, and never
+        // inside the thumb overhang horizontally
+        if (x >= sections.sliderX - sections.sliderHitH
+                && x <= sections.sliderX + sections.sliderW + sections.sliderHitH
+                && y >= sections.sliderCy - sections.sliderHitV
+                && y <= sections.sliderCy + sections.sliderHitV) {
             return SettingsSections.ID_SLIDER;
         }
         for (int i = 0; i < SettingsSections.ID_COUNT; i++) {

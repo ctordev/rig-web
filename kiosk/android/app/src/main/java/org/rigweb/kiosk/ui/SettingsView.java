@@ -153,17 +153,6 @@ public class SettingsView extends FrameLayout
     private CharSequence sTitleNav;
     private CharSequence sTitleAbout;
     private CharSequence sPollLabel;
-    private CharSequence sThemeLabel;
-    private CharSequence sLangLabel;
-    private CharSequence sWinLabel;
-    private CharSequence sScreenOffLabel;
-    private CharSequence sIdleDimLabel;
-    private CharSequence sIdleDimLevelLabel;
-    private CharSequence sOrientLabel;
-    private CharSequence sDrawLabel;
-    private CharSequence sSeriesLabel;
-    private CharSequence sSafeLabel;
-    private CharSequence sSidesLabel;
     private CharSequence sPowerReboot;
     private CharSequence sPowerShutdown;
     private CharSequence sNavStrata;
@@ -267,11 +256,11 @@ public class SettingsView extends FrameLayout
         in.sMsUnit = ctx.getString(R.string.settings_ms_unit);
         in.sBrightLabel = ctx.getString(R.string.settings_brightness);
         in.sBrightValue = brightLabel(brightPct);
-        sThemeLabel = ctx.getString(R.string.settings_theme);
-        sLangLabel = ctx.getString(R.string.settings_lang);
+        in.sThemeLabel = ctx.getString(R.string.settings_theme);
+        in.sLangLabel = ctx.getString(R.string.settings_lang);
         in.sLangEn = ctx.getString(R.string.settings_lang_en);
         in.sLangRu = ctx.getString(R.string.settings_lang_ru);
-        sWinLabel = ctx.getString(R.string.settings_chart_window);
+        in.sWinLabel = ctx.getString(R.string.settings_chart_window);
         in.sThemeDark = ctx.getString(R.string.settings_theme_dark_label);
         in.sThemeLight = ctx.getString(R.string.settings_theme_light_label);
         in.sSave = ctx.getString(R.string.settings_save);
@@ -287,37 +276,37 @@ public class SettingsView extends FrameLayout
         sKiosk = ctx.getString(R.string.settings_kiosk_status_inactive);
         in.sKioskEnable = ctx.getString(R.string.settings_kiosk_enable);
         in.sKioskExit = ctx.getString(R.string.settings_kiosk_exit);
-        sScreenOffLabel = ctx.getString(R.string.settings_screen_off);
+        in.sScreenOffLabel = ctx.getString(R.string.settings_screen_off);
         in.sSoff0 = ctx.getString(R.string.settings_screenoff_disabled);
         in.sSoff1 = ctx.getString(R.string.settings_screenoff_30s);
         in.sSoff2 = ctx.getString(R.string.settings_screenoff_1m);
         in.sSoff3 = ctx.getString(R.string.settings_screenoff_2m);
         in.sSoff4 = ctx.getString(R.string.settings_screenoff_5m);
-        sIdleDimLabel = ctx.getString(R.string.settings_idle_dim);
+        in.sIdleDimLabel = ctx.getString(R.string.settings_idle_dim);
         in.sIdleDimOn = ctx.getString(R.string.settings_idle_dim_on);
         in.sIdleDimOff = ctx.getString(R.string.settings_idle_dim_off);
-        sIdleDimLevelLabel = ctx.getString(R.string.settings_idle_dim_level);
+        in.sIdleDimLevelLabel = ctx.getString(R.string.settings_idle_dim_level);
         in.sIdim0 = ctx.getString(R.string.settings_idle_dim_5);
         in.sIdim1 = ctx.getString(R.string.settings_idle_dim_10);
         in.sIdim2 = ctx.getString(R.string.settings_idle_dim_15);
         in.sIdim3 = ctx.getString(R.string.settings_idle_dim_20);
         in.sIdim4 = ctx.getString(R.string.settings_idle_dim_30);
-        sOrientLabel = ctx.getString(R.string.settings_orient);
+        in.sOrientLabel = ctx.getString(R.string.settings_orient);
         in.sOrient0 = ctx.getString(R.string.settings_orient_auto);
         in.sOrient1 = ctx.getString(R.string.settings_orient_landscape);
         in.sOrient2 = ctx.getString(R.string.settings_orient_landscape_rev);
         in.sOrient3 = ctx.getString(R.string.settings_orient_portrait);
         in.sOrient4 = ctx.getString(R.string.settings_orient_portrait_rev);
-        sDrawLabel = ctx.getString(R.string.settings_draw_rate);
+        in.sDrawLabel = ctx.getString(R.string.settings_draw_rate);
         in.sDraw0 = ctx.getString(R.string.settings_draw_auto);
         in.sDraw1 = ctx.getString(R.string.settings_draw_10);
         in.sDraw2 = ctx.getString(R.string.settings_draw_30);
-        sSeriesLabel = ctx.getString(R.string.settings_series_mode);
+        in.sSeriesLabel = ctx.getString(R.string.settings_series_mode);
         in.sSeries0 = ctx.getString(R.string.settings_series_auto);
         in.sSeries1 = ctx.getString(R.string.settings_series_vector);
         in.sSeries2 = ctx.getString(R.string.settings_series_bitmap);
-        sSafeLabel = ctx.getString(R.string.settings_safe_edges);
-        sSidesLabel = ctx.getString(R.string.settings_safe_sides);
+        in.sSafeLabel = ctx.getString(R.string.settings_safe_edges);
+        in.sSidesLabel = ctx.getString(R.string.settings_safe_sides);
         in.sSide0 = ctx.getString(R.string.settings_side_top);
         in.sSide1 = ctx.getString(R.string.settings_side_bottom);
         in.sSide2 = ctx.getString(R.string.settings_side_left);
@@ -585,7 +574,12 @@ public class SettingsView extends FrameLayout
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         int w = MeasureSpec.getSize(widthSpec);
-        sections.computeLayout(w, pPillTx, pTx, in);
+        // the density normalises the settings scale (computeLayout):
+        // design px x density keeps every glyph at its reference-grid
+        // physical size on any display (user report 2026-12-25)
+        sections.computeLayout(w,
+                getResources().getDisplayMetrics().density, pPillTx, pTx,
+                in);
         setMeasuredDimension(w, sections.contentH);
     }
 
@@ -627,13 +621,9 @@ public class SettingsView extends FrameLayout
     @Override
     protected void onDraw(Canvas canvas) {
         float w = getWidth();
-        float pad = 12f * sections.u;
-        float titleH = 22f * sections.u;
-        pPillTx.setTextSize(sections.fLabel);
-        pPillTx.setTypeface(ScreenFonts.bold());
-        float pillH = Math.max(30f * sections.u,
-                Draw.chipH(pPillTx, Math.max(3f * sections.u, 3f), 0f));
-        float statusH = 24f * sections.u;
+        // every scale constant comes from the layout cache (computeLayout
+        // resolves them once per width); onDraw never re-derives them —
+        // draw and layout cannot diverge (user report 2026-12-25)
 
         chrome.drawBackground(canvas, theme, w);
 
@@ -649,7 +639,8 @@ public class SettingsView extends FrameLayout
                 + sections.rect(SettingsSections.ID_POLL).h / 2f;
         float pollBase = Draw.baseline(pTx, pollCy);
         Draw.text(canvas, pTx, sPollLabel,
-                sections.rect(SettingsSections.ID_POLL).x - 10f * sections.u
+                sections.rect(SettingsSections.ID_POLL).x
+                        - sections.pollLabelGap
                         - pTx.measureText(sPollLabel, 0, sPollLabel.length()),
                 pollBase);
         Draw.textRight(canvas, pTx, in.sMsUnit, sections.x0 + sections.innerW,
@@ -671,10 +662,9 @@ public class SettingsView extends FrameLayout
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);
         pTx.setTypeface(ScreenFonts.regular());
-        float themeCy = sections.rect(SettingsSections.ID_THEME_DARK).y
-                + pillH / 2f;
-        Draw.text(canvas, pTx, sThemeLabel, sections.x0,
-                Draw.baseline(pTx, themeCy));
+        Draw.text(canvas, pTx, in.sThemeLabel, sections.x0,
+                Draw.baseline(pTx,
+                        sections.labelCy(SettingsSections.ID_THEME_DARK)));
         boolean darkOn = Prefs.THEME_DARK.equals(themeMode);
         boolean lightOn = Prefs.THEME_LIGHT.equals(themeMode);
         chrome.drawPill(canvas, theme, SettingsSections.ID_THEME_DARK,
@@ -685,13 +675,12 @@ public class SettingsView extends FrameLayout
                 lightOn ? theme.accentText : theme.textDim);
         // language row (E-2): the theme row's shape and tones — label
         // left, the picked language's pill carries the accent tint
-        float langCy = sections.rect(SettingsSections.ID_LANG_EN).y
-                + pillH / 2f;
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);
         pTx.setTypeface(ScreenFonts.regular());
-        Draw.text(canvas, pTx, sLangLabel, sections.x0,
-                Draw.baseline(pTx, langCy));
+        Draw.text(canvas, pTx, in.sLangLabel, sections.x0,
+                Draw.baseline(pTx,
+                        sections.labelCy(SettingsSections.ID_LANG_EN)));
         boolean enOn = Prefs.LANG_EN.equals(lang);
         boolean ruOn = Prefs.LANG_RU.equals(lang);
         chrome.drawPill(canvas, theme, SettingsSections.ID_LANG_EN,
@@ -700,9 +689,9 @@ public class SettingsView extends FrameLayout
         chrome.drawPill(canvas, theme, SettingsSections.ID_LANG_RU,
                 in.sLangRu, ruOn ? theme.accentTint : theme.card2,
                 ruOn ? theme.accentText : theme.textDim);
-        float winCy = sections.rect(SettingsSections.ID_WIN_0).y + pillH / 2f;
-        Draw.text(canvas, pTx, sWinLabel, sections.x0,
-                Draw.baseline(pTx, winCy));
+        Draw.text(canvas, pTx, in.sWinLabel, sections.x0,
+                Draw.baseline(pTx,
+                        sections.labelCy(SettingsSections.ID_WIN_0)));
         chrome.drawPill(canvas, theme, SettingsSections.ID_WIN_0, in.sWin0,
                 chartWindow == 0 ? theme.accentTint : theme.card2,
                 chartWindow == 0 ? theme.accentText : theme.textDim);
@@ -712,12 +701,12 @@ public class SettingsView extends FrameLayout
         chrome.drawPill(canvas, theme, SettingsSections.ID_WIN_2, in.sWin2,
                 chartWindow == 2 ? theme.accentTint : theme.card2,
                 chartWindow == 2 ? theme.accentText : theme.textDim);
-        float soffCy = sections.rect(SettingsSections.ID_SOFF_0).y + pillH / 2f;
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);
         pTx.setTypeface(ScreenFonts.regular());
-        Draw.text(canvas, pTx, sScreenOffLabel, sections.x0,
-                Draw.baseline(pTx, soffCy));
+        Draw.text(canvas, pTx, in.sScreenOffLabel, sections.x0,
+                Draw.baseline(pTx,
+                        sections.labelCy(SettingsSections.ID_SOFF_0)));
         chrome.drawPill(canvas, theme, SettingsSections.ID_SOFF_0, in.sSoff0,
                 screenOffIdx == 0 ? theme.accentTint : theme.card2,
                 screenOffIdx == 0 ? theme.accentText : theme.textDim);
@@ -735,13 +724,12 @@ public class SettingsView extends FrameLayout
                 screenOffIdx == 4 ? theme.accentText : theme.textDim);
         // engine-idle dim row (user feature 2026-12-21): label left, the
         // on/off pill pair right — the theme row's shape and tones
-        float idleCy = sections.rect(SettingsSections.ID_IDLE_DIM_ON).y
-                + pillH / 2f;
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);
         pTx.setTypeface(ScreenFonts.regular());
-        Draw.text(canvas, pTx, sIdleDimLabel, sections.x0,
-                Draw.baseline(pTx, idleCy));
+        Draw.text(canvas, pTx, in.sIdleDimLabel, sections.x0,
+                Draw.baseline(pTx,
+                        sections.labelCy(SettingsSections.ID_IDLE_DIM_ON)));
         chrome.drawPill(canvas, theme, SettingsSections.ID_IDLE_DIM_ON,
                 in.sIdleDimOn, idleDimOn ? theme.accentTint : theme.card2,
                 idleDimOn ? theme.accentText : theme.textDim);
@@ -750,13 +738,12 @@ public class SettingsView extends FrameLayout
                 !idleDimOn ? theme.accentText : theme.textDim);
         // engine-idle dim level row (user request 2026-12-23): label
         // left, the five level pills right — the screen-off row's shape
-        float idimCy = sections.rect(SettingsSections.ID_IDIM_0).y
-                + pillH / 2f;
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);
         pTx.setTypeface(ScreenFonts.regular());
-        Draw.text(canvas, pTx, sIdleDimLevelLabel, sections.x0,
-                Draw.baseline(pTx, idimCy));
+        Draw.text(canvas, pTx, in.sIdleDimLevelLabel, sections.x0,
+                Draw.baseline(pTx,
+                        sections.labelCy(SettingsSections.ID_IDIM_0)));
         chrome.drawPill(canvas, theme, SettingsSections.ID_IDIM_0,
                 in.sIdim0, idleDimIdx == 0 ? theme.accentTint : theme.card2,
                 idleDimIdx == 0 ? theme.accentText : theme.textDim);
@@ -775,13 +762,12 @@ public class SettingsView extends FrameLayout
         // orientation row (user request 2026-12-23): label left, the
         // picked orientation's pill carries the accent tint — the
         // chart-window row's shape and tones
-        float orientCy = sections.rect(SettingsSections.ID_ORIENT_AUTO).y
-                + pillH / 2f;
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);
         pTx.setTypeface(ScreenFonts.regular());
-        Draw.text(canvas, pTx, sOrientLabel, sections.x0,
-                Draw.baseline(pTx, orientCy));
+        Draw.text(canvas, pTx, in.sOrientLabel, sections.x0,
+                Draw.baseline(pTx,
+                        sections.labelCy(SettingsSections.ID_ORIENT_AUTO)));
         boolean autoOn = Prefs.ORIENT_AUTO.equals(orientMode);
         boolean landOn = Prefs.ORIENT_LANDSCAPE.equals(orientMode);
         boolean landRevOn = Prefs.ORIENT_LANDSCAPE_REV.equals(orientMode);
@@ -810,13 +796,12 @@ public class SettingsView extends FrameLayout
         // draw-rate row (kiosk-perf 0.7.1): label left, the picked
         // rate's pill carries the accent tint — the orientation row's
         // shape and tones
-        float drawCy = sections.rect(SettingsSections.ID_DRAW_AUTO).y
-                + pillH / 2f;
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);
         pTx.setTypeface(ScreenFonts.regular());
-        Draw.text(canvas, pTx, sDrawLabel, sections.x0,
-                Draw.baseline(pTx, drawCy));
+        Draw.text(canvas, pTx, in.sDrawLabel, sections.x0,
+                Draw.baseline(pTx,
+                        sections.labelCy(SettingsSections.ID_DRAW_AUTO)));
         boolean drawAutoOn = Prefs.DRAW_RATE_AUTO.equals(drawRateMode);
         boolean draw10On = Prefs.DRAW_RATE_10.equals(drawRateMode);
         boolean draw30On = Prefs.DRAW_RATE_30.equals(drawRateMode);
@@ -831,13 +816,12 @@ public class SettingsView extends FrameLayout
                 draw30On ? theme.accentText : theme.textDim);
         // series draw row (kiosk-perf 0.7.1): label left, the picked
         // channel's pill carries the accent tint
-        float seriesCy = sections.rect(SettingsSections.ID_SERIES_AUTO).y
-                + pillH / 2f;
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);
         pTx.setTypeface(ScreenFonts.regular());
-        Draw.text(canvas, pTx, sSeriesLabel, sections.x0,
-                Draw.baseline(pTx, seriesCy));
+        Draw.text(canvas, pTx, in.sSeriesLabel, sections.x0,
+                Draw.baseline(pTx,
+                        sections.labelCy(SettingsSections.ID_SERIES_AUTO)));
         boolean serAutoOn = Prefs.SERIES_MODE_AUTO.equals(seriesMode);
         boolean serVecOn = Prefs.SERIES_MODE_VECTOR.equals(seriesMode);
         boolean serBmpOn = Prefs.SERIES_MODE_BLIT.equals(seriesMode);
@@ -855,13 +839,12 @@ public class SettingsView extends FrameLayout
         // and the accent tint (the user asked for checkmarks and
         // rejected the uniform four-side margin — only checked sides
         // are padded)
-        float sidesCy = sections.rect(SettingsSections.ID_SAFE_TOP).y
-                + pillH / 2f;
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);
         pTx.setTypeface(ScreenFonts.regular());
-        Draw.text(canvas, pTx, sSidesLabel, sections.x0,
-                Draw.baseline(pTx, sidesCy));
+        Draw.text(canvas, pTx, in.sSidesLabel, sections.x0,
+                Draw.baseline(pTx,
+                        sections.labelCy(SettingsSections.ID_SAFE_TOP)));
         boolean topOn = (sidesMask & Prefs.SIDE_TOP) != 0;
         boolean bottomOn = (sidesMask & Prefs.SIDE_BOTTOM) != 0;
         boolean leftOn = (sidesMask & Prefs.SIDE_LEFT) != 0;
@@ -887,12 +870,12 @@ public class SettingsView extends FrameLayout
                 rightOn ? theme.accentText : theme.textDim);
         // safe-edge margin row (user request 2026-12-23): five pills like
         // the screen-off row; the picked margin carries the accent tint
-        float safeCy = sections.rect(SettingsSections.ID_SAFE_0).y + pillH / 2f;
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);
         pTx.setTypeface(ScreenFonts.regular());
-        Draw.text(canvas, pTx, sSafeLabel, sections.x0,
-                Draw.baseline(pTx, safeCy));
+        Draw.text(canvas, pTx, in.sSafeLabel, sections.x0,
+                Draw.baseline(pTx,
+                        sections.labelCy(SettingsSections.ID_SAFE_0)));
         chrome.drawPill(canvas, theme, SettingsSections.ID_SAFE_0, in.sSafe0,
                 safeIdx == 0 ? theme.accentTint : theme.card2,
                 safeIdx == 0 ? theme.accentText : theme.textDim);
@@ -946,13 +929,16 @@ public class SettingsView extends FrameLayout
         pTx.setTextSize(sections.fLabel);
         pTx.setTypeface(ScreenFonts.regular());
         Draw.text(canvas, pTx, sBuild, sections.x0,
-                Draw.baseline(pTx, sections.buildRowY + statusH / 2f));
+                Draw.baseline(pTx, sections.buildRowY + sections.statusH
+                        / 2f));
         Draw.text(canvas, pTx, sVersion, sections.x0,
-                Draw.baseline(pTx, sections.verRowY + statusH / 2f));
+                Draw.baseline(pTx, sections.verRowY + sections.statusH
+                        / 2f));
         // update row (user decision 2026-12-23): status text left, the
         // manual check/install pill right
         Draw.text(canvas, pTx, sUpdateStatus, sections.x0,
-                Draw.baseline(pTx, sections.updRowY + statusH / 2f));
+                Draw.baseline(pTx, sections.updRowY + sections.statusH
+                        / 2f));
         chrome.drawPill(canvas, theme, SettingsSections.ID_UPDATE,
                 in.sUpdateCheck, theme.card2, theme.textDim);
     }

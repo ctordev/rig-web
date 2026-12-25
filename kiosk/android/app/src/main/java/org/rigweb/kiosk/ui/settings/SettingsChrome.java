@@ -61,13 +61,12 @@ public final class SettingsChrome {
     public void drawBackground(Canvas canvas, Theme theme, float w) {
         pBg.setColor(theme.bg);
         canvas.drawColor(theme.bg);
-        float margin = 12f * sections.u;
         for (int i = 0; i < sections.sectionCount; i++) {
             pCard.setColor(theme.panel);
             pBorder.setColor(theme.border);
-            Draw.card(canvas, pCard, pBorder, margin, sections.cardTop(i),
-                    w - 2f * margin, sections.cardH(i), 10f * sections.u,
-                    1f * sections.u);
+            Draw.card(canvas, pCard, pBorder, sections.margin,
+                    sections.cardTop(i), w - 2f * sections.margin,
+                    sections.cardH(i), sections.cardR, sections.borderW);
         }
     }
 
@@ -77,16 +76,16 @@ public final class SettingsChrome {
         pTxTitle.setTextSize(sections.fTitle);
         pTxTitle.setTypeface(ScreenFonts.bold());
         Draw.text(canvas, pTxTitle, s, sections.x0,
-                Draw.baseline(pTxTitle, sections.cardTop(cardIdx) + 12f
-                        * sections.u + 22f * sections.u / 2f));
+                Draw.baseline(pTxTitle, sections.cardTop(cardIdx)
+                        + sections.pad + sections.titleH / 2f));
     }
 
     public void drawSlot(Canvas canvas, Theme theme, int id) {
         SettingsSections.Rect4 r = sections.rect(id);
         pSlot.setColor(theme.card2);
         pBorder.setColor(theme.border);
-        Draw.card(canvas, pSlot, pBorder, r.x, r.y, r.w, r.h, 8f * sections.u,
-                1f * sections.u);
+        Draw.card(canvas, pSlot, pBorder, r.x, r.y, r.w, r.h,
+                sections.slotR, sections.borderW);
     }
 
     /**
@@ -112,17 +111,17 @@ public final class SettingsChrome {
 
     public void drawStatusRow(Canvas canvas, Theme theme, float rowY,
                               boolean ok, boolean known, CharSequence s) {
-        float cy = rowY + 12f * sections.u;
+        float cy = rowY + sections.statusH / 2f;
         if (known) {
             pDot.setColor(ok ? theme.ok : theme.err);
-            canvas.drawCircle(sections.x0 + 3f * sections.u, cy,
-                    3f * sections.u, pDot);
+            canvas.drawCircle(sections.x0 + sections.statusDotR, cy,
+                    sections.statusDotR, pDot);
         }
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);
         pTx.setTypeface(ScreenFonts.regular());
         Draw.text(canvas, pTx, s,
-                known ? sections.x0 + 12f * sections.u : sections.x0,
+                known ? sections.x0 + sections.statusTextGap : sections.x0,
                 Draw.baseline(pTx, cy));
     }
 
@@ -133,7 +132,7 @@ public final class SettingsChrome {
      */
     public void drawSlider(Canvas canvas, Theme theme, float frac) {
         float sliderCy = sections.sliderCy;
-        float trackH = 5f * sections.u;
+        float trackH = sections.sliderTrackH;
         pTrack.setColor(theme.trackBg);
         pFill.setColor(theme.accent);
         Draw.bar(canvas, pTrack, pFill, sections.sliderX,
@@ -141,11 +140,11 @@ public final class SettingsChrome {
                 trackH / 2f, theme.border);
         float thumbCx = sections.sliderX + sections.sliderW * frac;
         pThumb.setColor(theme.accent);
-        canvas.drawCircle(thumbCx, sliderCy, 7f * sections.u, pThumb);
+        canvas.drawCircle(thumbCx, sliderCy, sections.thumbR, pThumb);
         pThumbRing.setColor(theme.panel);
-        pThumbRing.setStrokeWidth(2f * sections.u);
+        pThumbRing.setStrokeWidth(sections.thumbRingW);
         pThumbRing.setStyle(Paint.Style.STROKE);
-        canvas.drawCircle(thumbCx, sliderCy, 7f * sections.u, pThumbRing);
+        canvas.drawCircle(thumbCx, sliderCy, sections.thumbR, pThumbRing);
         pThumbRing.setStyle(Paint.Style.FILL);
     }
 }
