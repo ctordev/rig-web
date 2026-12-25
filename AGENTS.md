@@ -36,6 +36,25 @@ Source lives here; the rig only receives deploys.
   (not the production `data/` journal); `make dev` uses `.dev-data`.
 - `npm run build` in `web/` must pass (tsc) before any deploy.
 - No secrets in the repo. Strata runs with `--no-api-key`; this app has no api_key.
+- Authorization is deny-by-default: the `RequireAuth` middleware in
+  `server/middleware.py` puts every mutation route (POST/PUT/PATCH/DELETE),
+  every WebSocket handshake and every GET under `/api/auth/tokens*` behind a
+  valid session cookie whenever authorization is enabled
+  (`RIG_WEB_AUTH_ADMIN_TOKEN` set or `<DATA_DIR>/auth.json` present; without
+  either, authorization stays disabled and behavior is byte-identical to
+  before). A new mutation route inherits that protection by default — the
+  exempt list `AUTH_EXEMPT_PATHS` is a named, commented constant, and the
+  route-guard test (`server/tests/test_qa13_auth.py`) walks `app.routes` and
+  fails on any mutation/WS route that is neither middleware-protected nor in
+  the exempt list. Do not extend the exempt list without a comment stating
+  which credential the route carries in its own request body.
+- Cookie-session rule: the `rigweb_session` cookie carries the account secret
+  itself (stateless, survives restarts) — never log it, never render it in any
+  API payload (the admin token value is masked in `GET /api/settings`), never
+  store plaintext device secrets (`auth.json` keeps sha256 hashes only, mode
+  0600, in `DATA_DIR` which rsync excludes). Auth code reads configuration at
+  call time (`config.AUTH_ADMIN_TOKEN`), not at import — tests enable auth by
+  patching the config attribute.
 - No `git push` to remotes; deploys go over ssh/rsync (see `deploy/README.md`).
 - The backend must degrade gracefully when the engine is down:
   `strata.engine.up=false`, UI shows "engine stopped", never a 500.

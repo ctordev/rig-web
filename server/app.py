@@ -16,10 +16,11 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Query, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import (FileResponse, JSONResponse, PlainTextResponse,
-                               StreamingResponse)
+                               Response, StreamingResponse)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import auth
 import collectors
 import comfy
 import config
@@ -39,7 +40,10 @@ from kiosk_api import project
 # The middleware stack lives in server/middleware.py; the names below are
 # re-exported so existing imports and tests keep working.
 from middleware import (  # noqa: F401
+    AUTH_EXEMPT_PATHS,
+    AUTH_PROTECTED_GET_PREFIXES,
     LocalNetOnly,
+    RequireAuth,
     SameOriginWrites,
     SecurityHeaders,
     _allowed_hosts,
@@ -49,6 +53,7 @@ from middleware import (  # noqa: F401
     _is_loopback_host,
     _normalize_ip,
     _static_allowed_hosts,
+    auth_required,
 )
 # Name facades: the power and settings blocks live in their own modules, but
 # their names stay in the app namespace — direct test calls (app.PowerRequest,
@@ -1025,6 +1030,279 @@ def api_vpn_action(req: VpnAction, request: Request = None):
     return {"ok": True, "status": status}
 
 
+# --------------------------------------------------------------- authorization
+# Device-token authorization for the dangerous operations (plan 2026-12-25,
+# sections 2-3). The storage, the session model, the pair codes and the rate
+# limiting live in server/auth.py; these are the thin handlers. The actual
+# protection of the dangerous routes is the deny-by-default RequireAuth
+# middleware — NOT a Depends on every route. Login bodies are read by hand
+# like api_stats_reset: a pydantic body would answer 422 in its own shape,
+# breaking the {ok:false, error} convention. Secrets (tokens, device secrets,
+# pair codes) are never logged.
+_AUTH_MAX_NAME_LEN = 64
+
+
+def _auth_disabled() -> JSONResponse:
+    """404 for the auth endpoints while authorization is disabled (no admin
+    token, no store): the feature is not configured, same pattern as
+    GET /api/tls/ca without TLS."""
+    return JSONResponse({"ok": False, "error": "authorization is disabled"},
+                        status_code=404)
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
+async def _auth_json_body(request: Request):
+    """(payload dict, None) on success, (None, JSONResponse) on a non-JSON
+    or non-object body — the project's 415/400 convention."""
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype != "application/json":
+        return None, JSONResponse(
+            {"ok": False, "error": "Content-Type: application/json required"},
+            status_code=415)
+    raw = await request.body()
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return None, JSONResponse({"ok": False, "error": "body is not JSON"},
+                                  status_code=400)
+    if not isinstance(payload, dict):
+        return None, JSONResponse({"ok": False, "error": "expected a JSON object"},
+                                  status_code=400)
+    return payload, None
+
+
+def _session_cookie(resp: JSONResponse, secret: str) -> None:
+    """The session cookie: HttpOnly + SameSite=Strict + Path=/, Max-Age from
+    RIG_WEB_AUTH_SESSION_DAYS. Secure only under TLS (an http answer could
+    never set it then; the dev/fake mode stays http)."""
+    resp.set_cookie(key=auth.COOKIE_NAME, value=secret,
+                    max_age=config.AUTH_SESSION_DAYS * 86400,
+                    path="/", httponly=True, samesite="strict",
+                    secure=config.TLS_ENABLED)
+
+
+def _clear_session_cookie(resp: JSONResponse) -> None:
+    resp.set_cookie(key=auth.COOKIE_NAME, value="", max_age=0, path="/",
+                    httponly=True, samesite="strict",
+                    secure=config.TLS_ENABLED)
+
+
+def _request_session(request: Request) -> dict | None:
+    """The session identity behind the request cookie, None when absent or
+    invalid (the middleware already refused such requests on protected
+    routes; the status endpoint answers authed:false instead)."""
+    cookie = request.cookies.get(auth.COOKIE_NAME)
+    if not cookie:
+        return None
+    return auth.session_identity(cookie)
+
+
+@api.post("/api/auth/login")
+async def api_auth_login(request: Request):
+    """Exchange a credential (a device secret or the emergency admin token)
+    for the session cookie. >10 failures per minute per IP -> 429."""
+    if not auth.enabled():
+        return _auth_disabled()
+    ip = _client_ip(request)
+    if auth.rate_limited(ip):
+        return JSONResponse(
+            {"ok": False, "error": "too many failed attempts — try again later"},
+            status_code=429)
+    payload, err = await _auth_json_body(request)
+    if err is not None:
+        return err
+    token = payload.get("token")
+    if not isinstance(token, str) or not token:
+        return JSONResponse({"ok": False,
+                             "error": "token must be a non-empty string"},
+                            status_code=400)
+    identity = auth.session_identity(token)
+    if identity is None:
+        auth.record_failure(ip)
+        # the failure that crosses the limit answers 429 itself (the
+        # acceptance criterion: the 11th failed attempt in a minute is the
+        # 429); later attempts — even with a correct credential — hit the
+        # entry check above until the block expires
+        blocked = auth.rate_limited(ip)
+        _log.info("audit: login failed from %s%s", ip,
+                  " (blocked)" if blocked else "")
+        if blocked:
+            return JSONResponse(
+                {"ok": False,
+                 "error": "too many failed attempts — try again later"},
+                status_code=429)
+        return JSONResponse({"ok": False, "error": "invalid token"},
+                            status_code=401)
+    auth.clear_failures(ip)
+    if identity["kind"] == "device":
+        auth.touch_last_used(identity["id"])
+    _log.info("audit: login ok name=%s from %s", identity["name"], ip)
+    resp = JSONResponse({"ok": True, "name": identity["name"]})
+    _session_cookie(resp, token)
+    return resp
+
+
+@api.post("/api/auth/pair")
+async def api_auth_pair(request: Request):
+    """Exchange a one-time QR pair code (TTL 60 s) for the same session
+    cookie a login would set. >10 failures per minute per IP -> 429."""
+    if not auth.enabled():
+        return _auth_disabled()
+    ip = _client_ip(request)
+    if auth.rate_limited(ip):
+        return JSONResponse(
+            {"ok": False, "error": "too many failed attempts — try again later"},
+            status_code=429)
+    payload, err = await _auth_json_body(request)
+    if err is not None:
+        return err
+    code = payload.get("code")
+    if not isinstance(code, str) or not code:
+        return JSONResponse({"ok": False,
+                             "error": "code must be a non-empty string"},
+                            status_code=400)
+    entry = auth.consume_pair_code(code)
+    account = (auth.get_account(entry["account_id"])
+               if entry is not None else None)
+    if account is None:
+        # unknown, expired, or revoked between issue and exchange; like the
+        # login endpoint, the failure that crosses the limit answers 429
+        # itself and later attempts hit the entry check until the block
+        # expires
+        auth.record_failure(ip)
+        blocked = auth.rate_limited(ip)
+        _log.info("audit: pair failed from %s%s", ip,
+                  " (blocked)" if blocked else "")
+        if blocked:
+            return JSONResponse(
+                {"ok": False,
+                 "error": "too many failed attempts — try again later"},
+                status_code=429)
+        return JSONResponse({"ok": False,
+                             "error": "invalid or expired pair code"},
+                            status_code=401)
+    auth.clear_failures(ip)
+    auth.touch_last_used(account["id"])
+    _log.info("audit: pair login name=%s from %s", account["name"], ip)
+    resp = JSONResponse({"ok": True, "name": account["name"]})
+    _session_cookie(resp, entry["secret"])
+    return resp
+
+
+@api.post("/api/auth/logout")
+async def api_auth_logout(request: Request):
+    """Kill the session cookie. Protected like every other mutation: without
+    a session there is nothing to log out of."""
+    if not auth.enabled():
+        return _auth_disabled()
+    identity = _request_session(request)
+    _log.info("audit: logout name=%s from %s",
+              identity["name"] if identity else "?", _client_ip(request))
+    resp = JSONResponse({"ok": True})
+    _clear_session_cookie(resp)
+    return resp
+
+
+@api.get("/api/auth/status")
+def api_auth_status(request: Request):
+    """The UI reads this to decide whether to show the login modal:
+    {enabled, authed, name}."""
+    enabled = auth.enabled()
+    authed = False
+    name = None
+    if enabled:
+        identity = _request_session(request)
+        if identity is not None:
+            authed = True
+            name = identity["name"]
+    return {"enabled": enabled, "authed": authed, "name": name}
+
+
+@api.get("/api/auth/tokens")
+def api_auth_tokens():
+    """The device list (id, name, created, last used) — never secrets.
+    Session-protected (the middleware guards the whole prefix)."""
+    if not auth.enabled():
+        return _auth_disabled()
+    return {"tokens": auth.list_accounts()}
+
+
+@api.post("/api/auth/tokens")
+async def api_auth_token_create(request: Request):
+    """Create a device account: the secret is returned ONCE, together with
+    the pair_url (QR target, one-time code, TTL 60 s)."""
+    if not auth.enabled():
+        return _auth_disabled()
+    payload, err = await _auth_json_body(request)
+    if err is not None:
+        return err
+    name = payload.get("name")
+    if not isinstance(name, str) or not name.strip() \
+            or len(name.strip()) > _AUTH_MAX_NAME_LEN:
+        return JSONResponse(
+            {"ok": False,
+             "error": f"name must be a non-empty string "
+                      f"(<= {_AUTH_MAX_NAME_LEN} characters)"},
+            status_code=400)
+    name = name.strip()
+    account, secret = auth.create_account(name)
+    code = auth.issue_pair_code(account["id"], secret)
+    pair_url = f"{request.base_url}#pair={code}"
+    identity = _request_session(request)
+    _log.info("audit: token create name=%s id=%s from %s",
+              name, account["id"], _client_ip(request))
+    return {"ok": True, "token": account, "secret": secret,
+            "pair_url": pair_url,
+            "created_by": identity["name"] if identity else "?"}
+
+
+@api.delete("/api/auth/tokens/{token_id}")
+async def api_auth_token_delete(token_id: str, request: Request):
+    """Revoke one device: its cookie stops verifying immediately. Revoking
+    the account of the session doing the revoke is refused (409) — a session
+    must not lock itself out."""
+    if not auth.enabled():
+        return _auth_disabled()
+    identity = _request_session(request)
+    if identity is not None and identity["kind"] == "device" \
+            and identity["id"] == token_id:
+        return JSONResponse(
+            {"ok": False,
+             "error": "cannot revoke the session you are using"},
+            status_code=409)
+    if not auth.revoke_account(token_id):
+        return JSONResponse({"ok": False, "error": "token not found"},
+                            status_code=404)
+    _log.info("audit: token revoke id=%s from %s", token_id,
+              _client_ip(request))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------- TLS CA
+@api.get("/api/tls/ca")
+def api_tls_ca():
+    """The public CA certificate (not a secret) for device trust install —
+    the login modal links here. 404 while TLS is not configured (or the CA
+    file is missing): the endpoint exists only where https is set up."""
+    if not config.TLS_ENABLED:
+        return JSONResponse({"ok": False, "error": "TLS is not configured"},
+                            status_code=404)
+    # the CA sits next to the leaf certificate (deploy.sh generates both in
+    # <rig-dir>/data/tls/); derive the path instead of another variable
+    ca_path = Path(config.TLS_CERT).parent / "ca.pem"
+    try:
+        pem = ca_path.read_bytes()
+    except OSError:
+        return JSONResponse({"ok": False, "error": "CA certificate not found"},
+                            status_code=404)
+    return Response(content=pem, media_type="application/x-pem-file",
+                    headers={"Content-Disposition":
+                             'attachment; filename="rigweb_ca.pem"'})
+
+
 # ---------------------------------------------------------------- terminal
 # A terminal is a SESSION on the server, not a websocket: the REST endpoints
 # below are the registry (list/create/kill/restart), the websocket attaches a
@@ -1208,13 +1486,16 @@ else:
         return PlainTextResponse("frontend not built")
 
 
-# The ASGI middleware stack (LocalNetOnly / SecurityHeaders / SameOriginWrites
-# and their helpers) lives in server/middleware.py; app.py re-exports the
-# names (see the import block) so existing imports keep working.
+# The ASGI middleware stack (LocalNetOnly / RequireAuth / SameOriginWrites /
+# SecurityHeaders and their helpers) lives in server/middleware.py; app.py
+# re-exports the names (see the import block) so existing imports keep
+# working.
 
-# ASGI entry point: network -> same-origin -> security headers -> FastAPI.
-# This name (not ``api``) is what uvicorn.run and the tests use.
-app = SecurityHeaders(SameOriginWrites(LocalNetOnly(api, _allowed_nets())))
+# ASGI entry point: network -> authorization -> same-origin -> security
+# headers -> FastAPI. This name (not ``api``) is what uvicorn.run and the
+# tests use.
+app = SecurityHeaders(SameOriginWrites(
+    RequireAuth(LocalNetOnly(api, _allowed_nets()))))
 
 # uvicorn's default logging config plus one filter (poll_filter.PollFilter):
 # the dashboard polls a few status endpoints every few seconds per open tab,
@@ -1249,6 +1530,17 @@ _LOG_CONFIG = {
 }
 
 
+def _uvicorn_tls_kwargs() -> dict:
+    """ssl_certfile/ssl_keyfile for uvicorn.run when TLS is configured.
+
+    uvicorn 0.55.0 (pinned in requirements.txt) supports native TLS — no new
+    dependency. Split out of __main__ so a test can verify the argument
+    assembly without a real TLS socket."""
+    if not config.TLS_ENABLED:
+        return {}
+    return {"ssl_certfile": config.TLS_CERT, "ssl_keyfile": config.TLS_KEY}
+
+
 if __name__ == "__main__":
     import uvicorn
 
@@ -1256,4 +1548,4 @@ if __name__ == "__main__":
     # without this a SIGTERM'd instance lingers forever holding a stale hub
     uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="info",
                 timeout_graceful_shutdown=3, proxy_headers=False,
-                log_config=_LOG_CONFIG)
+                log_config=_LOG_CONFIG, **_uvicorn_tls_kwargs())

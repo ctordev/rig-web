@@ -181,8 +181,10 @@ _SETTINGS_RULES = {
 # startup (the overlay below skips them) — because each one moves the
 # service's trust surface: bind/allowlists, privilege switches, executed
 # commands and paths, the WireGuard target, the kiosk staging dir, the
-# journal location itself or the ComfyUI mirror (comfy.py reads it straight
-# from the environment at import).
+# journal location itself, the ComfyUI mirror (comfy.py reads it straight
+# from the environment at import) or the authorization/TLS material of
+# plan 2026-12-25 (the credential and the certificate paths live in the
+# root-only env file; deploy.sh owns the TLS generation).
 _SETTINGS_LOCKED = frozenset({
     "RIG_WEB_ALLOWED_NET", "RIG_WEB_ALLOWED_HOSTS", "RIG_WEB_HOST",
     "RIG_WEB_PORT", "RIG_WEB_BUILD", "RIG_WEB_FAKE", "RIG_WEB_DATA_DIR",
@@ -191,6 +193,8 @@ _SETTINGS_LOCKED = frozenset({
     "RIG_WEB_POWER_SHUTDOWN_CMD", "RIG_WEB_POWER_ENABLED",
     "RIG_WEB_TERM_ENABLED", "RIG_WEB_NVIDIA_SMI", "RIG_WEB_LSPCI",
     "RIG_WEB_VPN_IFACE", "RIG_WEB_VPN_CONF_DIR", "RIG_WEB_KIOSK_RELEASE_DIR",
+    "RIG_WEB_AUTH_ADMIN_TOKEN", "RIG_WEB_AUTH_SESSION_DAYS",
+    "RIG_WEB_TLS_CERT", "RIG_WEB_TLS_KEY",
     "RIGWEB_COMFY_PROGRESS",
 })
 
@@ -479,6 +483,35 @@ if TERM_ENABLED not in ("1", "0"):
 # (sudo -n /sbin/reboot and sudo -n /sbin/shutdown -h now).
 POWER_REBOOT_CMD = os.environ.get("RIG_WEB_POWER_REBOOT_CMD", "")
 POWER_SHUTDOWN_CMD = os.environ.get("RIG_WEB_POWER_SHUTDOWN_CMD", "")
+
+# -- authorization (dangerous operations) --------------------------------------
+
+# The emergency admin token (plan 2026-12-25): one shared credential for the
+# login endpoint, compared with hmac.compare_digest. Empty (the default) —
+# no admin credential. Together with the presence of <DATA_DIR>/auth.json it
+# decides whether authorization is enabled at all: neither set -> the app
+# behaves exactly as before (backward compatibility, dev/fake untouched).
+AUTH_ADMIN_TOKEN = os.environ.get("RIG_WEB_AUTH_ADMIN_TOKEN", "")
+# Days the session cookie stays valid (Max-Age). >= 1; a 0-day cookie would
+# log every client out at the next request.
+AUTH_SESSION_DAYS = _env_int_min("RIG_WEB_AUTH_SESSION_DAYS", 30, 1)
+
+# -- TLS (own CA, generated on the rig by deploy.sh) ----------------------------
+
+# Paths to the leaf certificate and its key. Both set -> the app serves https
+# on PORT; neither set -> plain http (dev, fake, old deploys). Exactly one
+# set is a misconfiguration: fail at import with the variable named, instead
+# of a cryptic uvicorn socket error later in a systemd restart loop.
+TLS_CERT = os.environ.get("RIG_WEB_TLS_CERT", "")
+TLS_KEY = os.environ.get("RIG_WEB_TLS_KEY", "")
+if bool(TLS_CERT) != bool(TLS_KEY):
+    _tls_set, _tls_missing = (
+        ("RIG_WEB_TLS_CERT", "RIG_WEB_TLS_KEY") if TLS_CERT
+        else ("RIG_WEB_TLS_KEY", "RIG_WEB_TLS_CERT"))
+    raise SystemExit(
+        f"{_tls_missing} is required together with {_tls_set} — TLS needs "
+        "both the certificate and the key (set both or neither)")
+TLS_ENABLED = bool(TLS_CERT)
 
 # Where the built frontend lives (served statically if present).
 WEB_DIST = REPO_ROOT / "web" / "dist"

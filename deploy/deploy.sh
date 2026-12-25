@@ -112,6 +112,11 @@ RIG_STRATA_DIR=${RIG_STRATA_DIR:-}
 # ComfyUI checkout (optional): the progress-node target. Canonicalized and
 # checked against RIG_DIR in both directions.
 COMFY_DIR=${COMFY_DIR:-}
+# TLS switch (plan 2026-12-25): 1 — generate the local CA and the rig leaf
+# in <rig-dir>/data/tls/ on the rig (the CA once, never regenerated), write
+# the RIG_WEB_TLS_CERT/RIG_WEB_TLS_KEY lines into /etc/rig-web.env and the
+# health-check switches to https with --cacert. Empty/0 — HTTP as before.
+RIG_WEB_TLS=${RIG_WEB_TLS:-}
 # BatchMode: without it ssh hangs on an interactive password prompt
 # (ConnectTimeout covers the connection only) and the deploy stalls silently.
 SSH_OPTS=${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4}
@@ -384,13 +389,34 @@ echo started
 ' "$RIG_DIR" "$RIG_WEB_BUILD"
 }
 
+# The health probe for /api/state, TLS-aware: when the rig env file carries
+# RIG_WEB_TLS_CERT the app serves https on the port — probe it with
+# --cacert <dir of the cert>/ca.pem (loopback is in the leaf SAN, so the
+# certificate validates); otherwise plain http (dev, fake, old deploys). The
+# env file is read on the RIG side (the deploy never fetches it); the port
+# travels as a positional parameter like every other remote value.
+_remote_state_curl() {
+  _ssh_bash '
+set -euo pipefail
+port=$1
+url="http://127.0.0.1:$port/api/state"
+args=(-sf -m 5)
+envfile=${RIG_WEB_ENV_FILE:-/etc/rig-web.env}
+if [ -f "$envfile" ] && grep -q "^RIG_WEB_TLS_CERT=" "$envfile"; then
+  cert=$(grep "^RIG_WEB_TLS_CERT=" "$envfile" | tail -n1 | cut -d= -f2-)
+  url="https://127.0.0.1:$port/api/state"
+  args+=(--cacert "$(dirname "$cert")/ca.pem")
+fi
+curl "${args[@]}" "$url"
+' "$RIG_WEB_PORT"
+}
+
 # Print the build identity of the app answering on the rig port:
 # match / missing / mismatch:<repr> / invalid / unreachable. A live process
 # from the right directory is not enough: it may still run the old code.
 _remote_build_probe() {
   local state probe
-  if ! state=$(_ssh_bash 'curl -sf -m 5 "$1"' \
-      "http://127.0.0.1:$RIG_WEB_PORT/api/state"); then
+  if ! state=$(_remote_state_curl); then
     printf 'unreachable\n'
     return 0
   fi
@@ -599,6 +625,108 @@ sudo -n systemctl enable rig-web.service
 ' < "$_UNIT_TMP"
 }
 
+# TLS material on the rig (plan 2026-12-25, section 5): <RIG_DIR>/data/tls/
+# (rsync-excluded: it survives every deploy). The CA is generated ONCE and
+# never regenerated — a stable trust anchor, only the leaf is reissued; the
+# leaf carries SAN = the rig hostname, its IP, rig.local, 127.0.0.1,
+# localhost, and lives 10 years, like the CA. The cert/key lines are written
+# into /etc/rig-web.env through sudo -n (with a .bak, idempotent: existing
+# TLS lines are replaced, never duplicated); without sudo -n the exact
+# manual instruction is printed and the deploy continues (the unit-install
+# warning pattern). RIG_WEB_ENV_FILE overrides the env file path — a test
+# seam only, the ssh environment never carries it.
+_setup_tls() {
+  _ssh_bash '
+set -euo pipefail
+dir=$1
+envfile=${RIG_WEB_ENV_FILE:-/etc/rig-web.env}
+tls="$dir/data/tls"
+mkdir -p "$tls"
+chmod 700 "$tls"
+umask 077
+if ! command -v openssl >/dev/null 2>&1; then
+  echo "FAIL: openssl is required for RIG_WEB_TLS=1" >&2
+  exit 1
+fi
+if [ -e "$tls/ca.pem" ] || [ -e "$tls/ca.key" ]; then
+  if [ ! -f "$tls/ca.pem" ] || [ ! -f "$tls/ca.key" ]; then
+    echo "FAIL: $tls carries a half CA (ca.pem/ca.key) — refusing to regenerate the trust anchor; fix it by hand" >&2
+    exit 1
+  fi
+  echo "OK: CA already present — keeping it (never regenerated)"
+else
+  openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$tls/ca.key" -out "$tls/ca.pem" -days 3650 \
+    -subj "/CN=rig-web local CA" \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+  chmod 600 "$tls/ca.key" "$tls/ca.pem"
+  echo "OK: CA generated (10 years)"
+fi
+if [ ! -f "$tls/cert.pem" ] || [ ! -f "$tls/key.pem" ]; then
+  host=$(hostname)
+  ip=$(hostname -I 2>/dev/null | tr " " "\n" | grep -m1 -E "^[0-9]+(\.[0-9]+){3}$" || true)
+  sans="DNS:$host,DNS:rig.local,DNS:localhost,IP:127.0.0.1"
+  if [ -n "$ip" ]; then sans="$sans,IP:$ip"; fi
+  printf "subjectAltName=%s\n" "$sans" > "$tls/san.cnf"
+  openssl req -new -newkey rsa:2048 -nodes \
+    -keyout "$tls/key.pem" -out "$tls/csr.pem" -subj "/CN=$host" 2>/dev/null
+  openssl x509 -req -in "$tls/csr.pem" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" \
+    -CAcreateserial -days 3650 -extfile "$tls/san.cnf" -out "$tls/cert.pem" 2>/dev/null
+  rm -f "$tls/csr.pem"
+  chmod 600 "$tls/cert.pem" "$tls/key.pem"
+  echo "OK: leaf certificate generated (SAN: $sans)"
+else
+  echo "OK: leaf certificate already present — keeping it"
+fi
+cert_line="RIG_WEB_TLS_CERT=$dir/data/tls/cert.pem"
+key_line="RIG_WEB_TLS_KEY=$dir/data/tls/key.pem"
+if [ -f "$envfile" ] \
+   && grep -q "^RIG_WEB_TLS_CERT=" "$envfile" \
+   && grep -q "^RIG_WEB_TLS_KEY=" "$envfile"; then
+  echo "OK: $envfile already carries the TLS lines"
+  exit 0
+fi
+tmp=$(mktemp)
+tmp_clean=$(mktemp)
+trap "rm -f \"$tmp\" \"$tmp_clean\"" EXIT
+if [ -f "$envfile" ]; then
+  if [ -r "$envfile" ]; then
+    cat "$envfile" > "$tmp"
+  elif sudo -n cat "$envfile" > "$tmp" 2>/dev/null; then
+    :
+  else
+    echo "WARN: $envfile exists but is unreadable and sudo -n is unavailable — add the TLS lines manually:" >&2
+    echo "WARN:   echo $cert_line | sudo tee -a $envfile" >&2
+    echo "WARN:   echo $key_line | sudo tee -a $envfile" >&2
+    echo "WARN:   (then: sudo systemctl restart rig-web) — continuing without them" >&2
+    exit 0
+  fi
+fi
+# replace existing TLS lines, then append the fresh ones: no duplicates.
+# Reached only when fewer than both lines are present; the both-present case
+# exited above and keeps its paths untouched on purpose
+grep -v -E "^(RIG_WEB_TLS_CERT|RIG_WEB_TLS_KEY)=" "$tmp" > "$tmp_clean" || true
+{ cat "$tmp_clean"; echo "$cert_line"; echo "$key_line"; } > "$tmp"
+existed=0
+[ -f "$envfile" ] && existed=1
+if [ -w "$envfile" ]; then
+  if [ "$existed" = 1 ]; then cp -p "$envfile" "$envfile.bak" 2>/dev/null || true; fi
+  cat "$tmp" > "$envfile"
+elif sudo -n true 2>/dev/null; then
+  if [ "$existed" = 1 ]; then sudo -n cp -p "$envfile" "$envfile.bak" 2>/dev/null || true; fi
+  sudo -n tee "$envfile" >/dev/null < "$tmp"
+  [ "$existed" = 1 ] || sudo -n chmod 644 "$envfile" 2>/dev/null || true
+else
+  echo "WARN: cannot write $envfile (not writable, no sudo -n) — add the TLS lines manually:" >&2
+  echo "WARN:   echo $cert_line | sudo tee -a $envfile" >&2
+  echo "WARN:   echo $key_line | sudo tee -a $envfile" >&2
+  echo "WARN:   (then: sudo systemctl restart rig-web) — continuing without them" >&2
+  exit 0
+fi
+' "$RIG_DIR"
+}
+
 _failed_line=
 _rsync_started=0
 _deploy_complete=0
@@ -779,6 +907,10 @@ esac
 if [ "$RIG_WEB_PORT" -lt 1 ] || [ "$RIG_WEB_PORT" -gt 65535 ]; then
   _fail "RIG_WEB_PORT is out of range 1..65535"
 fi
+case "$RIG_WEB_TLS" in
+  ''|0|1) ;;
+  *) _fail "RIG_WEB_TLS='$RIG_WEB_TLS' must be 1 (TLS on), 0 or empty (HTTP)" ;;
+esac
 
 # realpath -m runs on the rig; in --check mode an unreachable ssh allows the
 # local realpath (guard tests without a rig). The fallback is forbidden for a
@@ -986,6 +1118,13 @@ _sync_venv
 _step "smoke on the rig (.venv, temporary RIG_WEB_DATA_DIR)"
 _rig_smoke
 
+# TLS material BEFORE the restart below: the unit reads /etc/rig-web.env, so
+# the cert/key lines must be in place before the new process comes up.
+if [ "$RIG_WEB_TLS" = 1 ]; then
+  _step "TLS: CA + leaf in $RIG_DIR/data/tls, env lines in /etc/rig-web.env"
+  _setup_tls
+fi
+
 _step "systemd unit: start at boot"
 # deploy/rig-web.service is a TEMPLATE: render it locally with escaped sed
 # replacements, then install on the rig. The step is OPTIONAL: if sudo -n
@@ -1052,7 +1191,9 @@ _hc_deadline=$((SECONDS + 60))
 _last_health="no response"
 _build_missing_warned=0
 for ((_i = 1; _i <= 60; _i++)); do
-  if state=$(_ssh_bash 'curl -sf -m 5 "$1"' "http://127.0.0.1:$RIG_WEB_PORT/api/state"); then
+  # TLS-aware probe (see _remote_state_curl): https with --cacert when the
+  # rig env file carries RIG_WEB_TLS_CERT, plain http otherwise
+  if state=$(_remote_state_curl); then
     probe=$(printf '%s' "$state" | "$LOCAL_PY" -c '
 import json
 import sys

@@ -1,4 +1,5 @@
-"""The ASGI middleware stack: network bound, security headers, same-origin.
+"""The ASGI middleware stack: network bound, authorization, same-origin,
+security headers.
 
 These classes are self-contained ASGI middleware that depend on no routes;
 the routes stay in app.py, which re-exports the names here so existing
@@ -13,6 +14,7 @@ import psutil
 
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+import auth
 import config
 
 # ---------------------------------------------------------- access network
@@ -308,3 +310,99 @@ class SameOriginWrites:
                 await resp(scope, receive, send)
             return
         await self.app(scope, receive, send)
+
+
+# ------------------------------------------------------------ authorization
+# The named exemptions of the deny-by-default rule below (plan 2026-12-25,
+# section 3.2). Every other mutation route (POST/PUT/PATCH/DELETE), every GET
+# under AUTH_PROTECTED_GET_PREFIXES and every WebSocket handshake needs a
+# valid session cookie once authorization is enabled. Each exemption states
+# WHY it is open; the route-guard test (server/tests/test_qa13_auth.py) pins
+# this set against app.routes, so a new exemption or a renamed route is a
+# conscious, commented decision — a new dangerous route can never pass
+# unnoticed.
+AUTH_EXEMPT_PATHS = frozenset({
+    # login exchange: the credential itself is the request body — no session
+    # exists yet, so there is no cookie to check
+    "/api/auth/login",
+    # QR pair exchange: same shape — the one-time pair code IS the credential
+    "/api/auth/pair",
+    # read-only engine log stream: reading stays open within the LAN (user
+    # decision 2026-12-25: only dangerous operations require authorization)
+    "/ws/log",
+})
+# GET routes under this prefix need a session although GET is otherwise open:
+# the device list and its creation/revoke are account administration.
+AUTH_PROTECTED_GET_PREFIXES = ("/api/auth/tokens",)
+
+
+def auth_required(path: str, method: str = "") -> bool:
+    """Does this route need a session cookie (deny-by-default)?
+
+    ``method`` empty means a WebSocket handshake. Safe methods (GET/HEAD/
+    OPTIONS) are open except under the protected prefix; everything else is
+    protected unless named in AUTH_EXEMPT_PATHS."""
+    if path in AUTH_EXEMPT_PATHS:
+        return False
+    if not method:
+        return True  # a WebSocket handshake: deny by default
+    method = method.upper()
+    if method == "GET":
+        return path.startswith(AUTH_PROTECTED_GET_PREFIXES)
+    return method in _MUTATING_METHODS
+
+
+def _cookie_value(scope: dict, name: str) -> str | None:
+    """The value of one cookie from the raw request headers, None when the
+    cookie or the header is absent."""
+    for key, value in scope.get("headers") or ():
+        if key.decode("latin-1").lower() != "cookie":
+            continue
+        for part in value.decode("latin-1").split(";"):
+            part = part.strip()
+            if part.startswith(name + "="):
+                return part[len(name) + 1:]
+    return None
+
+
+class RequireAuth:
+    """ASGI middleware: deny-by-default session check (plan 2026-12-25).
+
+    When authorization is enabled (an admin token in the environment or an
+    auth.json store — see server/auth.py), every mutation route, every GET
+    under the protected prefix and every WebSocket handshake needs a valid
+    session cookie, except the named AUTH_EXEMPT_PATHS. No/invalid cookie:
+    HTTP 401 {"ok": false, "error": "authentication required"}; a WebSocket
+    is closed with 1008 BEFORE accept (the LocalNetOnly pattern — a
+    JSONResponse there would be a 500). With authorization disabled (no
+    admin token, no store) everything passes untouched: the backward-
+    compatible default every existing test relies on.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        scope_type = scope.get("type")
+        if scope_type not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        if not auth.enabled():
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        method = scope.get("method", "") if scope_type == "http" else ""
+        if not auth_required(path, method):
+            await self.app(scope, receive, send)
+            return
+        cookie = _cookie_value(scope, auth.COOKIE_NAME)
+        if cookie is not None and auth.session_identity(cookie) is not None:
+            await self.app(scope, receive, send)
+            return
+        if scope_type == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+        else:
+            resp = JSONResponse(
+                {"ok": False, "error": "authentication required"},
+                status_code=401)
+            await resp(scope, receive, send)

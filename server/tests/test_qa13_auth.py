@@ -1,0 +1,665 @@
+#!/usr/bin/env python3
+"""Device-token authorization for the dangerous operations (plan 2026-12-25).
+
+Covers the frozen decisions of the plan: the deny-by-default middleware
+(every mutation route, the protected GET prefix and every WebSocket handshake
+need a session cookie, except the three named exemptions), the admin token
+bootstrap without auth.json, the one-time pair codes with their 60 s TTL,
+instant device revocation, the login/pair rate limit (the 11th failure in a
+minute IS the 429), the 0600 hashes-only store and the backward-compatible
+disabled state. Plus the route-guard test: it walks app.routes and pins that
+every mutation route is middleware-protected or in the named exempt list —
+a new dangerous route can never pass unnoticed.
+
+Everything runs in-process against the real middleware stack (the qa12
+pattern); the store lives in the throwaway DATA_DIR of _bootstrap.
+"""
+import json
+import os
+import stat
+import unittest
+from unittest import mock
+
+import _bootstrap
+
+_bootstrap.ensure_test_env()
+
+import app as app_module  # noqa: E402
+import auth  # noqa: E402
+import config  # noqa: E402
+import middleware  # noqa: E402
+from fastapi.routing import APIRoute, APIWebSocketRoute  # noqa: E402
+from harness import call_asgi, http_asgi, http_scope, ws_scope  # noqa: E402
+
+ADMIN = "qa-admin-token-0123456789"
+DEFAULT_PEER = ("127.0.0.1", 12345)
+
+# The dangerous groups of plan section 1, as (method, path) — the parameterized
+# set the acceptance criteria list. POST /api/term/sessions is deliberately
+# absent: driving it in-process would fork a real shell (pty); its protection
+# is proven by the route guard below and the /ws/term close-1008 test.
+DANGEROUS = [
+    ("POST", "/api/models/qa-model/start"),
+    ("POST", "/api/models/qa-model/stop"),
+    ("PUT", "/api/models/qa-model/settings"),
+    ("POST", "/api/power"),
+    ("POST", "/api/vpn/action"),
+    ("POST", "/api/term/sessions/99999/kill"),
+    ("POST", "/api/term/sessions/99999/restart"),
+    ("PUT", "/api/settings"),
+    ("PUT", "/api/stats/prices"),
+    ("POST", "/api/stats/reset"),
+    ("POST", "/api/comfy/action"),
+    ("POST", "/api/comfy/device"),
+    ("POST", "/api/comfy/stages/reset"),
+    # the account administration itself
+    ("POST", "/api/auth/logout"),
+    ("POST", "/api/auth/tokens"),
+    ("DELETE", "/api/auth/tokens/deadbeef"),
+]
+
+# Valid bodies for the with-cookie pass (pydantic resolves before handlers):
+# the routes without a body model ignore theirs.
+BODY_FOR = {
+    ("POST", "/api/power"): {"action": "reboot"},
+    ("POST", "/api/vpn/action"): {"up": False},
+    ("POST", "/api/comfy/action"): {"action": "bogus"},
+    ("POST", "/api/comfy/device"): {"devices": [0]},
+    ("POST", "/api/auth/tokens"): {"name": "qa-device"},
+}
+
+
+class AuthCase(unittest.TestCase):
+    """A clean authorization state per test: no store, empty in-memory pair
+    codes and failure counters, admin token unset unless the test sets it."""
+
+    def setUp(self):
+        self.store = auth.auth_path()
+        if self.store.exists():
+            self.store.unlink()
+        auth._PAIR_CODES.clear()
+        auth._FAILURES.clear()
+
+    def tearDown(self):
+        if self.store.exists():
+            self.store.unlink()
+
+    # -- state helpers ------------------------------------------------------
+
+    def use_admin(self, token: str = ADMIN) -> None:
+        """Enable authorization through the emergency admin token (no store
+        file involved). auth.py reads config.AUTH_ADMIN_TOKEN at call time."""
+        patcher = mock.patch.object(config, "AUTH_ADMIN_TOKEN", token)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    # -- ASGI helpers -------------------------------------------------------
+
+    def request(self, method: str, path: str, *, cookie: str | None = None,
+                payload=None, peer=DEFAULT_PEER, raw_body=None,
+                ctype: str | None = "application/json"):
+        headers = {}
+        if ctype:
+            headers["content-type"] = ctype
+        if cookie:
+            headers["cookie"] = f"{auth.COOKIE_NAME}={cookie}"
+        scope = http_scope(path, method, peer=peer, headers=headers)
+        if method == "GET":
+            return http_asgi(app_module.app, scope)
+        body = (raw_body if raw_body is not None
+                else json.dumps(payload if payload is not None else {}).encode())
+        return http_asgi(app_module.app, scope,
+                         [{"type": "http.request", "body": body,
+                           "more_body": False}])
+
+    def get(self, path, **kw):
+        return self.request("GET", path, **kw)
+
+    def post(self, path, **kw):
+        return self.request("POST", path, **kw)
+
+    def put(self, path, **kw):
+        return self.request("PUT", path, **kw)
+
+    def delete(self, path, **kw):
+        return self.request("DELETE", path, **kw)
+
+    def login(self, token: str, peer=DEFAULT_PEER):
+        return self.post("/api/auth/login", payload={"token": token}, peer=peer)
+
+    @staticmethod
+    def cookie_of(headers: dict) -> str:
+        """The session cookie value from a set-cookie header."""
+        raw = headers.get("set-cookie", "")
+        self_note = raw.split(";", 1)[0]
+        return self_note.split("=", 1)[1]
+
+    def create_device(self, name: str = "phone"):
+        """(account_id, secret) through the HTTP API with an admin session —
+        the way a real deployment creates the first device."""
+        self.use_admin()
+        status, _headers, _body = self.login(ADMIN)
+        self.assertEqual(status, 200)
+        cookie = self.cookie_of(_headers)
+        status, _h, body = self.post("/api/auth/tokens", cookie=cookie,
+                                     payload={"name": name})
+        self.assertEqual(status, 200, body)
+        payload = json.loads(body)
+        return payload["token"]["id"], payload["secret"], cookie
+
+
+# ------------------------------------------------- backward compatibility
+class DisabledTests(AuthCase):
+    """No admin token, no auth.json: authorization is DISABLED and the app
+    behaves exactly as before — every existing test relies on this."""
+
+    def test_status_reports_disabled(self):
+        status, _headers, body = self.get("/api/auth/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body),
+                         {"enabled": False, "authed": False, "name": None})
+
+    def test_mutations_pass_without_a_session(self):
+        # the documented fake-mode outcomes: the middleware lets everything
+        # through untouched (a 401 here would be the regression)
+        status, _h, body = self.post("/api/comfy/action",
+                                     payload={"action": "bogus"})
+        self.assertEqual(status, 400, body)
+        status, _h, body = self.post("/api/power", payload={"action": "reboot"})
+        self.assertEqual(status, 403, body)  # POWER_ENABLED=0 in the QA env
+        status, _h, body = self.post("/api/stats/reset")
+        self.assertEqual(status, 200, body)
+
+    def test_auth_routes_answer_404_when_disabled(self):
+        for method, path in (("POST", "/api/auth/login"),
+                             ("POST", "/api/auth/pair"),
+                             ("POST", "/api/auth/logout"),
+                             ("GET", "/api/auth/tokens"),
+                             ("POST", "/api/auth/tokens"),
+                             ("DELETE", "/api/auth/tokens/x")):
+            with self.subTest(method=method, path=path):
+                status, _headers, body = self.request(
+                    method, path,
+                    payload={"token": "x"} if method != "GET" else None)
+                self.assertEqual(status, 404, body)
+                self.assertEqual(json.loads(body),
+                                 {"ok": False,
+                                  "error": "authorization is disabled"})
+
+    def test_middleware_passes_through_when_disabled(self):
+        seen = []
+
+        async def sentinel(scope, receive, send):
+            seen.append(scope)
+
+        wrapped = middleware.RequireAuth(sentinel)
+        call_asgi(wrapped, http_scope("/api/power", "POST"))
+        self.assertEqual(len(seen), 1, "disabled: the request must pass")
+        self.use_admin()
+        call_asgi(wrapped, http_scope("/api/power", "POST"))
+        self.assertEqual(len(seen), 1, "enabled: the sentinel must not see it")
+
+
+# ------------------------------------------------- admin token bootstrap
+class AdminTokenTests(AuthCase):
+    """The emergency admin token works without any store file: the cookie
+    carries the token itself (stateless check, survives restarts)."""
+
+    def test_admin_login_sets_the_session_cookie(self):
+        self.use_admin()
+        self.assertFalse(self.store.exists())  # enabled without a store
+        self.assertTrue(auth.enabled())
+        status, headers, body = self.login(ADMIN)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": True, "name": "admin"})
+        cookie = headers.get("set-cookie", "")
+        self.assertIn(f"{auth.COOKIE_NAME}={ADMIN}", cookie)
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=strict", cookie)
+        self.assertIn("Path=/", cookie)
+        self.assertIn("Max-Age=2592000", cookie)  # 30 days default
+        self.assertNotRegex(cookie, r"(?i)\bsecure\b")  # http: no Secure
+
+    def test_wrong_token_is_401(self):
+        self.use_admin()
+        status, _headers, body = self.login("wrong-token")
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body), {"ok": False,
+                                            "error": "invalid token"})
+
+    def test_session_days_sets_the_max_age(self):
+        self.use_admin()
+        with mock.patch.object(config, "AUTH_SESSION_DAYS", 7):
+            status, headers, _body = self.login(ADMIN)
+        self.assertEqual(status, 200)
+        self.assertIn("Max-Age=604800", headers.get("set-cookie", ""))
+
+    def test_status_reflects_the_session(self):
+        self.use_admin()
+        status, _h, body = self.get("/api/auth/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body),
+                         {"enabled": True, "authed": False, "name": None})
+        status, _h, body = self.get("/api/auth/status", cookie=ADMIN)
+        self.assertEqual(json.loads(body),
+                         {"enabled": True, "authed": True, "name": "admin"})
+
+    def test_corrupt_store_fails_closed_but_admin_still_works(self):
+        self.store.write_text("not json{{{", encoding="utf-8")
+        self.use_admin()
+        self.assertTrue(auth.enabled())  # the file exists: enabled
+        self.assertEqual(auth.list_accounts(), [])  # no account is trusted
+        status, headers, _body = self.login(ADMIN)
+        self.assertEqual(status, 200)
+        status, _h, body = self.post("/api/comfy/action",
+                                     cookie=self.cookie_of(headers),
+                                     payload={"action": "bogus"})
+        self.assertEqual(status, 400, body)  # the admin session works
+
+
+# ------------------------------------------------- dangerous route matrix
+class DangerousRouteTests(AuthCase):
+    """The plan section 1 groups: 401 without a cookie, working with it."""
+
+    def test_every_dangerous_route_401_without_a_cookie(self):
+        self.use_admin()
+        for method, path in DANGEROUS:
+            with self.subTest(method=method, path=path):
+                status, _headers, body = self.request(
+                    method, path, payload=BODY_FOR.get((method, path)))
+                self.assertEqual(status, 401, body)
+                self.assertEqual(json.loads(body),
+                                 {"ok": False,
+                                  "error": "authentication required"})
+
+    def test_every_dangerous_route_works_with_the_cookie(self):
+        self.use_admin()
+        _s, headers, _b = self.login(ADMIN)
+        cookie = self.cookie_of(headers)
+        for method, path in DANGEROUS:
+            with self.subTest(method=method, path=path):
+                status, _headers, body = self.request(
+                    method, path, cookie=cookie,
+                    payload=BODY_FOR.get((method, path)))
+                # the middleware passed: the handler answered with its own
+                # logic (400/403/404/502 in fake mode), never 401
+                self.assertNotEqual(status, 401, body)
+
+    def test_documented_fake_mode_outcomes(self):
+        # the exact codes the isolated-instance self-check asserts too
+        self.use_admin()
+        _s, headers, _b = self.login(ADMIN)
+        cookie = self.cookie_of(headers)
+        status, _h, _b = self.post("/api/comfy/action", cookie=cookie,
+                                   payload={"action": "bogus"})
+        self.assertEqual(status, 400)
+        status, _h, _b = self.post("/api/power", cookie=cookie,
+                                   payload={"action": "reboot"})
+        self.assertEqual(status, 403)
+        status, _h, _b = self.post("/api/term/sessions/99999/kill",
+                                   cookie=cookie)
+        self.assertEqual(status, 404)
+        status, _h, body = self.post("/api/stats/reset", cookie=cookie)
+        self.assertEqual(status, 200, body)
+        status, _h, body = self.put("/api/settings", cookie=cookie,
+                                    payload={})
+        self.assertEqual(status, 200, body)  # empty values: a no-op
+
+    def test_ws_term_closes_1008_before_accept(self):
+        self.use_admin()
+        messages = call_asgi(app_module.app, ws_scope("/ws/term"))
+        self.assertEqual(messages[0], {"type": "websocket.close",
+                                       "code": 1008})
+
+    def test_open_reads_stay_open(self):
+        # reading is open within the LAN even with authorization on
+        # (plan decision 1); /api/events (SSE) and the static UI are covered
+        # by the isolated-instance self-check and the smoke suite
+        self.use_admin()
+        for path in ("/api/state", "/api/models", "/api/stats",
+                     "/api/settings", "/api/kiosk/state", "/api/auth/status",
+                     "/api/term/sessions"):
+            with self.subTest(path=path):
+                status, _headers, _body = self.get(path)
+                self.assertEqual(status, 200, path)
+        messages = call_asgi(app_module.app, ws_scope("/ws/log"))
+        self.assertEqual(messages[0].get("type"), "websocket.accept")
+
+
+# ------------------------------------------------- pair codes (QR login)
+class PairCodeTests(AuthCase):
+    """One-time codes, 60 s TTL, the same cookie a login would set."""
+
+    def test_pair_flow_end_to_end(self):
+        account_id, secret, admin_cookie = self.create_device("phone")
+        # the pair_url of the creation response carries the code in the
+        # fragment; exchange it without any cookie
+        status, _h, body = self.post("/api/auth/tokens",
+                                     cookie=admin_cookie,
+                                     payload={"name": "tablet"})
+        self.assertEqual(status, 200)
+        created = json.loads(body)
+        code = created["pair_url"].split("#pair=", 1)[1]
+        status, headers, body = self.post("/api/auth/pair",
+                                          payload={"code": code})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body), {"ok": True, "name": "tablet"})
+        # the same cookie model as a login: it carries the account secret
+        # of the paired account (the tablet, not the phone)
+        self.assertEqual(self.cookie_of(headers), created["secret"])
+        # the device session passes the protected routes
+        status, _h, body = self.post("/api/comfy/action",
+                                     cookie=created["secret"],
+                                     payload={"action": "bogus"})
+        self.assertEqual(status, 400, body)
+        # one-time: a second exchange with the same code fails
+        status, _h, body = self.post("/api/auth/pair", payload={"code": code})
+        self.assertEqual(status, 401, body)
+
+    def test_expired_and_unknown_codes_are_401(self):
+        self.use_admin()
+        account, secret = auth.create_account("phone")
+        expired = auth.issue_pair_code(account["id"], secret, ttl=-1.0)
+        status, _h, body = self.post("/api/auth/pair",
+                                     payload={"code": expired})
+        self.assertEqual(status, 401, body)
+        status, _h, body = self.post("/api/auth/pair",
+                                     payload={"code": "never-issued"})
+        self.assertEqual(status, 401, body)
+        status, _h, _body = self.post("/api/auth/pair", payload={})
+        self.assertEqual(status, 400)  # missing code: a 400, not a failure
+
+    def test_code_never_reaches_the_logs(self):
+        # acceptance: the pair code (the URL-fragment secret) stays out of
+        # the server logs
+        self.use_admin()
+        _s, headers, _body = self.login(ADMIN)
+        admin_cookie = self.cookie_of(headers)
+        status, _h, body = self.post("/api/auth/tokens", cookie=admin_cookie,
+                                     payload={"name": "phone"})
+        self.assertEqual(status, 200)
+        code = json.loads(body)["pair_url"].split("#pair=", 1)[1]
+        with self.assertLogs("rig-web.app", level="INFO") as captured:
+            status, _h2, _body2 = self.post("/api/auth/pair",
+                                            payload={"code": code})
+        self.assertEqual(status, 200)
+        text = "\n".join(captured.output)
+        self.assertNotIn(code, text)
+
+    def test_revoked_account_pair_codes_die_too(self):
+        self.use_admin()
+        account, secret = auth.create_account("phone")
+        code = auth.issue_pair_code(account["id"], secret)
+        auth.revoke_account(account["id"])
+        status, _h, _body = self.post("/api/auth/pair", payload={"code": code})
+        self.assertEqual(status, 401)
+
+
+# ------------------------------------------------- device administration
+class DeviceAdminTests(AuthCase):
+    """The token list, instant revocation and the store shape."""
+
+    def test_list_has_no_secrets(self):
+        _id, secret, admin_cookie = self.create_device("phone")
+        status, _h, body = self.get("/api/auth/tokens", cookie=admin_cookie)
+        self.assertEqual(status, 200)
+        tokens = json.loads(body)["tokens"]
+        self.assertEqual(len(tokens), 1)
+        self.assertEqual(set(tokens[0]),
+                         {"id", "name", "created_at", "last_used_at"})
+        self.assertNotIn(secret, body.decode())
+        self.assertNotIn(ADMIN, body.decode())
+
+    def test_revoke_kills_the_cookie_immediately(self):
+        account_id, secret, admin_cookie = self.create_device("phone")
+        status, headers, _body = self.post("/api/auth/login",
+                                           payload={"token": secret})
+        self.assertEqual(status, 200)
+        device_cookie = self.cookie_of(headers)
+        status, _h, _body = self.post("/api/comfy/action", cookie=device_cookie,
+                                      payload={"action": "bogus"})
+        self.assertEqual(status, 400)  # works ...
+        status, _h, body = self.delete(f"/api/auth/tokens/{account_id}",
+                                       cookie=admin_cookie)
+        self.assertEqual(status, 200, body)
+        status, _h, body = self.post("/api/comfy/action", cookie=device_cookie,
+                                     payload={"action": "bogus"})
+        self.assertEqual(status, 401, body)  # ... dead after the revoke
+
+    def test_self_revoke_is_refused(self):
+        account_id, secret, _admin_cookie = self.create_device("phone")
+        status, headers, _body = self.post("/api/auth/login",
+                                           payload={"token": secret})
+        self.assertEqual(status, 200)
+        status, _h, body = self.delete(f"/api/auth/tokens/{account_id}",
+                                       cookie=self.cookie_of(headers))
+        self.assertEqual(status, 409)
+        self.assertIn("cannot revoke", json.loads(body)["error"])
+
+    def test_unknown_revoke_is_404(self):
+        self.use_admin()
+        _s, headers, _b = self.login(ADMIN)
+        status, _h, body = self.delete("/api/auth/tokens/deadbeef",
+                                       cookie=self.cookie_of(headers))
+        self.assertEqual(status, 404)
+        self.assertIn("not found", json.loads(body)["error"])
+
+    def test_logout_clears_the_cookie(self):
+        self.use_admin()
+        _s, headers, _b = self.login(ADMIN)
+        cookie = self.cookie_of(headers)
+        status, headers, _body = self.post("/api/auth/logout", cookie=cookie)
+        self.assertEqual(status, 200)
+        cleared = headers.get("set-cookie", "")
+        self.assertIn(f"{auth.COOKIE_NAME}=", cleared)
+        self.assertIn("Max-Age=0", cleared)
+        # and without a session logout itself needs one (not exempt)
+        status, _h, body = self.post("/api/auth/logout")
+        self.assertEqual(status, 401, body)
+
+    def test_store_is_0600_hashes_only(self):
+        self.use_admin()
+        account, secret = auth.create_account("phone")
+        mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.assertEqual(mode, 0o600)
+        raw = self.store.read_text(encoding="utf-8")
+        self.assertNotIn(secret, raw)  # never the plaintext
+        data = json.loads(raw)
+        stored = data["accounts"][account["id"]]
+        self.assertEqual(stored["secret_sha256"], auth.secret_sha256(secret))
+        self.assertNotIn("secret", stored)
+        self.assertEqual(stored["name"], "phone")
+
+    def test_create_requires_a_name(self):
+        self.use_admin()
+        _s, headers, _b = self.login(ADMIN)
+        cookie = self.cookie_of(headers)
+        for bad in ({}, {"name": ""}, {"name": "   "}, {"name": 42},
+                    {"name": "x" * 65}):
+            with self.subTest(bad=bad):
+                status, _h, body = self.post("/api/auth/tokens", cookie=cookie,
+                                             payload=bad)
+                self.assertEqual(status, 400, body)
+
+
+# ------------------------------------------------- rate limiting
+class RateLimitTests(AuthCase):
+    """>10 failures per minute per IP: the 11th failure IS the 429, and the
+    block lasts 60 s even for a correct credential."""
+
+    IP = ("127.0.0.2", 5555)  # loopback is always allowed; a distinct IP
+    # keeps the per-IP counter separate from the default test peer
+
+    def test_login_rate_limit(self):
+        self.use_admin()
+        for i in range(10):
+            status, _h, _b = self.login("wrong", peer=self.IP)
+            self.assertEqual(status, 401, f"failure {i + 1}")
+        status, _h, body = self.login("wrong", peer=self.IP)
+        self.assertEqual(status, 429, body)  # the 11th failure: 429
+        status, _h, body = self.login(ADMIN, peer=self.IP)
+        self.assertEqual(status, 429, body)  # blocked even with the truth
+        # another IP is untouched
+        status, _h, _b = self.login(ADMIN)
+        self.assertEqual(status, 200)
+
+    def test_pair_rate_limit(self):
+        self.use_admin()
+        for _ in range(10):
+            status, _h, _b = self.post("/api/auth/pair",
+                                       payload={"code": "bad"}, peer=self.IP)
+            self.assertEqual(status, 401)
+        status, _h, body = self.post("/api/auth/pair",
+                                     payload={"code": "bad"}, peer=self.IP)
+        self.assertEqual(status, 429, body)
+
+    def test_success_clears_the_counter(self):
+        self.use_admin()
+        for _ in range(5):
+            self.login("wrong", peer=self.IP)
+        status, _h, _b = self.login(ADMIN, peer=self.IP)
+        self.assertEqual(status, 200)  # the success clears the misses ...
+        for _ in range(10):
+            status, _h, _b = self.login("wrong", peer=self.IP)
+            self.assertEqual(status, 401)  # ... so 10 fresh misses stay 401
+
+
+# ------------------------------------------------- exempt list + guard
+class ExemptAndGuardTests(AuthCase):
+    """The named exemptions are a frozen, commented set; the route guard
+    walks app.routes so a new mutation route can never slip through."""
+
+    def test_exempt_list_is_pinned(self):
+        self.assertEqual(
+            middleware.AUTH_EXEMPT_PATHS,
+            frozenset({"/api/auth/login",   # the credential IS the body
+                       "/api/auth/pair",    # the pair code IS the credential
+                       "/ws/log"}))         # read-only engine log stream
+        self.assertEqual(middleware.AUTH_PROTECTED_GET_PREFIXES,
+                         ("/api/auth/tokens",))
+
+    def test_auth_required_predicate(self):
+        f = middleware.auth_required
+        self.assertTrue(f("/api/power", "POST"))
+        self.assertTrue(f("/api/settings", "PUT"))
+        self.assertTrue(f("/api/auth/tokens", "GET"))    # protected prefix
+        self.assertTrue(f("/ws/term"))                    # WS: deny by default
+        self.assertFalse(f("/api/auth/login", "POST"))
+        self.assertFalse(f("/api/auth/pair", "POST"))
+        self.assertFalse(f("/ws/log"))
+        self.assertFalse(f("/api/state", "GET"))
+        self.assertFalse(f("/api/state", "HEAD"))
+
+    def test_route_guard_covers_every_mutation_route(self):
+        # walk the real route table: every mutation route and every WebSocket
+        # route must be middleware-protected or in the named exempt list —
+        # a new dangerous route can never pass unnoticed (plan section 7)
+        protected: list[tuple[str, str]] = []
+        exempt: list[tuple[str, str]] = []
+        for route in app_module.api.routes:
+            if isinstance(route, APIWebSocketRoute):
+                entry = ("WS", route.path)
+                self.assertTrue(
+                    middleware.auth_required(route.path)
+                    or route.path in middleware.AUTH_EXEMPT_PATHS,
+                    f"unprotected WebSocket route: {route.path}")
+            elif isinstance(route, APIRoute):
+                mutated = False
+                for method in sorted(route.methods or ()):
+                    if method not in ("POST", "PUT", "PATCH", "DELETE"):
+                        continue
+                    mutated = True
+                    entry = (method, route.path)
+                    ok = (True
+                          if route.path in middleware.AUTH_EXEMPT_PATHS
+                          else middleware.auth_required(route.path, method))
+                    self.assertTrue(
+                        ok, f"mutation route escaped the middleware: "
+                            f"{method} {route.path}")
+                if not mutated:
+                    continue  # a read-only route: open by design
+            else:
+                continue  # Mount (static files) and friends
+            (exempt if route.path in middleware.AUTH_EXEMPT_PATHS
+             else protected).append(entry)
+        # the guard sees a substantial table, including the known dangerous
+        # ones (a renamed route must show up here, not vanish)
+        self.assertGreaterEqual(len(protected), 15)
+        self.assertIn(("POST", "/api/power"), protected)
+        self.assertIn(("PUT", "/api/settings"), protected)
+        self.assertIn(("POST", "/api/stats/reset"), protected)
+        self.assertIn(("DELETE", "/api/auth/tokens/{token_id}"), protected)
+        self.assertIn(("WS", "/ws/term"), protected)
+        # the exempt entries are exactly the three frozen ones, and each one
+        # maps to a real route — nothing stale, nothing extra
+        self.assertEqual(set(exempt), {
+            ("POST", "/api/auth/login"),
+            ("POST", "/api/auth/pair"),
+            ("WS", "/ws/log")})
+
+
+# ------------------------------------------------- settings section wiring
+class SettingsIntegrationTests(AuthCase):
+    """The four new config variables are deployment-level spec entries:
+    locked (PUT answers 400 with the reason), static, and the admin token
+    value is masked — the settings section is open within the LAN, so the
+    credential must never render there (plan 2026-12-25 secrets rule)."""
+
+    NEW_KEYS = ("RIG_WEB_AUTH_ADMIN_TOKEN", "RIG_WEB_AUTH_SESSION_DAYS",
+                "RIG_WEB_TLS_CERT", "RIG_WEB_TLS_KEY")
+
+    def test_new_keys_are_locked_spec_entries(self):
+        status, _h, body = self.get("/api/settings")
+        self.assertEqual(status, 200)
+        items = {it["key"]: it for it in json.loads(body)["items"]}
+        expected_types = {"RIG_WEB_AUTH_ADMIN_TOKEN": "str",
+                          "RIG_WEB_AUTH_SESSION_DAYS": "int",
+                          "RIG_WEB_TLS_CERT": "str",
+                          "RIG_WEB_TLS_KEY": "str"}
+        for key in self.NEW_KEYS:
+            with self.subTest(key=key):
+                self.assertIn(key, items)
+                it = items[key]
+                self.assertFalse(it["editable"])
+                self.assertEqual(it["apply"], "static")
+                self.assertTrue(it["locked_reason"])
+                self.assertEqual(it["type"], expected_types[key])
+
+    def test_put_new_keys_is_rejected_as_locked(self):
+        # authorization disabled: the PUT itself is open, but the locked
+        # keys are refused by the handler and nothing persists
+        for key in self.NEW_KEYS:
+            with self.subTest(key=key):
+                status, _h, body = self.put("/api/settings",
+                                            payload={"values": {key: "x"}})
+                self.assertEqual(status, 400, body)
+                self.assertIn(key, json.loads(body)["error"])
+
+    def test_admin_token_is_masked_in_get_settings(self):
+        self.use_admin()
+        with mock.patch.dict(os.environ, {"RIG_WEB_AUTH_ADMIN_TOKEN": ADMIN}):
+            status, _h, body = self.get("/api/settings")  # open GET
+        self.assertEqual(status, 200)
+        self.assertNotIn(ADMIN, body.decode())  # never leaves the process
+        items = {it["key"]: it for it in json.loads(body)["items"]}
+        it = items["RIG_WEB_AUTH_ADMIN_TOKEN"]
+        self.assertEqual(it["value"], "********")
+        self.assertEqual(it["source"], "env")  # the source still says set
+        # an untouched neighbour keeps its plain default
+        self.assertEqual(items["RIG_WEB_TLS_CERT"]["value"], "")
+
+    def test_put_new_keys_with_a_session_is_locked_too(self):
+        # with authorization on the mutation needs the session; with it the
+        # locked rejection is the handler's, not the middleware's
+        self.use_admin()
+        _s, headers, _b = self.login(ADMIN)
+        cookie = self.cookie_of(headers)
+        status, _h, body = self.put("/api/settings", cookie=cookie,
+                                    payload={"values":
+                                             {"RIG_WEB_TLS_KEY": "/x"}})
+        self.assertEqual(status, 400, body)
+        self.assertIn("RIG_WEB_TLS_KEY", json.loads(body)["error"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

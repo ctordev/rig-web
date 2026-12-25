@@ -68,6 +68,17 @@ RIG_PYTHON=python3
 # sit inside it, or contain it (the two rsync targets have to stay disjoint).
 COMFY_DIR=
 
+# TLS (HTTPS on the application port, plan 2026-12-25): 1 — deploy.sh
+# generates a local CA and a rig leaf certificate in <rig-dir>/data/tls/ on
+# the rig (the CA is generated once and NEVER regenerated; only the leaf is
+# reissued), writes the RIG_WEB_TLS_CERT/RIG_WEB_TLS_KEY lines into
+# /etc/rig-web.env (sudo -n, with a .bak, idempotent) and the health-check
+# switches to https with --cacert. The step runs before the unit restart;
+# without sudo -n it prints the manual instruction and continues. Empty/0 —
+# HTTP as before (dev, fake, old deploys). Any other value fails fast.
+# Details and rollback: deploy/README.md, the "Авторизация и TLS" section.
+# RIG_WEB_TLS=1
+
 # ssh options: BatchMode (never hang on a password prompt), timeouts,
 # keep-alive; you can add -i key here. deploy.sh adds a missing
 # BatchMode/ConnectTimeout itself.
