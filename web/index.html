@@ -36,19 +36,50 @@
       }
     </script>
     <script>
-      // content-width preset before the first paint: the saved choice, else
-      // full. Mirrors views/widthPrefs.ts / the "rig-web.width" key so a
-      // narrow preset never flashes full-width on reload. The inline
-      // whitelist must stay in sync with WIDTH_PRESETS there; "full" (the
-      // default) leaves the attribute absent.
+      // content-width before the first paint: the effective preset of the
+      // app's INITIAL tab, else full. Mirrors views/widthPrefs.ts and the
+      // storage keys: "rig-web.widths" (a JSON object — the "global" default
+      // plus per-tab overrides) with the legacy "rig-web.width" as the
+      // fallback while the new key is absent; "rigweb.tab" holds the restored
+      // initial tab (mirrored from loadTab in App.tsx). The inline whitelist
+      // must stay in sync with WIDTH_PRESETS there; "full" (the default)
+      // leaves the attribute absent.
       try {
-        var w = localStorage.getItem("rig-web.width");
-        if (w === "960" || w === "1200" || w === "1440" || w === "1920" ||
-            w === "2560" || w === "3440" || w === "3840") {
-          document.documentElement.dataset.width = w;
+        // the two gates: "valid stored preset" (the whole whitelist, "full"
+        // included — what the document entries may carry) and "sets the
+        // attribute" (the px values only; "full" leaves it absent)
+        var ok = function (v) {
+          return v === "960" || v === "1200" || v === "1440" || v === "1920" ||
+            v === "2560" || v === "3440" || v === "3840";
+        };
+        var okAll = function (v) {
+          return ok(v) || v === "full";
+        };
+        var doc = null;
+        try { doc = JSON.parse(localStorage.getItem("rig-web.widths")); } catch (e) { doc = null; }
+        var g = "full";
+        var ov = {};
+        if (doc !== null && typeof doc === "object" && !Array.isArray(doc)) {
+          if (okAll(doc.global)) g = doc.global;
+          for (var k in doc) {
+            if (k !== "global" && okAll(doc[k])) ov[k] = doc[k];
+          }
+        } else {
+          // the legacy key: read-only fallback while "rig-web.widths" is absent
+          var legacy = null;
+          try { legacy = localStorage.getItem("rig-web.width"); } catch (e) {}
+          if (okAll(legacy)) g = legacy;
         }
+        // the initial tab, mirrored from loadTab in App.tsx (the "rigweb.tab"
+        // key); anything else lands on the dashboard
+        var tab = null;
+        try { tab = localStorage.getItem("rigweb.tab"); } catch (e) {}
+        if (tab !== "models" && tab !== "strata" && tab !== "stats" &&
+            tab !== "comfy" && tab !== "server" && tab !== "settings") tab = "dashboard";
+        var eff = okAll(ov[tab]) ? ov[tab] : g;
+        if (ok(eff)) document.documentElement.dataset.width = eff;
       } catch (e) {
-        /* storage blocked: full width, the default */
+        /* storage blocked or unreadable: full width, the default */
       }
     </script>
   </head>

@@ -438,11 +438,12 @@ span.hint {
 }
 
 /* content-width presets («Интерфейс» section of the settings tab): the
-   data-width attribute on <html> caps the shared view wrapper for every
-   tab except Settings (it has its own fixed reading-width cap). "full"
-   (the default) leaves the attribute absent — today's unconstrained
-   layout. Every value rule mirrors a whitelist entry in
-   views/widthPrefs.ts; nothing else can reach them. max-width is inert
+   data-width attribute on <html> carries the effective width of the ACTIVE
+   tab (its per-tab override wins over the global preset) and caps the
+   shared view wrapper for every tab except Settings (it has its own fixed
+   reading-width cap). "full" (the default) leaves the attribute absent —
+   today's unconstrained layout. Every value rule mirrors a whitelist entry
+   in views/widthPrefs.ts; nothing else can reach them. max-width is inert
    below the preset value, so narrow screens keep the current layout. */
 html[data-width] .view {
   width: 100%;
@@ -3475,8 +3476,8 @@ select.field {
   margin-inline: auto;
 }
 
-/* «Интерфейс» section: the label + the preset ladder, the muted explanation
-   below; the row wraps on narrow screens */
+/* «Интерфейс» section: the global preset row, one override row per nav tab,
+   the muted explanation below; the rows wrap on narrow screens */
 .settings-iface {
   display: flex;
   flex-direction: column;
@@ -3500,6 +3501,14 @@ select.field {
 .settings-iface-seg {
   flex-wrap: wrap;
   margin-left: 0;
+}
+
+/* per-tab rows: the label column keeps a minimum width so the selects line
+   up in one column; below that the row wraps like the global row above. The
+   select itself rides the shared .field styling (select.field already sizes
+   itself to the longest option) — the class is a stable hook, not a rule. */
+.settings-iface-tab .settings-iface-label {
+  min-width: 160px;
 }
 
 /* toolbar above the category cards: the unsaved-changes badge and the save

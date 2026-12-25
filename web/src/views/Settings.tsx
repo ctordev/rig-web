@@ -10,8 +10,9 @@
 // server rules); the save sends only the dirty keys and re-fetches the list
 // afterwards — the server stays the truth for sources, defaults and the
 // applied/restart split. At the top of the view sits the «Интерфейс» card:
-// the client-side content-width preset for the other tabs (widthPrefs.ts),
-// applied immediately — not part of the server section.
+// the client-side content-width presets — the global default plus optional
+// per-tab overrides (widthPrefs.ts), applied immediately — not part of the
+// server section.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -33,10 +34,13 @@ import {
   type SettingError,
 } from "./settingsLogic";
 import {
-  applyWidth,
-  loadStoredWidth,
+  applyWidthForTab,
+  loadWidths,
+  saveWidths,
+  tabWidthInput,
   WIDTH_PRESETS,
   type WidthPref,
+  type WidthsState,
 } from "./widthPrefs";
 
 // the validation codes of settingsLogic map to dictionary keys here — the
@@ -237,7 +241,16 @@ function SettingRow({ item, draft, editing, onEdit, onDone, onReset, onDraft }: 
   );
 }
 
-export function Settings() {
+export interface SettingsProps {
+  /** the active tab id: a width change re-applies the effective preset for it */
+  activeTab: string;
+  /** the nav tabs in display order (App owns the list, comfy included — the
+   *  same list the navigation renders); the settings tab itself is excluded
+   *  from the width rows here */
+  widthTabs: { id: string; labelKey: string }[];
+}
+
+export function Settings({ activeTab, widthTabs }: SettingsProps) {
   // the subscription re-renders the whole view on a language switch; every
   // label below resolves through t() at render time
   useLang();
@@ -248,10 +261,23 @@ export function Settings() {
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [toast, setToast] = useState<SettingsSaveResponse | null>(null);
-  // the «Интерфейс» section is client-side only: the preset applies to
-  // <html> immediately and survives reloads through localStorage
-  // (widthPrefs.ts), independently of the settings API below
-  const [width, setWidth] = useState<WidthPref>(() => loadStoredWidth());
+  // the «Интерфейс» section is client-side only: the global preset and the
+  // per-tab overrides apply to <html> immediately and survive reloads
+  // through localStorage (widthPrefs.ts), independently of the settings API
+  const [widths, setWidths] = useState<WidthsState>(() => loadWidths());
+
+  /** one write path for every width control: persist the partial, then keep
+   *  the data-width attribute in sync with the effective preset of the
+   *  active tab (a per-tab override becomes visible when that tab is opened —
+   *  App re-applies it on every switch) */
+  const changeWidth = useCallback(
+    (partial: Record<string, WidthPref | null>) => {
+      const next = saveWidths(partial);
+      setWidths(next);
+      applyWidthForTab(next, activeTab);
+    },
+    [activeTab],
+  );
 
   const { load } = useGuardedFetch(async (signal, isCurrent) => {
     try {
@@ -339,15 +365,40 @@ export function Settings() {
                 <button
                   key={p}
                   type="button"
-                  className={`seg-btn${width === p ? " seg-btn-active" : ""}`}
-                  aria-pressed={width === p}
-                  onClick={() => setWidth(applyWidth(p))}
+                  className={`seg-btn${widths.global === p ? " seg-btn-active" : ""}`}
+                  aria-pressed={widths.global === p}
+                  onClick={() => changeWidth({ global: p })}
                 >
                   {p === "full" ? t("settings.widthFull") : `${p} px`}
                 </button>
               ))}
             </div>
           </div>
+          {/* one row per nav tab except Settings (fixed reading width, no
+              override): each tab optionally overrides the global preset,
+              the default option inherits it. The comfy row appears exactly
+              where the daemon is installed — App passes the same list the
+              navigation renders. */}
+          {widthTabs
+            .filter((item) => item.id !== "settings")
+            .map((item) => (
+              <div className="settings-iface-row settings-iface-tab" key={item.id}>
+                <span className="settings-iface-label">{t(item.labelKey)}</span>
+                <select
+                  className="field settings-iface-select"
+                  value={widths.overrides[item.id] ?? ""}
+                  onChange={(e) => changeWidth({ [item.id]: tabWidthInput(e.target.value) })}
+                  aria-label={t("settings.widthTabAria", { tab: t(item.labelKey) })}
+                >
+                  <option value="">{t("settings.widthInherit")}</option>
+                  {WIDTH_PRESETS.map((p) => (
+                    <option key={p} value={p}>
+                      {p === "full" ? t("settings.widthFull") : `${p} px`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
           <div className="settings-help">{t("settings.widthHint")}</div>
         </div>
       </Card>

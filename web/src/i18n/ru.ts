@@ -565,13 +565,16 @@ const ru = {
   // the server's own texts (locked_reason, the 400 error bodies) are English
   // and pass through untouched — they are documentation of the deployment
   // «Интерфейс» section at the top of the tab: the client-side content-width
-  // preset for the other tabs (localStorage rig-web.width), applied
-  // immediately — not a server setting
+  // presets — the global default plus per-tab overrides (localStorage
+  // rig-web.widths; the legacy rig-web.width is the read-only fallback),
+  // applied immediately — not a server setting
   "settings.ifaceSection": "Интерфейс",
-  "settings.widthLabel": "Ширина содержимого других вкладок",
-  "settings.widthAria": "Пресет ширины содержимого",
+  "settings.widthLabel": "Все вкладки (по умолчанию)",
+  "settings.widthAria": "Пресет ширины содержимого для всех вкладок",
   "settings.widthFull": "вся ширина",
-  "settings.widthHint": "Применяется к вкладкам, кроме «Настроек». Хранится в этом браузере и применяется сразу — это не серверная настройка.",
+  "settings.widthInherit": "как «Все вкладки»",
+  "settings.widthTabAria": "Ширина вкладки {tab}",
+  "settings.widthHint": "Общий пресет применяется ко всем вкладкам, кроме «Настроек» — она всегда рендерится с фиксированной шириной чтения. Любая вкладка может переопределить общий пресет; по умолчанию вкладка наследует его. Выбор хранится в этом браузере и применяется сразу — это не серверная настройка.",
   "settings.categories.engine": "Движок",
   "settings.categories.paths": "Пути",
   "settings.categories.timing": "Тайминги",

@@ -16,6 +16,7 @@ import { toggleTheme, useTheme } from "./theme";
 import { cycleLang, langInfo, t, useLang } from "./i18n";
 import { TipLayer } from "./components/ui";
 import { VpnToggle } from "./components/VpnToggle";
+import { applyWidthForTab, loadWidths } from "./views/widthPrefs";
 import { Dashboard } from "./views/Dashboard";
 import { Models } from "./views/Models";
 import { Strata } from "./views/Strata";
@@ -186,6 +187,12 @@ export default function App() {
   useEffect(() => {
     saveTab(tab);
   }, [tab]);
+  // <html data-width> carries the effective width preset of the ACTIVE tab
+  // (per-tab override included): re-apply on every switch; the pre-paint
+  // script in index.html already covered the initial tab
+  useEffect(() => {
+    applyWidthForTab(loadWidths(), tab);
+  }, [tab]);
 
   // expose the topbar height as --topbar-h (measured, not hardcoded): the
   // Models tab sizes its panels against it; a fixed px drifts with zoom
@@ -246,6 +253,11 @@ export default function App() {
     if (tab === "comfy" && comfyOn === false) setTab("dashboard");
   }, [tab, comfyOn]);
 
+  // the nav list in display order: the ComfyUI tab exists only where the
+  // daemon is installed. The settings width rows reuse the same list, so a
+  // tab never appears in one place and not the other.
+  const navTabs = comfyOn === true ? [...TABS.slice(0, 3), COMFY_TAB, ...TABS.slice(3)] : TABS;
+
   // no explicit type arguments: the snapshot overload types the ring buffer as
   // HistoryPoint[] and `latest` as the full StateSnapshot
   const sse = useSSE("/api/events", {
@@ -289,7 +301,7 @@ export default function App() {
         </div>
 
         <nav className="nav">
-          {(comfyOn === true ? [...TABS.slice(0, 3), COMFY_TAB, ...TABS.slice(3)] : TABS).map((item) => (
+          {navTabs.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -397,7 +409,7 @@ export default function App() {
                 <Server />
               </Suspense>
             )}
-            {tab === "settings" && <Settings />}
+            {tab === "settings" && <Settings activeTab={tab} widthTabs={navTabs} />}
           </ChunkErrorBoundary>
         </div>
       </main>
