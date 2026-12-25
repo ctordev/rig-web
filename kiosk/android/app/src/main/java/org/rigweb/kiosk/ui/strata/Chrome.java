@@ -31,6 +31,12 @@ public interface Chrome {
     void drawHintPill(Canvas canvas, float ix, float rightX,
                       String[] lines, float top);
 
+    /** One-line hint pill: the same geometry as {@link #drawHintPill}
+     *  for a single line, taking the text directly so a one-line caller
+     *  never builds a String[] per frame. */
+    void drawHintPillLine(Canvas c, float ix, float rightX,
+                          CharSequence line, float top);
+
     /** Left-anchored badge pill; returns its width. */
     float drawBadgeLeft(Canvas canvas, CharSequence text, int color,
                         float xLeft, float cy);

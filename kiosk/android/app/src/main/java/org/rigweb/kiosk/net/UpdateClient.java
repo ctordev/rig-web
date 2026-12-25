@@ -263,8 +263,16 @@ public final class UpdateClient {
         Log.i(TAG, "update v" + release.code
                 + (already ? " already staged" : " staged"));
         notifyState(STATE_AVAILABLE, release.name);
+        // The installer decision follows WHERE the staged copy lives,
+        // not whether /sdcard happens to be writable right now (finding
+        // 31): an already-staged APK is never re-staged, so a cache copy
+        // must reach the user-mode installer even when /sdcard turned
+        // writable since, and an /sdcard copy must never open it. Fresh
+        // staging decides by the path stageApk returned; its sidecar is
+        // written last, so stagedIn(ext, ...) agrees on the next tick.
         boolean rootPath = already
-                ? Environment.getExternalStorageDirectory().canWrite()
+                ? stagedIn(Environment.getExternalStorageDirectory(),
+                        release.code, base)
                 : staged.getAbsolutePath().startsWith(
                         Environment.getExternalStorageDirectory()
                                 .getAbsolutePath());

@@ -168,9 +168,13 @@ public final class RigClient {
      *  equals() on the raw string is a memcmp, far cheaper than parsing on
      *  the weak poll thread. The contract is unchanged — the callbacks still
      *  fire on every successful poll (MonitorView dedupes on ts anyway).
-     *  Only the single poll worker reads/writes these. */
-    private String lastRawBody;
-    private Snapshot lastSnapshot;
+     *  Written by the poll worker and read by the next one — a worker
+     *  that survived stop() can still write here until its generation
+     *  check drops it: the race is harmless (reference writes are
+     *  atomic, the callbacks stay suppressed), volatile makes the
+     *  cross-worker hand-off explicit (finding 34). */
+    private volatile String lastRawBody;
+    private volatile Snapshot lastSnapshot;
 
     // ------------------------------------------------------------- lifecycle
 

@@ -188,7 +188,6 @@ public final class RecentReqPanel {
                      String strRecentShown) {
         float innerPad = geo.innerPad;
         float borderW = geo.borderW;
-        float u = geo.u;
         pBorder.setColor(theme.border); // slot cells re-color it per frame
         pBorder.setStrokeWidth(borderW);
         Draw.card(canvas, pCard, pBorder, rcX, rcY, rcW, rcH, geo.cardR,
@@ -369,20 +368,12 @@ public final class RecentReqPanel {
         }
         pBorder.setColor(theme.border);
 
-        // the «показаны последние 10…» pill (web div.hint, dynamic)
+        // the «показаны последние 10…» pill (web div.hint, dynamic):
+        // the shared one-line Chrome pill (finding 36 — same geometry
+        // as drawHintPill, no String[] built per frame)
         if (strRecentShown != null) {
-            float padY = Math.max(3f, 4f * u);
-            float pillH = mHintLineH + 2 * padY;
-            pSoftFill.setColor(theme.card2);
-            Draw.roundRect(canvas, pSoftFill,
-                    ix, rcShownTop - Math.max(2f, 3f * u),
-                    rightX, rcShownTop + pillH, 6f * u, 6f * u);
-            pText.setColor(theme.textFaint);
-            pText.setTextSize(geo.fTiny);
-            pText.setTypeface(ScreenFonts.regular());
-            Draw.text(canvas, pText, strRecentShown,
-                    ix + Math.max(7f, 9f * u),
-                    rcShownTop + padY + geo.fTiny * 0.9f);
+            chrome.drawHintPillLine(canvas, ix, rightX, strRecentShown,
+                    rcShownTop);
         }
         chrome.drawHintPill(canvas, ix, rightX, rcHintLines, rcHintTop);
     }

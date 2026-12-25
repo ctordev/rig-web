@@ -247,7 +247,7 @@ public class SettingsView extends FrameLayout
     }
 
     private static String caps(String s) {
-        return s.toUpperCase();
+        return s.toUpperCase(java.util.Locale.ROOT);
     }
 
     /**

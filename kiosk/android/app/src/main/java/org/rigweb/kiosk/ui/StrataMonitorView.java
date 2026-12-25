@@ -1407,6 +1407,23 @@ public class StrataMonitorView extends View implements Chrome {
         }
     }
 
+    /** One-line variant of {@link #drawHintPill} (finding 36): the same
+     *  geometry with the text passed directly, so a caller with a single
+     *  line never builds a String[] per frame. */
+    @Override
+    public void drawHintPillLine(Canvas canvas, float ix, float rightX,
+                                 CharSequence line, float top) {
+        float padY = Math.max(3f, 4f * u);
+        pSoftFill.setColor(theme.card2);
+        Draw.roundRect(canvas, pSoftFill, ix, top - Math.max(2f, 3f * u),
+                rightX, top + slHintLineH + 2 * padY, 6f * u, 6f * u);
+        pText.setColor(theme.textFaint);
+        pText.setTextSize(fTiny);
+        pText.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pText, line, ix + Math.max(7f, 9f * u),
+                top + padY + fTiny * 0.9f);
+    }
+
 
     /** Web .badge pill: soft tone background, bold text, no dot, no border
      *  (ui.tsx Badge; the tones map to soft --green/--amber/--red/--card-2).

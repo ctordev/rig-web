@@ -82,6 +82,13 @@ public final class ScriptDeployer {
      *  non-zero exit (see runSu). */
     static final long SU_TIMEOUT_MS = 120_000L;
 
+    /** Upper bound of the su output accumulation (finding 35): the
+     *  refusal only ever shows the first 300 characters, so the read
+     *  keeps at most this many bytes and drains the rest of the stream
+     *  into nowhere — a full pipe would stall su and waitFor until the
+     *  watchdog destroys the process. */
+    static final int SU_OUTPUT_MAX_BYTES = 64 * 1024;
+
     public interface Callback {
         /**
          * Called on the main thread. {@code changed} is true when su ran
@@ -342,11 +349,22 @@ public final class ScriptDeployer {
      *  alive after {@link #SU_TIMEOUT_MS} is destroyed and reported as
      *  a failure, so a hung SuperSU prompt cannot block the
      *  SYNC_LOCK-serialised deploy path forever; the success path and
-     *  the Result shape are unchanged. */
+     *  the Result shape are unchanged.
+     *
+     *  <p>Residual risk of the timeout path (finding 33, documented
+     *  without a code change): destroy() on AOSP 4.4 SIGKILLs only the
+     *  direct su child. An su that forked a grandchild holding the
+     *  inherited stdout would keep the output read below blocked even
+     *  after the destroy — theoretical and device-dependent; API 19
+     *  has no portable way to kill the whole process group.</p> */
     static Result runSu(String command) {
         Process p = null;
+        // Declared outside the try so the finally below can end the
+        // watchdog's sleep even when the su sequence failed early.
+        Thread watchdog = null;
         // Set by the watchdog right before it destroys a process that
-        // outlived SU_TIMEOUT_MS; read after waitFor/readAll return.
+        // outlived SU_TIMEOUT_MS; read after the output read and
+        // waitFor return.
         final AtomicBoolean timedOut = new AtomicBoolean(false);
         try {
             p = new ProcessBuilder("su", "-c", command)
@@ -358,8 +376,8 @@ public final class ScriptDeployer {
             // a sleeping thread that checks the exit once after
             // SU_TIMEOUT_MS — exitValue() throws while the process
             // still runs. destroy() kills it, which closes its pipes:
-            // a readAll() blocked on the hung process unblocks too.
-            Thread watchdog = new Thread(new Runnable() {
+            // a readBounded() blocked on the hung process unblocks too.
+            watchdog = new Thread(new Runnable() {
                 @Override
                 public void run() {
                     try {
@@ -377,7 +395,12 @@ public final class ScriptDeployer {
             }, "su-watchdog");
             watchdog.setDaemon(true);
             watchdog.start();
-            String out = new String(readAll(p.getInputStream()),
+            // Bounded accumulation (finding 35): the refusal only ever
+            // shows the first 300 characters, so the su output must not
+            // grow the heap without limit; the stream keeps draining
+            // past the cap (see readBounded).
+            String out = new String(
+                    readBounded(p.getInputStream(), SU_OUTPUT_MAX_BYTES),
                     Charset.forName("UTF-8")).trim();
             if (out.length() > 300) {
                 out = out.substring(0, 300);
@@ -401,6 +424,16 @@ public final class ScriptDeployer {
                 return suTimedOut("");
             }
             return new Result(false, false, "su: " + e);
+        } finally {
+            // End the watchdog's sleep as soon as the su sequence
+            // returns (finding 32): the sleeping daemon thread would
+            // otherwise hold the Process reference for the full
+            // SU_TIMEOUT_MS. By now the process is either dead
+            // (waitFor returned) or already destroyed (catch path), so
+            // the interrupt only ever skips a redundant action.
+            if (watchdog != null) {
+                watchdog.interrupt();
+            }
         }
     }
 
@@ -421,6 +454,37 @@ public final class ScriptDeployer {
             int n;
             while ((n = in.read(chunk)) > 0) {
                 buf.write(chunk, 0, n);
+            }
+            return buf.toByteArray();
+        } finally {
+            try {
+                in.close();
+            } catch (IOException ignored) {
+                // read already finished or failed: nothing to salvage
+            }
+        }
+    }
+
+    /** readAll with a bounded accumulation (finding 35): at most
+     *  {@code maxBytes} are kept, everything past the cap is still read
+     *  and discarded so the pipe never fills up — a blocked su writer
+     *  would stall the process and waitFor until the watchdog destroys
+     *  it. The stream is closed like readAll's. Used for the su output
+     *  only; the asset reads keep the unbounded readAll (they need
+     *  every byte). */
+    private static byte[] readBounded(InputStream in, int maxBytes)
+            throws IOException {
+        try {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] chunk = new byte[4096];
+            int kept = 0;
+            int n;
+            while ((n = in.read(chunk)) > 0) {
+                int take = Math.min(n, maxBytes - kept);
+                if (take > 0) {
+                    buf.write(chunk, 0, take);
+                    kept += take;
+                }
             }
             return buf.toByteArray();
         } finally {
