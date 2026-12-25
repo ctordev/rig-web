@@ -5,7 +5,9 @@
 // locked_reason in a tooltip. Every row also carries a muted per-key help
 // line (settings.help.<ENV_NAME> in the dictionaries): what the key does,
 // why it exists, its units — always visible, because the units must be
-// readable at a glance and touch devices cannot hover. Editing is
+// readable at a glance and touch devices cannot hover. Each row stacks
+// vertically — key + badges, value/editor, help — so a tall help text never
+// leaves a short value hanging opposite it. Editing is
 // click-to-edit per row with inline validation (settingsLogic mirrors the
 // server rules); the save sends only the dirty keys and re-fetches the list
 // afterwards — the server stays the truth for sources, defaults and the
@@ -132,7 +134,8 @@ function SettingRow({ item, draft, editing, onEdit, onDone, onReset, onDraft }: 
 
   return (
     <div className={`settings-row${dirty ? " settings-row-dirty" : ""}`}>
-      <div className="settings-keycell">
+      {/* line 1: the key and its badges share one inline row */}
+      <div className="settings-keyrow">
         <div className="settings-key mono">{item.key}</div>
         <div className="settings-badges">
           <Badge tone={SOURCE_TONES[item.source] ?? "dim"}>
@@ -156,8 +159,8 @@ function SettingRow({ item, draft, editing, onEdit, onDone, onReset, onDraft }: 
             </span>
           )}
         </div>
-        {help !== helpKey && <div className="settings-help">{help}</div>}
       </div>
+      {/* line 2: the value (display mode) or the editor */}
       <div className="settings-valcell">
         {editing ? (
           <div className="settings-edit">
@@ -237,6 +240,8 @@ function SettingRow({ item, draft, editing, onEdit, onDone, onReset, onDraft }: 
           </div>
         )}
       </div>
+      {/* line 3: the help hint — full row width under the value */}
+      {help !== helpKey && <div className="settings-help">{help}</div>}
     </div>
   );
 }

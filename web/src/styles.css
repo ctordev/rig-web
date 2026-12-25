@@ -3533,13 +3533,15 @@ select.field {
   flex-direction: column;
 }
 
-/* one row per setting: key + badges left, value / edit right */
+/* one setting per row, stacked top to bottom — key + badges on line 1, the
+   value / edit control on line 2, the help hint on line 3. The single column
+   keeps short values from floating opposite tall help texts (the old
+   two-column split did) and degrades to phones without media queries */
 .settings-row {
-  display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
-  gap: 4px 16px;
-  align-items: start;
-  padding: 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 0;
   border-top: 1px solid var(--border-soft);
 }
 
@@ -3554,11 +3556,14 @@ select.field {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
-.settings-keycell {
+/* line 1: the key and its badges share one inline row; a long key wraps
+   inside its own item and the badges drop below it instead of squeezing */
+.settings-keyrow {
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 5px;
+  align-items: center;
+  gap: 4px 10px;
+  flex-wrap: wrap;
 }
 
 .settings-key {
@@ -3574,11 +3579,10 @@ select.field {
   flex-wrap: wrap;
 }
 
-/* the per-key help line under the badges: what the key does, why it exists,
-   its units — muted and compact so it never competes with the value column
-   (the row grid stays key-cell | value-cell, align-items: start; the line
-   grows the key cell only). Not the .hint class: div.hint carries the
-   raised card surface, the help line stays plain text */
+/* the per-key help line — line 3 of the row, full width under the value:
+   what the key does, why it exists, its units — muted and compact so the
+   value stays the loudest text in the row. Not the .hint class: div.hint
+   carries the raised card surface, the help line stays plain text */
 .settings-help {
   color: var(--text-faint);
   font-size: 12px;
@@ -3647,10 +3651,12 @@ select.field {
   flex-wrap: wrap;
 }
 
+/* the stacked row gives the editor the full width: the input grows to a
+   comfortable cap instead of the old half-column 340 px */
 .settings-input {
-  flex: 1 1 180px;
+  flex: 1 1 220px;
   min-width: 0;
-  max-width: 340px;
+  max-width: 480px;
 }
 
 .settings-input-err,
@@ -3674,11 +3680,4 @@ select.field {
 .settings-bounds {
   flex-basis: 100%;
   margin-top: 0;
-}
-
-/* phones: the key column stacks above the value column */
-@media (max-width: 700px) {
-  .settings-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
