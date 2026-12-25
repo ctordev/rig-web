@@ -30,6 +30,7 @@ import org.rigweb.kiosk.ui.dash.DashState;
 import org.rigweb.kiosk.ui.dash.CpuPanel;
 import org.rigweb.kiosk.ui.dash.DebugClockHook;
 import org.rigweb.kiosk.ui.dash.PanelCtx;
+import org.rigweb.kiosk.ui.dash.PopupPanels;
 import org.rigweb.kiosk.ui.dash.RampLine;
 import org.rigweb.kiosk.ui.dash.SpeedPanel;
 import org.rigweb.kiosk.ui.dash.GpuPanel;
@@ -653,6 +654,13 @@ public class MonitorView extends View implements PanelCtx {
     private float innerPad;
     private float barH;
 
+    // DPI-aware popup-panel geometry resolver (batch K4, user feedback
+    // 2026-12-25: the settings-screen control scaling applied to the
+    // two dashboard popup panels): computes every panel dimension into
+    // its own fields, computeLayout copies them into the cached fields
+    // below; unit-testable outside the View (ui/dash/PopupPanels).
+    private final PopupPanels popupPanels = new PopupPanels();
+
     // swipe-revealed nav panel (Models / Strata / Settings, auto-hide).
     // Button order: 0 Models, 1 Strata, 2 Settings.
     private boolean navPanelVisible;
@@ -664,6 +672,10 @@ public class MonitorView extends View implements PanelCtx {
     private final float[] navBtnX = new float[3];
     private final float[] navBtnW = new float[3];
     private float navBtnPadX;
+    /** Panel-internal text size (px) for the pill labels: the
+     *  density-floor legibility scale, NOT the global fLabel (batch
+     *  K4 — only the two popup panels carry it). */
+    private float navTextSize;
     private float downX;
     private float downY;
     private boolean swipeTracking;
@@ -688,6 +700,13 @@ public class MonitorView extends View implements PanelCtx {
     private float quickSliderCy;
     private float quickTrackH;
     private float quickThumbR;
+    /** Thumb ring stroke width (px) — panel geometry, carries uC
+     *  (batch K4): the old inline max(2, 2u) was a raw px ratio. */
+    private float quickThumbRingW;
+    /** Slider touch band HALF-extent (px) around the track centre —
+     *  the thumb's hit area; resolved in PopupPanels with physical
+     *  floors keeping the full band >= 32 dp (batch K4). */
+    private float quickSliderBand;
     private float quickBtnX;
     private float quickBtnY;
     private float quickBtnSize;
@@ -2245,53 +2264,46 @@ public class MonitorView extends View implements PanelCtx {
         // the theme button is a chip-radius square on the right; the bulb
         // glyph labels the slider on the left (user 2026-12-21: the sun
         // glyph was confused with the theme button's sun).
-        quickPanelH = Math.max(44f, 56f * u);
-        quickPanelW = Math.min(w - 2f * pad, 460f * u);
-        quickPanelX = (w - quickPanelW) / 2f;
-        quickPanelY = footerY - quickPanelH - gap;
-        float qPad = Math.max(10f, 14f * u);
-        // max(12, 14u) (E-4 3.7): the thumb ring reaches quickThumbR +
-        // max(2,2u)/2 = 11 px at u=1, so the old max(10, 12u) left only
-        // ~1 px to the bulb glyph and the theme button; this keeps 3 px of
-        // air on both sides (quickSliderW is derived, nothing overflows)
-        float qGap = Math.max(12f, 14f * u);
-        quickBtnSize = Math.max(30f, 36f * u);
-        quickBtnX = quickPanelX + quickPanelW - qPad - quickBtnSize;
-        quickBtnY = quickPanelY + (quickPanelH - quickBtnSize) / 2f;
-        quickGlyphSize = Math.max(16f, 20f * u);
-        quickGlyphCx = quickPanelX + qPad + quickGlyphSize / 2f;
-        quickGlyphCy = quickPanelY + quickPanelH / 2f;
-        quickTrackH = Math.max(5f, 5f * u);
-        quickThumbR = Math.max(8f, 10f * u);
-        quickSliderX = quickGlyphCx + quickGlyphSize / 2f + qGap;
-        quickSliderW = Math.max(40f, quickBtnX - qGap - quickSliderX);
-        quickSliderCy = quickPanelY + quickPanelH / 2f;
+        // Batch K4 (user feedback 2026-12-25): the panel geometry is
+        // DPI-aware — the same mechanism as the settings screen
+        // (PopupPanels, SettingsSections K3): controls follow the
+        // physical screen width in dp (uC = clamp((w/density)/1024,
+        // 0.7, 1)) with the old max(...) floors expressed in physical
+        // terms, so the panels no longer collapse on phones; the tablet
+        // reference grid stays bit-identical (PopupPanelsTest).
+        popupPanels.compute(w, getResources().getDisplayMetrics().density,
+                footerY, pad, gap, pText,
+                strNavModels, strNavStrata, strNavSettings);
+        quickPanelX = popupPanels.quickPanelX;
+        quickPanelY = popupPanels.quickPanelY;
+        quickPanelW = popupPanels.quickPanelW;
+        quickPanelH = popupPanels.quickPanelH;
+        quickSliderX = popupPanels.quickSliderX;
+        quickSliderW = popupPanels.quickSliderW;
+        quickSliderCy = popupPanels.quickSliderCy;
+        quickTrackH = popupPanels.quickTrackH;
+        quickThumbR = popupPanels.quickThumbR;
+        quickThumbRingW = popupPanels.quickThumbRingW;
+        quickSliderBand = popupPanels.quickSliderBand;
+        quickBtnX = popupPanels.quickBtnX;
+        quickBtnY = popupPanels.quickBtnY;
+        quickBtnSize = popupPanels.quickBtnSize;
+        quickGlyphCx = popupPanels.quickGlyphCx;
+        quickGlyphCy = popupPanels.quickGlyphCy;
+        quickGlyphSize = popupPanels.quickGlyphSize;
 
         // ---- swipe nav panel: Models | Strata | Settings pills in a
         // rounded card, centered above the footer (drawn only while
         // visible); the SAME height as the quick panel — one popup size
-        // for both slots.
-        navBtnPadX = Math.max(8f, 12f * u);
-        float btnGap = Math.max(6f, 10f * u);
-        pText.setTextSize(fLabel);
-        pText.setTypeface(ScreenFonts.regular());
-        float buttonsW = 0f;
-        for (int i = 0; i < 3; i++) {
-            String lbl = i == 0 ? strNavModels
-                    : i == 1 ? strNavStrata : strNavSettings;
-            navBtnW[i] = pText.measureText(lbl) + 2 * navBtnPadX;
-            buttonsW += navBtnW[i];
-        }
-        buttonsW += 2 * btnGap;
-        navPanelW = buttonsW + 2 * navBtnPadX;
-        navPanelH = quickPanelH;
-        navPanelX = (w - navPanelW) / 2f;
-        navPanelY = footerY - navPanelH - gap;
-        float bx = navPanelX + navBtnPadX;
-        for (int i = 0; i < 3; i++) {
-            navBtnX[i] = bx;
-            bx += navBtnW[i] + btnGap;
-        }
+        // for both slots (the coupling lives inside PopupPanels).
+        navPanelX = popupPanels.navPanelX;
+        navPanelY = popupPanels.navPanelY;
+        navPanelW = popupPanels.navPanelW;
+        navPanelH = popupPanels.navPanelH;
+        System.arraycopy(popupPanels.navBtnX, 0, navBtnX, 0, 3);
+        System.arraycopy(popupPanels.navBtnW, 0, navBtnW, 0, 3);
+        navBtnPadX = popupPanels.navBtnPadX;
+        navTextSize = popupPanels.navTextSize;
 
         // every cached chart number moved: layers rebake on the next draw
         invalidateChartLayers(true);
@@ -4170,7 +4182,9 @@ public class MonitorView extends View implements PanelCtx {
         pBorder.setStrokeWidth(borderW);
         Draw.card(canvas, pCard, pBorder, navPanelX, navPanelY, navPanelW,
                 navPanelH, chipRadius(navPanelH), borderW);
-        pText.setTextSize(fLabel);
+        // panel-internal text carries the density-floor scale (batch
+        // K4), not the global fLabel
+        pText.setTextSize(navTextSize);
         pText.setTypeface(ScreenFonts.regular());
         pText.setColor(theme.text);
         for (int i = 0; i < 3; i++) {
@@ -4260,7 +4274,7 @@ public class MonitorView extends View implements PanelCtx {
         pFill.setColor(theme.accent);
         canvas.drawCircle(thumbCx, quickSliderCy, quickThumbR, pFill);
         pBorder.setColor(theme.panel);
-        pBorder.setStrokeWidth(Math.max(2f, 2f * u));
+        pBorder.setStrokeWidth(quickThumbRingW);
         canvas.drawCircle(thumbCx, quickSliderCy, quickThumbR, pBorder);
         pBorder.setStrokeWidth(borderW);
         // theme toggle button: slot-coloured chip + the target icon,
@@ -4377,9 +4391,10 @@ public class MonitorView extends View implements PanelCtx {
                     return true;
                 }
                 // the drag band never leaves the compact panel: a tap
-                // just outside it still closes the panel
-                float sliderBand = Math.min(Math.max(16f, 20f * u),
-                        quickPanelH / 2f);
+                // just outside it still closes the panel. The band is
+                // resolved in PopupPanels with physical floors (batch
+                // K4): the full band stays >= 32 dp on every density
+                float sliderBand = quickSliderBand;
                 if (x >= quickSliderX - quickThumbR
                         && x <= quickSliderX + quickSliderW + quickThumbR
                         && y >= quickSliderCy - sliderBand
