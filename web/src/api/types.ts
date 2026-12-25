@@ -638,6 +638,53 @@ export type ComfyStatus = {
   port?: number;
 };
 
+// ---------------------------------------------------------------------------
+// /api/settings  (the RIG_WEB_* section editor, server/settings_api.py)
+// ---------------------------------------------------------------------------
+
+/** the value type of one settings row (the contract fixes these four) */
+export type SettingsType = "str" | "int" | "float" | "enum";
+
+/** where the displayed value comes from; priority saved > env > default */
+export type SettingsSource = "saved" | "env" | "default";
+
+/** when a saved value takes effect: immediately, at the next service start,
+ *  or never — static rows are always editable=false */
+export type SettingsApply = "runtime" | "restart" | "static";
+
+/** one settings row of GET /api/settings. `value`/`default` are always
+ *  strings (as displayed), even for int/float rows. */
+export interface SettingsItem {
+  key: string;
+  /** category id: engine | paths | timing | usage | features | security | meta */
+  category: string;
+  type: SettingsType;
+  value: string;
+  default: string;
+  source: SettingsSource;
+  editable: boolean;
+  apply: SettingsApply;
+  /** the enum choices (null for every other type) */
+  choices: string[] | null;
+  /** inclusive bounds (null when the rule carries none) */
+  min: number | null;
+  max: number | null;
+  /** English reason; non-empty exactly when editable=false */
+  locked_reason: string | null;
+}
+
+export interface SettingsResponse {
+  items: SettingsItem[];
+}
+
+/** PUT /api/settings success body: the runtime keys applied in-process and
+ *  the saved keys waiting for the next service start */
+export interface SettingsSaveResponse {
+  ok: boolean;
+  applied: string[];
+  restart_required: string[];
+}
+
 // --------------------------------------------------------------- VPN (WireGuard)
 
 export type VpnStatus = {

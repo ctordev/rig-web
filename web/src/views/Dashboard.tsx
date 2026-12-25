@@ -8,20 +8,22 @@ import { Chart, type SeriesSpec } from "../components/Chart";
 import { CtxBar } from "../components/CtxBar";
 import { CpuCores } from "../components/CpuCores";
 import {
-  ANSWER_SPEC,
-  PCIE_AVG_SPEC,
-  PREFILL_SPEC,
+  answerSpec,
+  pcieAvgSpec,
+  prefillSpec,
   useEngineActivity,
 } from "../components/engineActivity";
 import { TaskChips } from "../components/TaskChips";
 import { heatGradient, tempColor } from "../components/heat";
+import { t, tPlural, useLang } from "../i18n";
 import { Badge, Card, Disclosure, Stats } from "../components/ui";
 import { C, FILL } from "../palette";
 
-const WINDOWS: { sec: number; label: string }[] = [
-  { sec: 60, label: "1 мин" },
-  { sec: 300, label: "5 мин" },
-  { sec: 900, label: "15 мин" },
+// the window presets are value-keyed (sec); only the labels go through t()
+const WINDOWS: { sec: number; labelKey: string }[] = [
+  { sec: 60, labelKey: "dashboard.win1" },
+  { sec: 300, labelKey: "dashboard.win5" },
+  { sec: 900, labelKey: "dashboard.win15" },
 ];
 
 const PCT_RANGE: [number, number] = [0, 100];
@@ -83,32 +85,44 @@ function GpuBar({
   );
 }
 
-const CPU_SPECS: SeriesSpec[] = [
-  { label: "загрузка, %", color: C.blue, fill: FILL.blue },
-  // load1/5/15 live on their own axis: a busy box runs load past 100 and the
-  // fixed 0-100 % axis clipped them flat against the ceiling
-  { label: "load 1", color: C.cyan, scale: "y2" },
-  { label: "load 5", color: C.violet, scale: "y2", dash: [5, 3] },
-  { label: "load 15", color: C.dim, scale: "y2", dash: [2, 3] },
-];
+// series-spec builders: the labels resolve through t() at call time, so a
+// language switch hands the charts fresh arrays (the chart's structural
+// fingerprint includes the labels, so the legends and lines repaint)
+function cpuSpecs(): SeriesSpec[] {
+  return [
+    { label: t("chart.loadPct"), color: C.blue, fill: FILL.blue },
+    // load1/5/15 live on their own axis: a busy box runs load past 100 and the
+    // fixed 0-100 % axis clipped them flat against the ceiling
+    { label: "load 1", color: C.cyan, scale: "y2" },
+    { label: "load 5", color: C.violet, scale: "y2", dash: [5, 3] },
+    { label: "load 15", color: C.dim, scale: "y2", dash: [2, 3] },
+  ];
+}
 
-const CPU_TEMP_SPEC: SeriesSpec[] = [
-  { label: "темп., °C", color: C.amber, colorAt: tempColor },
-];
+function cpuTempSpec(): SeriesSpec[] {
+  return [
+    { label: t("chart.tempC"), color: C.amber, colorAt: tempColor },
+  ];
+}
 
-// Processes-table columns; the header click sorts, the ↓/↑ arrow shows the state
+// Processes-table columns; the header click sorts, the ↓/↑ arrow shows the
+// state. PID/CPU/RAM headers are universal tokens and stay literals.
 type ProcSortKey = "pid" | "name" | "cpu_pct" | "mem_pct" | "rss_mib";
 
-const MEM_SPECS: SeriesSpec[] = [
-  { label: "занято, ГиБ", color: C.blue, fill: FILL.blue },
-  { label: "доступно, ГиБ", color: C.green, fill: FILL.green },
-  { label: "hugepages, ГиБ", color: C.amber, dash: [5, 3] },
-];
+function memSpecs(): SeriesSpec[] {
+  return [
+    { label: t("dashboard.specMemUsed"), color: C.blue, fill: FILL.blue },
+    { label: t("dashboard.specMemAvail"), color: C.green, fill: FILL.green },
+    { label: t("dashboard.specHuge"), color: C.amber, dash: [5, 3] },
+  ];
+}
 
-const NET_SPECS: SeriesSpec[] = [
-  { label: "rx, МиБ/с", color: C.green, fill: FILL.green },
-  { label: "tx, МиБ/с", color: C.blue, fill: FILL.blue },
-];
+function netSpecs(): SeriesSpec[] {
+  return [
+    { label: t("dashboard.specRx"), color: C.green, fill: FILL.green },
+    { label: t("dashboard.specTx"), color: C.blue, fill: FILL.blue },
+  ];
+}
 
 // the two rig daemons light up their row in both process tables: the command
 // line tells them apart (the image daemon's path carries «comfyui»)
@@ -117,28 +131,32 @@ function isHotProc(p: { name?: string; cmd: string }): boolean {
   return hay.includes("strata") || hay.includes("comfyui");
 }
 
-const PROC_COLS: { key: ProcSortKey; label: string; num: boolean }[] = [
-  { key: "pid", label: "PID", num: false },
-  { key: "name", label: "процесс", num: false },
-  { key: "cpu_pct", label: "CPU, %", num: true },
-  { key: "mem_pct", label: "RAM, %", num: true },
-  { key: "rss_mib", label: "RSS, МиБ", num: true },
+const PROC_COLS: { key: ProcSortKey; labelKey?: string; literal?: string; num: boolean }[] = [
+  { key: "pid", literal: "PID", num: false },
+  { key: "name", labelKey: "dashboard.colProc", num: false },
+  { key: "cpu_pct", literal: "CPU, %", num: true },
+  { key: "mem_pct", literal: "RAM, %", num: true },
+  { key: "rss_mib", labelKey: "dashboard.colRss", num: true },
 ];
 
-const DISK_SPECS: SeriesSpec[] = [
-  { label: "чтение, МиБ/с", color: C.cyan, fill: FILL.cyan },
-  { label: "запись, МиБ/с", color: C.pink, fill: FILL.pink },
-  { label: "%io", color: C.amber, scale: "y2", dash: [4, 3] },
-];
+function diskSpecs(): SeriesSpec[] {
+  return [
+    { label: t("dashboard.specRead"), color: C.cyan, fill: FILL.cyan },
+    { label: t("dashboard.specWrite"), color: C.pink, fill: FILL.pink },
+    { label: "%io", color: C.amber, scale: "y2", dash: [4, 3] },
+  ];
+}
 
 // PCIe link traffic as a single aggregate line: the rx+tx sum — the load of
 // the link, like %io on the disk card. A card without NVML counters keeps
 // nulls — a gap, not zero traffic. The per-GPU charts stay single-series;
 // the speed block's two-series copy (with the averaged line) is the shared
-// PCIE_AVG_SPEC from engineActivity.ts
-const PCIE_SPECS: SeriesSpec[] = [
-  { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
-];
+// pcieAvgSpec() from engineActivity.ts
+function pcieSpecs(): SeriesSpec[] {
+  return [
+    { label: t("chart.pcieIo"), color: C.cyan, fill: FILL.cyan },
+  ];
+}
 
 function avg(arr: readonly (number | null | undefined)[] | undefined): number | null {
   if (!arr || arr.length === 0) return null;
@@ -178,6 +196,9 @@ export function Dashboard({
    *  the /api/history projection is compact, it would lie as "current state" */
   latest: StateSnapshot | null;
 }) {
+  // language subscription: every label/badge/spec below resolves t() at
+  // render time, so a language switch re-renders the whole view
+  useLang();
   const [windowSec, setWindowSec] = useState(60); // default window: 1 min
 
   const win = useMemo(() => windowed(points, windowSec), [points, windowSec]);
@@ -349,25 +370,25 @@ export function Dashboard({
   // amber when the engine cannot say
   const speedBadge: { tone: "ok" | "warn" | "err" | "info" | "dim"; text: string } =
     latest == null
-      ? { tone: "dim", text: "Connecting…" }
+      ? { tone: "dim", text: t("dashboard.bdConnecting") }
       : act.known === false
-        ? { tone: "warn", text: "Engine unknown" }
+        ? { tone: "warn", text: t("dashboard.bdUnknown") }
         : !act.engineUp
-          ? { tone: "err", text: "Engine stopped" }
+          ? { tone: "err", text: t("dashboard.bdStopped") }
           : act.monitor == null
-            ? { tone: "warn", text: "Monitor unavailable" }
+            ? { tone: "warn", text: t("dashboard.bdMonitor") }
             : act.idle
-              ? { tone: "dim", text: "Engine idle" }
+              ? { tone: "dim", text: t("dashboard.bdIdle") }
               : strataAns != null
-                ? { tone: "ok", text: `Answer: ${fmtNum(strataAns, 1)} tok/s` }
+                ? { tone: "ok", text: t("dashboard.bdAnswer", { rate: fmtNum(strataAns, 1) }) }
                 : prefillRate != null
-                  ? { tone: "info", text: `Prefill: ${fmtNum(prefillRate, 0)} tok/s` }
-                  : { tone: "ok", text: `${act.inflight} in flight` };
+                  ? { tone: "info", text: t("dashboard.bdPrefill", { rate: fmtNum(prefillRate, 0) }) }
+                  : { tone: "ok", text: t("dashboard.bdInflight", { n: act.inflight }) };
 
   return (
     <div className="dash">
       <div className="dash-toolbar">
-        <span className="dash-toolbar-label">окно</span>
+        <span className="dash-toolbar-label">{t("dashboard.window")}</span>
         {WINDOWS.map((w) => (
           <button
             key={w.sec}
@@ -375,13 +396,13 @@ export function Dashboard({
             className={`chip${windowSec === w.sec ? " chip-active" : ""}`}
             onClick={() => setWindowSec(w.sec)}
           >
-            {w.label}
+            {t(w.labelKey)}
           </button>
         ))}
       </div>
 
       <div className="dash-grid">
-        <Card title="ЦП" badge={<Badge tone={cores ? "info" : "dim"}>{cores} ядер</Badge>}>
+        <Card title={t("dashboard.titleCpu")} badge={<Badge tone={cores ? "info" : "dim"}>{tPlural("dashboard.coreCount", cores, { n: cores })}</Badge>}>
           {/* two columns: left = load stats + package temperature + aggregate
               chart, right = the per-core grid; the temperature graph never
               sits over the cores */}
@@ -390,7 +411,7 @@ export function Dashboard({
               <div className="cpu-toprow">
                 <Stats
                   items={[
-                    { label: "загрузка", value: cpuNow != null ? `${fmtNum(cpuNow, 0)} %` : "—" },
+                    { label: t("dashboard.statLoad"), value: cpuNow != null ? `${fmtNum(cpuNow, 0)} %` : "—" },
                     { label: "load 1", value: fmtNum(latest?.cpu?.load1, 2) },
                     { label: "load 5", value: fmtNum(latest?.cpu?.load5, 2) },
                     { label: "load 15", value: fmtNum(latest?.cpu?.load15, 2) },
@@ -398,7 +419,7 @@ export function Dashboard({
                 />
                 {/* temperature: no caption (the label is a tooltip), the value
                     sits on the graph; same y-bounds as the GPU temp charts */}
-                <div className="cpu-temp" data-tip="температура процессора (пакет)">
+                <div className="cpu-temp" data-tip={t("dashboard.cpuTempTip")}>
                   <div className="cpu-temp-frame">
                     <span
                       className="cpu-temp-val"
@@ -409,7 +430,7 @@ export function Dashboard({
                     <Chart
                       times={times}
                       values={[d.cpuTemp]}
-                      specs={CPU_TEMP_SPEC}
+                      specs={cpuTempSpec()}
                       height={40}
                       windowSec={windowSec}
                       yMaxAtLeast={75}
@@ -419,7 +440,7 @@ export function Dashboard({
                   </div>
                 </div>
               </div>
-              <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={CPU_SPECS} height={140} fill windowSec={windowSec} yRange={PCT_RANGE} legend={false} />
+              <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={cpuSpecs()} height={140} fill windowSec={windowSec} yRange={PCT_RANGE} legend={false} />
             </div>
             <div className="cpu-col">
               <CpuCores points={points} />
@@ -429,7 +450,7 @@ export function Dashboard({
 
         <Card
           className="speed-card dash-speed"
-          title="Strata · скорость"
+          title={t("dashboard.titleSpeed")}
           badge={
             <Badge tone={speedBadge.tone}>{speedBadge.text}</Badge>
           }
@@ -453,34 +474,34 @@ export function Dashboard({
           <div
             className="hint tok-hints"
             data-tip={[
-              `output всего: ${fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)}`,
-              `input: ${fmtCount(tokTotals.prompt_tokens ?? null)}`,
-              `cache: ${fmtCount(tokCache)}`,
-              `запросов: ${fmtCount(tokTotals.requests ?? null)}`,
+              t("dashboard.tipOutput", { value: fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter) }),
+              t("dashboard.tipInput", { value: fmtCount(tokTotals.prompt_tokens ?? null) }),
+              t("dashboard.tipCache", { value: fmtCount(tokCache) }),
+              t("dashboard.tipRequests", { value: fmtCount(tokTotals.requests ?? null) }),
               "",
-              "output — токены генерации с загрузки движка",
-              "input — prompt-токены",
-              "cache — prompt-токены, удержанные слотами между запросами",
-              "запросов — запросов принято с загрузки",
+              t("dashboard.glossOutput"),
+              t("dashboard.glossInput"),
+              t("dashboard.glossCache"),
+              t("dashboard.glossRequests"),
             ].join("\n")}
           >
-            <span className="tok">output всего</span>{" "}
+            <span className="tok">{t("dashboard.tokOutput")}</span>{" "}
             {fmtCount(latest?.strata?.monitor?.rates?.output_tokens_server_counter)} ·{" "}
             <span className="tok">input</span>{" "}
             {fmtCount(tokTotals.prompt_tokens ?? null)} ·{" "}
             <span className="tok">cache</span>{" "}
             {fmtCount(tokCache)} ·{" "}
-            <span className="tok">запросов</span>{" "}
+            <span className="tok">{t("dashboard.tokRequests")}</span>{" "}
             {fmtCount(tokTotals.requests ?? null)}
           </div>
           {/* The CPU card anchors the row height; the speed block does not
               anchor it back: its charts are fill-mode with a low shrink floor
               in the two-column row, so they stretch into the CPU's height */}
           <div className={`speed-mini-grid${pcieOk ? " speed-mini-grid-3" : " speed-mini-grid-2"}`}>
-            <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={ANSWER_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
-            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={PREFILL_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={answerSpec()} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
+            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={prefillSpec()} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             {pcieOk && (
-              <Chart times={strataHist.times} values={[strataHist.pcieTotal, strataHist.pcieMean]} specs={PCIE_AVG_SPEC} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+              <Chart times={strataHist.times} values={[strataHist.pcieTotal, strataHist.pcieMean]} specs={pcieAvgSpec()} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             )}
           </div>
         </Card>
@@ -504,13 +525,21 @@ export function Dashboard({
                 ? (g.power_w / powLimit) * 100
                 : null;
               const memTitle = memUsed == null || memTotal == null
-                ? "память: нет данных"
-                : `память: ${fmtNum(memUsed / 1024, 1)} / ${fmtNum(memTotal / 1024, 1)} ГиБ (${fmtNum(memPct, 0)} %)`;
+                ? t("dashboard.memNoData")
+                : t("dashboard.memTitle", {
+                    used: fmtNum(memUsed / 1024, 1),
+                    total: fmtNum(memTotal / 1024, 1),
+                    pct: fmtNum(memPct, 0),
+                  });
               const powTitle = g.power_w == null
-                ? "мощность: нет данных"
+                ? t("dashboard.powNoData")
                 : powLimit > 0
-                  ? `мощность: ${fmtNum(g.power_w, 0)} / ${fmtNum(powLimit, 0)} Вт (${fmtNum(powPct, 0)} %)`
-                  : `мощность: ${fmtNum(g.power_w, 0)} Вт (предел неизвестен)`;
+                  ? t("dashboard.powTitle", {
+                      used: fmtNum(g.power_w, 0),
+                      limit: fmtNum(powLimit, 0),
+                      pct: fmtNum(powPct, 0),
+                    })
+                  : t("dashboard.powNoLimit", { used: fmtNum(g.power_w, 0) });
               const memVal = memUsed == null || memTotal == null
                 ? null
                 : `${fmtNum(memUsed / 1024, 0)}/${fmtNum(memTotal / 1024, 0)}`;
@@ -540,7 +569,7 @@ export function Dashboard({
                       <Chart
                         times={times}
                         values={[d.gpuUtil[i] ?? []]}
-                        specs={[{ label: "загрузка, %", color: heatGradient(), heat: true }]}
+                        specs={[{ label: t("chart.loadPct"), color: heatGradient(), heat: true }]}
                         height={130}
                         windowSec={windowSec}
                         yRange={PCT_RANGE}
@@ -552,7 +581,7 @@ export function Dashboard({
                         <Chart
                           times={times}
                           values={[d.gpuTemp[i] ?? []]}
-                          specs={[{ label: "темп., °C", color: C.amber, colorAt: tempColor }]}
+                          specs={[{ label: t("chart.tempC"), color: C.amber, colorAt: tempColor }]}
                           height={100}
                           windowSec={windowSec}
                           yMaxAtLeast={75}
@@ -563,7 +592,7 @@ export function Dashboard({
                           <Chart
                             times={times}
                             values={[d.gpuPcieSum[i] ?? []]}
-                            specs={PCIE_SPECS}
+                            specs={pcieSpecs()}
                             height={100}
                             windowSec={windowSec}
                             fmt={(v) => fmtNum(v, 0)}
@@ -584,7 +613,7 @@ export function Dashboard({
         )}
         {gpus.length === 0 && (
           <Card title="GPU">
-            <div className="muted">видеокарты не обнаружены</div>
+            <div className="muted">{t("dashboard.noGpus")}</div>
           </Card>
         )}
 
@@ -593,21 +622,21 @@ export function Dashboard({
         <div className="dash-row3">
           <Card
             className="ram-card"
-            title="RAM · сеть"
+            title={t("dashboard.titleRamNet")}
             badge={
               (latest?.mem?.swap_used_gib ?? 0) > 0.1 ? (
-                <Badge tone="warn">swap {fmtNum(latest?.mem?.swap_used_gib, 1)} ГиБ</Badge>
+                <Badge tone="warn">{t("dashboard.swapBadge", { v: fmtNum(latest?.mem?.swap_used_gib, 1) })}</Badge>
               ) : (
-                <Badge tone="dim">всего {fmtNum(latest?.mem?.total_gib, 0)} ГиБ</Badge>
+                <Badge tone="dim">{t("dashboard.totalBadge", { v: fmtNum(latest?.mem?.total_gib, 0) })}</Badge>
               )
             }
           >
             <div className="duo-grid">
               <div>
-                <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={MEM_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} fill yMaxFixed={latest?.mem?.total_gib ?? null} />
+                <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={memSpecs()} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} fill yMaxFixed={latest?.mem?.total_gib ?? null} />
               </div>
               <div>
-                <Chart times={times} values={[d.netRx, d.netTx]} specs={NET_SPECS} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} fill />
+                <Chart times={times} values={[d.netRx, d.netTx]} specs={netSpecs()} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} fill />
               </div>
             </div>
           </Card>
@@ -615,18 +644,18 @@ export function Dashboard({
           {/* Processes: the backend's CPU+memory top lists, filtered and
               sorted in the browser; ten rows of the filtered set */}
           <Card
-            title="Процессы"
-            badge={<Badge tone="dim">показано {procsShown.length} из {procsFiltered.length} (всего {procsTotal})</Badge>}
+            title={t("dashboard.titleProcs")}
+            badge={<Badge tone="dim">{t("dashboard.procsBadge", { shown: procsShown.length, filtered: procsFiltered.length, total: procsTotal })}</Badge>}
           >
             <div className="procs-toolbar">
               <input
                 type="search"
                 className="procs-filter"
-                placeholder="фильтр: имя, PID, команда"
+                placeholder={t("dashboard.procsFilter")}
                 value={procFilter}
                 onChange={(e) => setProcFilter(e.target.value)}
               />
-              <span className="hint">клик по заголовку — сортировка</span>
+              <span className="hint">{t("dashboard.procsSortHint")}</span>
             </div>
             <div className="table-wrap">
               <table className="table procs-table">
@@ -648,9 +677,9 @@ export function Dashboard({
                           type="button"
                           className="procs-sort-btn"
                           onClick={() => toggleProcSort(c.key)}
-                          data-tip="сортировать"
+                          data-tip={t("dashboard.procsSortTip")}
                         >
-                          {c.label}
+                          {c.labelKey ? t(c.labelKey) : c.literal}
                           {procSort === c.key ? (procDesc ? " ↓" : " ↑") : ""}
                         </button>
                       </th>
@@ -670,7 +699,7 @@ export function Dashboard({
                   {procsShown.length === 0 && (
                     <tr>
                       <td colSpan={5} className="muted">
-                        {procFilter.trim() ? "ничего не найдено" : "нет данных о процессах"}
+                        {procFilter.trim() ? t("dashboard.procsNone") : t("dashboard.noProcData")}
                       </td>
                     </tr>
                   )}
@@ -681,7 +710,7 @@ export function Dashboard({
 
           {/* read/write/%io all have a legend series; the per-process table
               below stays — it shows what no legend can */}
-          <Card title="Диск">
+          <Card title={t("dashboard.titleDisk")}>
             {fss.length > 0 && (
               <div className="fs-list">
                 {fss.map((f) => (
@@ -694,30 +723,30 @@ export function Dashboard({
                     <span className="fs-bar">
                       <i style={{ width: `${Math.min(100, f.pct)}%` }} />
                     </span>
-                    <span className="fs-space mono" data-tip="свободно / всего">
-                      {fmtNum(f.free_gib, 1)} / {fmtNum(f.total_gib, 1)} ГиБ
+                    <span className="fs-space mono" data-tip={t("dashboard.fsFreeTotal")}>
+                      {fmtNum(f.free_gib, 1)} / {fmtNum(f.total_gib, 1)} {t("unit.gib")}
                     </span>
                     <span className="fs-pct mono">{f.pct} %</span>
                   </div>
                 ))}
               </div>
             )}
-            <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={DISK_SPECS} height={110} windowSec={windowSec} y2Range={PCT_RANGE} fmt={(v) => fmtNum(v, 1)} />
-            <Disclosure summary={`топ процессов · ${topProcs.length}`}>
+            <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={diskSpecs()} height={110} windowSec={windowSec} y2Range={PCT_RANGE} fmt={(v) => fmtNum(v, 1)} />
+            <Disclosure summary={t("dashboard.topProcs", { n: topProcs.length })}>
               <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
                       <th>PID</th>
-                      <th>процесс</th>
-                      <th className="num">чтение, МиБ/с</th>
-                      <th className="num">запись, МиБ/с</th>
+                      <th>{t("dashboard.colProc")}</th>
+                      <th className="num">{t("dashboard.specRead")}</th>
+                      <th className="num">{t("dashboard.specWrite")}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {topProcs.length === 0 && (
                       <tr>
-                        <td colSpan={4} className="muted">нет активных читателей/писателей</td>
+                        <td colSpan={4} className="muted">{t("dashboard.noIoProcs")}</td>
                       </tr>
                     )}
                     {topProcs.map((p) => (

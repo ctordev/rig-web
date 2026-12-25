@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { useTheme } from "../theme";
+import { t, useLang } from "../i18n";
 import { SNAP_AHEAD, STEP_MS, VIEW_DELAY, stepEdge, subscribeTick } from "./chart/ticker";
 import type { ChartProps, SeriesSpec } from "./chart/types";
 import { buildAxes, buildScales, toAligned } from "./chart/plot";
@@ -32,9 +33,14 @@ export function Chart({
   fmt,
   legend: showLegend = true,
   compact = false,
-  emptyHint = "нет данных",
+  // optional now: omitted resolves to the localized chart.noData dictionary
+  // entry below (callers that pass an explicit hint — Comfy.tsx, Sparkline —
+  // are unaffected; "" stays "" so sparklines keep their silent empty state)
+  emptyHint,
 }: ChartProps) {
   const theme = useTheme();
+  // language subscription: the empty-state hint re-renders on a switch
+  useLang();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   // the y axis is a fixed 46 px column; narrow containers rebuild the chart
   // with a slimmer axis (axis size is a construction option, no in-place swap)
@@ -251,7 +257,7 @@ export function Chart({
         ref={wrapRef}
         style={fill ? ({ "--fill-min": `${height}px` } as CSSProperties) : undefined}
       >
-        {empty && <div className="chart-empty">{emptyHint}</div>}
+        {empty && <div className="chart-empty">{emptyHint ?? t("chart.noData")}</div>}
       </div>
     </div>
   );

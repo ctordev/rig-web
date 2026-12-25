@@ -20,20 +20,24 @@ import {
 import { Chart, Sparkline, type SeriesSpec } from "../components/Chart";
 import { CtxBar } from "../components/CtxBar";
 import {
-  ANSWER_SPEC,
-  PCIE_AVG_SPEC,
-  PREFILL_SPEC,
+  answerSpec,
+  pcieAvgSpec,
+  prefillSpec,
   useEngineActivity,
 } from "../components/engineActivity";
 import { TaskChips } from "../components/TaskChips";
 import { Badge, Card, Disclosure, EmptyState, Stats, type BadgeTone } from "../components/ui";
+import { t, useLang } from "../i18n";
 import { C, FILL } from "../palette";
 import { MAX_SLOT_INDEX, slotColumn } from "./strataUtils";
 
 
 // the answer/prefill/PCIe series specs are shared with the Dashboard tab
-// (engineActivity.ts); only the active-request line is Strata's own
-const ACTIVE_SPEC: SeriesSpec[] = [{ label: "активных запросов", color: C.amber, fill: FILL.amber }];
+// (engineActivity.ts, resolved through t() at call time); only the
+// active-request line is Strata's own
+function activeSpec(): SeriesSpec[] {
+  return [{ label: t("strata.lgActive"), color: C.amber, fill: FILL.amber }];
+}
 
 // the live-requests table caps its rows; the badge above still counts every
 // request, so the cap must say so instead of silently dropping the tail
@@ -99,6 +103,9 @@ export function Strata({
   snapshot: StateSnapshot | null;
   points: HistoryPoint[];
 }) {
+  // language subscription: every label below resolves t() at render time
+  // (before the early returns below, so the hook order never changes)
+  useLang();
   // live history of rates / active slots for the chart (500 ms ticks) via
   // speedHist (api.ts): a known engine state means nothing generates, so idle
   // stretches read a flat zero; only an unproven state stays a gap
@@ -180,8 +187,8 @@ export function Strata({
 
   if (!snapshot) {
     return (
-      <Card title="Strata">
-        <div className="muted">ожидание данных…</div>
+      <Card title={t("nav.strata")}>
+        <div className="muted">{t("strata.waiting")}</div>
       </Card>
     );
   }
@@ -193,17 +200,17 @@ export function Strata({
     const unknown = engine?.known === false;
     return (
       <div className="strata">
-        <Card title="Состояние инстанса">
+        <Card title={t("strata.instanceState")}>
           <EmptyState
-            title={unknown ? "Состояние движка неизвестно" : "Движок остановлен"}
+            title={unknown ? t("strata.engineUnknownTitle") : t("strata.engineDownTitle")}
             hint={unknown
-              ? "Strata не ответила на опрос (таймаут или некорректный ответ) — это не подтверждённая остановка. Повтор через несколько секунд; запуск и остановка моделей заблокированы, пока состояние неизвестно."
-              : "Strata не отвечает — запустите модель на вкладке «Модели». Метрики системы на вкладке «Дашборд» продолжают собираться."}
+              ? t("strata.engineUnknownHint")
+              : t("strata.engineDownHint")}
           />
           <Stats
             items={[
               { label: "state", value: engine?.state ?? (unknown ? "unknown" : "stopped") },
-              { label: "модель", value: engine?.model_id ?? "—" },
+              { label: t("strata.statModel"), value: engine?.model_id ?? "—" },
             ]}
           />
         </Card>
@@ -215,23 +222,23 @@ export function Strata({
     return (
       <div className="strata">
         <Card
-          title="Состояние инстанса"
+          title={t("strata.instanceState")}
           badge={
             <Badge tone="warn">
-              движок: {engine.model_id ?? "—"}
+              {t("status.engineModel", { model: engine.model_id ?? "—" })}
             </Badge>
           }
         >
           <EmptyState
-            title="Монитор недоступен, движок не отвечает"
-            hint="движок не отдал /v1/telemetry (загружается или не отвечает на запросы). Данные обновятся, как только монитор восстановится."
+            title={t("strata.monitorDownTitle")}
+            hint={t("strata.monitorDownHint")}
           />
           <Stats
             items={[
               { label: "model_id", value: engine.model_id ?? "—" },
               { label: "state", value: engine.state },
-              { label: "контекст", value: fmtContext(engine.context) },
-              { label: "слоты", value: fmtNum(engine.parallel, 0) },
+              { label: t("ctx.label"), value: fmtContext(engine.context) },
+              { label: t("strata.statSlots"), value: fmtNum(engine.parallel, 0) },
             ]}
           />
         </Card>
@@ -331,18 +338,18 @@ export function Strata({
         {/* one card of general facts: what is running (the model) and the
             instance that runs it */}
         <Card
-          title="Инстанс · модель"
+          title={t("strata.cardInstance")}
           badge={
             <>
               {model.loaded == null ? (
-                <Badge tone="dim">неизвестно</Badge>
+                <Badge tone="dim">{t("strata.badgeUnknown")}</Badge>
               ) : model.loaded ? (
-                <Badge tone="ok">загружена</Badge>
+                <Badge tone="ok">{t("strata.badgeLoaded")}</Badge>
               ) : (
-                <Badge tone="warn">модель не загружена</Badge>
+                <Badge tone="warn">{t("strata.badgeNotLoaded")}</Badge>
               )}
               <a className="btn btn-sm" href={monitorUrl(engine?.port)} target="_blank" rel="noreferrer">
-                Стандартный монитор ↗
+                {t("strata.stdMonitor")} ↗
               </a>
             </>
           }
@@ -350,33 +357,33 @@ export function Strata({
           {/* two rows: what runs, and what it has done */}
           <Stats
             items={[
-              { label: "id модели", value: model.id ?? engine.model_id ?? "—" },
-              { label: "контекст", value: fmtContext(model.context ?? engine.context) },
-              { label: "слоты", value: `${fmtNum(work.slots_effective ?? engine.parallel, 0)} / ${fmtNum(work.slots_requested ?? engine.parallel, 0)}` },
-              { label: "групп", value: fmtNum(work.groups, 0) },
-              { label: "аптайм", value: uptime },
+              { label: t("strata.statIdModel"), value: model.id ?? engine.model_id ?? "—" },
+              { label: t("ctx.label"), value: fmtContext(model.context ?? engine.context) },
+              { label: t("strata.statSlots"), value: `${fmtNum(work.slots_effective ?? engine.parallel, 0)} / ${fmtNum(work.slots_requested ?? engine.parallel, 0)}` },
+              { label: t("strata.statGroups"), value: fmtNum(work.groups, 0) },
+              { label: t("strata.statUptime"), value: uptime },
             ]}
           />
           <Stats
             items={[
-              { label: "запросов с загрузки", value: fmtCount(totals.requests) },
-              { label: "prompt токенов", value: fmtCount(totals.prompt_tokens) },
-              { label: "output токенов", value: fmtCount(totals.output_tokens) },
+              { label: t("strata.statRequestsSince"), value: fmtCount(totals.requests) },
+              { label: t("strata.statPromptToks"), value: fmtCount(totals.prompt_tokens) },
+              { label: t("strata.statOutputToks"), value: fmtCount(totals.output_tokens) },
               { label: "boot time", value: fmtClock(inst.boot_time ?? null) },
-              { label: "источник", value: monitor.source ?? "—" },
+              { label: t("strata.statSource"), value: monitor.source ?? "—" },
             ]}
           />
         </Card>
 
-        <Card title="Очередь" badge={<Badge tone={(work.queued ?? 0) > 0 ? "warn" : "dim"}>{fmtNum(work.queued ?? 0, 0)} в очереди</Badge>}>
+        <Card title={t("strata.cardQueue")} badge={<Badge tone={(work.queued ?? 0) > 0 ? "warn" : "dim"}>{t("strata.badgeInQueue", { n: fmtNum(work.queued ?? 0, 0) })}</Badge>}>
           <Stats
             items={[
               { label: "queued", value: fmtNum(work.queued, 0) },
               { label: "waiting", value: fmtNum(work.waiting, 0) },
               { label: "active", value: fmtNum(workActive, 0) },
-              { label: "занятых слотов", value: fmtNum(work.occupied_slots ?? activeCount, 0) },
-              { label: "вне слотов", value: fmtNum(work.outside_slots, 0) },
-              { label: "старейшее в очереди", value: work.oldest_queue_s != null ? `${fmtNum(work.oldest_queue_s, 1)} с` : "—" },
+              { label: t("strata.qOccupied"), value: fmtNum(work.occupied_slots ?? activeCount, 0) },
+              { label: t("strata.qOutside"), value: fmtNum(work.outside_slots, 0) },
+              { label: t("strata.qOldest"), value: work.oldest_queue_s != null ? `${fmtNum(work.oldest_queue_s, 1)} ${t("unit.s")}` : "—" },
               { label: "admission rejected", value: fmtNum(work.admission_rejected, 0) },
               { label: "queue timeouts", value: fmtNum(work.queue_timeouts, 0) },
               { label: "client disconnect cancels", value: fmtNum(work.client_disconnect_cancels, 0) },
@@ -386,7 +393,7 @@ export function Strata({
 
         <Card
           wide
-          title="Устройства движка"
+          title={t("strata.cardDevices")}
           badge={topo ? <Badge tone="dim">{topo.mode ?? "—"}</Badge> : undefined}
         >
           <div className="table-wrap">
@@ -394,28 +401,28 @@ export function Strata({
               <thead>
                 <tr>
                   <th>GPU</th>
-                  <th>память</th>
+                  <th>{t("strata.colMem")}</th>
                   <th className="num">util</th>
-                  <th className="num">темп.</th>
-                  <th className="num">мощн.</th>
+                  <th className="num">{t("strata.colTemp")}</th>
+                  <th className="num">{t("strata.colPower")}</th>
                   <th>PCIe</th>
                 </tr>
               </thead>
               <tbody>
                 {devices.length === 0 && (
-                  <tr><td colSpan={6} className="muted">нет данных об устройствах</td></tr>
+                  <tr><td colSpan={6} className="muted">{t("strata.noDevices")}</td></tr>
                 )}
                 {devices.map((d, i) => (
                   <tr key={`${d.index ?? "dev"}-${i}`}>
                     <td className="mono">#{d.index} · {d.name}</td>
-                    <td className="mono">{gib(d.mem_used)} / {gib(d.mem_total, 0)} ГиБ</td>
+                    <td className="mono">{gib(d.mem_used)} / {gib(d.mem_total, 0)} {t("unit.gib")}</td>
                     <td className="num">{fmtNum(d.util, 0)} %</td>
                     <td className="num">{fmtNum(d.temp, 0)} °C</td>
-                    <td className="num">{fmtNum(d.power, 0)} / {fmtNum(d.power_limit, 0)} Вт</td>
+                    <td className="num">{fmtNum(d.power, 0)} / {fmtNum(d.power_limit, 0)} {t("unit.w")}</td>
                     <td className="mono">
                       gen{d.pcie_gen ?? "?"}×{d.pcie_width ?? "?"}
                       {d.pcie_gen_max != null && (d.pcie_gen_max !== d.pcie_gen || d.pcie_width_max !== d.pcie_width)
-                        ? ` (макс gen${d.pcie_gen_max}×${d.pcie_width_max})`
+                        ? ` ${t("strata.pcieMax", { gen: d.pcie_gen_max ?? "?", width: d.pcie_width_max ?? "?" })}`
                         : ""}
                     </td>
                   </tr>
@@ -426,9 +433,9 @@ export function Strata({
           {topo && (topo.stages ?? []).length > 0 && (
             <div className="hint topo-line">
               {(topo.stages ?? []).map((s) =>
-                `stage ${s.stage}: слои ${s.layer_start}–${s.layer_end} → GPU ${s.device_index}`,
+                t("strata.topoStage", { stage: s.stage ?? "—", from: s.layer_start ?? "—", to: s.layer_end ?? "—", gpu: s.device_index ?? "—" }),
               ).join(" · ")}
-              {" · источник: "}{topo.source ?? "—"}
+              {" · "}{t("strata.topoSource", { source: topo.source ?? "—" })}
             </div>
           )}
         </Card>
@@ -437,10 +444,10 @@ export function Strata({
         <div className="strata-col strata-col-right">
         <Card
           className="speed-card"
-          title="Скорость"
+          title={t("strata.cardSpeed")}
           badge={
             <Badge tone={activeCount > 0 ? "ok" : "dim"}>
-              output всего: {fmtCount(rates.output_tokens_server_counter)}
+              {t("strata.badgeOutput", { value: fmtCount(rates.output_tokens_server_counter) })}
             </Badge>
           }
         >
@@ -450,7 +457,7 @@ export function Strata({
             items={[
               { label: "answer, tok/s", value: fmtNum(rates.answer_tok_s, 1) },
               { label: "prefill, tok/s", value: fmtNum(rates.prefill_tok_s, 1) },
-              { label: "окно замера", value: rates.answer_window_s != null ? `${fmtNum(rates.answer_window_s, 1)} с` : "—" },
+              { label: t("strata.statWindow"), value: rates.answer_window_s != null ? `${fmtNum(rates.answer_window_s, 1)} ${t("unit.s")}` : "—" },
             ]}
           />
           {/* how full the context window is: the busiest slot in multi mode,
@@ -462,19 +469,19 @@ export function Strata({
             className={`speed-mini-grid${speedCols === 4 ? "" : speedCols === 3 ? " speed-mini-grid-3" : " speed-mini-grid-2"}`}
           >
             <div className="speed-mini">
-              <Chart times={hist.times} values={[hist.ans0, hist.ansMean]} specs={ANSWER_SPEC} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
+              <Chart times={hist.times} values={[hist.ans0, hist.ansMean]} specs={answerSpec()} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
             </div>
             <div className="speed-mini">
-              <Chart times={hist.times} values={[hist.pre0]} specs={PREFILL_SPEC} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+              <Chart times={hist.times} values={[hist.pre0]} specs={prefillSpec()} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             </div>
             {!soloEngine && (
               <div className="speed-mini">
-                <Chart times={hist.times} values={[hist.act0]} specs={ACTIVE_SPEC} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+                <Chart times={hist.times} values={[hist.act0]} specs={activeSpec()} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
               </div>
             )}
             {pcieOk && (
               <div className="speed-mini">
-                <Chart times={hist.times} values={[hist.pcieTotal, hist.pcieMean]} specs={PCIE_AVG_SPEC} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+                <Chart times={hist.times} values={[hist.pcieTotal, hist.pcieMean]} specs={pcieAvgSpec()} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
               </div>
             )}
           </div>
@@ -483,8 +490,8 @@ export function Strata({
         <Card
           wide
           className="progress-card"
-          title="Прогресс текущей задачи"
-          badge={<Badge tone={liveReqs.length > 0 ? "ok" : "dim"}>{liveReqs.length > 0 ? `${liveReqs.length} в работе` : "простой"}</Badge>}
+          title={t("strata.cardProgress")}
+          badge={<Badge tone={liveReqs.length > 0 ? "ok" : "dim"}>{liveReqs.length > 0 ? t("strata.badgeInWork", { n: liveReqs.length }) : t("strata.idleSimple")}</Badge>}
         >
           <TaskChips
             idle={act.idle}
@@ -550,11 +557,11 @@ export function Strata({
                       : null;
                 const nums =
                   state === "reading" && total != null && total > 0 && read != null && readPct != null
-                    ? `${fmtCount(read)} / ${fmtCount(total)} токенов · ${readPct} %`
+                    ? t("strata.numsRead", { read: fmtCount(read), total: fmtCount(total), pct: readPct })
                     : gen != null && gen > 0
-                      ? `${fmtCount(gen)} токенов${max ? ` / ${fmtCount(max)}` : ""}${rate != null ? ` · ${fmtNum(rate, 1)} t/s` : ""}`
+                      ? `${t("strata.numsGen", { n: fmtCount(gen) })}${max ? ` / ${fmtCount(max)}` : ""}${rate != null ? ` · ${fmtNum(rate, 1)} t/s` : ""}`
                       : (total != null && total > 0) || waited != null
-                        ? `${total != null && total > 0 ? `${fmtCount(total)} prompt${waited != null ? " · " : ""}` : ""}${waited != null ? `${fmtNum(waited, 1)} с` : ""}`
+                        ? `${total != null && total > 0 ? `${fmtCount(total)} prompt${waited != null ? " · " : ""}` : ""}${waited != null ? `${fmtNum(waited, 1)} ${t("unit.s")}` : ""}`
                         : null;
                 const bar =
                   state === "reading" && readPct != null
@@ -594,11 +601,11 @@ export function Strata({
         {!soloEngine && (
         <Card
           wide
-          title={`Слоты (занято ${activeCount} из ${slotCount})`}
+          title={t("strata.slotsTitle", { busy: activeCount, total: slotCount })}
           badge={
             <>
               {soloCount != null && soloCount > 0 && (
-                <Badge tone="info">solo: {fmtNum(soloCount, 0)} вне слотов</Badge>
+                <Badge tone="info">{t("strata.soloBadge", { n: fmtNum(soloCount, 0) })}</Badge>
               )}
               <span className="legend-chip">
                 <i style={{ background: "var(--dim)" }} />Idle
@@ -610,7 +617,7 @@ export function Strata({
                 <i style={{ background: "var(--green)" }} />Decoding
               </span>
               <span className="legend-chip">
-                <i style={{ background: "var(--violet)" }} />кэш {fmtCount(cacheTokens)} tok
+                <i style={{ background: "var(--violet)" }} />{t("strata.lgCache", { n: fmtCount(cacheTokens) })}
               </span>
             </>
           }
@@ -658,8 +665,8 @@ export function Strata({
                       )}
                       {c.elapsed_s != null && (
                         <div className="slot-line">
-                          <span className="slot-k">время</span>
-                          <span className="slot-v mono">{fmtNum(c.elapsed_s, 1)} с</span>
+                          <span className="slot-k">{t("strata.kTime")}</span>
+                          <span className="slot-v mono">{fmtNum(c.elapsed_s, 1)} {t("unit.s")}</span>
                         </div>
                       )}
                       {c.request_id && (
@@ -671,7 +678,7 @@ export function Strata({
                     </div>
                   ) : (
                     <div className="slot-body slot-body-idle">
-                      {held != null && held > 0 ? <>кэш<br />{fmtCount(held)} tok</> : "ожидание"}
+                      {held != null && held > 0 ? <>{t("strata.kCache")}<br />{fmtCount(held)} tok</> : t("strata.idleWait")}
                     </div>
                   )}
                   {/* per-slot speed history lives inside the slot's plate now */}
@@ -690,14 +697,11 @@ export function Strata({
             })}
           </div>
           <div className="hint">
-            кэш — токены диалога, удержанные слотом между запросами (prompt cache);
-            одиночный запрос без параллельных движок ведёт solo-путём (GEN) и слот не занимает —
-            его скорость видна в карточках «Скорость»
+            {t("strata.hintCache")}
           </div>
           <div className="hint">
-            кривые в плашках — послестопная скорость слота, tok/s · история 60 с ·
-            монитор обновляется раз в 1 с · пропуски показаний рисуются разрывом
-            {soloCount != null && soloCount > 0 && " · сейчас solo-запрос вне слотов — кривые пустуют"}
+            {t("strata.hintCurves")}
+            {soloCount != null && soloCount > 0 && ` · ${t("strata.hintSoloSuffix")}`}
           </div>
         </Card>
         )}
@@ -705,8 +709,8 @@ export function Strata({
         {!soloEngine && (
         <Card
           wide
-          title="Живые запросы"
-          badge={<Badge tone={liveReqs.length > 0 ? "ok" : "dim"}>{liveReqs.length} в работе</Badge>}
+          title={t("strata.cardLive")}
+          badge={<Badge tone={liveReqs.length > 0 ? "ok" : "dim"}>{t("strata.badgeInWork", { n: liveReqs.length })}</Badge>}
         >
           <div className="table-wrap">
             <table className="table">
@@ -714,16 +718,16 @@ export function Strata({
                 <tr>
                   <th>id</th>
                   <th>state</th>
-                  <th>маршрут</th>
+                  <th>{t("strata.colRoute")}</th>
                   <th className="num">prompt</th>
                   <th className="num">out</th>
                   <th className="num">t/s</th>
-                  <th className="num">1-й токен</th>
+                  <th className="num">{t("strata.colFirst")}</th>
                 </tr>
               </thead>
               <tbody>
                 {liveReqs.length === 0 && (
-                  <tr><td colSpan={7} className="muted">нет активных запросов — движок простаивает</td></tr>
+                  <tr><td colSpan={7} className="muted">{t("strata.liveEmpty")}</td></tr>
                 )}
                 {liveReqs.slice(0, LIVE_REQ_ROWS).map((r, i) => {
                   const route = r.replica != null || r.slot != null
@@ -759,18 +763,18 @@ export function Strata({
                         {r.group != null ? ` · G${r.group}` : ""}
                       </td>
                       <td className="num">{promptLabel}</td>
-                      <td className="num" data-tip={lv && opActive ? "счётчик из /metrics live (у соло-пути своих полей в телеметрии нет)" : undefined}>
+                      <td className="num" data-tip={lv && opActive ? t("strata.outTip") : undefined}>
                         {fmtCount(out)}
                       </td>
                       <td className="num">{rate != null ? fmtNum(rate, 1) : "—"}</td>
-                      <td className="num">{r.first_engine_token_s != null ? `${fmtNum(r.first_engine_token_s, 2)} с` : "—"}</td>
+                      <td className="num">{r.first_engine_token_s != null ? `${fmtNum(r.first_engine_token_s, 2)} ${t("unit.s")}` : "—"}</td>
                     </tr>
                   );
                 })}
                 {liveReqs.length > LIVE_REQ_ROWS && (
                   <tr>
                     <td colSpan={7} className="muted">
-                      показано {LIVE_REQ_ROWS} из {liveReqs.length} — остальные скрыты
+                      {t("strata.liveShown", { shown: LIVE_REQ_ROWS, total: liveReqs.length })}
                     </td>
                   </tr>
                 )}
@@ -778,33 +782,32 @@ export function Strata({
             </table>
           </div>
           <div className="hint">
-            live-запросы движка (панель REQUESTS монитора); state — из телеметрии, a out и t/s соло-пути —
-            из `/metrics live`, где движок ведёт эти счётчики
+            {t("strata.liveHint")}
           </div>
         </Card>
         )}
 
-        <Card wide title="Последние запросы" badge={<Badge tone="dim">{recent.length} в кольце</Badge>}>
-          <Disclosure summary={`последние ${recent.length}`}>
+        <Card wide title={t("strata.cardRecent")} badge={<Badge tone="dim">{t("strata.badgeInRing", { n: recent.length })}</Badge>}>
+          <Disclosure summary={t("strata.recentSummary", { n: recent.length })}>
             <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
-                    <th>время</th>
+                    <th>{t("strata.colTime")}</th>
                     <th>id</th>
-                    <th>статус</th>
-                    <th className="num">длит.</th>
+                    <th>{t("strata.colStatus")}</th>
+                    <th className="num">{t("strata.colDur")}</th>
                     <th className="num">prompt</th>
-                    <th className="num">кэш-повтор</th>
+                    <th className="num">{t("strata.colReuse")}</th>
                     <th className="num">output</th>
                     <th className="num">prefill, t/s</th>
                     <th className="num">decode, t/s</th>
-                    <th className="num">1-й токен</th>
+                    <th className="num">{t("strata.colFirst")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {recent.length === 0 && (
-                    <tr><td colSpan={10} className="muted">запросов ещё не было</td></tr>
+                    <tr><td colSpan={10} className="muted">{t("strata.recentEmpty")}</td></tr>
                   )}
                   {recent.slice(0, 10).map((r, i) => {
                     // clamp: an engine anomaly (reused > prompt_tokens) would
@@ -829,17 +832,17 @@ export function Strata({
                           {fin ? <Badge tone={fin.tone}>{fin.label}</Badge>
                                : <Badge tone="dim">{r.finish ?? "—"}</Badge>}
                         </td>
-                        <td className="num">{r.duration_s != null ? `${fmtNum(r.duration_s, 1)} с` : "—"}</td>
+                        <td className="num">{r.duration_s != null ? `${fmtNum(r.duration_s, 1)} ${t("unit.s")}` : "—"}</td>
                         <td className="num">{fmtCount(r.prompt_tokens)}</td>
                         <td className="num">{reuse != null ? `${fmtNum(reuse, 0)} %` : "—"}</td>
                         <td className="num">{fmtCount(r.output_tokens)}</td>
-                        <td className="num" data-tip={r.prompt_ms != null ? `${fmtNum(r.prompt_ms, 0)} мс` : undefined}>
+                        <td className="num" data-tip={r.prompt_ms != null ? `${fmtNum(r.prompt_ms, 0)} ${t("unit.ms")}` : undefined}>
                           {prefillRate != null ? fmtNum(prefillRate, 0) : "—"}
                         </td>
-                        <td className="num" data-tip={r.decode_ms != null ? `${fmtNum(r.decode_ms, 0)} мс` : undefined}>
+                        <td className="num" data-tip={r.decode_ms != null ? `${fmtNum(r.decode_ms, 0)} ${t("unit.ms")}` : undefined}>
                           {decodeRate != null ? fmtNum(decodeRate, 1) : "—"}
                         </td>
-                        <td className="num">{r.first_engine_token_s != null ? `${fmtNum(r.first_engine_token_s, 2)} с` : "—"}</td>
+                        <td className="num">{r.first_engine_token_s != null ? `${fmtNum(r.first_engine_token_s, 2)} ${t("unit.s")}` : "—"}</td>
                       </tr>
                     );
                   })}
@@ -848,9 +851,9 @@ export function Strata({
             </div>
           </Disclosure>
           {recent.length > 10 && (
-            <div className="hint">показаны последние 10 из {recent.length} в кольце</div>
+            <div className="hint">{t("strata.recentShown", { n: recent.length })}</div>
           )}
-          <div className="hint">кэш-повтор — доля prompt-токенов, переиспользованных из prompt cache</div>
+          <div className="hint">{t("strata.reuseHint")}</div>
         </Card>
       </div>
     </div>

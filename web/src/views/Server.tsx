@@ -25,17 +25,9 @@ import {
   restartTermSession,
   usePoll,
 } from "../api";
+import { t, tPlural, useLang } from "../i18n";
 
 type ConnState = "connecting" | "open" | "closed" | "exit";
-
-/** Russian plural of the UI word for sessions: 1 / 2-4 / 5+ endings */
-function pluralSessions(n: number): string {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return "сессия";
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return "сессии";
-  return "сессий";
-}
 
 // ---------------------------------------------------------------------------
 // one pane: the xterm + websocket attachment of a single session
@@ -217,30 +209,29 @@ function TermPane({
         <div className="term-overlay">
           <span>
             {rejected
-              ? termError ?? "сервер отклонил подключение — попробуйте позже"
+              ? termError ?? t("server.rejected")
               : conn === "exit"
-                ? "shell завершился (exit)"
-                : "соединение с терминалом закрыто"}
+                ? t("server.shellExited")
+                : t("server.connClosed")}
             {termError && !rejected && (
               <span style={{ display: "block", marginTop: 6, color: "var(--amber)" }}>
-                причина: {termError}
+                {t("server.reason", { reason: termError })}
               </span>
             )}
             {rejected && (
               <span style={{ display: "block", marginTop: 6, fontSize: 12.5 }}>
-                автопереподключения нет: освободите окна терминала (или сессии)
-                и нажмите «переподключить»
+                {t("server.noAutoReconnect", { btn: t("server.reconnect") })}
               </span>
             )}
             {conn === "exit" && (
               <span style={{ display: "block", marginTop: 6, fontSize: 12.5 }}>
-                ⟳ в заголовке вкладки — новый shell на месте этого
+                {t("server.exitHint")}
               </span>
             )}
           </span>
           {conn === "closed" && (
             <button type="button" className="btn btn-primary" onClick={() => setAttempt((a) => a + 1)}>
-              переподключить
+              {t("server.reconnect")}
             </button>
           )}
         </div>
@@ -328,7 +319,9 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
   // once instead of waiting up to 5 s, and say what happened
   const onGone = useCallback((sid: number, text: string) => {
     setDead((prev) => (prev.includes(sid) ? prev : [...prev, sid]));
-    void refresh().finally(() => setErr(`терминал ${sid}: ${text}`));
+    // the message is composed when the event lands: it keeps the language
+    // active at that moment (the next event re-composes it)
+    void refresh().finally(() => setErr(t("server.termGone", { sid, text })));
   }, [refresh]);
 
   // first load: attach to whatever the rig already has, or start one
@@ -499,16 +492,16 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
   };
 
   const badge = disabled ? (
-    <Badge tone="warn">терминал отключён</Badge>
+    <Badge tone="warn">{t("server.disabled")}</Badge>
   ) : (
     <Badge tone={loaded ? "ok" : "info"}>
-      {loaded ? `${tabs.length} ${pluralSessions(tabs.length)} на риге` : "загрузка…"}
+      {loaded ? tPlural("server.sessionsOnRig", tabs.length, { n: tabs.length }) : t("common.loading")}
     </Badge>
   );
 
   return (
-    <Card wide={wide} className="card-term" title="Терминал" badge={badge}>
-      <div className="term-strip" role="tablist" aria-label="терминальные сессии">
+    <Card wide={wide} className="card-term" title={t("server.terminal")} badge={badge}>
+      <div className="term-strip" role="tablist" aria-label={t("server.termAria")}>
         {tabs.map((id) => {
           const isDead = dead.includes(id);
           const c = conns[id];
@@ -538,15 +531,15 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
                 onKeyDown={(e) => onTabKeyDown(e, id)}
               >
                 <span className={`term-dot term-dot-${dot}`} />
-                <span className="term-tab-label">терминал {id}</span>
+                <span className="term-tab-label">{t("server.termTab", { id })}</span>
               </button>
               {isDead ? (
                 <>
                   <button
                     type="button"
                     className="term-tab-btn"
-                    data-tip="новый shell на месте этого"
-                    aria-label={`новый shell на месте терминала ${id}`}
+                    data-tip={t("server.newShellTip")}
+                    aria-label={t("server.newShellAria", { id })}
                     onClick={(e) => {
                       e.stopPropagation();
                       void restartDeadTab(id);
@@ -557,8 +550,8 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
                   <button
                     type="button"
                     className="term-tab-btn"
-                    data-tip="закрыть вкладку"
-                    aria-label={`закрыть вкладку терминала ${id}`}
+                    data-tip={t("server.closeTabTip")}
+                    aria-label={t("server.closeTabAria", { id })}
                     onClick={(e) => {
                       e.stopPropagation();
                       dismissDeadTab(id);
@@ -572,26 +565,26 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
                   <button
                     type="button"
                     className={`term-tab-btn${armedRestart ? " term-tab-armed" : ""}`}
-                    data-tip="перезапуск: убить shell и его процессы, начать новый (два клика)"
-                    aria-label={`перезапуск терминала ${id}: убить shell и его процессы, начать новый (два клика)`}
+                    data-tip={t("server.restartTip")}
+                    aria-label={t("server.restartAria", { id })}
                     onClick={(e) => {
                       e.stopPropagation();
                       arm(id, "restart");
                     }}
                   >
-                    {armedRestart ? "точно?" : "⟳"}
+                    {armedRestart ? t("server.sure") : "⟳"}
                   </button>
                   <button
                     type="button"
                     className={`term-tab-btn${armedKill ? " term-tab-armed" : ""}`}
-                    data-tip="закрыть сессию: убить shell и его процессы (два клика)"
-                    aria-label={`закрыть сессию терминала ${id}: убить shell и его процессы (два клика)`}
+                    data-tip={t("server.killTip")}
+                    aria-label={t("server.killAria", { id })}
                     onClick={(e) => {
                       e.stopPropagation();
                       arm(id, "kill");
                     }}
                   >
-                    {armedKill ? "точно?" : "×"}
+                    {armedKill ? t("server.sure") : "×"}
                   </button>
                 </>
               )}
@@ -601,11 +594,11 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
         <button
           type="button"
           className="term-tab term-tab-add"
-          data-tip="новый терминал"
+          data-tip={t("server.addTip")}
           disabled={disabled || !loaded || creating}
           onClick={() => void createNew()}
         >
-          {creating ? "создание…" : "+ терминал"}
+          {creating ? t("server.creating") : t("server.addTab")}
         </button>
       </div>
 
@@ -613,11 +606,11 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
         {tabs.map((id) => (
           <TermPane key={id} sid={id} active={id === activeId} onExit={onExit} onConn={onConn} onGone={onGone} />
         ))}
-        {!loaded && !disabled && <div className="term-overlay">подключение к терминалу…</div>}
-        {disabled && <div className="term-overlay">терминал отключён (RIG_WEB_TERM_ENABLED=0)</div>}
+        {!loaded && !disabled && <div className="term-overlay">{t("server.connecting")}</div>}
+        {disabled && <div className="term-overlay">{t("server.disabledEnv")}</div>}
       </div>
 
-      {err && <div className="hint power-msg power-err">ошибка терминала: {err}</div>}
+      {err && <div className="hint power-msg power-err">{t("server.termErr", { error: err })}</div>}
     </Card>
   );
 }
@@ -625,13 +618,19 @@ function TerminalManager({ wide = false }: { wide?: boolean }) {
 // memo: App re-renders at 2 Hz off the SSE stream; this tab takes no props,
 // so without memo every tick re-rendered the terminal registry for nothing
 export default memo(function Server() {
+  // language subscription: the component takes no props, so App's own
+  // re-render cannot reach it — it must subscribe to the language itself
+  // (TerminalManager/TermPane re-render along with it)
+  useLang();
   const powerArm = useArmConfirm<"reboot" | "shutdown">();
   const [msg, setMsg] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
 
   const onPower = async (action: "reboot" | "shutdown") => {
     // first click only arms; a second click within 5 s fires the command
     if (!powerArm.press(action)) return;
-    setMsg({ tone: "ok", text: "отправляю команду…" });
+    // the messages are composed when the event lands: they keep the language
+    // active at that moment (a later action re-composes them)
+    setMsg({ tone: "ok", text: t("server.sending") });
     try {
       const d = await powerAction(action);
       if (d.ok) {
@@ -639,18 +638,20 @@ export default memo(function Server() {
         // number instead of a hardcoded ~1 s that would lie the moment the
         // backend changes it; an older backend without the field keeps the
         // ~1 s fallback
-        const delay = typeof d.delay_s === "number" && Number.isFinite(d.delay_s)
-          ? `через ~${Math.max(0, Math.round(d.delay_s))} с`
-          : "через ~1 с";
+        const delay = t("server.inDelay", {
+          n: typeof d.delay_s === "number" && Number.isFinite(d.delay_s)
+            ? Math.max(0, Math.round(d.delay_s))
+            : 1,
+        });
         setMsg({
           tone: "warn",
           text:
             action === "reboot"
-              ? `команда отправлена: сервер перезагрузится ${delay}`
-              : `команда отправлена: сервер выключится ${delay}`,
+              ? t("server.rebootMsg", { delay })
+              : t("server.shutdownMsg", { delay }),
         });
       } else {
-        setMsg({ tone: "err", text: `ошибка: ${d.error ?? "неизвестная ошибка"}` });
+        setMsg({ tone: "err", text: t("server.errPrefix", { error: d.error ?? t("errors.unknown") }) });
       }
     } catch (e) {
       // an ApiError WITH a status means the server answered and explained
@@ -660,7 +661,7 @@ export default memo(function Server() {
       const answered = e instanceof ApiError && e.status !== 0;
       setMsg({
         tone: "err",
-        text: answered ? `ошибка: ${errorText(e)}` : `сервер не ответил: ${errorText(e)}`,
+        text: answered ? t("server.errPrefix", { error: errorText(e) }) : t("server.noAnswer", { error: errorText(e) }),
       });
     }
   };
@@ -673,18 +674,18 @@ export default memo(function Server() {
           className={`btn${powerArm.armed === "reboot" ? " btn-danger" : ""}`}
           onClick={() => onPower("reboot")}
         >
-          {powerArm.armed === "reboot" ? "точно? ещё раз" : "перезагрузить"}
+          {powerArm.armed === "reboot" ? t("server.confirmAgain") : t("server.reboot")}
         </button>
         <button
           type="button"
           className={`btn${powerArm.armed === "shutdown" ? " btn-danger" : ""}`}
           onClick={() => onPower("shutdown")}
         >
-          {powerArm.armed === "shutdown" ? "точно? ещё раз" : "выключить"}
+          {powerArm.armed === "shutdown" ? t("server.confirmAgain") : t("server.shutdown")}
         </button>
         {msg && <span className={`power-msg power-${msg.tone}`}>{msg.text}</span>}
         <span className="power-hint">
-          sudo -n reboot / shutdown -h now · подтверждение вторым нажатием за 5 с
+          {t("server.powerHint")}
         </span>
       </div>
 

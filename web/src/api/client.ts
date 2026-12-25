@@ -2,6 +2,9 @@
 // machinery and every fetch*/action helper. Types come from ./types;
 // no React here (the hooks live in ./hooks).
 
+// leaf import: ../i18n reads only storage/format and the dictionaries, so
+// there is no cycle back into the api barrel (the pattern theme.ts uses)
+import { t } from "../i18n";
 import { clampStatsRange } from "./range";
 import type {
   ComfyStatus,
@@ -12,6 +15,8 @@ import type {
   PowerAction,
   PowerResponse,
   Prices,
+  SettingsResponse,
+  SettingsSaveResponse,
   StartStopResponse,
   StateSnapshot,
   StatsRange,
@@ -121,7 +126,7 @@ export function errorText(e: unknown): string {
     return e.message.trim() || e.name;
   }
   if (typeof e === "string") {
-    return e.trim() || "неизвестная ошибка";
+    return e.trim() || t("errors.unknown");
   }
   const detail = detailText(e);
   if (detail) return detail;
@@ -133,7 +138,7 @@ export function errorText(e: unknown): string {
       /* circular / non-serialisable — fall through */
     }
   }
-  return "неизвестная ошибка";
+  return t("errors.unknown");
 }
 
 async function errorDetail(res: Response): Promise<string> {
@@ -163,12 +168,12 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
   if (res.status === 204 || body === "") {
     // every endpoint answers with a body; a silent empty one is a proxy or
     // gateway failure — null would become a TypeError far from the cause
-    throw new ApiError(res.status, `пустой ответ сервера (${res.status})`);
+    throw new ApiError(res.status, t("errors.emptyResponse", { status: res.status }));
   }
   try {
     return JSON.parse(body) as T;
   } catch {
-    throw new ApiError(res.status, `некорректный JSON в ответе (${res.status})`);
+    throw new ApiError(res.status, t("errors.badJson", { status: res.status }));
   }
 }
 
@@ -180,9 +185,9 @@ async function request<T>(url: string, init: RequestInit = {}, opts: RequestOpti
     return await jsonOrThrow<T>(res);
   } catch (err) {
     if (err instanceof ApiError) throw err;
-    if (signal?.aborted) throw new ApiError(0, "запрос отменён");
-    if (guard.signal.aborted) throw new ApiError(0, `нет ответа за ${Math.round(timeoutMs / 1000)} с`);
-    throw new ApiError(0, err instanceof Error ? err.message : "сетевая ошибка");
+    if (signal?.aborted) throw new ApiError(0, t("errors.aborted"));
+    if (guard.signal.aborted) throw new ApiError(0, t("errors.timeout", { seconds: Math.round(timeoutMs / 1000) }));
+    throw new ApiError(0, err instanceof Error ? err.message : t("errors.network"));
   } finally {
     guard.cancel();
   }
@@ -237,13 +242,13 @@ function withCallerDeadline<T>(
   const guard = withTimeout(signal, timeoutMs);
   if (guard.signal.aborted) {
     guard.cancel();
-    return Promise.reject(new ApiError(0, "запрос отменён"));
+    return Promise.reject(new ApiError(0, t("errors.aborted")));
   }
   const stopped = new Promise<never>((_, reject) => {
     guard.signal.addEventListener("abort", () => {
       reject(new ApiError(
         0,
-        signal?.aborted ? "запрос отменён" : `нет ответа за ${Math.round(timeoutMs / 1000)} с`,
+        signal?.aborted ? t("errors.aborted") : t("errors.timeout", { seconds: Math.round(timeoutMs / 1000) }),
       ));
     }, { once: true });
   });
@@ -476,7 +481,7 @@ export function resetStats(
   // must never fall through to the full-reset body: refuse it here.
   if (modelRaw !== undefined && typeof modelRaw !== "string") {
     return Promise.reject(
-      new ApiError(0, "сервер не отдал ключ модели; обновите страницу"));
+      new ApiError(0, t("errors.modelKeyMissing")));
   }
   const body = JSON.stringify(modelRaw === undefined ? {} : { model: modelRaw });
   return dedupe<{ ok: boolean; model: string | null; deleted: { requests: number; energy_rows: number } }>(
@@ -489,4 +494,32 @@ export function resetStats(
     },
     opts,
   );
+}
+
+// ---------------------------------------------------------------------------
+// settings section (GET/PUT /api/settings, server/settings_api.py)
+// ---------------------------------------------------------------------------
+
+/** The settings rows in the contract order. An older backend without the
+ *  section answers 404; the caller degrades (the view shows a hint). */
+export function fetchSettings(opts?: RequestOptions): Promise<SettingsResponse> {
+  return request<SettingsResponse>("/api/settings", {}, opts);
+}
+
+/** Persist the changed values (a partial map of env name -> string). The
+ *  server validates every key, saves them, applies the runtime ones and
+ *  answers applied/restart_required; a 400 carries the English reason
+ *  naming the problem key. Values stay strings — numbers go through
+ *  String() at the call site, never as JSON numbers. */
+export function saveSettings(
+  values: Record<string, string>,
+  opts?: RequestOptions,
+): Promise<SettingsSaveResponse> {
+  const body = JSON.stringify({ values });
+  const url = "/api/settings";
+  return dedupe<SettingsSaveResponse>(`PUT ${url} ${body}`, url, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body,
+  }, opts);
 }

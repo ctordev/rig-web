@@ -11,7 +11,7 @@
 //   /api/models/{id}/settings, /api/models/{id}/start|stop, /api/events (SSE),
 //   /api/stats, /api/stats/prices, /api/stats/reset, /api/power,
 //   /api/comfy/status|action|device|stages/reset, /api/vpn/status,
-//   /api/term/sessions[...].
+//   /api/settings (GET/PUT, the RIG_WEB_* section), /api/term/sessions[...].
 // WebSockets: /ws/log and /ws/term are emulated with small RFC 6455 stubs
 //   (meta/log tail and an echo shell); deliberately not production transports.
 //
@@ -1005,6 +1005,156 @@ function modelSettings(id) {
   };
 }
 
+// ------------------------------------------------------ /api/settings (F3) --
+// Mirrors server/settings_api.py: the same spec table (36 rows, the contract
+// order), the same value resolution (saved overlay > environment > code
+// default) and the same PUT validation shapes. The saved overlay stands in
+// for DATA_DIR/settings.json; MOCK_RIG_ENV stands in for /etc/rig-web.env so
+// a fresh mock shows the env source badge without a real deployment
+// (process.env wins over it — a dev may export one before the start).
+const APP_CATEGORY_ORDER = ["engine", "paths", "timing", "usage", "features", "security", "meta"];
+
+const LOCK_ALLOWLIST = "allowlist changes can lock everyone out of the unauthenticated UI; edit /etc/rig-web.env";
+const LOCK_BIND = "bind address belongs to the service unit; edit /etc/rig-web.env";
+const LOCK_EXEC = "execution surface: starters and stop scripts are executed by the UI";
+const LOCK_CMD = "command executed with elevated privileges; deployment-level setting";
+const LOCK_PRIV = "privilege switches; only the environment may enable them";
+const LOCK_PATH = "paths to executables; deployment-level setting";
+const LOCK_VPN = "WireGuard target; deployment-level setting";
+
+const APP_SPEC = [
+  // engine
+  { key: "RIG_WEB_ENGINE_HOST", category: "engine", type: "str", apply: "runtime", editable: true, locked_reason: null, default: "127.0.0.1", choices: null, min: null, max: null },
+  { key: "RIG_WEB_ENGINE_PORT", category: "engine", type: "int", apply: "runtime", editable: true, locked_reason: null, default: "8080", choices: null, min: 1, max: 65535 },
+  { key: "RIG_WEB_STRATA_DIR", category: "engine", type: "str", apply: "static", editable: false, locked_reason: LOCK_EXEC, default: "/home/riguser/Strata/terminal", choices: null, min: null, max: null },
+  { key: "RIG_WEB_STARTER_GLOB", category: "engine", type: "str", apply: "static", editable: false, locked_reason: LOCK_EXEC, default: "run-*.sh", choices: null, min: null, max: null },
+  { key: "RIG_WEB_STOP_SCRIPT", category: "engine", type: "str", apply: "static", editable: false, locked_reason: LOCK_EXEC, default: "", choices: null, min: null, max: null },
+  // paths
+  { key: "RIG_WEB_LOG_DIR", category: "paths", type: "str", apply: "runtime", editable: true, locked_reason: null, default: "/tmp", choices: null, min: null, max: null },
+  { key: "RIG_WEB_DATA_DIR", category: "paths", type: "str", apply: "static", editable: false, locked_reason: "location of the journal and the settings file itself", default: "/home/riguser/rig-web/data", choices: null, min: null, max: null },
+  { key: "RIG_WEB_NVIDIA_SMI", category: "paths", type: "str", apply: "static", editable: false, locked_reason: LOCK_PATH, default: "", choices: null, min: null, max: null },
+  { key: "RIG_WEB_LSPCI", category: "paths", type: "str", apply: "static", editable: false, locked_reason: LOCK_PATH, default: "", choices: null, min: null, max: null },
+  { key: "RIG_WEB_KIOSK_RELEASE_DIR", category: "paths", type: "str", apply: "static", editable: false, locked_reason: "kiosk release staging; deployment infrastructure", default: "/home/riguser/rig-web/data/kiosk-release", choices: null, min: null, max: null },
+  { key: "RIGWEB_COMFY_PROGRESS", category: "paths", type: "str", apply: "static", editable: false, locked_reason: "must match the comfyui.service environment; deployment-level setting", default: "/tmp/rigweb-comfy-progress.json", choices: null, min: null, max: null },
+  // timing
+  { key: "RIG_WEB_TICK_SEC", category: "timing", type: "float", apply: "restart", editable: true, locked_reason: null, default: "0.5", choices: null, min: null, max: null },
+  { key: "RIG_WEB_HISTORY_SEC", category: "timing", type: "float", apply: "restart", editable: true, locked_reason: null, default: "1200", choices: null, min: null, max: null },
+  { key: "RIG_WEB_MODELS_POLL_SEC", category: "timing", type: "float", apply: "restart", editable: true, locked_reason: null, default: "5.0", choices: null, min: null, max: null },
+  { key: "RIG_WEB_STOP_TIMEOUT_SEC", category: "timing", type: "float", apply: "restart", editable: true, locked_reason: null, default: "90.0", choices: null, min: null, max: null },
+  { key: "RIG_WEB_STARTING_TTL_SEC", category: "timing", type: "float", apply: "restart", editable: true, locked_reason: null, default: "300.0", choices: null, min: null, max: null },
+  { key: "RIG_WEB_RETENTION_DAYS", category: "timing", type: "int", apply: "restart", editable: true, locked_reason: null, default: "90", choices: null, min: 1, max: null },
+  { key: "RIG_WEB_MAX_LOG_SESSIONS", category: "timing", type: "int", apply: "restart", editable: true, locked_reason: null, default: "4", choices: null, min: 1, max: null },
+  { key: "RIG_WEB_MAX_TERM_SESSIONS", category: "timing", type: "int", apply: "runtime", editable: true, locked_reason: null, default: "8", choices: null, min: 1, max: null },
+  { key: "RIG_WEB_MAX_TERM_CLIENTS", category: "timing", type: "int", apply: "restart", editable: true, locked_reason: null, default: "8", choices: null, min: 1, max: null },
+  // usage
+  { key: "RIG_WEB_USD_RUB", category: "usage", type: "float", apply: "runtime", editable: true, locked_reason: null, default: "90.0", choices: null, min: null, max: null },
+  { key: "RIG_WEB_TARIFF_RUB_KWH", category: "usage", type: "float", apply: "runtime", editable: true, locked_reason: null, default: "6.0", choices: null, min: null, max: null },
+  { key: "RIG_WEB_CPU_POWER_CMD", category: "usage", type: "str", apply: "static", editable: false, locked_reason: LOCK_CMD, default: "", choices: null, min: null, max: null },
+  { key: "RIG_WEB_POWER_REBOOT_CMD", category: "usage", type: "str", apply: "static", editable: false, locked_reason: LOCK_CMD, default: "", choices: null, min: null, max: null },
+  { key: "RIG_WEB_POWER_SHUTDOWN_CMD", category: "usage", type: "str", apply: "static", editable: false, locked_reason: LOCK_CMD, default: "", choices: null, min: null, max: null },
+  // features
+  { key: "RIG_WEB_GPU_BACKEND", category: "features", type: "enum", apply: "restart", editable: true, locked_reason: null, default: "auto", choices: ["auto", "nvidia", "amd", "off"], min: null, max: null },
+  { key: "RIG_WEB_VPN_IFACE", category: "features", type: "str", apply: "static", editable: false, locked_reason: LOCK_VPN, default: "wg0", choices: null, min: null, max: null },
+  { key: "RIG_WEB_VPN_CONF_DIR", category: "features", type: "str", apply: "static", editable: false, locked_reason: LOCK_VPN, default: "/etc/wireguard", choices: null, min: null, max: null },
+  { key: "RIG_WEB_POWER_ENABLED", category: "features", type: "enum", apply: "static", editable: false, locked_reason: LOCK_PRIV, default: "1", choices: ["1", "0"], min: null, max: null },
+  { key: "RIG_WEB_TERM_ENABLED", category: "features", type: "enum", apply: "static", editable: false, locked_reason: LOCK_PRIV, default: "1", choices: ["1", "0"], min: null, max: null },
+  // security
+  { key: "RIG_WEB_HOST", category: "security", type: "str", apply: "static", editable: false, locked_reason: LOCK_BIND, default: "0.0.0.0", choices: null, min: null, max: null },
+  { key: "RIG_WEB_PORT", category: "security", type: "int", apply: "static", editable: false, locked_reason: LOCK_BIND, default: "8090", choices: null, min: 1, max: 65535 },
+  { key: "RIG_WEB_ALLOWED_NET", category: "security", type: "str", apply: "static", editable: false, locked_reason: LOCK_ALLOWLIST, default: "192.168.1.0/24", choices: null, min: null, max: null },
+  { key: "RIG_WEB_ALLOWED_HOSTS", category: "security", type: "str", apply: "static", editable: false, locked_reason: LOCK_ALLOWLIST, default: "", choices: null, min: null, max: null },
+  { key: "RIG_WEB_FAKE", category: "security", type: "str", apply: "static", editable: false, locked_reason: "development flag captured throughout the code", default: "", choices: null, min: null, max: null },
+  // meta
+  { key: "RIG_WEB_BUILD", category: "meta", type: "str", apply: "static", editable: false, locked_reason: "deployment identity, rendered by deploy.sh", default: "dev", choices: null, min: null, max: null },
+].sort((a, b) =>
+  APP_CATEGORY_ORDER.indexOf(a.category) - APP_CATEGORY_ORDER.indexOf(b.category) ||
+  (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+
+const APP_SPEC_BY_KEY = new Map(APP_SPEC.map((s) => [s.key, s]));
+
+// the settings.json overlay stand-in: one entry pre-seeded so a fresh mock
+// shows the «saved» source badge (and a value differing from the default)
+const appSaved = new Map([["RIG_WEB_MAX_TERM_SESSIONS", "12"]]);
+// the /etc/rig-web.env stand-in: two keys so a fresh mock also shows the
+// «env» source badge
+const MOCK_RIG_ENV = {
+  RIG_WEB_LOG_DIR: "/tmp/strata-logs",
+  RIG_WEB_USD_RUB: "95",
+};
+
+// saved > environment > code default (the settings_api.settings_payload rule)
+function appSettingValue(spec) {
+  const saved = appSaved.get(spec.key);
+  if (saved !== undefined) return { value: saved, source: "saved" };
+  const env = process.env[spec.key] ?? MOCK_RIG_ENV[spec.key] ?? "";
+  if (env) return { value: env, source: "env" };
+  return { value: spec.default, source: "default" };
+}
+
+function buildAppSettings() {
+  return {
+    items: APP_SPEC.map((spec) => {
+      const { value, source } = appSettingValue(spec);
+      return {
+        key: spec.key,
+        category: spec.category,
+        type: spec.type,
+        value,
+        default: spec.default,
+        source,
+        editable: spec.editable,
+        apply: spec.apply,
+        choices: spec.choices,
+        min: spec.min,
+        max: spec.max,
+        locked_reason: spec.locked_reason,
+      };
+    }),
+  };
+}
+
+// The literal forms the server accepts (config.py): int() takes an optional
+// sign and digits only, float() a decimal with an optional exponent; hex is
+// JS-only and must not pass here either.
+const APP_INT_RE = /^[+-]?\d+$/;
+const APP_FLOAT_RE = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+
+// Mirror of config.validate_setting for one spec row: the English error
+// naming the key, or null when the value passes.
+function appValidateSetting(spec, raw) {
+  if (typeof raw !== "string") {
+    return `${spec.key}: expected a string value, got ${JSON.stringify(raw)}`;
+  }
+  const text = raw.trim();
+  if (spec.type === "str") {
+    if (!text) return `${spec.key}: expected a non-empty string, got ${JSON.stringify(raw)}`;
+    return null;
+  }
+  if (spec.type === "int") {
+    if (!APP_INT_RE.test(text)) return `${spec.key}: expected an integer, got ${JSON.stringify(raw)}`;
+    const v = Number(text);
+    if (spec.min !== null && v < spec.min) return `${spec.key}: expected >= ${spec.min}, got ${v}`;
+    if (spec.max !== null && v > spec.max) return `${spec.key}: expected <= ${spec.max}, got ${v}`;
+    return null;
+  }
+  if (spec.type === "float") {
+    if (!APP_FLOAT_RE.test(text)) return `${spec.key}: expected a number, got ${JSON.stringify(raw)}`;
+    const v = Number(text);
+    if (!Number.isFinite(v) || v <= 0) {
+      return `${spec.key}: expected a positive finite number, got ${JSON.stringify(raw)}`;
+    }
+    return null;
+  }
+  if (spec.type === "enum") {
+    // exact membership, no trim — validate_choice compares raw
+    if (!spec.choices.includes(raw)) {
+      return `${spec.key}: expected ${spec.choices.join("|")}, got ${JSON.stringify(raw)}`;
+    }
+    return null;
+  }
+  return `${spec.key}: unknown setting type`;
+}
+
 // ------------------------------------------------------------------ http --
 const sseClients = new Set();
 
@@ -1313,7 +1463,7 @@ function attachWs(req, socket, head, kind, url) {
       }
       wsSend(socket, text);
       if (text.includes("\r") || text.includes("\n")) {
-        wsSend(socket, "\r\n[mock] команда принята\r\n$ ");
+        wsSend(socket, "\r\n[mock] command accepted\r\n$ ");
       }
     });
     socket.on("data", parser);
@@ -1536,6 +1686,71 @@ async function handleRequest(req, res) {
     });
   }
 
+  // the RIG_WEB_* section (server/settings_api.py contract): GET the spec
+  // rows with resolved values, PUT validates like the real backend (400
+  // bodies name the key), saves to the overlay stand-in and echoes
+  // applied/restart_required. Values are strings end to end.
+  if (p === "/api/settings" && method === "GET") {
+    return sendJson(res, 200, buildAppSettings());
+  }
+  if (p === "/api/settings" && method === "PUT") {
+    const ctype = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+    if (ctype !== "application/json") {
+      return sendJson(res, 415, { ok: false, error: "Content-Type: application/json required" });
+    }
+    const body = await readJsonBody(req);
+    if (!body.ok) {
+      return sendJson(res, 400, { ok: false, error: body.error });
+    }
+    const values = body.value?.values;
+    if (values === null || typeof values !== "object" || Array.isArray(values)) {
+      return sendJson(res, 400, { ok: false, error: "values: expected an object of strings" });
+    }
+    // all-or-nothing: the first invalid entry answers 400, nothing is saved
+    const coerced = new Map();
+    for (const [key, raw] of Object.entries(values)) {
+      const spec = APP_SPEC_BY_KEY.get(key);
+      if (spec === undefined) {
+        return sendJson(res, 400, { ok: false, error: `unknown setting: ${key}` });
+      }
+      if (!spec.editable) {
+        // the locked reason repeats verbatim, like the real backend
+        return sendJson(res, 400, { ok: false, error: `${key}: ${spec.locked_reason}` });
+      }
+      const error = appValidateSetting(spec, raw);
+      if (error) return sendJson(res, 400, { ok: false, error });
+      coerced.set(key, String(raw));
+    }
+    // the cross-key ring guard (config.history_points_error): the effective
+    // HISTORY_SEC/TICK_SEC pair keeps the buffer size finite and bounded
+    if (coerced.has("RIG_WEB_TICK_SEC") || coerced.has("RIG_WEB_HISTORY_SEC")) {
+      const effective = (key) => {
+        if (coerced.has(key)) return Number(coerced.get(key));
+        return Number(appSettingValue(APP_SPEC_BY_KEY.get(key)).value);
+      };
+      const points = effective("RIG_WEB_HISTORY_SEC") / effective("RIG_WEB_TICK_SEC");
+      if (!Number.isFinite(points) || points > 1_000_000) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: `RIG_WEB_HISTORY_SEC/RIG_WEB_TICK_SEC: too many history points (${points})`,
+        });
+      }
+    }
+    if (coerced.size === 0) {
+      // an empty values object is a no-op, like the real backend
+      return sendJson(res, 200, { ok: true, applied: [], restart_required: [] });
+    }
+    const applied = [];
+    const restartRequired = [];
+    for (const [key, value] of coerced) {
+      appSaved.set(key, value);
+      if (APP_SPEC_BY_KEY.get(key).apply === "runtime") applied.push(key);
+      else restartRequired.push(key);
+    }
+    console.log(`[mock] settings update: applied=${JSON.stringify(applied)} restart_required=${JSON.stringify(restartRequired)}`);
+    return sendJson(res, 200, { ok: true, applied, restart_required: restartRequired });
+  }
+
   if (p === "/api/term/sessions" && method === "GET") {
     if ((process.env.MOCK_TERM_ENABLED ?? "1") !== "1") {
       return sendJson(res, 403, { ok: false, error: "terminal disabled (RIG_WEB_TERM_ENABLED=0)" });
@@ -1710,7 +1925,7 @@ setInterval(() => {
 
 server.listen(PORT, HOST, () => {
   console.log(`[mock] rig-web mock backend on http://${HOST}:${PORT}`);
-  console.log(`[mock] HTTP: state/history/models/stats/prices/reset/power/comfy/term/settings/log`);
+  console.log(`[mock] HTTP: state/history/models/stats/prices/reset/power/comfy/term/model-settings/app-settings/log`);
   console.log(`[mock] SSE: snapshot + models; WS: /ws/log, /ws/term`);
   console.log(`[mock] point the vite dev proxy here:  VITE_PROXY_TARGET=http://${HOST}:${PORT} npm run dev`);
 });

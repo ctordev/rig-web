@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Terminal as XTerm } from "@xterm/xterm";
 import { backoffDelay, fetchModelLog } from "../api";
+import { t, useLang } from "../i18n";
 import { TERM_THEME } from "./termTheme";
 import "@xterm/xterm/css/xterm.css"; // styles are small; the JS stays lazy
 
@@ -22,13 +23,24 @@ function isUiLogPath(path: string): boolean {
   return /^rig-web-.+\.log$/i.test(name);
 }
 
+/** a stream failure shown in the log head: the dictionary key plus the raw
+ *  server detail kept as data. The code (not a composed sentence) lives in
+ *  state and is resolved through t() at render time, so a language switch
+ *  translates an error that is still on screen. */
+interface StreamErr {
+  key: string;
+  detail?: string;
+}
+
 export function LogView({ modelId, running }: { modelId: string | null; running: boolean }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const [path, setPath] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
-  const [streamError, setStreamError] = useState<string | null>(null);
+  const [streamError, setStreamError] = useState<StreamErr | null>(null);
   const [atBottom, setAtBottom] = useState(true);
+  // language subscription: the head labels and the stream error re-render
+  useLang();
   // manual retry after a permanent refusal (1013/429/meta error) and the
   // attempt counter that re-runs the effect
   const [attempt, setAttempt] = useState(0);
@@ -113,7 +125,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     const noteFailure = () => {
       failures += 1;
       if (failures >= FAILURES_BEFORE_ERROR) {
-        setStreamError("поток лога недоступен — переподключение…");
+        setStreamError({ key: "log.streamUnavailable" });
       }
     };
 
@@ -158,8 +170,8 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
               setCanRetry(true);
               setStreamError(
                 ctl.error
-                  ? `сервер отклонил подключение к потоку лога: ${ctl.error}`
-                  : "сервер отклонил подключение к потоку лога",
+                  ? { key: "log.streamRejectedDetail", detail: ctl.error }
+                  : { key: "log.streamRejected" },
               );
               return;
             }
@@ -202,7 +214,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
           // the error frame never arrived
           stopped = true;
           setCanRetry(true);
-          setStreamError((p) => p ?? "сервер отклонил подключение к потоку лога — попробуйте позже");
+          setStreamError((p) => p ?? { key: "log.streamRejectedRetry" });
           return;
         }
         if (stopped) return; // terminal refusal: no reconnect until the model changes
@@ -234,7 +246,7 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
         ]);
       } catch {
         if (!disposed) {
-          setStreamError("не удалось загрузить компонент терминала");
+          setStreamError({ key: "log.termLoadFailed" });
           setCanRetry(true);
         }
         return;
@@ -296,39 +308,48 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
     };
   }, [modelId, attempt]);
 
+  // resolve the stored error code through the active language (the raw
+  // server detail rides along as data, never translated)
+  const streamErrText =
+    streamError === null
+      ? null
+      : streamError.detail === undefined
+        ? t(streamError.key)
+        : t(streamError.key, { detail: streamError.detail });
+
   return (
     <div className="log-view">
       <div className="log-head">
         <span
           className={`log-live${running ? " on" : ""}`}
-          data-tip={running ? "процесс движка работает" : "процесс остановлен"}
+          data-tip={running ? t("log.procRunning") : t("log.procStopped")}
         />
         <span
           className="log-path mono"
-          data-tip={streamError ?? path ?? undefined}
+          data-tip={streamErrText ?? path ?? undefined}
           style={streamError ? { color: "var(--red)" } : undefined}
         >
-          {streamError
-            ? streamError
+          {streamErrText
+            ? streamErrText
             : notFound
-              ? "модель не найдена"
+              ? t("log.modelNotFound")
               : path
                 ? path
                 : modelId
-                  ? "ожидание вывода…"
-                  : "нет активной модели"}
+                  ? t("log.awaitingOutput")
+                  : t("log.noActiveModel")}
         </span>
         {path && !isUiLogPath(path) && (
           <span
             className="log-mode-hint muted"
-            data-tip="модель запущена вне web UI — её вывод пишет в свой файл терминала"
+            data-tip={t("log.outsideUiTip")}
           >
-            запущена вне UI
+            {t("log.outsideUi")}
           </span>
         )}
         {!atBottom && (
           <button type="button" className="btn btn-sm" onClick={() => termRef.current?.scrollToBottom()}>
-            ↓ вниз
+            {t("log.scrollToBottom")}
           </button>
         )}
         {canRetry && modelId && (
@@ -336,23 +357,23 @@ export function LogView({ modelId, running }: { modelId: string | null; running:
             type="button"
             className="btn btn-sm"
             onClick={() => setAttempt((a) => a + 1)}
-            data-tip="повторить подключение к потоку лога"
+            data-tip={t("log.retryTip")}
           >
-            переподключить
+            {t("log.reconnect")}
           </button>
         )}
-        <button type="button" className="btn btn-sm" onClick={() => termRef.current?.reset()} data-tip="очистить экран">
-          Очистить
+        <button type="button" className="btn btn-sm" onClick={() => termRef.current?.reset()} data-tip={t("log.clearTip")}>
+          {t("log.clear")}
         </button>
       </div>
       <div className="log-body log-term-wrap">
         <div className="log-term-host" ref={hostRef} />
-        {streamError ? (
+        {streamErrText ? (
           <div className="log-empty" role="alert" style={{ color: "var(--red)", textAlign: "center" }}>
-            {streamError}
+            {streamErrText}
           </div>
         ) : !modelId ? (
-          <div className="log-empty muted">движок остановлен — вывод появится при запуске модели</div>
+          <div className="log-empty muted">{t("log.engineStoppedHint")}</div>
         ) : null}
       </div>
     </div>

@@ -4,6 +4,46 @@
 // time.localtime), which need not be the browser's zone. When /api/stats
 // carries `server_tz_offset_sec`, bucketLabel/ymd/fromYmd render in that
 // zone; without it they fall back to the browser's local zone.
+//
+// Locale: the interface language drives the number formats, the date/time
+// renderings and the unit words below (i18n/index.ts calls setLocale on
+// every switch). All exported fmt* signatures stay stable — the views never
+// rebase; `compact`/`plain` are `export let` live bindings, so consumers
+// that imported them directly pick up the fresh instances automatically.
+
+export type FormatLang = "ru" | "en";
+
+let formatLang: FormatLang = "ru";
+
+const NUM_LOCALES: Record<FormatLang, string> = { ru: "ru-RU", en: "en-US" };
+
+/** per-language unit tokens. Symbols that are English in both languages
+ *  (₽, °C, MiB, GiB, tok/s) are shared and stay at the call sites; only the
+ *  words that actually differ live here. */
+const UNITS: Record<FormatLang, { kWh: string; Wh: string; d: string; h: string; min: string; s: string }> = {
+  ru: { kWh: "кВт·ч", Wh: "Вт·ч", d: "д", h: "ч", min: "мин", s: "с" },
+  en: { kWh: "kWh", Wh: "Wh", d: "d", h: "h", min: "min", s: "s" },
+};
+
+const makeCompact = (): Intl.NumberFormat =>
+  new Intl.NumberFormat(NUM_LOCALES[formatLang], { notation: "compact", maximumFractionDigits: 1 });
+const makePlain = (): Intl.NumberFormat => new Intl.NumberFormat(NUM_LOCALES[formatLang]);
+
+/** `export let` + reassignment: ESM live bindings hand the fresh instances to
+ *  every importer without touching the views */
+export let compact = makeCompact();
+export let plain = makePlain();
+
+/** point the number formats at a language (idempotent) */
+export function setLocale(lang: FormatLang): void {
+  formatLang = lang;
+  compact = makeCompact();
+  plain = makePlain();
+}
+
+export function getLocale(): FormatLang {
+  return formatLang;
+}
 
 let rigTzOffsetSec: number | null = null;
 
@@ -21,9 +61,6 @@ export function getRigTzOffset(): number | null {
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, "0");
-
-export const compact = new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 1 });
-export const plain = new Intl.NumberFormat("ru-RU");
 
 export function fmtNum(v: number | null | undefined, digits = 1): string {
   // Infinity.toFixed prints «Infinity» on the screen: non-finite is «no data»
@@ -57,34 +94,37 @@ export function fmtRub(v: number | undefined): string {
 export function fmtWh(wh: number | undefined): string {
   if (wh === undefined || !Number.isFinite(wh)) return "—";
   if (wh <= 0) return "—";
-  if (wh >= 1000) return `${(wh / 1000).toFixed(2)} кВт·ч`;
-  if (wh < 10) return `${wh.toFixed(1)} Вт·ч`;
-  return `${wh.toFixed(0)} Вт·ч`;
+  const u = UNITS[formatLang];
+  if (wh >= 1000) return `${(wh / 1000).toFixed(2)} ${u.kWh}`;
+  if (wh < 10) return `${wh.toFixed(1)} ${u.Wh}`;
+  return `${wh.toFixed(0)} ${u.Wh}`;
 }
 
 /** a duration carried in milliseconds (decode time): hours above one, minutes
  *  above one, seconds below — the same resolution ladder as fmtDuration */
 export function fmtHours(ms: number | undefined): string {
   if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return "—";
+  const u = UNITS[formatLang];
   const h = ms / 3_600_000;
-  if (h >= 1) return `${h.toFixed(1)} ч`;
+  if (h >= 1) return `${h.toFixed(1)} ${u.h}`;
   const m = ms / 60_000;
-  return m >= 1 ? `${m.toFixed(0)} мин` : `${Math.round(ms / 1000)} с`;
+  return m >= 1 ? `${m.toFixed(0)} ${u.min}` : `${Math.round(ms / 1000)} ${u.s}`;
 }
 
 /** x-axis label of a stats bucket: a date for the daily buckets, a time for
  *  the hourly ones. In the rig's zone when the API supplied its offset. */
 export function bucketLabel(t: number, bucketSec: number): string {
+  const loc = NUM_LOCALES[formatLang];
   if (rigTzOffsetSec != null) {
     const d = new Date((t + rigTzOffsetSec) * 1000);
     return bucketSec >= 86400
-      ? d.toLocaleDateString("ru-RU", { day: "numeric", month: "short", timeZone: "UTC" })
-      : d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+      ? d.toLocaleDateString(loc, { day: "numeric", month: "short", timeZone: "UTC" })
+      : d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
   }
   const d = new Date(t * 1000);
   return bucketSec >= 86400
-    ? d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" })
-    : d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    ? d.toLocaleDateString(loc, { day: "numeric", month: "short" })
+    : d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit" });
 }
 
 /** YYYY-MM-DD in the rig's zone (or the browser's local zone as fallback) */
@@ -125,19 +165,20 @@ export function fromYmd(s: string): number | null {
 }
 
 /** duration in seconds: days+hours, hours+minutes, minutes+seconds or bare
- *  seconds (the unit suffixes are the Russian abbreviations shown in the UI) —
- *  the seconds stay inside the minute range (stage timings and generation
- *  times are read at that resolution) */
+ *  seconds (the unit suffixes come from the per-language table) — the
+ *  seconds stay inside the minute range (stage timings and generation times
+ *  are read at that resolution) */
 export function fmtDuration(sec: number | null | undefined): string {
   if (sec === null || sec === undefined || !Number.isFinite(sec)) return "—";
+  const u = UNITS[formatLang];
   const s = Math.max(0, Math.round(sec));
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
-  if (d > 0) return `${d} д ${h} ч`;
-  if (h > 0) return `${h} ч ${m} мин`;
-  if (m > 0) return `${m} мин ${s % 60} с`;
-  return `${s} с`;
+  if (d > 0) return `${d} ${u.d} ${h} ${u.h}`;
+  if (h > 0) return `${h} ${u.h} ${m} ${u.min}`;
+  if (m > 0) return `${m} ${u.min} ${s % 60} ${u.s}`;
+  return `${s} ${u.s}`;
 }
 
 export function fmtUptime(bootTime: number | null | undefined, nowSec: number): string {
@@ -157,7 +198,7 @@ export function lastValue(
 
 export function fmtClock(epochSec: number | null | undefined): string {
   if (!epochSec) return "—";
-  return new Date(epochSec * 1000).toLocaleTimeString("ru-RU");
+  return new Date(epochSec * 1000).toLocaleTimeString(NUM_LOCALES[formatLang]);
 }
 
 /** money: $100+ rounds, $1+ two decimals, cents four */

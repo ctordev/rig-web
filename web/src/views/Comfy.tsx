@@ -30,10 +30,11 @@ import {
 } from "../api";
 import { Badge, Card, Stats, useDialog } from "../components/ui";
 import { Chart } from "../components/Chart";
-import { PCIE_AVG_SPEC } from "../components/engineActivity";
+import { pcieAvgSpec } from "../components/engineActivity";
 import { useArmConfirm } from "../components/useArmConfirm";
 import { useGuardedFetch } from "../components/useGuardedFetch";
 import { tempColor } from "../components/heat";
+import { t, useLang } from "../i18n";
 import { C } from "../palette";
 import { dedupeRuns, focusModelOf } from "./comfyUtils";
 
@@ -48,7 +49,8 @@ function fmtSize(run: ComfyRun): string {
   return w && h ? `${w}×${h}` : "—";
 }
 
-/** one prompt line joining size, step count, sampler, cfg and LoRA info */
+/** one prompt line joining size, step count, sampler, cfg and LoRA info
+ *  (the labels resolve through t() at call time — called from the render) */
 function promptLine(run: {
   size?: [number | null, number | null] | null;
   steps?: number | null;
@@ -59,34 +61,36 @@ function promptLine(run: {
   const parts: string[] = [];
   const [w, h] = run.size ?? [null, null];
   if (w && h) parts.push(`${w}×${h}`);
-  if (run.steps) parts.push(`${run.steps} шагов`);
+  if (run.steps) parts.push(t("comfy.steps", { n: run.steps }));
   if (run.sampler) parts.push(run.sampler);
   if (run.cfg) parts.push(`cfg ${run.cfg}`);
   if (run.loras && run.loras.length) {
     parts.push(run.loras.length === 1 ? `LoRA: ${run.loras[0]}` : `+${run.loras.length} LoRA`);
   }
-  return parts.length ? parts.join(" · ") : "нет данных о пайплайне";
+  return parts.length ? parts.join(" · ") : t("comfy.noPipeline");
 }
 
-const RUN_LABEL: Record<string, string> = {
-  success: "готово",
-  error: "ошибка",
-  interrupted: "прервано",
-  running: "идёт",
-  pending: "ждёт",
+// run status badge: a key lookup, so the label follows the UI language; an
+// unknown status still passes through as-is (the engine's own vocabulary)
+const RUN_STATUS_KEYS: Record<string, string> = {
+  success: "comfy.stSuccess",
+  error: "comfy.stError",
+  interrupted: "comfy.stInterrupted",
+  running: "comfy.stRunning",
+  pending: "comfy.stPending",
 };
 
 // one table for the run's current node class: the human label and the
 // one-line explanation must stay in sync, so they live in the same row.
 // Unknown classes pass through as-is (a node type name reads fine).
-const STAGE_TABLE: { test: (cls: string) => boolean; label: string; hint: string }[] = [
-  { test: (c) => c.includes("Loader"), label: "загрузка модели", hint: "веса модели читаются с диска в память/VRAM" },
-  { test: (c) => /sampler/i.test(c), label: "диффузия", hint: "диффузия: за N шагов изображение проявляется из шума" },
-  { test: (c) => c === "VAEEncode", label: "VAE-энкод", hint: "изображение переводится в латент (img2img)" },
-  { test: (c) => c === "VAEDecode", label: "VAE-декод", hint: "латент переводится в изображение полного разрешения" },
-  { test: (c) => /^Save|^Preview/.test(c), label: "сохранение", hint: "запись изображения на диск" },
-  { test: (c) => c === "CLIPTextEncode", label: "текстовый энкодер", hint: "промпт превращается в эмбеддинги" },
-  { test: (c) => /^Empty.*Latent/.test(c), label: "латент", hint: "создание латентного холста (размер и форма)" },
+const STAGE_TABLE: { test: (cls: string) => boolean; labelKey: string; hintKey: string }[] = [
+  { test: (c) => c.includes("Loader"), labelKey: "comfy.stageLoad", hintKey: "comfy.stageLoadHint" },
+  { test: (c) => /sampler/i.test(c), labelKey: "comfy.stageDiffusion", hintKey: "comfy.stageDiffusionHint" },
+  { test: (c) => c === "VAEEncode", labelKey: "comfy.stageVaeEnc", hintKey: "comfy.stageVaeEncHint" },
+  { test: (c) => c === "VAEDecode", labelKey: "comfy.stageVaeDec", hintKey: "comfy.stageVaeDecHint" },
+  { test: (c) => /^Save|^Preview/.test(c), labelKey: "comfy.stageSave", hintKey: "comfy.stageSaveHint" },
+  { test: (c) => c === "CLIPTextEncode", labelKey: "comfy.stageTextEnc", hintKey: "comfy.stageTextEncHint" },
+  { test: (c) => /^Empty.*Latent/.test(c), labelKey: "comfy.stageLatent", hintKey: "comfy.stageLatentHint" },
 ];
 
 function stageInfo(cls: string): (typeof STAGE_TABLE)[number] | null {
@@ -95,13 +99,15 @@ function stageInfo(cls: string): (typeof STAGE_TABLE)[number] | null {
 
 function stageLabel(cls: string | null | undefined): string | null {
   if (!cls) return null;
-  return stageInfo(cls)?.label ?? cls;
+  const row = stageInfo(cls);
+  return row ? t(row.labelKey) : cls;
 }
 
 // what each operation does, in one line: the hint follows the run's stage
 function stageHint(cls: string | null | undefined): string | null {
   if (!cls) return null;
-  return stageInfo(cls)?.hint ?? null;
+  const row = stageInfo(cls);
+  return row ? t(row.hintKey) : null;
 }
 
 // per-card line colors for the temperature chart of the process's active
@@ -148,6 +154,8 @@ export function Comfy({
   /** the SSE history, for the live charts of the daemon's card */
   points: HistoryPoint[];
 }) {
+  // language subscription: every label below resolves t() at render time
+  useLang();
   const [st, setSt] = useState<ComfyStatus | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -381,10 +389,10 @@ export function Comfy({
   // one. Another model's numbers are never shown in its place.
   const stageGroups = useMemo(() => {
     const map = new Map<string, ComfyStageTime[]>();
-    for (const t of st?.stage_times ?? []) {
-      const arr = map.get(t.model) ?? [];
-      arr.push(t);
-      map.set(t.model, arr);
+    for (const row of st?.stage_times ?? []) {
+      const arr = map.get(row.model) ?? [];
+      arr.push(row);
+      map.set(row.model, arr);
     }
     return map;
   }, [st?.stage_times]);
@@ -396,27 +404,32 @@ export function Comfy({
     () => (focusModel ? stageGroups.get(focusModel) ?? [] : []),
     [stageGroups, focusModel],
   );
-  const stageGroupTotal = stageRows.reduce((s, t) => s + t.avg_sec, 0);
+  const stageGroupTotal = stageRows.reduce((sum, row) => sum + row.avg_sec, 0);
 
   const active = st?.active ?? false;
-  const cardsLabel = cfg.length === 0 ? "все карты" : cfg.map((d) => `GPU ${d}`).join(", ");
+  const cardsLabel = cfg.length === 0 ? t("comfy.allCards") : cfg.map((d) => `GPU ${d}`).join(", ");
   const hist = st?.history;
   const running = st?.running ?? [];
   const pending = st?.pending ?? [];
   // a queue/history race can list the same prompt twice; render one row per
   // run id (and keep React keys unique)
   const runs = useMemo(() => dedupeRuns(st?.runs ?? []), [st?.runs]);
+  // the systemd unit's own state names pass through unknown values as-is
+  const STATE_KEYS: Record<string, string> = {
+    inactive: "comfy.stateInactive",
+    failed: "comfy.stateFailed",
+    activating: "comfy.stateActivating",
+    deactivating: "comfy.stateDeactivating",
+  };
   const stateLabel = st == null
     ? err
-      ? "нет данных"
-      : "загрузка…"
+      ? t("comfy.noData")
+      : t("common.loading")
     : !st.installed
-      ? "не установлен"
+      ? t("comfy.stateNotInstalled")
       : active
-        ? "работает"
-        : ({ inactive: "остановлен", failed: "сбой", activating: "запускается", deactivating: "останавливается" }[
-            st.state ?? ""
-          ] ?? st.state ?? "остановлен");
+        ? t("comfy.stateActive")
+        : (STATE_KEYS[st.state ?? ""] ? t(STATE_KEYS[st.state ?? ""]) : st.state ?? t("comfy.stateInactive"));
   const stateTone: "ok" | "warn" | "err" | "dim" = st == null
     ? err ? "warn" : "dim"
     : active
@@ -442,7 +455,7 @@ export function Comfy({
         >
           <Stats
             items={[
-              { label: "версия", value: st?.version || "—" },
+              { label: t("comfy.version"), value: st?.version || "—" },
               { label: "uptime", value: fmtDuration(st?.uptime_sec) },
               { label: "pid", value: st?.pid ? String(st.pid) : "—" },
               { label: "CPU", value: st?.cpu_pct != null ? `${fmtNum(st.cpu_pct, 1)} %` : "—" },
@@ -452,22 +465,22 @@ export function Comfy({
             items={[
               {
                 label: "RSS",
-                value: st?.rss_mib != null ? `${fmtNum(st.rss_mib / 1024, 1)} ГиБ` : "—",
+                value: st?.rss_mib != null ? `${fmtNum(st.rss_mib / 1024, 1)} ${t("unit.gib")}` : "—",
               },
-              { label: "потоки", value: st?.threads ? String(st.threads) : "—" },
-              { label: "порт", value: String(st?.port ?? 8188) },
-              { label: "перезапуски", value: fmtNum(st?.restarts ?? 0, 0) },
+              { label: t("comfy.threads"), value: st?.threads ? String(st.threads) : "—" },
+              { label: t("comfy.port"), value: String(st?.port ?? 8188) },
+              { label: t("comfy.restarts"), value: fmtNum(st?.restarts ?? 0, 0) },
             ]}
           />
           <div className="comfy-actions">
             {st != null && !active && (
               <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void doAction("start")}>
-                запустить
+                {t("comfy.start")}
               </button>
             )}
             {st != null && active && (
               <button type="button" className="btn" disabled={busy} onClick={() => void doAction("stop")}>
-                остановить
+                {t("comfy.stop")}
               </button>
             )}
             <button
@@ -476,16 +489,16 @@ export function Comfy({
               disabled={busy || st == null}
               onClick={restartClicked}
             >
-              {armedRestart ? "точно? ещё раз" : "перезапустить"}
+              {armedRestart ? t("comfy.confirmAgain") : t("comfy.restart")}
             </button>
             <a className="btn" href={comfyUrl} target="_blank" rel="noreferrer">
-              открыть ComfyUI
+              {t("comfy.open")}
             </a>
           </div>
           <div className="comfy-sec comfy-sec-row">
-            <span>видеокарты демона</span>
+            <span>{t("comfy.gpusSection")}</span>
             <button type="button" className="btn btn-sm" onClick={() => setGpuOpen(true)}>
-              настроить…
+              {t("comfy.configure")}
             </button>
           </div>
           <div className="comfy-devs">
@@ -513,7 +526,7 @@ export function Comfy({
                   <span className="comfy-dev-name" data-tip={d.name}>{d.name}</span>
                   <span className="comfy-dev-mem mono">
                     {usedGiB != null && totalGiB != null
-                      ? `${fmtNum(usedGiB, 1)} / ${fmtNum(totalGiB, 1)} ГиБ`
+                      ? `${fmtNum(usedGiB, 1)} / ${fmtNum(totalGiB, 1)} ${t("unit.gib")}`
                       : "—"}
                   </span>
                   <span className="comfy-dev-bar" data-tip="VRAM">
@@ -526,19 +539,19 @@ export function Comfy({
                     {live?.temp_c != null ? `${fmtNum(live.temp_c, 0)} °C` : "—"}
                   </span>
                   <span className="comfy-dev-num mono">
-                    {live?.power_w != null ? `${fmtNum(live.power_w, 0)} Вт` : "—"}
+                    {live?.power_w != null ? `${fmtNum(live.power_w, 0)} ${t("unit.w")}` : "—"}
                   </span>
                 </div>
               );
             })}
             {(st?.devices ?? []).length === 0 && (
-              <div className="muted">{active ? "демон не отдал список устройств" : "демон остановлен"}</div>
+              <div className="muted">{active ? t("comfy.noDeviceList") : t("comfy.daemonStopped")}</div>
             )}
           </div>
         </Card>
 
         <Card
-          title="Демон, живьём"
+          title={t("comfy.daemonLive")}
           className="comfy-daemon speed-card"
           badge={
             // the FULL device list (cardsLabel): a pin of several cards is
@@ -554,20 +567,20 @@ export function Comfy({
               <span className="mono">
                 {prog.state === "running"
                   ? prog.pct != null
-                    ? `генерация: ${prog.pct} % · шаг ${prog.value}/${prog.max}`
+                    ? t("comfy.progressRun", { pct: prog.pct, value: prog.value, max: prog.max })
                     : // before the sampler reports steps (model load,
                       // pre-processing) the bar would sit at «…» forever; the
                       // stage and elapsed time are the honest feedback
-                      `генерация: ${stageLabel(prog.node_class) ?? "…"}${
+                      t("comfy.progressStage", { stage: stageLabel(prog.node_class) ?? "…" }) + (
                         st?.running?.[0]?.elapsed_sec != null
                           ? ` · ${fmtDuration(st.running[0].elapsed_sec)}`
                           : ""
-                      }`
+                      )
                   : prog.state === "error"
-                    ? "ошибка генерации"
+                    ? t("comfy.progressError")
                     : prog.state === "interrupted"
-                      ? "прервано"
-                      : "простой"}
+                      ? t("comfy.progressInterrupted")
+                      : t("comfy.progressIdle")}
               </span>
             </div>
           )}
@@ -576,46 +589,46 @@ export function Comfy({
           )}
           <div className="comfy-stages">
             <div className="comfy-stages-head">
-              <span data-tip="средние — по последним 25 замерам каждой стадии; «N×» — всего замеров">
-                стадии
+              <span data-tip={t("comfy.stagesTip")}>
+                {t("comfy.stages")}
               </span>
               {stageRows.length > 0 && focusModel && (
                 <button
                   type="button"
                   className={`btn btn-sm${armedStagesReset ? " btn-danger" : ""}`}
-                  data-tip={`стереть замеры стадий «${focusModel}» — вторым нажатием`}
+                  data-tip={t("comfy.stagesResetTip", { model: focusModel })}
                   onClick={() => resetStagesClicked(focusModel)}
                 >
-                  {armedStagesReset ? "точно? ещё раз" : "сброс"}
+                  {armedStagesReset ? t("comfy.confirmAgain") : t("comfy.stagesReset")}
                 </button>
               )}
               <button type="button" className="btn btn-sm" onClick={toggleStages}>
-                {stagesOpen ? "скрыть" : "показать"}
+                {stagesOpen ? t("comfy.hide") : t("comfy.show")}
               </button>
             </div>
             {stagesOpen && (
               <div className="comfy-stages-body">
                 {stageRows.length === 0 && (
                   <div className="muted">
-                    пока нет данных — длительности стадий копятся с каждым прогоном
+                    {t("comfy.stagesEmpty")}
                   </div>
                 )}
-                {stageRows.map((t) => (
+                {stageRows.map((row) => (
                   <div
                     className="comfy-stage-row"
-                    key={t.stage}
-                    data-tip={stageHint(t.stage) ?? undefined}
+                    key={row.stage}
+                    data-tip={stageHint(row.stage) ?? undefined}
                   >
-                    <span className="comfy-stage-label">{stageLabel(t.stage)}</span>
-                    <span className="comfy-stage-cls mono">{t.stage}</span>
+                    <span className="comfy-stage-label">{stageLabel(row.stage)}</span>
+                    <span className="comfy-stage-cls mono">{row.stage}</span>
                     <span className="comfy-stage-num mono">
-                      ~{fmtDuration(t.avg_sec)}
+                      ~{fmtDuration(row.avg_sec)}
                     </span>
-                    <span className="comfy-stage-runs mono">{t.runs}×</span>
+                    <span className="comfy-stage-runs mono">{row.runs}×</span>
                   </div>
                 ))}
                 {stageGroupTotal > 0 && (
-                  <div className="comfy-stage-total mono">итого ~{fmtDuration(stageGroupTotal)}</div>
+                  <div className="comfy-stage-total mono">{t("comfy.stagesTotal", { value: fmtDuration(stageGroupTotal) })}</div>
                 )}
               </div>
             )}
@@ -626,7 +639,7 @@ export function Comfy({
                 second series, like the Strata tab. fill stretches the plots
                 into the free height the stretched card leaves */}
             <div className="speed-mini">
-              <div className="mini-cap">загрузка, %</div>
+              <div className="mini-cap">{t("chart.loadPct")}</div>
               <Chart
                 times={utilHist.times}
                 values={utilHist.series}
@@ -639,7 +652,7 @@ export function Comfy({
               />
             </div>
             <div className="speed-mini">
-              <div className="mini-cap">VRAM, ГиБ</div>
+              <div className="mini-cap">{t("comfy.capVram")}</div>
               <Chart
                 times={vramHist.times}
                 values={vramHist.series}
@@ -653,7 +666,7 @@ export function Comfy({
               />
             </div>
             <div className="speed-mini">
-              <div className="mini-cap">температура, °C</div>
+              <div className="mini-cap">{t("comfy.capTemp")}</div>
               <Chart
                 times={tempHist.times}
                 values={tempHist.series}
@@ -664,16 +677,16 @@ export function Comfy({
                 yLowerAt={20}
                 yMaxAtLeast={75}
                 fmt={(v) => (v != null ? `${fmtNum(v, 0)} °C` : "—")}
-                emptyHint="карты процесса не видно"
+                emptyHint={t("comfy.noCards")}
               />
             </div>
             {pcieHist.ok && (
               <div className="speed-mini">
-                <div className="mini-cap">обмен шины PCIe</div>
+                <div className="mini-cap">{t("comfy.capPcie")}</div>
                 <Chart
                   times={pcieHist.times}
                   values={[pcieHist.vals, pcieMean]}
-                  specs={PCIE_AVG_SPEC}
+                  specs={pcieAvgSpec()}
                   height={110}
                   fill
                   windowSec={60}
@@ -686,31 +699,31 @@ export function Comfy({
         </Card>
 
         <Card
-          title="Очередь"
+          title={t("comfy.cardQueue")}
           badge={<Badge tone={running.length ? "info" : "dim"}>{running.length + pending.length}</Badge>}
         >
           <Stats
             items={[
-              { label: "в работе", value: fmtNum(st?.queue_running ?? 0, 0) },
-              { label: "в очереди", value: fmtNum(st?.queue_pending ?? 0, 0) },
-              { label: "средняя генерация", value: fmtMs(hist?.avg_ms) },
+              { label: t("comfy.qRunning"), value: fmtNum(st?.queue_running ?? 0, 0) },
+              { label: t("comfy.qPending"), value: fmtNum(st?.queue_pending ?? 0, 0) },
+              { label: t("comfy.qAvgGen"), value: fmtMs(hist?.avg_ms) },
               {
-                label: "с/шаг",
-                value: hist?.sec_per_step != null ? `${fmtNum(hist.sec_per_step, 2)} с` : "—",
+                label: t("comfy.unitSecPerStep"),
+                value: hist?.sec_per_step != null ? `${fmtNum(hist.sec_per_step, 2)} ${t("unit.s")}` : "—",
               },
-              { label: "последняя", value: fmtMs(hist?.last_ms) },
-              { label: "средний кэш узлов", value: hist?.cached_avg != null ? fmtNum(hist.cached_avg, 0) : "—" },
+              { label: t("comfy.qLast"), value: fmtMs(hist?.last_ms) },
+              { label: t("comfy.qCached"), value: hist?.cached_avg != null ? fmtNum(hist.cached_avg, 0) : "—" },
             ]}
           />
           {running.length === 0 && pending.length === 0 && (
-            <div className="muted">очередь пуста{active ? "" : " — демон остановлен"}</div>
+            <div className="muted">{active ? t("comfy.queueEmpty") : t("comfy.queueEmptyDown")}</div>
           )}
           {running.map((job) => (
             <div className="comfy-job" key={job.id}>
               <div className="comfy-job-head">
                 <span className="mono comfy-job-model">{job.primary || job.id}</span>
                 <span className="comfy-job-time">
-                  {job.elapsed_sec != null ? `идёт ${fmtDuration(job.elapsed_sec)}` : "в работе"}
+                  {job.elapsed_sec != null ? t("comfy.jobElapsed", { duration: fmtDuration(job.elapsed_sec) }) : t("comfy.qRunning")}
                 </span>
               </div>
               <div className="hint">{promptLine(job)}</div>
@@ -720,7 +733,7 @@ export function Comfy({
             <div className="comfy-job comfy-job-pending" key={job.id}>
               <div className="comfy-job-head">
                 <span className="mono comfy-job-model">{job.primary || job.id}</span>
-                <span className="comfy-job-time">ждёт очереди</span>
+                <span className="comfy-job-time">{t("comfy.jobPending")}</span>
               </div>
               <div className="hint">{promptLine(job)}</div>
             </div>
@@ -728,38 +741,38 @@ export function Comfy({
         </Card>
 
         <Card
-          title="Запуски"
+          title={t("comfy.cardRuns")}
           wide
-          badge={<Badge tone="dim">{hist?.total != null ? `${hist.total} в памяти` : "—"}</Badge>}
+          badge={<Badge tone="dim">{hist?.total != null ? t("comfy.inMemory", { n: hist.total }) : "—"}</Badge>}
         >
           <Stats
             items={[
-              { label: "всего", value: hist ? String(hist.total) : "—" },
-              { label: "успешно", value: hist ? String(hist.ok) : "—" },
-              { label: "с ошибкой", value: hist ? String(hist.err) : "—" },
-              { label: "средняя", value: fmtMs(hist?.avg_ms) },
-              { label: "последняя", value: fmtMs(hist?.last_ms) },
-              { label: "последний запуск", value: hist?.last_at ? fmtClock(hist.last_at) : "—" },
+              { label: t("comfy.total"), value: hist ? String(hist.total) : "—" },
+              { label: t("comfy.ok"), value: hist ? String(hist.ok) : "—" },
+              { label: t("comfy.err"), value: hist ? String(hist.err) : "—" },
+              { label: t("comfy.avg"), value: fmtMs(hist?.avg_ms) },
+              { label: t("comfy.qLast"), value: fmtMs(hist?.last_ms) },
+              { label: t("comfy.lastRun"), value: hist?.last_at ? fmtClock(hist.last_at) : "—" },
             ]}
           />
           {runs.length === 0 ? (
             <div className="muted">
-              история пуста — ComfyUI держит её в памяти и очищает при собственном перезапуске
+              {t("comfy.historyEmpty")}
             </div>
           ) : (
             <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
-                    <th>время</th>
-                    <th>модель</th>
-                    <th>размер</th>
-                    <th className="num">шаги</th>
-                    <th className="num">с/шаг</th>
-                    <th>длительность</th>
-                    <th>статус</th>
-                    <th className="num">выходы</th>
-                    <th className="num">кэш</th>
+                    <th>{t("comfy.colTime")}</th>
+                    <th>{t("comfy.colModel")}</th>
+                    <th>{t("comfy.colSize")}</th>
+                    <th className="num">{t("comfy.colSteps")}</th>
+                    <th className="num">{t("comfy.unitSecPerStep")}</th>
+                    <th>{t("comfy.colDuration")}</th>
+                    <th>{t("comfy.colStatus")}</th>
+                    <th className="num">{t("comfy.colOutputs")}</th>
+                    <th className="num">{t("comfy.colCache")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -775,9 +788,9 @@ export function Comfy({
                       <td className="num">
                         {run.sec_per_step != null ? fmtNum(run.sec_per_step, 2) : "—"}
                       </td>
-                      <td>{run.status === "running" ? "идёт" : fmtMs(run.ms)}</td>
+                      <td>{run.status === "running" ? t("comfy.stRunning") : fmtMs(run.ms)}</td>
                       <td>
-                        <Badge tone={runTone(run.status)}>{RUN_LABEL[run.status] ?? run.status}</Badge>
+                        <Badge tone={runTone(run.status)}>{RUN_STATUS_KEYS[run.status] ? t(RUN_STATUS_KEYS[run.status]) : run.status}</Badge>
                         {run.error ? <span className="hint"> {run.error}</span> : null}
                       </td>
                       <td className="num">{run.outputs || "—"}</td>
@@ -789,8 +802,7 @@ export function Comfy({
             </div>
           )}
           <div className="hint">
-            время считается по сообщениям исполнителя (execution_start → execution_success); полная история
-            хранится в памяти ComfyUI и обнуляется при его перезапуске
+            {t("comfy.runsHint")}
           </div>
         </Card>
 
@@ -803,27 +815,23 @@ export function Comfy({
             ref={gpuDlgRef}
             role="dialog"
             aria-modal="true"
-            aria-label="Видеокарты демона"
+            aria-label={t("comfy.gpusTitle")}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-head">
               <div className="modal-head-text">
-                <div className="modal-title">Видеокарты демона</div>
+                <div className="modal-title">{t("comfy.gpusTitle")}</div>
                 <div className="modal-sub mono">
-                  сейчас: {cardsLabel}
-                  {st?.default_device != null ? ` · по умолчанию GPU ${st.default_device}` : ""}
+                  {t("comfy.currentCards", { cards: cardsLabel })}
+                  {st?.default_device != null ? ` · ${t("comfy.defaultDevice", { device: st.default_device })}` : ""}
                 </div>
               </div>
               <button type="button" className="btn btn-sm" onClick={() => setGpuOpen(false)}>
-                закрыть
+                {t("comfy.close")}
               </button>
             </div>
             <div className="hint">
-              ComfyUI видит только отмеченные карты и раскладывает по ним части
-              пайплайна (в нодах — выбор gpu:0/gpu:1); не отмечено ни одной —
-              демон работает на всех картах сразу (режим «из коробки»).
-              Параллельные генерации — это несколько инстансов, очередь у каждой
-              своя
+              {t("comfy.gpusHint")}
             </div>
             <div className="comfy-gpus">
               {gpus.map((g) => (
@@ -837,11 +845,11 @@ export function Comfy({
                   <span className="comfy-gpu-name">{g.name}</span>
                   <span className="comfy-gpu-mem mono">
                     {g.mem_used_mib != null && g.mem_total_mib != null
-                      ? `${fmtNum(g.mem_used_mib / 1024, 1)} / ${fmtNum(g.mem_total_mib / 1024, 1)} ГиБ`
+                      ? `${fmtNum(g.mem_used_mib / 1024, 1)} / ${fmtNum(g.mem_total_mib / 1024, 1)} ${t("unit.gib")}`
                       : "—"}
                   </span>
                   {sel.length > 1 && (
-                    <span className="comfy-def" data-tip="карта по умолчанию (первая в пине, cuda:0)">
+                    <span className="comfy-def" data-tip={t("comfy.defaultTip")}>
                       <input
                         type="radio"
                         name="comfy-default"
@@ -849,12 +857,12 @@ export function Comfy({
                         disabled={!sel.includes(g.idx)}
                         onChange={() => setDef(g.idx)}
                       />
-                      <span>по умолчанию</span>
+                      <span>{t("comfy.default")}</span>
                     </span>
                   )}
                 </label>
               ))}
-              {gpus.length === 0 && <div className="muted">карты не обнаружены</div>}
+              {gpus.length === 0 && <div className="muted">{t("comfy.noGpus")}</div>}
             </div>
             {err && <div className="alert alert-err">{err}</div>}
             <div className="modal-actions">
@@ -867,7 +875,7 @@ export function Comfy({
                     && (def ?? -1) === (st?.default_device ?? -1))}
                 onClick={() => void applyDevices()}
               >
-                {sel.length === 0 ? "все карты — применить" : "применить и перезапустить"}
+                {sel.length === 0 ? t("comfy.applyAll") : t("comfy.applyRestart")}
               </button>
             </div>
           </div>

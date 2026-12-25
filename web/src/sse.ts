@@ -1,5 +1,9 @@
 // Shared SSE transport: one EventSource per URL, fan-out by named event.
 // Kept free of React so the reconnect/backoff logic can be tested in node.
+// (The ./i18n leaf t() import is React-free at call time: the status texts
+// are translated where they are composed, outside any component tree.)
+
+import { t } from "./i18n";
 
 export interface SseStatus {
   connected: boolean;
@@ -110,7 +114,7 @@ export class SseChannel {
     } catch {
       // invalid URL: treat as a failed attempt so the backoff retries
       // instead of throwing out of a React effect
-      this.fail("не удалось открыть поток");
+      this.fail(t("status.streamOpenFailed"));
       return;
     }
     this.es = es;
@@ -127,7 +131,7 @@ export class SseChannel {
 
     es.onerror = () => {
       if (gen !== this.generation) return; // stale socket
-      this.fail("соединение потеряно");
+      this.fail(t("status.streamLost"));
     };
 
     if (this.watchdog === undefined) {
@@ -149,7 +153,10 @@ export class SseChannel {
     const delay = backoffDelay(this.baseDelay(), this.retry);
     this.retry += 1;
     this.connected = false;
-    this.lastError = `${reason}, переподключение через ${Math.round(delay / 1000)} с`;
+    this.lastError = t("status.reconnectIn", {
+      reason,
+      seconds: Math.round(delay / 1000),
+    });
     this.notifyStatus();
     this.timer = timers().setTimeout(() => {
       this.timer = undefined;
@@ -163,7 +170,7 @@ export class SseChannel {
   private checkSilence(): void {
     if (!this.connected || this.es === null) return;
     if (Date.now() - this.lastFrameAt <= SILENCE_MS) return;
-    this.fail(`нет кадров более ${Math.round(SILENCE_MS / 1000)} с`);
+    this.fail(t("status.noFrames", { seconds: Math.round(SILENCE_MS / 1000) }));
   }
 
   private stop(): void {

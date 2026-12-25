@@ -13,6 +13,7 @@ import {
   withTimeout,
 } from "./api";
 import { toggleTheme, useTheme } from "./theme";
+import { cycleLang, langInfo, t, useLang } from "./i18n";
 import { TipLayer } from "./components/ui";
 import { VpnToggle } from "./components/VpnToggle";
 import { Dashboard } from "./views/Dashboard";
@@ -20,6 +21,7 @@ import { Models } from "./views/Models";
 import { Strata } from "./views/Strata";
 import { Stats } from "./views/Stats";
 import { Comfy } from "./views/Comfy";
+import { Settings } from "./views/Settings";
 
 // xterm is heavy; keep it out of the main bundle until the tab is opened
 const Server = lazy(() => import("./views/Server"));
@@ -43,13 +45,10 @@ class ChunkErrorBoundary extends Component<{ children: ReactNode }, { failed: bo
     if (this.state.failed) {
       return (
         <div className="empty-state">
-          <div className="empty-title">Вкладка не загрузилась</div>
-          <div className="empty-hint">
-            приложение обновилось на сервере или вкладка сломалась — обновите страницу,
-            чтобы забрать новую версию
-          </div>
+          <div className="empty-title">{t("shell.chunkTitle")}</div>
+          <div className="empty-hint">{t("shell.chunkHint")}</div>
           <button type="button" className="btn" onClick={() => window.location.reload()}>
-            перезагрузить
+            {t("shell.chunkReload")}
           </button>
         </div>
       );
@@ -58,12 +57,14 @@ class ChunkErrorBoundary extends Component<{ children: ReactNode }, { failed: bo
   }
 }
 
-type TabId = "dashboard" | "models" | "strata" | "stats" | "comfy" | "server";
+type TabId = "dashboard" | "models" | "strata" | "stats" | "comfy" | "server" | "settings";
 
-const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
+// the labels are dictionary keys, resolved through t() at render time (the
+// ids stay untouched — they drive storage and the view switching)
+const TABS: { id: TabId; labelKey: string; icon: JSX.Element }[] = [
   {
     id: "dashboard",
-    label: "Дашборд",
+    labelKey: "nav.dashboard",
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
         <path d="M3 12h4l3 7 4-16 3 9h4" />
@@ -72,7 +73,7 @@ const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
   },
   {
     id: "models",
-    label: "Модели",
+    labelKey: "nav.models",
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12 3 3 7.5 12 12l9-4.5L12 3Z" />
@@ -83,7 +84,7 @@ const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
   },
   {
     id: "strata",
-    label: "Strata",
+    labelKey: "nav.strata",
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
         <rect x="5" y="5" width="14" height="14" rx="2" />
@@ -94,7 +95,7 @@ const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
   },
   {
     id: "stats",
-    label: "Статистика",
+    labelKey: "nav.stats",
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
         <path d="M4 20V10" />
@@ -106,7 +107,7 @@ const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
   },
   {
     id: "server",
-    label: "Сервер",
+    labelKey: "nav.server",
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12 3v8" />
@@ -114,13 +115,25 @@ const TABS: { id: TabId; label: string; icon: JSX.Element }[] = [
       </svg>
     ),
   },
+  {
+    id: "settings",
+    labelKey: "nav.settings",
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 7h8M18 7h3" />
+        <circle cx="14" cy="7" r="2.4" />
+        <path d="M3 17h3M13 17h8" />
+        <circle cx="10" cy="17" r="2.4" />
+      </svg>
+    ),
+  },
 ];
 
 // the ComfyUI tab exists only where the image daemon is installed: the status
 // poll decides, so a rig without it never shows a dead button
-const COMFY_TAB: { id: TabId; label: string; icon: JSX.Element } = {
+const COMFY_TAB: { id: TabId; labelKey: string; icon: JSX.Element } = {
   id: "comfy",
-  label: "ComfyUI",
+  labelKey: "nav.comfy",
   icon: (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <rect x="3" y="4" width="18" height="16" rx="2" />
@@ -131,12 +144,14 @@ const COMFY_TAB: { id: TabId; label: string; icon: JSX.Element } = {
 };
 
 function Clock() {
+  // the language subscription re-renders the clock when the locale changes
+  const lang = useLang();
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const t = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(t);
   }, []);
-  return <span className="clock mono">{now.toLocaleTimeString("ru-RU")}</span>;
+  return <span className="clock mono">{now.toLocaleTimeString(langInfo(lang).locale)}</span>;
 }
 
 const TAB_KEY = "rigweb.tab";
@@ -144,7 +159,7 @@ const TAB_KEY = "rigweb.tab";
 function loadTab(): TabId {
   const saved = storageGet(TAB_KEY);
   return saved === "models" || saved === "strata" || saved === "stats"
-    || saved === "comfy" || saved === "server"
+    || saved === "comfy" || saved === "server" || saved === "settings"
     ? saved
     : "dashboard";
 }
@@ -165,6 +180,9 @@ const LOADED_BUNDLE: string | null = (() => {
 export default function App() {
   const [tab, setTab] = useState<TabId>(loadTab);
   const theme = useTheme();
+  // the shell re-renders on a language switch; `lang` names the active
+  // language for the switcher button (the Clock subscribes on its own)
+  const lang = useLang();
   useEffect(() => {
     saveTab(tab);
   }, [tab]);
@@ -246,12 +264,12 @@ export default function App() {
   // not responding.
   const enginePillText =
     latest == null
-      ? "подключение…"
+      ? t("status.connecting")
       : engine?.known === false
-        ? "движок не отвечает"
+        ? t("status.engineNoResponse")
         : engineUp
-          ? `движок: ${engine?.model_id ?? "—"}`
-          : "движок остановлен";
+          ? t("status.engineModel", { model: engine?.model_id ?? "—" })
+          : t("status.engineStopped");
 
   return (
     <div className="app">
@@ -271,18 +289,18 @@ export default function App() {
         </div>
 
         <nav className="nav">
-          {(comfyOn === true ? [...TABS.slice(0, 3), COMFY_TAB, ...TABS.slice(3)] : TABS).map((t) => (
+          {(comfyOn === true ? [...TABS.slice(0, 3), COMFY_TAB, ...TABS.slice(3)] : TABS).map((item) => (
             <button
-              key={t.id}
+              key={item.id}
               type="button"
-              className={`nav-item${tab === t.id ? " nav-item-active" : ""}`}
-              onClick={() => setTab(t.id)}
-              data-tip={t.label}
+              className={`nav-item${tab === item.id ? " nav-item-active" : ""}`}
+              onClick={() => setTab(item.id)}
+              data-tip={t(item.labelKey)}
             >
-              <span className="nav-icon">{t.icon}</span>
+              <span className="nav-icon">{item.icon}</span>
               {/* phones drop the label (icons only, ≤480 px); the tip
                   above keeps the name available either way */}
-              <span className="nav-label">{t.label}</span>
+              <span className="nav-label">{t(item.labelKey)}</span>
             </button>
           ))}
         </nav>
@@ -292,11 +310,11 @@ export default function App() {
               on trouble and in the tooltip */}
           <span
             className={`conn${sse.connected ? " conn-on" : " conn-off"}`}
-            data-tip={sse.connected ? "поток данных" : sse.lastError ?? "подключение…"}
+            data-tip={sse.connected ? t("status.connLive") : sse.lastError ?? t("status.connecting")}
           >
             <span className="dot" />
             {!sse.connected && (
-              <span className="conn-text">{sse.lastError ?? "подключение…"}</span>
+              <span className="conn-text">{sse.lastError ?? t("status.connecting")}</span>
             )}
           </span>
           {/* while no live frame has arrived yet the pill must stay neutral
@@ -312,19 +330,28 @@ export default function App() {
             <button
               type="button"
               className="btn btn-sm ver-chip"
-              data-tip="на сервере сборка новее, страница показывает старую"
+              data-tip={t("shell.newVersionTip")}
               onClick={() => window.location.reload()}
             >
-              новая версия · обновить
+              {t("shell.newVersion")}
             </button>
           )}
           <VpnToggle />
           <button
             type="button"
+            className="btn btn-sm lang-toggle"
+            onClick={cycleLang}
+            data-tip={t("shell.langTip")}
+            aria-label={t("shell.langTip")}
+          >
+            {langInfo(lang).short}
+          </button>
+          <button
+            type="button"
             className="btn btn-sm theme-toggle"
             onClick={toggleTheme}
-            data-tip={theme === "dark" ? "включить светлую тему" : "включить тёмную тему"}
-            aria-label="Переключить светлую и тёмную тему"
+            data-tip={theme === "dark" ? t("shell.themeTipDark") : t("shell.themeTipLight")}
+            aria-label={t("shell.themeToggle")}
           >
             {theme === "dark" ? (
               // sun — the way out of the dark theme
@@ -359,17 +386,18 @@ export default function App() {
                 <Dashboard points={sse.points} latest={latest} />
               ) : comfyErr ? (
                 <div className="hint">
-                  не удалось проверить ComfyUI: {comfyErr} — повтор через 15 с
+                  {t("shell.comfyCheckFailed", { error: comfyErr })}
                 </div>
               ) : (
-                <div className="hint">проверка ComfyUI…</div>
+                <div className="hint">{t("shell.comfyChecking")}</div>
               )
             )}
             {tab === "server" && (
-              <Suspense fallback={<div className="hint">загрузка терминала…</div>}>
+              <Suspense fallback={<div className="hint">{t("shell.terminalLoading")}</div>}>
                 <Server />
               </Suspense>
             )}
+            {tab === "settings" && <Settings />}
           </ChunkErrorBoundary>
         </div>
       </main>

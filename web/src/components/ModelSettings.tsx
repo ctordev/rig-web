@@ -13,6 +13,7 @@ import {
   type ModelSettings,
   type ModelSettingsPatch,
 } from "../api";
+import { t, useLang } from "../i18n";
 import { useDialog } from "./ui";
 
 const ROLES: ModelGpuRole[] = ["main", "helper", "off"];
@@ -35,6 +36,8 @@ export function ModelSettingsPanel({
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
+  // language subscription: the modal chrome re-renders on a switch
+  useLang();
   // Escape / focus trap / focus restore on the dialog panel
   const dlgRef = useDialog(onClose);
 
@@ -98,18 +101,19 @@ export function ModelSettingsPanel({
     // validate before the patch: an emptied field stays out of it by design
     // (the server keeps the knob), but a NON-FINITE value (1e400 reads as
     // Infinity) must not be dropped silently — a "saved" confirmation over an
-    // unchanged knob would lie
-    const fields: [string, string][] = [[context, "контекст"]];
+    // unchanged knob would lie. The field names are dictionary keys, resolved
+    // at save time so the message prints in the language the user sees.
+    const fields: [string, string][] = [[context, t("modelSettings.nameContext")]];
     if (!isLing) {
       fields.push(
-        [parallel, "слотов (parallel)"],
-        [prefill, "prefill, токенов"],
-        [vram, "VRAM reserve, МиБ"],
+        [parallel, t("modelSettings.labelParallel")],
+        [prefill, t("modelSettings.labelPrefill")],
+        [vram, t("modelSettings.labelVram")],
       );
     }
     const bad = fields.find(([raw]) => raw.trim() !== "" && !Number.isFinite(Number(raw)));
     if (bad) {
-      setErr(`поле «${bad[1]}»: введите конечное число`);
+      setErr(t("modelSettings.badField", { field: bad[1] }));
       return;
     }
     setBusy(true);
@@ -148,35 +152,35 @@ export function ModelSettingsPanel({
         ref={dlgRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Настройки модели"
+        aria-label={t("modelSettings.title")}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-head">
           <div className="modal-head-text">
-            <div className="modal-title">Настройки модели</div>
+            <div className="modal-title">{t("modelSettings.title")}</div>
             <div className="modal-sub mono">
               {data ? `${data.starter} · ${data.config}` : modelId}
             </div>
           </div>
           <button type="button" className="btn btn-sm" onClick={onClose}>
-            закрыть
+            {t("modelSettings.close")}
           </button>
         </div>
 
         {err && <div className="alert alert-err">{err}</div>}
-        {data == null && !err && <div className="muted">загрузка…</div>}
+        {data == null && !err && <div className="muted">{t("modelSettings.loading")}</div>}
 
         {data && (
           <div className="settings-form">
             <div className="settings-section">
-              <div className="settings-section-title">Видеокарты и роли</div>
-              {gpus.length === 0 && <div className="muted">карты не обнаружены</div>}
+              <div className="settings-section-title">{t("modelSettings.gpusSection")}</div>
+              {gpus.length === 0 && <div className="muted">{t("modelSettings.noGpus")}</div>}
               {gpus.map((g) => (
                 <div key={g.index} className="settings-gpu">
                   <span className="settings-gpu-name">
                     <b className="mono">GPU {g.index}</b> · {g.name}
                   </span>
-                  <div className="segmented" role="group" aria-label={`роль GPU ${g.index}`}>
+                  <div className="segmented" role="group" aria-label={t("modelSettings.gpuRoleAria", { index: g.index })}>
                     {ROLES.map((r) => (
                       <button
                         key={r}
@@ -191,18 +195,18 @@ export function ModelSettingsPanel({
                 </div>
               ))}
               {mains !== 1 && (
-                <div className="settings-warn">ровно одна карта должна быть main</div>
+                <div className="settings-warn">{t("modelSettings.oneMainWarn")}</div>
               )}
               {rolesLocked && (
                 <div className="settings-warn">
-                  ling32 однодевайсный: включите одну карту, остальные off
+                  {t("modelSettings.lingLockedWarn")}
                 </div>
               )}
             </div>
 
             <div className="settings-grid">
               <label className="settings-field">
-                <span>контекст, токенов</span>
+                <span>{t("modelSettings.labelContext")}</span>
                 <input
                   type="number"
                   min={0}
@@ -214,7 +218,7 @@ export function ModelSettingsPanel({
                 />
               </label>
               <label className="settings-field">
-                <span>слотов (parallel)</span>
+                <span>{t("modelSettings.labelParallel")}</span>
                 <input
                   type="number"
                   /* 0 is legal: the engine default (the hint below says so,
@@ -230,7 +234,7 @@ export function ModelSettingsPanel({
                 />
               </label>
               <label className="settings-field">
-                <span>prefill, токенов</span>
+                <span>{t("modelSettings.labelPrefill")}</span>
                 <input
                   type="number"
                   /* 0 is legal too (the server allows prefill ≤ context) */
@@ -245,7 +249,7 @@ export function ModelSettingsPanel({
                 />
               </label>
               <label className="settings-field">
-                <span>VRAM reserve, МиБ</span>
+                <span>{t("modelSettings.labelVram")}</span>
                 <input
                   type="number"
                   min={0}
@@ -260,14 +264,13 @@ export function ModelSettingsPanel({
             </div>
             {isLing && (
               <div className="hint">
-                ling32 — однодевайсный движок: пул экспертов и слоты он планирует
-                сам (parallel / prefill / VRAM reserve недоступны)
+                {t("modelSettings.lingHint")}
               </div>
             )}
 
             <div className="modal-actions">
               <button type="button" className="btn" onClick={onClose}>
-                отмена
+                {t("modelSettings.cancel")}
               </button>
               <button
                 type="button"
@@ -275,15 +278,13 @@ export function ModelSettingsPanel({
                 disabled={busy || mains !== 1 || rolesLocked}
                 onClick={() => void save()}
               >
-                {busy ? "сохраняю…" : "сохранить"}
+                {busy ? t("modelSettings.saving") : t("modelSettings.save")}
               </button>
             </div>
             <div className="hint">
-              правки применяются со следующего запуска модели (движок читает конфиг
-              при старте); 0 в поле — умолчание движка (флаг в конфиг не пишется);
-              прошлая версия конфига остаётся рядом как{" "}
+              {t("modelSettings.hint")}{" "}
               <span className="mono">.bak</span>
-              {saved ? " · сохранено" : ""}
+              {saved ? t("modelSettings.savedSuffix") : ""}
             </div>
           </div>
         )}

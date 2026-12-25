@@ -28,6 +28,7 @@ import { LogView } from "../components/LogView";
 import { ModelSettingsPanel } from "../components/ModelSettings";
 import { useGuardedFetch } from "../components/useGuardedFetch";
 import { getTheme } from "../theme";
+import { t, tPlural, useLang } from "../i18n";
 import {
   DEFAULT_PENDING_TIMEOUT_MS,
   pendingExpired,
@@ -90,16 +91,28 @@ function errText(e: unknown): string {
       // «HTTP 409»)
       const detail = errorText(e);
       return detail && detail !== `HTTP ${e.status}`
-        ? `конфликт: ${detail}`
-        : "конфликт: модель уже запущена или не запущена";
+        ? t("models.conflict", { detail })
+        : t("models.conflictGeneric");
     }
-    if (e.status === 404) return "модель не найдена на риге";
+    if (e.status === 404) return t("models.notFound");
   }
   return errorText(e);
 }
 
 function groupLabel(family: string): string {
   return family.charAt(0).toUpperCase() + family.slice(1);
+}
+
+// the grouping key for a model without a family: a stable internal token,
+// never a display word — the old code grouped under a Russian literal, which
+// broke the group title once the UI changed language. Only the display is
+// translated (groupTitle below).
+const OTHER_FAMILY = "__other";
+
+/** the group heading: the internal «other» token resolves through the
+ *  dictionary, a real family id keeps its own capitalisation */
+function groupTitle(family: string): string {
+  return family === OTHER_FAMILY ? t("models.groupOther") : groupLabel(family);
 }
 
 // a gear for the per-model settings form (GPU roles, context, slots…)
@@ -111,6 +124,8 @@ const GEAR_ICON = (
 );
 
 export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
+  // language subscription: every label below resolves t() at render time
+  useLang();
   const [models, setModels] = useState<ModelsResponse | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -189,7 +204,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
       if (pendingRef.current?.id !== id) return;
       storageRemove(PENDING_KEY);
       setPending(null);
-      setNotice(`модель «${id}» загружена и готова`);
+      setNotice(t("models.loadedReady", { id }));
       reload();
       // /api/models is cached ~3 s on the backend: the first reload can
       // still name the previous model as current, so refresh again past the
@@ -212,11 +227,10 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
     storageRemove(PENDING_KEY);
     setPending(null);
     const secs = Math.max(1, Math.round(waitedMs / 1000));
-    const waited = secs >= 60 && secs % 60 === 0 ? `${secs / 60} мин` : `${secs} с`;
-    setActionError(
-      `модель «${id}» не появилась в движке за ${waited} — ожидание снято; ` +
-        "загрузка могла не запуститься или идёт дольше обычного (состояние движка — вкладка «Strata»)",
-    );
+    const waited = secs >= 60 && secs % 60 === 0
+      ? `${secs / 60} ${t("unit.min")}`
+      : `${secs} ${t("unit.s")}`;
+    setActionError(t("models.timeout", { id, waited }));
   }, []);
 
   // manual unlock: forget the pending start; the starter on the rig keeps
@@ -225,7 +239,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
     if (pendingRef.current == null) return;
     storageRemove(PENDING_KEY);
     setPending(null);
-    setNotice("ожидание загрузки снято — процесс на риге продолжает работать");
+    setNotice(t("models.waitCancelled"));
   }, []);
 
   // poll /api/state while a start is in flight (contract: readiness via
@@ -284,7 +298,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
       await stopModel(m.id);
       storageRemove(PENDING_KEY);
       setPending(null);
-      setNotice(`модель «${m.id}» остановлена`);
+      setNotice(t("models.stopped", { id: m.id }));
       reload();
     } catch (e) {
       setActionError(errText(e));
@@ -333,7 +347,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   const groups = useMemo(() => {
     const map = new Map<string, ModelItem[]>();
     for (const m of models?.items ?? []) {
-      const f = m.family || "другое";
+      const f = m.family || OTHER_FAMILY;
       const arr = map.get(f);
       if (arr) arr.push(m);
       else map.set(f, [m]);
@@ -346,38 +360,37 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
       {(actionError || listError) && (
         <div className="alert alert-err">
           {actionError ?? listError}
-          {actionError && listError ? ` · список: ${listError}` : ""}
+          {actionError && listError ? ` · ${t("models.listLabel")}: ${listError}` : ""}
         </div>
       )}
       {notice && <div className="alert alert-ok">{notice}</div>}
 
       {orphanCurrent && (
         <div className="alert alert-err">
-          движок обслуживает модель «{currentId}», стартер которой не найден в списке — возможно,
-          конфигурация удалена с рига; остановка только через rig-stop.sh в веб-терминале
+          {t("models.orphanCurrent", { id: currentId })}
         </div>
       )}
 
       <div className="models-split">
         <Card
-          title="Модели"
+          title={t("models.title")}
           badge={
             snapshot == null ? (
-              <Badge tone="dim">подключение…</Badge>
+              <Badge tone="dim">{t("status.connecting")}</Badge>
             ) : serverLoading && !engineUp ? (
               /* the engine is down and the daemon is booting a model: the
                  badge names what is loading */
-              <Badge tone="warn">загрузка: {serverLoading.model_id}</Badge>
+              <Badge tone="warn">{t("models.loadingBadge", { id: serverLoading.model_id })}</Badge>
             ) : engineKnown === false ? (
-              <Badge tone="warn">движок не отвечает</Badge>
+              <Badge tone="warn">{t("status.engineNoResponse")}</Badge>
             ) : engineUp ? (
               <Badge tone="accent">{currentId ?? "—"}</Badge>
             ) : (
-              <Badge tone="warn">движок остановлен</Badge>
+              <Badge tone="warn">{t("status.engineStopped")}</Badge>
             )
           }
         >
-          {!models && !listError && <div className="muted">загрузка списка…</div>}
+          {!models && !listError && <div className="muted">{t("models.listLoading")}</div>}
           {/* three distinct states of the list, each with its own text:
               (a) the request itself never answered (listError), (b) the
               backend answered 200 but could not read the starter directory
@@ -385,30 +398,30 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
               (c) the directory was read and genuinely holds no starters */}
           {!models && listError && (
             <EmptyState
-              title="Список моделей недоступен"
-              hint="запрос /api/models не выполнен — ошибка показана выше; список обновится автоматически"
+              title={t("models.listUnavailable")}
+              hint={t("models.listUnavailableHint")}
             />
           )}
           {models?.error != null && (
             <EmptyState
-              title="Список моделей не прочитан"
+              title={t("models.listNotRead")}
               hint={
                 <>
-                  ошибка backend: <span className="mono">{models.error}</span> —
-                  список обновится автоматически
+                  {t("models.backendErrPrefix")} <span className="mono">{models.error}</span>{" "}
+                  {t("models.backendErrSuffix")}
                 </>
               }
             />
           )}
           {models && models.error == null && models.items.length === 0 && (
-            <EmptyState title="Список моделей пуст" hint="backend не нашёл стартеры run-*.sh" />
+            <EmptyState title={t("models.listEmpty")} hint={t("models.listEmptyHint")} />
           )}
           {models && models.items.length > 0 && (
             <div className="model-list">
               {groups.map((g) => (
                 <div key={g.family} className="model-group">
                   <div className="group-head">
-                    <span className="group-title">{groupLabel(g.family)}</span>
+                    <span className="group-title">{groupTitle(g.family)}</span>
                     <span className="group-count">{g.items.length}</span>
                   </div>
                   {g.items.map((m) => {
@@ -449,12 +462,12 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                           <div className="model-sub">
                             {isLoading ? (
                               <span className={`load-text${overloaded ? " warn" : ""}`}>
-                                {elapsed} с{overloaded ? " (затянулось)" : ""}
+                                {elapsed} {t("unit.s")}{overloaded ? ` (${t("models.overloaded")})` : ""}
                               </span>
                             ) : (
                               <span className="model-meta mono">
                                 {fmtContext(m.context)}
-                                {m.parallel > 0 && ` · ${m.parallel} слот.`}
+                                {m.parallel > 0 && ` · ${tPlural("models.slotsMeta", m.parallel, { n: m.parallel })}`}
                               </span>
                             )}
                             {!isLoading && u && (u.tps > 0 || u.tps_stream > 0) && (
@@ -463,8 +476,8 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                   <span
                                     className="model-usage mono"
                                     data-tip={multiStream
-                                      ? `путь GEN: один поток · окно — последние ${u.solo} использований`
-                                      : `окно — последние ${u.solo} использований модели`}
+                                      ? t("models.tipGenStream", { n: u.solo })
+                                      : t("models.tipWindow", { n: u.solo })}
                                     style={{ color: speedColor(u.tps_stream), borderColor: speedColor(u.tps_stream) }}
                                   >
                                     {u.tps_stream.toFixed(0)} t/s
@@ -473,7 +486,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                                 {u.tps > 0 && (
                                   <span
                                     className="model-usage mono"
-                                    data-tip={`MT · путь слотов: много потоков, суммарная скорость · окно — последние ${u.multi} использований`}
+                                    data-tip={t("models.tipMt", { n: u.multi })}
                                     style={{ color: speedColor(u.tps), borderColor: speedColor(u.tps) }}
                                   >
                                     {u.tps.toFixed(0)} t/s
@@ -486,8 +499,8 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                         <button
                           type="button"
                           className="btn btn-sm btn-icon"
-                          data-tip="настройки модели: GPU и роли, контекст, слоты, prefill, VRAM reserve"
-                          aria-label={`настройки модели ${m.id}: GPU и роли, контекст, слоты, prefill, VRAM reserve`}
+                          data-tip={t("models.settingsTip")}
+                          aria-label={t("models.settingsAria", { id: m.id })}
                           onClick={() => setSettingsId(m.id)}
                         >
                           {GEAR_ICON}
@@ -501,7 +514,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                             className="btn btn-sm btn-danger"
                             onClick={() => void onStop(m)}
                           >
-                            Стоп
+                            {t("models.stop")}
                           </button>
                         ) : isLoading ? (
                           <>
@@ -509,10 +522,10 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                               <button
                                 type="button"
                                 className="btn btn-sm"
-                                data-tip="снять ожидание: загрузка на риге продолжается, кнопка лишь перестаёт ждать готовности"
+                                data-tip={t("models.cancelTip")}
                                 onClick={cancelPending}
                               >
-                                отменить
+                                {t("models.cancel")}
                               </button>
                             )}
                             {/* the backend allows stop while loading (the
@@ -524,10 +537,10 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                             <button
                               type="button"
                               className="btn btn-sm btn-danger"
-                              data-tip="прервать загрузку на риге — встроенная остановка снимет то, что сейчас отвечает на порту движка"
+                              data-tip={t("models.stopLoadingTip")}
                               onClick={() => void onStop(m)}
                             >
-                              Стоп
+                              {t("models.stop")}
                             </button>
                           </>
                         ) : (
@@ -537,7 +550,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
                             disabled={pending !== null || serverLoadingId != null}
                             onClick={() => void onStart(m)}
                           >
-                            Пуск
+                            {t("models.start")}
                           </button>
                         )}
                         {isLoading && (
@@ -555,7 +568,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
         </Card>
 
         <Card
-          title="Лог движка"
+          title={t("models.logTitle")}
           badge={logModelId ? <Badge tone="info">{logModelId}</Badge> : undefined}
           className="log-card"
         >
@@ -572,7 +585,7 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
           modelId={settingsId}
           onClose={() => setSettingsId(null)}
           onSaved={(id) => {
-            setNotice(`настройки «${id}» сохранены — применятся со следующего запуска модели`);
+            setNotice(t("models.settingsSaved", { id }));
             reload();
           }}
         />

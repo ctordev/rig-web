@@ -3,6 +3,7 @@
 // The view supplies the series and the formatters.
 
 import { useEffect, useState } from "react";
+import { t, useLang } from "../i18n";
 
 // phone breakpoint for the bar labels; a change listener (not a matchMedia
 // read in render) so the label density follows rotations/resizes
@@ -59,6 +60,9 @@ export function Bars({
   showAvg?: boolean;
 }) {
   const [hover, setHover] = useState<number | null>(null);
+  // language subscription: the tooltip rows and the legend re-render on a
+  // switch
+  useLang();
   const bars = series.filter((s) => s.kind !== "line");
   const lines = series.filter((s) => s.kind === "line");
   const totals = labels.map((_, i) => bars.reduce((s, x) => s + (x.values[i] ?? 0), 0));
@@ -193,7 +197,7 @@ export function Bars({
               ))}
               {bars.length > 1 && (
                 <div className="bars-tip-row bars-tip-sum">
-                  <span>итого</span>
+                  <span>{t("bars.total")}</span>
                   <b className="mono">{fmt(totals[hover] ?? 0)}</b>
                 </div>
               )}
@@ -221,7 +225,7 @@ export function Bars({
         {avg > 0 && (
           <span>
             <i className="bars-legend-line" style={{ background: "var(--text-faint)" }} />
-            в среднем {fmt(avg)}
+            {t("bars.avg", { value: fmt(avg) })}
           </span>
         )}
       </div>

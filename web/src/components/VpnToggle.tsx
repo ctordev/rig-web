@@ -7,6 +7,7 @@
 
 import { useRef, useState } from "react";
 import { errorText, fetchVpnStatus, usePoll, vpnAction, type VpnStatus } from "../api";
+import { t, useLang } from "../i18n";
 import { useArmConfirm } from "./useArmConfirm";
 
 const FRESH_S = 180;
@@ -24,6 +25,8 @@ export function VpnToggle() {
   // state, the refs are the live truth inside .then)
   const genRef = useRef(0);
   const busyRef = useRef(false);
+  // language subscription: the tooltip re-renders on a switch
+  useLang();
   const arm = useArmConfirm<"vpn">();
   const armed = arm.armed === "vpn";
 
@@ -49,17 +52,17 @@ export function VpnToggle() {
   const fresh = vpn.handshake_age_s != null && vpn.handshake_age_s < FRESH_S;
   const state = err ? "err" : armed ? "armed" : !vpn.up ? "off" : fresh ? "on" : "stale";
   const title = [
-    `интерфейс ${vpn.iface}`,
+    t("vpn.iface", { iface: vpn.iface }),
     vpn.up
-      ? `поднят: rx ${vpn.rx_mib ?? 0} / tx ${vpn.tx_mib ?? 0} МиБ`
-      : "опущен",
+      ? t("vpn.up", { rx: vpn.rx_mib ?? 0, tx: vpn.tx_mib ?? 0 })
+      : t("vpn.down"),
     vpn.handshake_age_s != null
-      ? `handshake ${Math.round(vpn.handshake_age_s)} с назад`
-      : "handshake: нет",
-    vpn.endpoint ? `peer ${vpn.endpoint}` : null,
+      ? t("vpn.handshake", { seconds: Math.round(vpn.handshake_age_s) })
+      : t("vpn.noHandshake"),
+    vpn.endpoint ? t("vpn.peer", { endpoint: vpn.endpoint }) : null,
     armed
-      ? "нажмите ещё раз — подтверждение wg-quick"
-      : err ?? "клик — включить/выключить (wg-quick)",
+      ? t("vpn.armedTip")
+      : err ?? t("vpn.idleTip"),
   ].filter(Boolean).join(" · ");
 
   const toggle = (up: boolean) => {

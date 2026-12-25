@@ -35,13 +35,15 @@ import { Bars } from "../components/Bars";
 import { Badge, Card, Stats as StatRow } from "../components/ui";
 import { useArmConfirm } from "../components/useArmConfirm";
 import { useGuardedFetch } from "../components/useGuardedFetch";
+import { t, useLang } from "../i18n";
 import { C } from "../palette";
 
-const WINDOWS: { id: StatsWindow; label: string }[] = [
-  { id: "day", label: "Сутки" },
-  { id: "week", label: "Неделя" },
-  { id: "month", label: "Месяц" },
-  { id: "all", label: "Всё" },
+// the period presets are id-keyed (StatsWindow); only the labels go through t()
+const WINDOWS: { id: StatsWindow; labelKey: string }[] = [
+  { id: "day", labelKey: "stats.winDay" },
+  { id: "week", labelKey: "stats.winWeek" },
+  { id: "month", labelKey: "stats.winMonth" },
+  { id: "all", labelKey: "stats.winAll" },
 ];
 
 // approximate public API prices ($ per 1M tokens: fresh prompt / cached prompt
@@ -61,13 +63,19 @@ type PriceForm = Record<keyof Prices, string>;
 /** everything but the text label — the numeric fields the form edits */
 type NumericPriceKey = Exclude<keyof Prices, "label">;
 
-const FIELDS: { key: NumericPriceKey; label: string; step: string }[] = [
-  { key: "price_in_usd", label: "prompt $/M", step: "0.01" },
-  { key: "price_cached_usd", label: "reused $/M", step: "0.01" },
-  { key: "price_out_usd", label: "вывод $/M", step: "0.01" },
-  { key: "usd_rub", label: "₽ / $", step: "0.1" },
-  { key: "tariff_rub_kwh", label: "₽ / кВт·ч", step: "0.01" },
+// the price-form fields: the labels that differ between the dictionaries go
+// through t(), the universal tokens ($/M, ₽ / $) stay literals
+const FIELDS: { key: NumericPriceKey; labelKey?: string; literal?: string; step: string }[] = [
+  { key: "price_in_usd", literal: "prompt $/M", step: "0.01" },
+  { key: "price_cached_usd", literal: "reused $/M", step: "0.01" },
+  { key: "price_out_usd", labelKey: "stats.fieldOut", step: "0.01" },
+  { key: "usd_rub", literal: "₽ / $", step: "0.1" },
+  { key: "tariff_rub_kwh", labelKey: "stats.fieldTariff", step: "0.01" },
 ];
+
+function fieldLabel(f: { labelKey?: string; literal?: string }): string {
+  return f.labelKey ? t(f.labelKey) : f.literal ?? "";
+}
 
 function toForm(p: Prices): PriceForm {
   return {
@@ -93,6 +101,9 @@ function requestKey(win: StatsWindow, range: StatsRange | null): string {
 // memo: App re-renders at 2 Hz off the SSE stream; this tab takes no props,
 // so without memo every tick re-rendered the whole table for nothing
 export const Stats = memo(function Stats() {
+  // language subscription: the component takes no props, so App's own
+  // re-render cannot reach it — it must subscribe to the language itself
+  useLang();
   // the period: a preset chip or a manual/drilled custom range; the custom
   // range survives a reload (localStorage)
   const [range, setRange] = useState<StatsRange | null>(() => {
@@ -273,13 +284,14 @@ export const Stats = memo(function Stats() {
     storageRemove("rigweb.statsRange");
   };
 
-  // click on a day column: open that day hour by hour
-  const drillDay = (t: number) => {
+  // click on a day column: open that day hour by hour (the parameter is not
+  // named `t`: the translation helper owns that name in this module)
+  const drillDay = (dayTs: number) => {
     setBackTo({ win, range });
     // a daily bucket opens that day hour by hour; clamp to now so the open
     // day does not carry an empty bucket onto the axis
     const nowS = Math.floor(Date.now() / 1000);
-    const r = normalizeCustomRange(t, t, nowS);
+    const r = normalizeCustomRange(dayTs, dayTs, nowS);
     setRange(r);
     setWin("custom");
     setDraftFrom(ymd(r.from));
@@ -332,7 +344,7 @@ export const Stats = memo(function Stats() {
       if (!Number.isFinite(v)) {
         // a non-finite value (1e400 reads as Infinity) must not be dropped
         // silently: a "saved" confirmation over an unchanged price would lie
-        showMsg(`поле «${f.label}»: введите конечное число`, 10_000);
+        showMsg(t("stats.badField", { field: fieldLabel(f) }), 10_000);
         return;
       }
       patch[f.key] = v;
@@ -350,11 +362,11 @@ export const Stats = memo(function Stats() {
       if (clean) {
         dirty.current = false;
         setForm(toForm(next));
-        showMsg("сохранено", 2500);
+        showMsg(t("stats.saved"), 2500);
       } else {
         // the user kept typing while the request was in flight: keep those
         // edits, they are not part of the saved patch
-        showMsg("сохранено; в форме есть новые правки", 5000);
+        showMsg(t("stats.savedDirty"), 5000);
       }
       load();
     } catch (e) {
@@ -369,7 +381,7 @@ export const Stats = memo(function Stats() {
   const onReset = async () => {
     try {
       await resetStats();
-      showMsg("журнал очищен", 2500);
+      showMsg(t("stats.journalCleared"), 2500);
       load();
     } catch (e) {
       showMsg(errorText(e), 10_000);
@@ -385,13 +397,13 @@ export const Stats = memo(function Stats() {
   }, [win, range]);
   const onResetModel = async (modelRaw: string, label: string) => {
     if (typeof modelRaw !== "string") {
-      showMsg("сервер не отдал ключ модели; обновите страницу", 10_000);
+      showMsg(t("errors.modelKeyMissing"), 10_000);
       return;
     }
     try {
       await resetStats(modelRaw);
       setConfirmRow(null);
-      showMsg(`журнал «${label}» удалён`, 2500);
+      showMsg(t("stats.journalModelCleared", { label }), 2500);
       load();
     } catch (e) {
       showMsg(errorText(e), 10_000);
@@ -423,12 +435,12 @@ export const Stats = memo(function Stats() {
   const stale = data !== null && dataKey !== currentKey;
   const placeholder = !view
     ? loading || stale
-      ? "загрузка…"
+      ? t("common.loading")
       : error
-        ? "данные недоступны"
-        : "нет данных"
+        ? t("stats.unavailable")
+        : t("stats.noData")
     : noData
-      ? "нет данных — журнал пуст"
+      ? t("stats.noJournal")
       : null;
   // day columns of daily charts open that day hour by hour
   const canDrill = view != null && bucketSec >= 86400;
@@ -455,7 +467,7 @@ export const Stats = memo(function Stats() {
       {error && <div className="hint tone-err">{error}</div>}
 
       <div className="dash-toolbar">
-        <span className="dash-toolbar-label">период</span>
+        <span className="dash-toolbar-label">{t("stats.period")}</span>
         {WINDOWS.map((w) => (
           <button
             key={w.id}
@@ -463,7 +475,7 @@ export const Stats = memo(function Stats() {
             className={`chip${win === w.id ? " chip-active" : ""}`}
             onClick={() => selectWindow(w.id)}
           >
-            {w.label}
+            {t(w.labelKey)}
           </button>
         ))}
         <button
@@ -471,7 +483,7 @@ export const Stats = memo(function Stats() {
           className={`chip${win === "custom" ? " chip-active" : ""}`}
           onClick={() => selectWindow("custom")}
         >
-          Диапазон
+          {t("stats.range")}
         </button>
         {win === "custom" && (
           <span className="range-edit">
@@ -498,7 +510,7 @@ export const Stats = memo(function Stats() {
             />
             {backTo && (
               <button type="button" className="btn btn-sm" onClick={back}>
-                ← Назад
+                {"← "}{t("stats.back")}
               </button>
             )}
           </span>
@@ -507,9 +519,9 @@ export const Stats = memo(function Stats() {
           type="button"
           className={`chip${cum ? " chip-active" : ""}`}
           onClick={() => setCum((c) => !c)}
-          data-tip="Каждый столбец — сумма с начала периода по этот час/день включительно, а не значение за сам интервал: сколько накопилось к этому моменту"
+          data-tip={t("stats.cumTip")}
         >
-          Накопительно
+          {t("stats.cum")}
         </button>
         <label className="switch">
           <input
@@ -520,21 +532,21 @@ export const Stats = memo(function Stats() {
           <span className="switch-track">
             <span className="switch-knob" />
           </span>
-          reused в учёте
+          {t("stats.reusedSwitch")}
         </label>
       </div>
 
       <div className="stats-grid">
-        <Card title="Использование">
+        <Card title={t("stats.cardUsage")}>
           <StatRow
             items={[
-              { label: "запросы", value: totals ? plain.format(totals.requests) : "—" },
+              { label: t("stats.statRequests"), value: totals ? plain.format(totals.requests) : "—" },
               { label: "prompt fresh", value: totals ? compact.format(totals.fresh) : "—", tone: "accent" },
               ...(reusedOn
                 ? [{ label: "prompt reused", value: totals ? `${compact.format(totals.reused)} · ${cachePct} %` : "—" }]
                 : []),
-              { label: "токены вывода", value: totals ? compact.format(totals.output_tokens) : "—" },
-              { label: "генерация", value: fmtHours(totals?.decode_ms) },
+              { label: t("stats.statOutputToks"), value: totals ? compact.format(totals.output_tokens) : "—" },
+              { label: t("stats.statGeneration"), value: fmtHours(totals?.decode_ms) },
             ]}
           />
           {placeholder ? (
@@ -544,36 +556,36 @@ export const Stats = memo(function Stats() {
               labels={labels}
               fmt={(v) => compact.format(v)}
               onBarClick={onDayClick}
-              clickHint="открыть по часам"
+              clickHint={t("stats.drillHint")}
               showAvg={!cum}
               extra={(i) => {
                 const b = buckets?.buckets[i];
                 if (!b) return [];
-                return [`запросы: ${plain.format(b.requests)}`];
+                return [t("stats.tipRequests", { n: plain.format(b.requests) })];
               }}
               // series colors are palette constants, not the CSS accents:
               // --accent and --green are the same emerald, and fresh+output
               // stacked in one color read as a single series
               series={[
                 ...(reusedOn
-                  ? [{ label: "reused (кэш)", color: C.dim, values: maybeCum(buckets?.buckets.map((b) => b.reused) ?? []) }]
+                  ? [{ label: t("stats.sReused"), color: C.dim, values: maybeCum(buckets?.buckets.map((b) => b.reused) ?? []) }]
                   : []),
                 { label: "prompt fresh", color: C.blue, values: maybeCum(buckets?.buckets.map((b) => b.fresh) ?? []) },
-                { label: "вывод", color: C.green, values: maybeCum(buckets?.buckets.map((b) => b.output) ?? []) },
+                { label: t("stats.sOutput"), color: C.green, values: maybeCum(buckets?.buckets.map((b) => b.output) ?? []) },
               ]}
             />
           )}
         </Card>
 
-        <Card title="Стоимость">
+        <Card title={t("stats.cardCost")}>
           <StatRow
             items={[
-              { label: "эквивалент API", value: totals ? fmtUsd(costUsd(totals.fresh, totals.reused, totals.output_tokens)) : "—", tone: "accent" },
+              { label: t("stats.statApiEq"), value: totals ? fmtUsd(costUsd(totals.fresh, totals.reused, totals.output_tokens)) : "—", tone: "accent" },
               {
-                label: "в рублях",
+                label: t("stats.statRub"),
                 value: totals && prices ? fmtRub(costUsd(totals.fresh, totals.reused, totals.output_tokens) * prices.usd_rub) : "—",
               },
-              { label: "электричество", value: fmtRub(totals?.energy_rub), tone: "warn" },
+              { label: t("stats.statElectricity"), value: fmtRub(totals?.energy_rub), tone: "warn" },
             ]}
           />
           {placeholder ? (
@@ -583,7 +595,7 @@ export const Stats = memo(function Stats() {
               labels={labels}
               fmt={fmtRub}
               onBarClick={onDayClick}
-              clickHint="открыть по часам"
+              clickHint={t("stats.drillHint")}
               showAvg={!cum}
               series={[
                 {
@@ -592,7 +604,7 @@ export const Stats = memo(function Stats() {
                   values: maybeCum(buckets?.buckets.map((b) => costUsd(b.fresh, b.reused, b.output) * (prices?.usd_rub ?? 0)) ?? []),
                 },
                 {
-                  label: "свет ₽",
+                  label: t("stats.sLightRub"),
                   color: "var(--amber)",
                   values: maybeCum(buckets?.buckets.map((b) => ((b.gpu_wh + b.cpu_wh) / 1000) * (prices?.tariff_rub_kwh ?? 0)) ?? []),
                 },
@@ -601,12 +613,12 @@ export const Stats = memo(function Stats() {
           )}
         </Card>
 
-        <Card title="Энергия">
+        <Card title={t("stats.cardEnergy")}>
           <StatRow
             items={[
               { label: "GPU", value: fmtWh(totals?.energy_wh.gpu) },
               { label: "CPU", value: fmtWh(totals?.energy_wh.cpu) },
-              { label: "средняя мощность", value: avgW > 0 ? `${avgW.toFixed(0)} Вт` : "—" },
+              { label: t("stats.statAvgPower"), value: avgW > 0 ? `${avgW.toFixed(0)} ${t("unit.w")}` : "—" },
             ]}
           />
           {placeholder ? (
@@ -616,14 +628,14 @@ export const Stats = memo(function Stats() {
               labels={labels}
               fmt={(v) => fmtWh(v)}
               onBarClick={onDayClick}
-              clickHint="открыть по часам"
+              clickHint={t("stats.drillHint")}
               showAvg={!cum}
               extra={(i) => {
                 const b = buckets?.buckets[i];
                 if (!b) return [];
                 const wh = b.gpu_wh + b.cpu_wh;
                 return wh > 0 && b.measured_sec > 0
-                  ? [`средняя мощность: ${(wh / (b.measured_sec / 3600)).toFixed(0)} Вт · ${((b.gpu_wh / wh) * 100).toFixed(0)} % GPU`]
+                  ? [t("stats.tipAvgPower", { w: (wh / (b.measured_sec / 3600)).toFixed(0), pct: ((b.gpu_wh / wh) * 100).toFixed(0) })]
                   : [];
               }}
               series={[
@@ -634,22 +646,22 @@ export const Stats = memo(function Stats() {
           )}
         </Card>
 
-        <Card title="По моделям" className="stats-wide">
+        <Card title={t("stats.cardByModel")} className="stats-wide">
           {view && view.by_model.length > 0 ? (
             <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
-                    <th>модель</th>
-                    <th className="num">запросы</th>
+                    <th>{t("stats.colModel")}</th>
+                    <th className="num">{t("stats.statRequests")}</th>
                     <th className="num">prompt fresh</th>
                     {reusedOn && <th className="num">prompt reused</th>}
-                    <th className="num">вывод</th>
-                    <th className="num">генерация</th>
-                    <th className="num" data-tip="путь GEN: запросы без перекрыва, окно — до 1000 последних использований пути">соло</th>
-                    <th className="num" data-tip="путь слотов: суммарно по перекрывающимся потокам, окно — до 1000 последних использований пути">мульти</th>
+                    <th className="num">{t("stats.sOutput")}</th>
+                    <th className="num">{t("stats.statGeneration")}</th>
+                    <th className="num" data-tip={t("stats.tipSolo")}>{t("stats.colSolo")}</th>
+                    <th className="num" data-tip={t("stats.tipMulti")}>{t("stats.colMulti")}</th>
                     <th className="num">API</th>
-                    <th className="num">последний</th>
+                    <th className="num">{t("stats.colLast")}</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -668,8 +680,8 @@ export const Stats = memo(function Stats() {
                         {inactive ? (
                           <>
                             <span className="cmd-name" data-tip={m.model}>{m.model}</span>
-                            <Badge tone="warn" title="стартер удалён с рига — конфигурация неактивна; строка живёт только в журнале">
-                              неактивна
+                            <Badge tone="warn" title={t("stats.inactiveTip")}>
+                              {t("stats.inactive")}
                             </Badge>
                           </>
                         ) : (
@@ -683,13 +695,13 @@ export const Stats = memo(function Stats() {
                       <td className="num">{fmtHours(m.decode_ms)}</td>
                       <td
                         className="num"
-                        data-tip={sp && sp.tps_stream > 0 ? `путь GEN: один поток · окно — последние ${sp.solo_requests} использований` : undefined}
+                        data-tip={sp && sp.tps_stream > 0 ? t("stats.tipGenPath", { n: sp.solo_requests }) : undefined}
                       >
                         {sp && sp.tps_stream > 0 ? `${sp.tps_stream.toFixed(0)} t/s` : "—"}
                       </td>
                       <td
                         className="num"
-                        data-tip={sp && sp.tps > 0 ? `путь слотов: суммарно · окно — последние ${sp.multi_requests} использований` : undefined}
+                        data-tip={sp && sp.tps > 0 ? t("stats.tipSlotsPath", { n: sp.multi_requests }) : undefined}
                       >
                         {sp && sp.tps > 0 ? `${sp.tps.toFixed(0)} t/s` : "—"}
                       </td>
@@ -701,7 +713,7 @@ export const Stats = memo(function Stats() {
                           className={`btn btn-sm${raw !== null && confirmRow === raw ? " btn-danger" : ""}`}
                           disabled={raw === null}
                           data-tip={raw === null
-                            ? "сервер не отдал ключ модели — обновите страницу"
+                            ? t("stats.modelKeyMissing")
                             : undefined}
                           onClick={() => {
                             if (raw === null) return;
@@ -710,7 +722,7 @@ export const Stats = memo(function Stats() {
                           }}
                           onBlur={() => setConfirmRow((c) => (c === raw ? null : c))}
                         >
-                          {raw !== null && confirmRow === raw ? "Точно?" : "Сброс"}
+                          {raw !== null && confirmRow === raw ? t("stats.sure") : t("stats.reset")}
                         </button>
                       </td>
                     </tr>
@@ -720,14 +732,14 @@ export const Stats = memo(function Stats() {
               </table>
             </div>
           ) : (
-            <div className="hint">{placeholder ?? "нет данных — журнал пуст"}</div>
+            <div className="hint">{placeholder ?? t("stats.noJournal")}</div>
           )}
         </Card>
 
-        <Card title="Цены и тариф" className="stats-wide">
+        <Card title={t("stats.cardPrices")} className="stats-wide">
           <div className="price-form">
             <label className="field-wrap">
-              пресет
+              {t("stats.preset")}
               <select
                 className="field field-wide"
                 value={PRESETS.some((p) => p.label === form?.label) ? form?.label ?? "" : "__manual"}
@@ -738,12 +750,12 @@ export const Stats = memo(function Stats() {
                     {p.label}
                   </option>
                 ))}
-                <option value="__manual">ручную</option>
+                <option value="__manual">{t("stats.manual")}</option>
               </select>
             </label>
             {FIELDS.map((f) => (
               <label className="field-wrap" key={f.key}>
-                {f.label}
+                {fieldLabel(f)}
                 <input
                   className="field"
                   type="number"
@@ -758,7 +770,7 @@ export const Stats = memo(function Stats() {
               </label>
             ))}
             <button type="button" className="btn btn-primary" onClick={onSave} disabled={saving || !form}>
-              {saving ? "…" : "Сохранить"}
+              {saving ? "…" : t("stats.save")}
             </button>
           </div>
           <div className="price-reset">
@@ -773,15 +785,15 @@ export const Stats = memo(function Stats() {
                     if (resetArm.press("reset")) void onReset();
                   }}
                 >
-                  Точно удалить весь журнал?
+                  {t("stats.resetAllSure")}
                 </button>{" "}
                 <button type="button" className="btn" onClick={resetArm.disarm}>
-                  Отмена
+                  {t("stats.cancel")}
                 </button>
               </>
             ) : (
               <button type="button" className="btn btn-danger" onClick={() => resetArm.press("reset")}>
-                Сбросить метрики
+                {t("stats.resetMetrics")}
               </button>
             )}
             {msg && <span className="price-msg">{msg}</span>}

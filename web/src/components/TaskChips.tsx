@@ -4,6 +4,7 @@
 // Reading/Thinking/Generating/Error).
 
 import { useEffect, useRef, useState } from "react";
+import { t, useLang } from "../i18n";
 
 export function TaskChips({
   idle,
@@ -30,6 +31,9 @@ export function TaskChips({
    *  parallelise, the same rule as the Strata tab's slots grid) */
   live?: number | null;
 }) {
+  // language subscription: the lamp tooltip re-renders on a switch (the chip
+  // words themselves are the engine's own, they stay English in both)
+  useLang();
   return (
     <div className="task-chips">
       <span className={`state-chip idle${idle ? " on" : ""}`}><i />Idle</span>
@@ -51,7 +55,7 @@ export function TaskChips({
       {live != null && (
         <span
           className={`state-chip live${live > 0 ? " on" : ""}`}
-          data-tip="запросов в работе движком: слоты плюс solo-путь"
+          data-tip={t("task.liveTip")}
         >
           <i />Live: {live}
         </span>

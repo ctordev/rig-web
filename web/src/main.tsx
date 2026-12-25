@@ -1,6 +1,9 @@
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+// leaf import: the module evaluation applies the stored language (formatters
+// + <html lang>) before anything renders — the same wiring theme.ts gets
+import { t } from "./i18n";
 import "./styles.css";
 
 interface BoundaryState {
@@ -26,14 +29,11 @@ class ErrorBoundary extends Component<{ children: ReactNode }, BoundaryState> {
     if (error === null) return this.props.children;
     return (
       <div className="empty-state">
-        <div className="empty-title">Интерфейс не смог отрисоваться</div>
-        <div className="empty-hint">
-          страница сломалась из-за ошибки в данных или компоненте — перезагрузите её,
-          чтобы продолжить
-        </div>
+        <div className="empty-title">{t("shell.boundaryTitle")}</div>
+        <div className="empty-hint">{t("shell.boundaryHint")}</div>
         <div className="empty-hint mono">{error.message || String(error)}</div>
         <button type="button" className="btn" onClick={() => window.location.reload()}>
-          Перезагрузить
+          {t("shell.reload")}
         </button>
       </div>
     );

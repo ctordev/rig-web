@@ -15,30 +15,42 @@ import {
   type MonitorWork,
   type StateSnapshot,
 } from "../api";
+import { t } from "../i18n";
 import { C, FILL } from "../palette";
 import { useThinkHold } from "./TaskChips";
 import { pickThinkingRequest } from "./thinking";
 import type { SeriesSpec } from "./Chart";
 
+// The shared chart series specs are builder FUNCTIONS, not module-level
+// constants: the labels resolve through t() at call time, so a language
+// switch hands the views fresh (localized) arrays — the old captured
+// constants went stale and the legends kept the previous language.
+
 // answer speed with the averaged line the bouncing per-request rate is read
 // against: the trailing 30 s mean of the plotted series, in the same tok/s
-export const ANSWER_SPEC: SeriesSpec[] = [
-  { label: "answer, tok/s", color: C.green, fill: FILL.green },
-  { label: "среднее, tok/s", color: C.amber },
-];
+export function answerSpec(): SeriesSpec[] {
+  return [
+    { label: t("chart.answer"), color: C.green, fill: FILL.green },
+    { label: t("chart.meanTok"), color: C.amber },
+  ];
+}
 
-export const PREFILL_SPEC: SeriesSpec[] = [
-  { label: "prefill, tok/s", color: C.cyan, fill: FILL.cyan },
-];
+export function prefillSpec(): SeriesSpec[] {
+  return [
+    { label: t("chart.prefill"), color: C.cyan, fill: FILL.cyan },
+  ];
+}
 
 // PCIe link traffic (all engine GPUs summed) with the averaged line, like the
 // answer chart's: a trailing 30 s mean, solid amber so it reads as the same
 // quantity averaged. A card without NVML counters keeps nulls — a gap, not
 // zero traffic
-export const PCIE_AVG_SPEC: SeriesSpec[] = [
-  { label: "pcie io, МиБ/с", color: C.cyan, fill: FILL.cyan },
-  { label: "среднее, МиБ/с", color: C.amber },
-];
+export function pcieAvgSpec(): SeriesSpec[] {
+  return [
+    { label: t("chart.pcieIo"), color: C.cyan, fill: FILL.cyan },
+    { label: t("chart.meanMib"), color: C.amber },
+  ];
+}
 
 export interface EngineActivity {
   /** engine.up — the CONFIRMED state; a known=false poll is not "up" */

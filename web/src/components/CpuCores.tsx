@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { lastValue, type HistoryPoint } from "../api";
+import { t, useLang } from "../i18n";
 import { STEP_MS, stepEdge, subscribeTick } from "./chart/ticker";
 import { heatColor, heatRgba } from "./heat";
 import { getTheme } from "../theme";
@@ -86,6 +87,9 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
   const [width, setWidth] = useState(0);
   const [hover, setHover] = useState<number | null>(null);
+  // language subscription: the empty hint and the hover tip re-render on a
+  // switch (the canvas repaint rides the ticker, unaffected)
+  useLang();
 
   // rolling WINDOW_SEC of per-core values, oldest first
   const hist: Hist = useMemo(() => {
@@ -394,7 +398,7 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
   return (
     <div className="cpu-cores" ref={wrapRef}>
       {hist.nCores === 0 ? (
-        <div className="cpu-cores-hint">нет данных о ядрах</div>
+        <div className="cpu-cores-hint">{t("cpu.noData")}</div>
       ) : (
         <div className="cpu-cores-plot" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
           <canvas ref={canvasRef} />
@@ -412,7 +416,11 @@ export function CpuCores({ points }: { points: HistoryPoint[] }) {
                 top: Math.floor(hover / cols) * (CELL_H + GAP),
               }}
             >
-              ядро {hover} · {hoverV.toFixed(0)} % · 2 с: {hoverAvg?.toFixed(0) ?? "—"} %
+              {t("cpu.coreTip", {
+                core: hover,
+                load: hoverV.toFixed(0),
+                avg: hoverAvg?.toFixed(0) ?? "—",
+              })}
             </div>
           )}
         </div>

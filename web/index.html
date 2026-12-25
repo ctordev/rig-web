@@ -23,6 +23,18 @@
         document.documentElement.dataset.theme = "dark";
       }
     </script>
+    <script>
+      // language before the first paint: the saved choice, else Russian.
+      // Mirrors i18n/index.ts / the "rig-web.lang" key; the static lang
+      // attribute above stays the no-JS fallback.
+      try {
+        var l = localStorage.getItem("rig-web.lang");
+        if (l !== "ru" && l !== "en") l = "ru";
+        document.documentElement.lang = l;
+      } catch (e) {
+        document.documentElement.lang = "ru";
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
