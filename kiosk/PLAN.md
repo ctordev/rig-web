@@ -347,7 +347,6 @@ KVM на хосте есть.
 
 Требование пользователя после живой сверки экранов: дашборд киоска =
 порт веб-дашборда (`web/src/views/Dashboard.tsx`), «без самодеятельности».
-Координация — `/tmp/opencode/acceptance/BOARD.md`.
 
 - [x] Backend: проекция `/api/kiosk/state` — pass-through системных
       блоков + `procs` (top-10 по cpu) + `totals` + `rates` как есть +
