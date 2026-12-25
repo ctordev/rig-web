@@ -4,6 +4,7 @@ import App from "./App";
 // leaf import: the module evaluation applies the stored language (formatters
 // + <html lang>) before anything renders — the same wiring theme.ts gets
 import { t } from "./i18n";
+import { consumePairHash } from "./authStatus";
 import "./styles.css";
 
 interface BoundaryState {
@@ -39,6 +40,13 @@ class ErrorBoundary extends Component<{ children: ReactNode }, BoundaryState> {
     );
   }
 }
+
+// One-time pairing code in the URL fragment (#pair=<code>, the QR flow):
+// exchange it and scrub the fragment from the URL BEFORE anything settles —
+// the secret code must not survive in history or logs. The result reaches
+// the UI through the auth store (the chip flips; a failed exchange opens
+// the login modal with the reason).
+void consumePairHash();
 
 const el = document.getElementById("root");
 if (el) {

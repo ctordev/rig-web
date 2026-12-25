@@ -13,6 +13,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { Badge, Card } from "../components/ui";
 import { TERM_THEME } from "../components/termTheme";
+import { AccessCard } from "../components/AccessCard";
 import { useArmConfirm } from "../components/useArmConfirm";
 import { useGuardedFetch } from "../components/useGuardedFetch";
 import {
@@ -667,29 +668,36 @@ export default memo(function Server() {
   };
 
   return (
-    <div className="server-view">
-      <div className="power-bar">
-        <button
-          type="button"
-          className={`btn${powerArm.armed === "reboot" ? " btn-danger" : ""}`}
-          onClick={() => onPower("reboot")}
-        >
-          {powerArm.armed === "reboot" ? t("server.confirmAgain") : t("server.reboot")}
-        </button>
-        <button
-          type="button"
-          className={`btn${powerArm.armed === "shutdown" ? " btn-danger" : ""}`}
-          onClick={() => onPower("shutdown")}
-        >
-          {powerArm.armed === "shutdown" ? t("server.confirmAgain") : t("server.shutdown")}
-        </button>
-        {msg && <span className={`power-msg power-${msg.tone}`}>{msg.text}</span>}
-        <span className="power-hint">
-          {t("server.powerHint")}
-        </span>
+    <>
+      <div className="server-view">
+        <div className="power-bar">
+          <button
+            type="button"
+            className={`btn${powerArm.armed === "reboot" ? " btn-danger" : ""}`}
+            onClick={() => onPower("reboot")}
+          >
+            {powerArm.armed === "reboot" ? t("server.confirmAgain") : t("server.reboot")}
+          </button>
+          <button
+            type="button"
+            className={`btn${powerArm.armed === "shutdown" ? " btn-danger" : ""}`}
+            onClick={() => onPower("shutdown")}
+          >
+            {powerArm.armed === "shutdown" ? t("server.confirmAgain") : t("server.shutdown")}
+          </button>
+          {msg && <span className={`power-msg power-${msg.tone}`}>{msg.text}</span>}
+          <span className="power-hint">
+            {t("server.powerHint")}
+          </span>
+        </div>
+
+        <TerminalManager wide />
       </div>
 
-      <TerminalManager wide />
-    </div>
+      {/* the «Доступ» card: renders nothing while authorization is disabled,
+          so the tab keeps its exact pre-auth layout; with auth on it sits
+          below the fixed-height terminal block (the page scrolls) */}
+      <AccessCard />
+    </>
   );
 });

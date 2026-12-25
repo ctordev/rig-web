@@ -103,12 +103,13 @@ export function EmptyState({ icon, title, hint }: { icon?: ReactNode; title: str
 
 /**
  * Accessibility wiring for the modal dialogs: Escape closes, Tab cycles
- * within the panel, the first focusable element takes the focus on open and
- * the opener gets it back on close. Put the returned ref on the `.modal`
- * element and give it `role="dialog" aria-modal="true"` + an accessible name
- * (aria-label/labelledby) — the hook covers the keyboard behaviour only.
- * The wiring follows the element's presence, so a conditionally rendered
- * modal (gpuOpen && …) is handled too.
+ * within the panel, the first focusable element takes the focus on open (a
+ * descendant carrying `data-autofocus` wins — the login modal's token
+ * input) and the opener gets it back on close. Put the returned ref on the
+ * `.modal` element and give it `role="dialog" aria-modal="true"` + an
+ * accessible name (aria-label/labelledby) — the hook covers the keyboard
+ * behaviour only. The wiring follows the element's presence, so a
+ * conditionally rendered modal (gpuOpen && …) is handled too.
  */
 export function useDialog(onClose: () => void) {
   const closeRef = useRef(onClose);
@@ -124,7 +125,10 @@ export function useDialog(onClose: () => void) {
           'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
         ),
       ).filter((n) => !n.hasAttribute("disabled"));
-    (focusables()[0] ?? el).focus();
+    // a field carrying data-autofocus wins over the first focusable (the
+    // login modal focuses its token input, not the close button)
+    const preferred = el.querySelector<HTMLElement>("[data-autofocus]:not([disabled])");
+    (preferred ?? focusables()[0] ?? el).focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();

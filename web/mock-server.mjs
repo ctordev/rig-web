@@ -15,13 +15,23 @@
 // WebSockets: /ws/log and /ws/term are emulated with small RFC 6455 stubs
 //   (meta/log tail and an echo shell); deliberately not production transports.
 //
+// Authorization stubs (MOCK_AUTH=1): the auth plan's endpoints — status,
+//   login (401/429 rate limit), one-time pair codes, logout, the token
+//   registry (409 on self-revoke) — plus a deny-by-default 401 on mutating
+//   routes. MOCK_TLS=1 serves /api/tls/ca. MOCK_SERVE_DIST=1 serves the
+//   built frontend (web/dist) on the same origin. All off by default: the
+//   mock stays a plain synthetic backend.
+//
 // Security mirrors the backend defaults: no CORS headers (cross-origin reads
 // are blocked by the browser), LocalNetOnly peer check, SameOriginWrites for
 // mutating requests and WS upgrades, a Host allowlist, frame-ancestors CSP.
 
 import { createServer } from "node:http";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
+import { extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const PORT = Number(process.env.MOCK_PORT ?? 18091);
 const HOST = process.env.MOCK_HOST ?? "127.0.0.1";
@@ -1307,6 +1317,301 @@ function writeAllowed(req) {
   return originAllowed(req) && hostAllowed(req);
 }
 
+// -------------------------------------------------------------- auth mock --
+// Authorization stubs behind MOCK_AUTH=1 (the real backend lands these in
+// server/auth.py): the status/login/pair/logout/tokens contract of the auth
+// plan plus the deny-by-default 401 on mutating routes. MOCK_TLS=1 serves
+// /api/tls/ca (a clearly fake PEM — the visual checks only care about the
+// 200/404 switch). MOCK_SERVE_DIST=1 serves the built frontend so the auth
+// UI runs end to end on one origin. All flags default off.
+const MOCK_AUTH_ON = (process.env.MOCK_AUTH ?? "0") === "1";
+const MOCK_TLS_ON = (process.env.MOCK_TLS ?? "0") === "1";
+const MOCK_ADMIN_TOKEN = process.env.MOCK_AUTH_TOKEN ?? "mock-admin-token";
+const MOCK_PAIR_TTL_SEC = Math.max(1, Number(process.env.MOCK_PAIR_TTL_SEC ?? "60") || 60);
+const MOCK_SESSION_DAYS = Math.max(1, Number(process.env.MOCK_SESSION_DAYS ?? "30") || 30);
+
+const MOCK_CA_PEM = [
+  "-----BEGIN CERTIFICATE-----",
+  "bW9jay1jYS1wZW0tZm9yLXJpZy13ZWItdmlzdWFsLWNoZWNrcy1ub3QtcmVhbA==",
+  "-----END CERTIFICATE-----",
+  "",
+].join("\n");
+
+const auth = {
+  accounts: new Map(), // id -> { id, name, created_at, last_used_at }
+  secrets: new Map(), // id -> secret (the mock keeps them; the real backend keeps hashes only)
+  sessions: new Map(), // cookie value -> account id
+  pairCodes: new Map(), // code -> { accountId, expiresAt }
+  loginFails: new Map(), // ip -> failure timestamps (the rate-limit window)
+  nextId: 1,
+};
+
+// the emergency admin token signs in as this synthetic account (it is not in
+// the token registry — like the real backend, where it lives in the env)
+const ADMIN_ACCOUNT = { id: "admin", name: "admin" };
+
+function constTimeEq(a, b) {
+  const ba = Buffer.from(String(a), "utf8");
+  const bb = Buffer.from(String(b), "utf8");
+  if (ba.length !== bb.length) return false;
+  return timingSafeEqual(ba, bb);
+}
+
+function parseCookie(req, name) {
+  const raw = req.headers.cookie ?? "";
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx < 0) continue;
+    if (part.slice(0, idx).trim() === name) return part.slice(idx + 1).trim();
+  }
+  return null;
+}
+
+/** the account behind the request's session cookie, or null. A device hit
+ *  refreshes last_used_at (the registry's «activity» column follows). */
+function sessionAccount(req) {
+  const value = parseCookie(req, "rigweb_session");
+  if (value == null) return null;
+  const accountId = auth.sessions.get(value);
+  if (accountId == null) return null;
+  if (accountId === ADMIN_ACCOUNT.id) return ADMIN_ACCOUNT;
+  const acct = auth.accounts.get(accountId);
+  if (acct != null) acct.last_used_at = Date.now() / 1000;
+  return acct ?? null;
+}
+
+function sessionCookie(accountId, maxAge) {
+  const value = randomBytes(24).toString("base64url");
+  if (maxAge > 0) auth.sessions.set(value, accountId);
+  return `rigweb_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
+}
+
+function clientIp(req) {
+  let ip = req.socket.remoteAddress ?? "?";
+  if (ip.startsWith("::ffff:")) ip = ip.slice(7);
+  return ip;
+}
+
+/** the rate limit of the auth plan: more than 10 failures per minute per IP
+ *  answer 429 until the window slides past them */
+function rateLimited(req) {
+  const now = Date.now();
+  const arr = (auth.loginFails.get(clientIp(req)) ?? []).filter((ts) => now - ts < 60_000);
+  auth.loginFails.set(clientIp(req), arr);
+  return arr.length >= 10;
+}
+
+function noteAuthFail(req) {
+  const ip = clientIp(req);
+  const arr = auth.loginFails.get(ip) ?? [];
+  arr.push(Date.now());
+  auth.loginFails.set(ip, arr);
+}
+
+function sendJsonCookie(res, status, body, cookie) {
+  const data = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(data),
+    ...(cookie != null ? { "Set-Cookie": cookie } : {}),
+    ...SECURITY_HEADERS,
+  });
+  res.end(data);
+}
+
+function createPairCode(accountId) {
+  const code = randomBytes(18).toString("base64url");
+  auth.pairCodes.set(code, { accountId, expiresAt: Date.now() + MOCK_PAIR_TTL_SEC * 1000 });
+  return code;
+}
+
+async function handleAuthMock(req, res, p, method) {
+  if (p === "/api/auth/status" && method === "GET") {
+    const acct = sessionAccount(req);
+    return sendJson(res, 200, {
+      enabled: true,
+      authed: acct != null,
+      name: acct?.name ?? null,
+    });
+  }
+
+  if (p === "/api/auth/login" && method === "POST") {
+    if (rateLimited(req)) {
+      return sendJson(res, 429, { ok: false, error: "too many attempts — try again in 60 s" });
+    }
+    const body = await readJsonBody(req);
+    if (!body.ok) return sendJson(res, 400, { ok: false, error: body.error });
+    const token = typeof body.value.token === "string" ? body.value.token.trim() : "";
+    if (token === "") return sendJson(res, 400, { ok: false, error: "token: expected a string" });
+    // the admin token or any device secret signs in (hmac.compare_digest on
+    // the real backend: constant-time here too)
+    let accountId = null;
+    let name = "";
+    if (constTimeEq(token, MOCK_ADMIN_TOKEN)) {
+      accountId = ADMIN_ACCOUNT.id;
+      name = ADMIN_ACCOUNT.name;
+    } else {
+      for (const [id, secret] of auth.secrets) {
+        if (constTimeEq(token, secret)) {
+          accountId = id;
+          name = auth.accounts.get(id)?.name ?? id;
+          break;
+        }
+      }
+    }
+    if (accountId == null) {
+      noteAuthFail(req);
+      return sendJson(res, 401, { ok: false, error: "authentication required" });
+    }
+    auth.loginFails.delete(clientIp(req)); // a success clears the failure window
+    const acct = auth.accounts.get(accountId);
+    if (acct != null) acct.last_used_at = Date.now() / 1000;
+    return sendJsonCookie(res, 200, { ok: true, name }, sessionCookie(accountId, MOCK_SESSION_DAYS * 86400));
+  }
+
+  if (p === "/api/auth/pair" && method === "POST") {
+    if (rateLimited(req)) {
+      return sendJson(res, 429, { ok: false, error: "too many attempts — try again in 60 s" });
+    }
+    const body = await readJsonBody(req);
+    if (!body.ok) return sendJson(res, 400, { ok: false, error: body.error });
+    const code = typeof body.value.code === "string" ? body.value.code.trim() : "";
+    const entry = auth.pairCodes.get(code);
+    // one-time: the code dies with the attempt, valid or not
+    auth.pairCodes.delete(code);
+    if (entry == null || entry.expiresAt < Date.now()) {
+      noteAuthFail(req);
+      return sendJson(res, 401, { ok: false, error: "invalid or expired pair code" });
+    }
+    const name =
+      entry.accountId === ADMIN_ACCOUNT.id
+        ? ADMIN_ACCOUNT.name
+        : auth.accounts.get(entry.accountId)?.name ?? entry.accountId;
+    auth.loginFails.delete(clientIp(req));
+    return sendJsonCookie(res, 200, { ok: true, name }, sessionCookie(entry.accountId, MOCK_SESSION_DAYS * 86400));
+  }
+
+  if (p === "/api/auth/logout" && method === "POST") {
+    // lenient like the mock's own reads: clearing an unknown cookie is fine
+    const value = parseCookie(req, "rigweb_session");
+    if (value != null) auth.sessions.delete(value);
+    return sendJsonCookie(res, 200, { ok: true }, sessionCookie("", 0));
+  }
+
+  if (p === "/api/auth/tokens" && method === "GET") {
+    const list = [...auth.accounts.values()]
+      .sort((a, b) => a.created_at - b.created_at)
+      .map(({ id, name, created_at, last_used_at }) => ({ id, name, created_at, last_used_at }));
+    // a bare array: the frontend tolerates both shapes, the contract says list
+    return sendJson(res, 200, list);
+  }
+
+  if (p === "/api/auth/tokens" && method === "POST") {
+    const body = await readJsonBody(req);
+    if (!body.ok) return sendJson(res, 400, { ok: false, error: body.error });
+    const name = typeof body.value.name === "string" ? body.value.name.trim() : "";
+    if (name === "" || name.length > 64) {
+      return sendJson(res, 400, { ok: false, error: "name: 1…64 characters" });
+    }
+    const id = `tok-${auth.nextId++}`;
+    const secret = randomBytes(24).toString("base64url");
+    const now = Date.now() / 1000;
+    auth.accounts.set(id, { id, name, created_at: now, last_used_at: null });
+    auth.secrets.set(id, secret);
+    const code = createPairCode(id);
+    const origin = `http://${req.headers.host ?? `${HOST}:${PORT}`}`;
+    // the secret and the pair URL appear ONCE, here
+    return sendJson(res, 200, {
+      id,
+      name,
+      created_at: now,
+      last_used_at: null,
+      secret,
+      pair_url: `${origin}/#pair=${code}`,
+    });
+  }
+
+  const del = p.match(/^\/api\/auth\/tokens\/([^/]+)$/);
+  if (del && method === "DELETE") {
+    const id = decodeURIComponent(del[1]);
+    const acct = sessionAccount(req);
+    // revoking the session's own account is refused (the plan: 409)
+    if (acct != null && acct.id === id) {
+      return sendJson(res, 409, { ok: false, error: "cannot revoke your own session" });
+    }
+    if (!auth.accounts.has(id)) {
+      return sendJson(res, 404, { ok: false, error: `unknown token: ${id}` });
+    }
+    auth.accounts.delete(id);
+    auth.secrets.delete(id);
+    // the revoke kills the device's live sessions and pending codes at once
+    for (const [value, accountId] of auth.sessions) {
+      if (accountId === id) auth.sessions.delete(value);
+    }
+    for (const [code, entry] of auth.pairCodes) {
+      if (entry.accountId === id) auth.pairCodes.delete(code);
+    }
+    return sendJson(res, 200, { ok: true });
+  }
+
+  return sendJson(res, 404, { ok: false, error: "not found" });
+}
+
+// ------------------------------------------------------- static frontend ---
+// MOCK_SERVE_DIST=1 serves the built frontend (web/dist) next to the API so
+// the auth UI runs end to end on one origin. Off by default: the mock stays
+// an API-only backend. Extensionless paths fall back to the app shell (the
+// app routes by hash, never by path).
+const DIST_DIR = fileURLToPath(new URL("./dist", import.meta.url));
+const DIST_MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+};
+
+function serveStatic(req, res, pathname) {
+  if ((process.env.MOCK_SERVE_DIST ?? "0") !== "1") return false;
+  if (req.method !== "GET" && req.method !== "HEAD") return false;
+  // the API owns its paths: a missing /api/* must stay a 404, never fall
+  // back to index.html (the SPA fallback would swallow every GET route)
+  if (pathname.startsWith("/api/") || pathname.startsWith("/ws/")) return false;
+  // path-traversal guard: the resolved path must stay inside the dist dir
+  const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  const file = resolve(DIST_DIR, rel);
+  if (file !== DIST_DIR && !file.startsWith(DIST_DIR + "/")) return false;
+  let data = null;
+  try {
+    data = readFileSync(file);
+  } catch {
+    data = null;
+  }
+  let type = DIST_MIME[extname(file)] ?? "application/octet-stream";
+  if (data == null) {
+    if (/\.[a-z0-9]+$/i.test(rel)) return false; // a missing asset stays 404
+    try {
+      data = readFileSync(join(DIST_DIR, "index.html"));
+      type = DIST_MIME[".html"];
+    } catch {
+      return false;
+    }
+  }
+  res.writeHead(200, {
+    "Content-Type": type,
+    "Content-Length": data.length,
+    "Cache-Control": "no-cache",
+    ...SECURITY_HEADERS,
+  });
+  res.end(data);
+  return true;
+}
+
 // ------------------------------------------------------------- websockets --
 function wsAccept(key) {
   return createHash("sha1").update(key + WS_GUID).digest("base64");
@@ -1538,6 +1843,37 @@ async function handleRequest(req, res) {
     // answered with Access-Control-Allow-Origin and the browser blocks it
     res.writeHead(405, { Allow: "GET, POST, PUT, OPTIONS", ...SECURITY_HEADERS });
     return res.end();
+  }
+
+  // the built frontend (MOCK_SERVE_DIST=1): GET/HEAD only, the API keeps
+  // its own paths
+  if (serveStatic(req, res, p)) return;
+
+  // auth stubs (MOCK_AUTH=1): the whole /api/auth/* surface is the mock's
+  if (MOCK_AUTH_ON && p.startsWith("/api/auth/")) {
+    // RequireAuth emulation (deny-by-default, server/middleware.py): the
+    // token registry needs a valid session; the auth-flow endpoints are the
+    // plan's exempt list (login/pair/status open — the frontend polls
+    // status before any login exists; logout stays exempt like the rest of
+    // the mock's lenient reads).
+    const authFlowExempt =
+      p === "/api/auth/login" ||
+      p === "/api/auth/pair" ||
+      p === "/api/auth/status" ||
+      p === "/api/auth/logout";
+    if (!authFlowExempt && sessionAccount(req) == null) {
+      return sendJson(res, 401, { ok: false, error: "authentication required" });
+    }
+    return handleAuthMock(req, res, p, method);
+  }
+  if (MOCK_TLS_ON && p === "/api/tls/ca" && method === "GET") {
+    return sendText(res, 200, MOCK_CA_PEM);
+  }
+  // RequireAuth emulation for the rest of the API: with MOCK_AUTH=1 every
+  // mutating request needs a valid session (the exempt list above is the
+  // whole of it — reads stay open like the real backend's).
+  if (MOCK_AUTH_ON && mutating && sessionAccount(req) == null) {
+    return sendJson(res, 401, { ok: false, error: "authentication required" });
   }
 
   if (p === "/api/state" && method === "GET") return sendJson(res, 200, buildState());
@@ -1927,5 +2263,13 @@ server.listen(PORT, HOST, () => {
   console.log(`[mock] rig-web mock backend on http://${HOST}:${PORT}`);
   console.log(`[mock] HTTP: state/history/models/stats/prices/reset/power/comfy/term/model-settings/app-settings/log`);
   console.log(`[mock] SSE: snapshot + models; WS: /ws/log, /ws/term`);
+  if (MOCK_AUTH_ON) {
+    console.log(`[mock] AUTH stubs on: login/pair/logout/status/tokens + deny-by-default 401`);
+    console.log(`[mock]   admin token: ${MOCK_ADMIN_TOKEN}  pair TTL: ${MOCK_PAIR_TTL_SEC}s  session days: ${MOCK_SESSION_DAYS}`);
+    if (MOCK_TLS_ON) console.log(`[mock]   TLS stub on: /api/tls/ca serves the mock CA`);
+  }
+  if ((process.env.MOCK_SERVE_DIST ?? "0") === "1") {
+    console.log(`[mock] serving the built frontend from ${DIST_DIR}`);
+  }
   console.log(`[mock] point the vite dev proxy here:  VITE_PROXY_TARGET=http://${HOST}:${PORT} npm run dev`);
 });

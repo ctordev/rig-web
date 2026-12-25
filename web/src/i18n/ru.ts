@@ -561,6 +561,60 @@ const ru = {
   "server.shutdown": "выключить",
   "server.powerHint": "sudo -n reboot / shutdown -h now · подтверждение вторым нажатием за 5 с",
 
+  // -- authorization (login modal, header chip, pair flow) -------------------
+  // The backend answers these strings nowhere: every message below is the
+  // client's own. The backend's error bodies (401/409/429 reasons) are
+  // English and pass through untouched — they are the API's documentation.
+  "auth.title": "Вход",
+  "auth.subtitle": "опасные операции рига закрыты авторизацией",
+  "auth.tokenLabel": "Токен",
+  "auth.tokenPlaceholder": "токен устройства или админский",
+  "auth.signIn": "Войти",
+  "auth.signingIn": "вхожу…",
+  "auth.close": "Закрыть",
+  "auth.hint": "Токен выдаёт администратор рига; аварийный админ-токен хранится в /etc/rig-web.env на риге.",
+  "auth.downloadCa": "Скачать сертификат",
+  "auth.signedInAs": "вошли как {name}",
+  "auth.signInBtn": "Войти",
+  "auth.signInTip": "авторизоваться: опасные операции рига закрыты",
+  "auth.signOut": "Выйти",
+  "auth.signOutTip": "завершить текущую сессию",
+  "auth.cert": "Сертификат",
+  "auth.certTip": "CA-сертификат рига: установите его на устройство, чтобы браузер доверял https",
+  "auth.pairFailed": "не удалось войти по QR-коду: {error}",
+
+  // -- access card (Server tab, /api/auth/tokens) ----------------------------
+  "access.title": "Доступ",
+  "access.devices": {
+    one: "{n} устройство",
+    few: "{n} устройства",
+    many: "{n} устройств",
+    other: "{n} устройств",
+  },
+  "access.empty": "устройств пока нет — добавьте первое",
+  "access.namePlaceholder": "например: телефон",
+  "access.nameAria": "имя нового устройства",
+  "access.add": "Добавить устройство",
+  "access.adding": "создаю…",
+  "access.addHint": "имя — как устройство будет видно в списке; секрет и QR-код появятся один раз",
+  "access.createdTitle": "Устройство «{name}» создано",
+  "access.secretOnce": "Секрет показывается только сейчас — скопируйте его: повторно он не выдаётся.",
+  "access.copy": "Скопировать",
+  "access.copied": "скопировано",
+  "access.copyFailed": "буфер обмена недоступен — скопируйте вручную",
+  "access.secretAria": "секрет устройства",
+  "access.qrAlt": "QR-код для входа с телефона",
+  "access.qrHint": "Отсканируйте телефон: одноразовый код живёт 60 секунд.",
+  "access.copyPair": "Скопировать ссылку",
+  "access.created": "создано {when}",
+  "access.lastUsed": "активность: {when}",
+  "access.never": "не было",
+  "access.revoke": "Отозвать",
+  "access.revokeArmed": "точно?",
+  "access.revokeTip": "отозвать токен устройства: доступ немедленно прекратится (два нажатия)",
+  "access.revokeAria": "отозвать устройство {name}",
+  "access.done": "Готово",
+
   // -- settings tab (RIG_WEB_* section editor, GET/PUT /api/settings) -------
   // the server's own texts (locked_reason, the 400 error bodies) are English
   // and pass through untouched — they are documentation of the deployment

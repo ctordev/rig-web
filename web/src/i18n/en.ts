@@ -531,6 +531,58 @@ const en: Record<DictKeys, DictEntry> = {
   "server.shutdown": "shut down",
   "server.powerHint": "sudo -n reboot / shutdown -h now · confirmed by a second press within 5 s",
 
+  // -- authorization (login modal, header chip, pair flow) -------------------
+  // The backend answers these strings nowhere: every message below is the
+  // client's own. The backend's error bodies (401/409/429 reasons) are
+  // English and pass through untouched — they are the API's documentation.
+  "auth.title": "Sign in",
+  "auth.subtitle": "the rig's dangerous operations are behind authorization",
+  "auth.tokenLabel": "Token",
+  "auth.tokenPlaceholder": "device or admin token",
+  "auth.signIn": "Sign in",
+  "auth.signingIn": "signing in…",
+  "auth.close": "Close",
+  "auth.hint": "The token is issued by the rig's administrator; the emergency admin token lives in /etc/rig-web.env on the rig.",
+  "auth.downloadCa": "Download certificate",
+  "auth.signedInAs": "signed in as {name}",
+  "auth.signInBtn": "Sign in",
+  "auth.signInTip": "sign in: the rig's dangerous operations are behind authorization",
+  "auth.signOut": "Sign out",
+  "auth.signOutTip": "end the current session",
+  "auth.cert": "Certificate",
+  "auth.certTip": "the rig's CA certificate: install it on a device so the browser trusts https",
+  "auth.pairFailed": "the QR pair code failed: {error}",
+
+  // -- access card (Server tab, /api/auth/tokens) ----------------------------
+  "access.title": "Access",
+  "access.devices": {
+    one: "{n} device",
+    other: "{n} devices",
+  },
+  "access.empty": "no devices yet — add the first one",
+  "access.namePlaceholder": "e.g. phone",
+  "access.nameAria": "name of the new device",
+  "access.add": "Add device",
+  "access.adding": "creating…",
+  "access.addHint": "the name is how the device shows in the list; the secret and the QR code appear once",
+  "access.createdTitle": "Device «{name}» created",
+  "access.secretOnce": "The secret is shown only now — copy it: it is never repeated.",
+  "access.copy": "Copy",
+  "access.copied": "copied",
+  "access.copyFailed": "the clipboard is unavailable — copy manually",
+  "access.secretAria": "device secret",
+  "access.qrAlt": "QR code for phone sign-in",
+  "access.qrHint": "Scan with a phone: the one-time code lives for 60 seconds.",
+  "access.copyPair": "Copy link",
+  "access.created": "created {when}",
+  "access.lastUsed": "last used: {when}",
+  "access.never": "never",
+  "access.revoke": "Revoke",
+  "access.revokeArmed": "sure?",
+  "access.revokeTip": "revoke the device token: access stops immediately (two clicks)",
+  "access.revokeAria": "revoke device {name}",
+  "access.done": "Done",
+
   // -- settings tab (RIG_WEB_* section editor, GET/PUT /api/settings) -------
   // the server's own texts (locked_reason, the 400 error bodies) are English
   // and pass through untouched — they are documentation of the deployment

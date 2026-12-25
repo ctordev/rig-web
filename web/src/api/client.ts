@@ -5,6 +5,7 @@
 // leaf import: ../i18n reads only storage/format and the dictionaries, so
 // there is no cycle back into the api barrel (the pattern theme.ts uses)
 import { t } from "../i18n";
+import { awaitLogin } from "./authFlow";
 import { clampStatsRange } from "./range";
 import type {
   ComfyStatus,
@@ -30,13 +31,19 @@ import type {
 // REST calls
 // ---------------------------------------------------------------------------
 
-// module-internal: no consumer outside this file names these types, so they
-// stay unexported (the views pass options structurally)
-interface RequestOptions {
+// exported because api/auth.ts names it (its typed helpers pass the same
+// options through); the views still pass options structurally
+export interface RequestOptions {
   /** caller-owned cancellation (unmount, a superseded poll); combined with the deadline */
   signal?: AbortSignal | null;
   /** hard deadline in ms, counted up to the end of the body read (default 8000) */
   timeoutMs?: number;
+  /** central 401 handling: park the failed call on the login gate and retry
+   *  it ONCE after a successful login (default true). The auth endpoints
+   *  themselves exempt (authRetry: false): their 401 is the error signal
+   *  the login flow shows, not a gate trigger — retrying them through the
+   *  gate would park the gate on itself. */
+  authRetry?: boolean;
 }
 
 interface TimeoutSignal {
@@ -177,8 +184,14 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
   }
 }
 
-async function request<T>(url: string, init: RequestInit = {}, opts: RequestOptions = {}): Promise<T> {
-  const { signal = null, timeoutMs = 8000 } = opts;
+/** one attempt: fetch + JSON parse under the timeout guard (no retry logic
+ *  here — the gate wrapper below owns the retry) */
+async function attempt<T>(
+  url: string,
+  init: RequestInit,
+  signal: AbortSignal | null,
+  timeoutMs: number,
+): Promise<T> {
   const guard = withTimeout(signal, timeoutMs);
   try {
     const res = await fetch(url, { ...init, signal: guard.signal });
@@ -191,6 +204,33 @@ async function request<T>(url: string, init: RequestInit = {}, opts: RequestOpti
   } finally {
     guard.cancel();
   }
+}
+
+async function request<T>(url: string, init: RequestInit = {}, opts: RequestOptions = {}): Promise<T> {
+  const { signal = null, timeoutMs = 8000, authRetry = true } = opts;
+  try {
+    return await attempt<T>(url, init, signal, timeoutMs);
+  } catch (err) {
+    // Central 401 machinery: park the failed call on the login gate (every
+    // in-flight 401 shares ONE modal via awaitLogin) and retry the request
+    // ONCE after a successful login — the retry runs with authRetry off, so
+    // a second 401 propagates instead of looping. Without an installed flow
+    // (auth disabled, tests, pre-mount) awaitLogin resolves ok:false at
+    // once and the 401 propagates untouched: the machinery stays inert.
+    if (authRetry && err instanceof ApiError && err.status === 401) {
+      const outcome = await awaitLogin();
+      if (outcome.ok) return attempt<T>(url, init, signal, timeoutMs);
+    }
+    throw err;
+  }
+}
+
+/** The shared request exported for api/auth.ts: same machinery (timeout
+ *  guard, ApiError, the central 401 gate), the caller picks the options —
+ *  authRetry: false exempts the auth-flow endpoints (their 401 is the error
+ *  signal the login modal shows, not a gate trigger). */
+export function apiRequest<T>(url: string, init: RequestInit = {}, opts: RequestOptions = {}): Promise<T> {
+  return request<T>(url, init, opts);
 }
 
 /**

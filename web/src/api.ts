@@ -4,6 +4,8 @@
 
 export * from "./api/types";
 export * from "./api/client";
+export * from "./api/auth";
+export * from "./api/authFlow";
 export * from "./api/hooks";
 export * from "./api/derive";
 export * from "./api/format";

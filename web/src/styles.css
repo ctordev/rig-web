@@ -393,6 +393,71 @@ span.hint {
   color: var(--amber);
 }
 
+/* the auth chip (header): the signed-in pill with the sign-out button and
+   the CA link, or the «Войти» button while logged out. Renders nothing on a
+   rig without authorization — the header keeps its pre-auth layout. */
+.auth-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 13.5px;
+  color: var(--text-dim);
+  max-width: 30vw;
+  flex: none;
+}
+
+.auth-chip-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auth-chip-id svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.auth-ca-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-size: 12.5px;
+  white-space: nowrap;
+  border-bottom: 1px dashed transparent;
+}
+
+.auth-ca-link:hover {
+  border-bottom-color: var(--accent);
+}
+
+.auth-signout {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-faint);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.auth-signout:hover {
+  color: var(--text);
+  border-color: var(--text-faint);
+}
+
+.auth-chip-btn {
+  flex: none;
+}
+
 .engine-pill {
   display: inline-flex;
   align-items: center;
@@ -849,6 +914,14 @@ html[data-width="3840"] .view { max-width: 3840px; }
   background: var(--green-soft);
   border-color: rgba(var(--green-rgb), 0.3);
   color: var(--ok-text);
+}
+
+/* the amber sibling: warnings that must not read as failures (the login
+   modal's hint after a failed pair-code exchange) */
+.alert-warn {
+  background: var(--amber-soft);
+  border-color: rgba(var(--amber-rgb), 0.3);
+  color: var(--warn-solid);
 }
 
 /* --------------------------------------------------------------- tables -- */
@@ -1737,6 +1810,16 @@ a.btn {
     max-width: 30vw;
   }
 
+  /* the auth chip yields the header width on narrow screens: the name
+     ellipsises, the CA link drops (the login modal keeps the download) */
+  .auth-chip {
+    max-width: 38vw;
+  }
+
+  .auth-ca-link {
+    display: none;
+  }
+
   /* iOS Safari zooms the page into any input whose font is under 16 px */
   .field,
   select.field {
@@ -2244,6 +2327,27 @@ a.btn {
   gap: 8px;
 }
 
+/* the login modal: narrower than the settings dialogs — one field, one
+   button, one hint */
+.modal-auth {
+  width: min(460px, 100%);
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* the CA download is a link, not a submit: it keeps the actions row's
+   right alignment via margin-left: auto */
+.auth-ca {
+  margin-right: auto;
+  color: var(--accent);
+  border-color: rgba(var(--accent-rgb), 0.4);
+  text-decoration: none;
+}
+
 .btn-icon {
   display: inline-flex;
   align-items: center;
@@ -2677,6 +2781,125 @@ a.btn {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* the «Доступ» card (Server tab, below the fixed-height terminal block):
+   device rows reuse the settings row anatomy; the created-token panel
+   carries the one-time secret and the pair QR */
+.card-access {
+  margin-top: 10px;
+  flex: 0 0 auto;
+}
+
+.access-row .settings-keyrow {
+  gap: 6px 10px;
+}
+
+.access-device-name {
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.access-revoke {
+  margin-left: auto;
+  flex: none;
+}
+
+.access-add-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.access-name-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: 13.5px;
+}
+
+.access-name-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.access-created-title {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.access-secret-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.access-secret {
+  flex: 1 1 260px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-soft);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.access-qr-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+/* the QR stays light-on-dark regardless of the theme: a scanner reads a
+   real code, and the white card is what phones expect */
+.access-qr {
+  width: 116px;
+  height: 116px;
+  flex: none;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  image-rendering: pixelated;
+}
+
+.access-qr-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--text-faint);
+  background: var(--bg-soft);
+}
+
+.access-qr-side {
+  min-width: 0;
+  flex: 1 1 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.access-pair-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.access-pair-url {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
 }
 
 .card-term {

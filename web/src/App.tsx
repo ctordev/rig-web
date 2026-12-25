@@ -15,6 +15,8 @@ import {
 import { toggleTheme, useTheme } from "./theme";
 import { cycleLang, langInfo, t, useLang } from "./i18n";
 import { TipLayer } from "./components/ui";
+import { AuthChip } from "./components/AuthChip";
+import { AuthGate } from "./components/AuthGate";
 import { VpnToggle } from "./components/VpnToggle";
 import { applyWidthForTab, loadWidths } from "./views/widthPrefs";
 import { Dashboard } from "./views/Dashboard";
@@ -348,6 +350,8 @@ export default function App() {
               {t("shell.newVersion")}
             </button>
           )}
+          {/* the auth chip renders nothing on a rig without authorization */}
+          <AuthChip />
           <VpnToggle />
           <button
             type="button"
@@ -413,6 +417,7 @@ export default function App() {
           </ChunkErrorBoundary>
         </div>
       </main>
+      <AuthGate />
       <TipLayer />
     </div>
   );
