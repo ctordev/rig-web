@@ -1,6 +1,8 @@
 package org.rigweb.kiosk;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
@@ -114,5 +116,40 @@ public class PrefsTest {
                 Prefs.safeMarginIndex(-12));
         // the default choice is the «Выкл» pill
         assertEquals(0, Prefs.safeMarginIndex(Prefs.DEFAULT_SAFE_MARGIN_DP));
+    }
+
+    @Test
+    public void drawRateAutoFollowsTheMeasuredSdkGate() {
+        // auto = the 0.6.26 gate: fixed 30 Hz pre-Lollipop (the GL
+        // replay snaps the blit channel to whole pixels there), vsync
+        // (divider 1) on the GLES3 phones
+        assertEquals(2, Prefs.resolveDrawDivider(Prefs.DRAW_RATE_AUTO, 19));
+        assertEquals(1, Prefs.resolveDrawDivider(Prefs.DRAW_RATE_AUTO, 21));
+        assertEquals(1, Prefs.resolveDrawDivider(Prefs.DRAW_RATE_AUTO, 33));
+    }
+
+    @Test
+    public void drawRatePillsForceTheDividerOnEverySdk() {
+        // 10 Hz = every 6th vsync, 30 Hz = every 2nd on the 60 Hz
+        // grid — regardless of the device class
+        assertEquals(6, Prefs.resolveDrawDivider(Prefs.DRAW_RATE_10, 19));
+        assertEquals(6, Prefs.resolveDrawDivider(Prefs.DRAW_RATE_10, 33));
+        assertEquals(2, Prefs.resolveDrawDivider(Prefs.DRAW_RATE_30, 19));
+        assertEquals(2, Prefs.resolveDrawDivider(Prefs.DRAW_RATE_30, 33));
+    }
+
+    @Test
+    public void seriesModeAutoFollowsTheSdkGate() {
+        // auto = the 0.7.0 gate: vector paths pre-Lollipop (the blit
+        // channel snaps whole pixels on the tablet replay), blit on
+        // the phones that filter float origins smoothly
+        assertTrue(Prefs.resolveSeriesMode(Prefs.SERIES_MODE_AUTO, 19));
+        assertFalse(Prefs.resolveSeriesMode(Prefs.SERIES_MODE_AUTO, 27));
+    }
+
+    @Test
+    public void seriesModePillsForceTheChannel() {
+        assertTrue(Prefs.resolveSeriesMode(Prefs.SERIES_MODE_VECTOR, 33));
+        assertFalse(Prefs.resolveSeriesMode(Prefs.SERIES_MODE_BLIT, 19));
     }
 }

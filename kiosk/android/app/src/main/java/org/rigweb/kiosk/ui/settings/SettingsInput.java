@@ -228,6 +228,24 @@ public final class SettingsInput {
             case SettingsSections.ID_ORIENT_PORTRAIT_REV:
                 listener.onOrientationPick(Prefs.ORIENT_PORTRAIT_REV);
                 break;
+            case SettingsSections.ID_DRAW_AUTO:
+                listener.onDrawRatePick(Prefs.DRAW_RATE_AUTO);
+                break;
+            case SettingsSections.ID_DRAW_10:
+                listener.onDrawRatePick(Prefs.DRAW_RATE_10);
+                break;
+            case SettingsSections.ID_DRAW_30:
+                listener.onDrawRatePick(Prefs.DRAW_RATE_30);
+                break;
+            case SettingsSections.ID_SERIES_AUTO:
+                listener.onSeriesModePick(Prefs.SERIES_MODE_AUTO);
+                break;
+            case SettingsSections.ID_SERIES_VECTOR:
+                listener.onSeriesModePick(Prefs.SERIES_MODE_VECTOR);
+                break;
+            case SettingsSections.ID_SERIES_BLIT:
+                listener.onSeriesModePick(Prefs.SERIES_MODE_BLIT);
+                break;
             case SettingsSections.ID_SAFE_0:
                 listener.onSafeMargin(0);
                 break;

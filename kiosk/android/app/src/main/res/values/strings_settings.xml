@@ -124,6 +124,14 @@
     <string name="settings_orient_landscape_rev">Landscape 180°</string>
     <string name="settings_orient_portrait">Portrait</string>
     <string name="settings_orient_portrait_rev">Portrait 180°</string>
+    <string name="settings_draw_rate">Draw rate</string>
+    <string name="settings_draw_auto">Auto</string>
+    <string name="settings_draw_10">10 Hz</string>
+    <string name="settings_draw_30">30 Hz</string>
+    <string name="settings_series_mode">Series draw</string>
+    <string name="settings_series_auto">Auto</string>
+    <string name="settings_series_vector">Vector</string>
+    <string name="settings_series_bitmap">Bitmap</string>
     <string name="settings_safe_edges">Safe edges</string>
     <string name="settings_safe_sides">Sides</string>
     <string name="settings_side_top">Top</string>

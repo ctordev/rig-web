@@ -25,6 +25,8 @@ public final class Prefs {
     public static final String KEY_IDLE_DIM_ENABLED = "idle_dim_enabled";
     public static final String KEY_IDLE_DIM_LEVEL = "idle_dim_level";
     public static final String KEY_ORIENTATION = "orientation";
+    public static final String KEY_DRAW_RATE = "draw_rate";
+    public static final String KEY_SERIES_MODE = "series_mode";
     public static final String KEY_SAFE_MARGIN_DP = "safe_margin_dp";
     public static final String KEY_SAFE_SIDES = "safe_sides";
 
@@ -362,7 +364,87 @@ public final class Prefs {
         get(ctx).edit().putString(KEY_ORIENTATION, safe).apply();
     }
 
-    // ----------------------------------------------------------- safe edges
+    // ------------------------------------------------- draw rate / series
+
+    /** Glide draw-rate override (kiosk-perf 0.7.1). «авто» keeps the
+     *  measured behaviour: the SDK gate (30 Hz pre-Lollipop, 60 Hz
+     *  Lollipop+) plus the battery eco hand-off (5 Hz below the eco
+     *  threshold). The two pills force the glide rate on every device
+     *  and suppress the eco hand-off — a user who picks a rate owns it.
+     *  Resolved into the glide divider by resolveDrawDivider. */
+    public static final String DRAW_RATE_AUTO = "auto";
+    public static final String DRAW_RATE_10 = "10";
+    public static final String DRAW_RATE_30 = "30";
+    public static final String DEFAULT_DRAW_RATE = DRAW_RATE_AUTO;
+
+    /** Series draw channel override (kiosk-perf 0.7.1 over the 0.7.0
+     *  SDK gate). «авто» is the measured gate: vector paths on
+     *  pre-Lollipop (the 2013 Vivante replay snaps the blit channel to
+     *  whole pixels — marker probe 2026-12-25), bitmap blit on the
+     *  GLES3 phones (they filter float origins smoothly and the blit is
+     *  the cheaper draw). The two pills force the channel for an A/B on
+     *  one device; the draw rate stays on its own setting either way. */
+    public static final String SERIES_MODE_AUTO = "auto";
+    public static final String SERIES_MODE_VECTOR = "vector";
+    public static final String SERIES_MODE_BLIT = "bitmap";
+    public static final String DEFAULT_SERIES_MODE = SERIES_MODE_AUTO;
+
+    /** "auto" or one of DRAW_RATE_10/30; a foreign stored value falls
+     *  back to the default (the orientation getter's contract). */
+    public static String drawRate(Context ctx) {
+        String v = get(ctx).getString(KEY_DRAW_RATE, DEFAULT_DRAW_RATE);
+        return DRAW_RATE_10.equals(v) || DRAW_RATE_30.equals(v)
+                ? v : DEFAULT_DRAW_RATE;
+    }
+
+    public static void setDrawRate(Context ctx, String mode) {
+        String safe = DRAW_RATE_10.equals(mode) || DRAW_RATE_30.equals(mode)
+                ? mode : DEFAULT_DRAW_RATE;
+        get(ctx).edit().putString(KEY_DRAW_RATE, safe).apply();
+    }
+
+    /** "auto", "vector" or "bitmap"; a foreign stored value falls back
+     *  to the default. */
+    public static String seriesMode(Context ctx) {
+        String v = get(ctx).getString(KEY_SERIES_MODE, DEFAULT_SERIES_MODE);
+        return SERIES_MODE_VECTOR.equals(v) || SERIES_MODE_BLIT.equals(v)
+                ? v : DEFAULT_SERIES_MODE;
+    }
+
+    public static void setSeriesMode(Context ctx, String mode) {
+        String safe = SERIES_MODE_VECTOR.equals(mode)
+                || SERIES_MODE_BLIT.equals(mode)
+                ? mode : DEFAULT_SERIES_MODE;
+        get(ctx).edit().putString(KEY_SERIES_MODE, safe).apply();
+    }
+
+    /** The glide divider for a settings choice against the 60 Hz vsync
+     *  grid: авто = the measured SDK gate (kiosk-perf 0.6.26), 10/30 =
+     *  fixed dividers on every device. Pure function: the settings row,
+     *  the monitor and the tests share one vocabulary. */
+    public static int resolveDrawDivider(String mode, int sdk) {
+        if (DRAW_RATE_10.equals(mode)) {
+            return 6;
+        }
+        if (DRAW_RATE_30.equals(mode)) {
+            return 2;
+        }
+        return sdk < 21 ? 2 : 1;
+    }
+
+    /** The series channel for a settings choice: авто = the 0.7.0 SDK
+     *  gate, vector/bitmap force the channel. */
+    public static boolean resolveSeriesMode(String mode, int sdk) {
+        if (SERIES_MODE_VECTOR.equals(mode)) {
+            return true;
+        }
+        if (SERIES_MODE_BLIT.equals(mode)) {
+            return false;
+        }
+        return sdk < 21;
+    }
+
+    // ------------------------------------------------------------ safe edges
 
     /**
      * Uniform safe-edge margin in dp (one of SAFE_MARGIN_CHOICES_DP, or 0

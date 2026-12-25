@@ -484,6 +484,32 @@ public class SettingsActivity extends Activity
     }
 
     /**
+     * Draw-rate row (kiosk-perf 0.7.1). Persisted without recreate —
+     * the monitor's glide divider is re-read on its next resume
+     * (KioskActivity.onResume -> applySettingsOverrides), the same
+     * live contract the orientation row uses.
+     */
+    @Override
+    public void onDrawRatePick(String mode) {
+        if (mode.equals(Prefs.drawRate(this))) {
+            return;
+        }
+        Prefs.setDrawRate(this, mode);
+        view.setDrawRate(mode);
+    }
+
+    /** Series draw row (kiosk-perf 0.7.1); applies on the monitor's
+     *  next resume like the draw-rate row. */
+    @Override
+    public void onSeriesModePick(String mode) {
+        if (mode.equals(Prefs.seriesMode(this))) {
+            return;
+        }
+        Prefs.setSeriesMode(this, mode);
+        view.setSeriesMode(mode);
+    }
+
+    /**
      * Safe-edge margin (user request 2026-12-23). Applied live: the root
      * view's padding follows the window insets plus the margin on the
      * checked sides, so the screen re-flows without a restart.

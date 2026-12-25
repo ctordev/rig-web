@@ -485,7 +485,7 @@ public class MonitorView extends View implements PanelCtx {
         final ChartLayer[] gpuSeries = new ChartLayer[MAX_GPU_SERIES * 3];
         // vector series (kiosk-perf 0.7.0): packet-owned copies of the
         // built paths for the main thread to draw directly on devices
-        // whose GL replay snaps the blit channel (VECTOR_SERIES). Slots
+        // whose GL replay snaps the blit channel (vectorSeries). Slots
         // mirror spdSeries / gpuSeries; null = never baked.
         final VecSeries[] spdVec = new VecSeries[3];
         final VecSeries[] gpuVec = new VecSeries[MAX_GPU_SERIES * 3];
@@ -961,29 +961,24 @@ public class MonitorView extends View implements PanelCtx {
      *  pre-Lollipop HWUI replays on the main thread, so those devices
      *  halve; Lollipop+ have the RenderThread and keep 60 Hz. A fixed
      *  per-device mode chosen by measurement — not an adaptive rate.
-     *  kiosk-perf 0.7.0: the tablet stays on the measured 30 Hz half —
-     *  its GL replay snaps the blit channel to whole pixels (marker
-     *  probe 2026-12-25), so the sub-pixel crawl rides the vector series
-     *  draw (VECTOR_SERIES below); the vector frame fits the 33.4 ms
-     *  budget with ~2x headroom (frames p90 7.9 ms on the tablet). */
-    private static final int GLIDE_DRAW_DIVIDER =
-            Build.VERSION.SDK_INT < 21 ? 2 : 1;
-    /** kiosk-perf 0.7.0: vector series draw for the pre-Lollipop tablet.
-     *  The 2013 Vivante HWUI replay snaps drawBitmap origins to whole
-     *  pixels — filtered float origins and POT-padding both step, while a
-     *  drawLine at the same speed glides (marker probe verdict
-     *  2026-12-25) — so the sub-pixel crawl cannot ride the blit channel
-     *  there at all. The worker copies the built series paths into the
-     *  packet, pre-offset into bitmap-local coordinates, and the main
-     *  thread draws them under the same clip + translate as the blit: the
-     *  geometry channel, which the probe proved slides. Gated to
-     *  SDK < 21: the GLES3 phones filter the blit smoothly and keep the
-     *  cheaper blit path. */
-    private static final boolean VECTOR_SERIES = Build.VERSION.SDK_INT < 21;
-    /** Ramp charts (GPU util / temp) ride the same vector path; split
-     *  from VECTOR_SERIES so a frame-budget overrun can fall the ramps
-     *  back to the blit without touching the plain charts. */
-    private static final boolean VECTOR_RAMPS = VECTOR_SERIES;
+     *  kiosk-perf 0.7.1: the divider became a settings row (draw rate):
+     *  авто = the measured SDK gate (30 Hz pre-Lollipop — its GL replay
+     *  snaps the blit channel to whole pixels, so the sub-pixel crawl
+     *  rides the vector series draw — and 60 Hz Lollipop+); the two
+     *  pills force 10/30 on every device and suppress the battery eco
+     *  hand-off. Re-read on resume through applySettingsOverrides(). */
+    private int glideDivider = 1;
+    /** false while a manual draw-rate pill overrides the battery eco
+     *  hand-off (kiosk-perf 0.7.1). */
+    private boolean ecoAllowed = true;
+    /** Series draw channel (settings row «Отрисовка серий», kiosk-perf
+     *  0.7.1 over the 0.7.0 SDK gate): true = the main thread draws the
+     *  packet's pre-offset paths (the geometry channel glides sub-pixel
+     *  on the tablet replay), false = the bitmap blit (the GLES3 phones
+     *  filter float origins smoothly and the blit is the cheaper draw).
+     *  Volatile: the bake worker reads it while the main thread re-reads
+     *  the setting on resume. */
+    private volatile boolean vectorSeries;
     /** Economy glide flag; true only in eco mode (see BatteryMonitor#lowPower). */
     private boolean lowPowerMode;
     /** Full-mode glide callback (kiosk-perf 0.6.22): one tick per vsync
@@ -992,7 +987,7 @@ public class MonitorView extends View implements PanelCtx {
      *  requested delay on both test devices (34 ms for postDelayed(17)). */
     private final Choreographer.FrameCallback glideFrame =
             new Choreographer.FrameCallback() {
-        /** Delivered-callback counter for GLIDE_DRAW_DIVIDER (0.6.26):
+        /** Delivered-callback counter for the glide divider (0.6.26):
          *  counts delivered callbacks, so a skipped vsync stretches the
          *  phase instead of stacking draws. */
         private int drawCounter;
@@ -1007,7 +1002,7 @@ public class MonitorView extends View implements PanelCtx {
             // 0.6.24 diag: how late we run this callback vs its stamp
             PerfProbe.vsyncLag(frameTimeNanos);
             drawCounter++;
-            if (drawCounter >= GLIDE_DRAW_DIVIDER) {
+            if (drawCounter >= glideDivider) {
                 drawCounter = 0;
                 tickOnce();
             }
@@ -1097,7 +1092,7 @@ public class MonitorView extends View implements PanelCtx {
         if (PerfProbe.hooksOn() && lastPointTs > 0) {
             PerfProbe.edgeGap((viewEdge - lastPointTs) * 1000.0);
         }
-        lowPowerMode = battery.lowPower();
+        lowPowerMode = ecoAllowed && battery.lowPower();
         // one battery source for both the glide mode and the poll floor
         RigClient.setEcoPollFloor(lowPowerMode);
         if (!lowPowerMode) {
@@ -1229,6 +1224,9 @@ public class MonitorView extends View implements PanelCtx {
         // vector series line (kiosk-perf 0.7.0): stroke like the bake
         // paint; the width rides chartStrokeW per draw
         pVecLine.setStyle(Paint.Style.STROKE);
+        // settings-driven draw behaviour (kiosk-perf 0.7.1): the glide
+        // divider and the series channel resolve here, once per view
+        applySettingsOverrides();
         pText.setTextAlign(Paint.Align.LEFT);
 
         // Double-tap detection (quick panel, user feature 2026-12-21):
@@ -2730,7 +2728,7 @@ public class MonitorView extends View implements PanelCtx {
         if (pkt == null) {
             return;   // nothing published yet: the cold-start fallback owns it
         }
-        if (VECTOR_SERIES && slot >= 0) {
+        if (vectorSeries && slot >= 0) {
             // kiosk-perf 0.7.0: the geometry channel glides sub-pixel on
             // the tablet replay where the blit channel snaps whole pixels
             // (marker probe verdict 2026-12-25) — draw the packet's
@@ -2770,7 +2768,7 @@ public class MonitorView extends View implements PanelCtx {
         if (pkt == null) {
             return;
         }
-        if (VECTOR_RAMPS && slot >= 0) {
+        if (vectorSeries && slot >= 0) {
             VecSeries[] vec = (arr == gpuSeries) ? pkt.gpuVec : pkt.spdVec;
             VecSeries vs = slot < vec.length ? vec[slot] : null;
             if (vs != null && vs.ramp) {
@@ -3802,7 +3800,7 @@ public class MonitorView extends View implements PanelCtx {
      *  (kiosk-perf 0.7.0). No-op where the vector path is off. */
     private void vecCopyPlain(VecSeries[] arr, int slot,
                               Path fill, Path line, Path mean, float ox) {
-        if (!VECTOR_SERIES) {
+        if (!vectorSeries) {
             return;
         }
         VecSeries vs = arr[slot];
@@ -3831,7 +3829,7 @@ public class MonitorView extends View implements PanelCtx {
      *  kiosk-perf 0.7.0. */
     private void vecCopyRamp(VecSeries[] arr, int slot,
                              RampLine ramp, float ox) {
-        if (!VECTOR_RAMPS) {
+        if (!vectorSeries) {
             return;
         }
         VecSeries vs = arr[slot];
@@ -4530,6 +4528,22 @@ public class MonitorView extends View implements PanelCtx {
     /** Applies the persisted window selection (Settings screen, onResume). */
     public void setWindowIndex(int idx) {
         setWindow(idx);
+    }
+
+    /** Re-reads the two settings rows that change draw behaviour
+     *  (kiosk-perf 0.7.1): the glide divider (draw rate: авто = SDK
+     *  gate, 10/30 = forced) with its eco suppression, and the series
+     *  channel (авто = SDK gate, вектор/битмап = forced). Called from
+     *  the constructor and from the activity onResume — a settings pick
+     *  applies on the monitor's next resume, the live contract the
+     *  orientation row uses. */
+    public void applySettingsOverrides() {
+        String rate = Prefs.drawRate(getContext());
+        glideDivider = Prefs.resolveDrawDivider(
+                rate, Build.VERSION.SDK_INT);
+        ecoAllowed = Prefs.DRAW_RATE_AUTO.equals(rate);
+        vectorSeries = Prefs.resolveSeriesMode(
+                Prefs.seriesMode(getContext()), Build.VERSION.SDK_INT);
     }
 
     private void setWindow(int idx) {

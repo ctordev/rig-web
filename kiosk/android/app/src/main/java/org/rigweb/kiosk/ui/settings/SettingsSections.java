@@ -81,7 +81,15 @@ public final class SettingsSections {
      *  установить» — a manual check that opens the installer when the
      *  user-mode path has an update. */
     public static final int ID_UPDATE = 43;
-    public static final int ID_COUNT = 44;
+    /** Draw-rate row pills (kiosk-perf 0.7.1): auto / 10 Hz / 30 Hz. */
+    public static final int ID_DRAW_AUTO = 44;
+    public static final int ID_DRAW_10 = 45;
+    public static final int ID_DRAW_30 = 46;
+    /** Series draw row pills (kiosk-perf 0.7.1): auto / vector / bitmap. */
+    public static final int ID_SERIES_AUTO = 47;
+    public static final int ID_SERIES_VECTOR = 48;
+    public static final int ID_SERIES_BLIT = 49;
+    public static final int ID_COUNT = 50;
 
     /** Checkmark prefix of an enabled side pill (the user asked for
      *  «галочками»); measured with the prefix so the pill widths stay
@@ -135,6 +143,14 @@ public final class SettingsSections {
         public CharSequence sSafe2;
         public CharSequence sSafe3;
         public CharSequence sSafe4;
+        /** Draw-rate row pills (kiosk-perf 0.7.1). */
+        public CharSequence sDraw0;
+        public CharSequence sDraw1;
+        public CharSequence sDraw2;
+        /** Series draw row pills (kiosk-perf 0.7.1). */
+        public CharSequence sSeries0;
+        public CharSequence sSeries1;
+        public CharSequence sSeries2;
         public CharSequence sSidesLabel;
         public CharSequence sSide0;
         public CharSequence sSide1;
@@ -246,6 +262,16 @@ public final class SettingsSections {
                         Math.max(pillWidth(pPillTx, in.sOrient2),
                                 Math.max(pillWidth(pPillTx, in.sOrient3),
                                         pillWidth(pPillTx, in.sOrient4)))));
+        // draw-rate row (kiosk-perf 0.7.1): uniform pill width = the
+        // widest of the three choices (auto / 10 Hz / 30 Hz)
+        float drawW = Math.max(pillWidth(pPillTx, in.sDraw0),
+                Math.max(pillWidth(pPillTx, in.sDraw1),
+                        pillWidth(pPillTx, in.sDraw2)));
+        // series draw row (kiosk-perf 0.7.1): uniform pill width = the
+        // widest of the three choices (auto / vector / bitmap)
+        float seriesW = Math.max(pillWidth(pPillTx, in.sSeries0),
+                Math.max(pillWidth(pPillTx, in.sSeries1),
+                        pillWidth(pPillTx, in.sSeries2)));
         // safe-edge margin row (user request 2026-12-23): uniform pill
         // width = the widest of the five dp labels (Выкл / 12 / 24 / 36 / 48)
         float safeW = Math.max(pillWidth(pPillTx, in.sSafe0),
@@ -292,10 +318,12 @@ public final class SettingsSections {
         // chart-window trio, screen-off quint, engine-idle dim pair,
         // engine-idle dim level quint (user request 2026-12-23),
         // orientation trio, safe-edge sides quart and safe-edge quint
-        // (user request 2026-12-23) — nine pill rows under the slider
+        // (user request 2026-12-23), draw-rate trio and series-draw
+        // trio (kiosk-perf 0.7.1) — eleven pill rows under the slider
         h = pad + titleH + sliderRowH + rowGap + pillH + rowGap + pillH
                 + rowGap + pillH + rowGap + pillH + rowGap + pillH
                 + rowGap + pillH + rowGap + pillH + rowGap + pillH
+                + rowGap + pillH + rowGap + pillH
                 + rowGap + pillH + pad;
         cardTop[n] = y;
         cardH[n] = h;
@@ -362,6 +390,24 @@ public final class SettingsSections {
         setRect(ID_ORIENT_PORTRAIT, x0 + innerW - 2f * orientW
                 - 8f * u, ry, orientW, pillH);
         setRect(ID_ORIENT_PORTRAIT_REV, x0 + innerW - orientW, ry, orientW,
+                pillH);
+        ry += pillH + rowGap;
+        // draw-rate row (kiosk-perf 0.7.1): auto / 10 Hz / 30 Hz — the
+        // glide-rate override; the picked pill carries the accent tint
+        setRect(ID_DRAW_AUTO, x0 + innerW - 3f * drawW - 2f * 8f * u,
+                ry, drawW, pillH);
+        setRect(ID_DRAW_10, x0 + innerW - 2f * drawW - 8f * u, ry,
+                drawW, pillH);
+        setRect(ID_DRAW_30, x0 + innerW - drawW, ry, drawW, pillH);
+        ry += pillH + rowGap;
+        // series draw row (kiosk-perf 0.7.1): auto / vector / bitmap —
+        // the series channel override; the picked pill carries the
+        // accent tint
+        setRect(ID_SERIES_AUTO, x0 + innerW - 3f * seriesW
+                - 2f * 8f * u, ry, seriesW, pillH);
+        setRect(ID_SERIES_VECTOR, x0 + innerW - 2f * seriesW - 8f * u,
+                ry, seriesW, pillH);
+        setRect(ID_SERIES_BLIT, x0 + innerW - seriesW, ry, seriesW,
                 pillH);
         ry += pillH + rowGap;
         // safe-edge sides row (user request 2026-12-23): four check

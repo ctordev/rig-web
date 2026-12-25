@@ -227,6 +227,8 @@ public class KioskActivity extends Activity {
         }
         monitorView.setThemeMode(Prefs.theme(this));
         monitorView.setWindowIndex(Prefs.chartWindow(this));
+        // draw rate / series channel may have changed in Settings
+        monitorView.applySettingsOverrides();
         UiCompat.applyBrightness(this, Prefs.brightness(this));
         // Orientation and safe edges may have changed in Settings.
         UiCompat.applyOrientation(this, Prefs.orientation(this));

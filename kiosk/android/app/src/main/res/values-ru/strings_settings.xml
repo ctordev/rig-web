@@ -128,6 +128,14 @@
     <string name="settings_orient_landscape_rev">Ландшафт 180°</string>
     <string name="settings_orient_portrait">Портрет</string>
     <string name="settings_orient_portrait_rev">Портрет 180°</string>
+    <string name="settings_draw_rate">Частота кадров</string>
+    <string name="settings_draw_auto">Авто</string>
+    <string name="settings_draw_10">10 Гц</string>
+    <string name="settings_draw_30">30 Гц</string>
+    <string name="settings_series_mode">Отрисовка серий</string>
+    <string name="settings_series_auto">Авто</string>
+    <string name="settings_series_vector">Вектор</string>
+    <string name="settings_series_bitmap">Битмап</string>
     <string name="settings_safe_edges">Безопасные края</string>
     <string name="settings_safe_sides">Стороны</string>
     <string name="settings_side_top">Верх</string>

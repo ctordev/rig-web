@@ -95,6 +95,12 @@ public class SettingsView extends FrameLayout
          *  next resume. */
         void onOrientationPick(String mode);
 
+        /** Draw-rate row (kiosk-perf 0.7.1): auto / 10 Hz / 30 Hz. */
+        void onDrawRatePick(String mode);
+
+        /** Series draw row (kiosk-perf 0.7.1): auto / vector / bitmap. */
+        void onSeriesModePick(String mode);
+
         /** Display card pill quint: safe-edge margin index into
          *  Prefs.SAFE_MARGIN_CHOICES_DP (0 = off; user request
          *  2026-12-23); the activity persists and re-applies the window
@@ -154,6 +160,8 @@ public class SettingsView extends FrameLayout
     private CharSequence sIdleDimLabel;
     private CharSequence sIdleDimLevelLabel;
     private CharSequence sOrientLabel;
+    private CharSequence sDrawLabel;
+    private CharSequence sSeriesLabel;
     private CharSequence sSafeLabel;
     private CharSequence sSidesLabel;
     private CharSequence sPowerReboot;
@@ -182,6 +190,8 @@ public class SettingsView extends FrameLayout
     private int idleDimIdx;
     /** Prefs.ORIENT_*: which orientation pill carries the tint. */
     private String orientMode;
+    private String drawRateMode;
+    private String seriesMode;
     /** Index into Prefs.SAFE_MARGIN_CHOICES_DP for the safe-edge row. */
     private int safeIdx;
     /** Prefs.SIDE_* mask: which side pills carry the ✓ and the tint. */
@@ -212,6 +222,8 @@ public class SettingsView extends FrameLayout
         idleDimOn = Prefs.idleDimEnabled(ctx);
         idleDimIdx = Prefs.idleDimIndex(Prefs.idleDimLevel(ctx));
         orientMode = Prefs.orientation(ctx);
+        drawRateMode = Prefs.drawRate(ctx);
+        seriesMode = Prefs.seriesMode(ctx);
         safeIdx = Prefs.safeMarginIndex(Prefs.safeMarginDp(ctx));
         sidesMask = Prefs.safeSides(ctx);
         readStrings();
@@ -296,6 +308,14 @@ public class SettingsView extends FrameLayout
         in.sOrient2 = ctx.getString(R.string.settings_orient_landscape_rev);
         in.sOrient3 = ctx.getString(R.string.settings_orient_portrait);
         in.sOrient4 = ctx.getString(R.string.settings_orient_portrait_rev);
+        sDrawLabel = ctx.getString(R.string.settings_draw_rate);
+        in.sDraw0 = ctx.getString(R.string.settings_draw_auto);
+        in.sDraw1 = ctx.getString(R.string.settings_draw_10);
+        in.sDraw2 = ctx.getString(R.string.settings_draw_30);
+        sSeriesLabel = ctx.getString(R.string.settings_series_mode);
+        in.sSeries0 = ctx.getString(R.string.settings_series_auto);
+        in.sSeries1 = ctx.getString(R.string.settings_series_vector);
+        in.sSeries2 = ctx.getString(R.string.settings_series_bitmap);
         sSafeLabel = ctx.getString(R.string.settings_safe_edges);
         sSidesLabel = ctx.getString(R.string.settings_safe_sides);
         in.sSide0 = ctx.getString(R.string.settings_side_top);
@@ -447,6 +467,25 @@ public class SettingsView extends FrameLayout
             return;
         }
         orientMode = mode;
+        invalidate();
+    }
+
+    /** Selection state of the draw-rate row (settings -> activity,
+     *  kiosk-perf 0.7.1). */
+    public void setDrawRate(String mode) {
+        if (mode == null || mode.equals(drawRateMode)) {
+            return;
+        }
+        drawRateMode = mode;
+        invalidate();
+    }
+
+    /** Selection state of the series draw row (kiosk-perf 0.7.1). */
+    public void setSeriesMode(String mode) {
+        if (mode == null || mode.equals(seriesMode)) {
+            return;
+        }
+        seriesMode = mode;
         invalidate();
     }
 
@@ -778,6 +817,49 @@ public class SettingsView extends FrameLayout
         chrome.drawPill(canvas, theme, SettingsSections.ID_ORIENT_PORTRAIT_REV,
                 in.sOrient4, portRevOn ? theme.accentTint : theme.card2,
                 portRevOn ? theme.accentText : theme.textDim);
+        // draw-rate row (kiosk-perf 0.7.1): label left, the picked
+        // rate's pill carries the accent tint — the orientation row's
+        // shape and tones
+        float drawCy = sections.rect(SettingsSections.ID_DRAW_AUTO).y
+                + pillH / 2f;
+        pTx.setColor(theme.textDim);
+        pTx.setTextSize(sections.fLabel);
+        pTx.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pTx, sDrawLabel, sections.x0,
+                Draw.baseline(pTx, drawCy));
+        boolean drawAutoOn = Prefs.DRAW_RATE_AUTO.equals(drawRateMode);
+        boolean draw10On = Prefs.DRAW_RATE_10.equals(drawRateMode);
+        boolean draw30On = Prefs.DRAW_RATE_30.equals(drawRateMode);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_DRAW_AUTO,
+                in.sDraw0, drawAutoOn ? theme.accentTint : theme.card2,
+                drawAutoOn ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_DRAW_10,
+                in.sDraw1, draw10On ? theme.accentTint : theme.card2,
+                draw10On ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_DRAW_30,
+                in.sDraw2, draw30On ? theme.accentTint : theme.card2,
+                draw30On ? theme.accentText : theme.textDim);
+        // series draw row (kiosk-perf 0.7.1): label left, the picked
+        // channel's pill carries the accent tint
+        float seriesCy = sections.rect(SettingsSections.ID_SERIES_AUTO).y
+                + pillH / 2f;
+        pTx.setColor(theme.textDim);
+        pTx.setTextSize(sections.fLabel);
+        pTx.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pTx, sSeriesLabel, sections.x0,
+                Draw.baseline(pTx, seriesCy));
+        boolean serAutoOn = Prefs.SERIES_MODE_AUTO.equals(seriesMode);
+        boolean serVecOn = Prefs.SERIES_MODE_VECTOR.equals(seriesMode);
+        boolean serBmpOn = Prefs.SERIES_MODE_BLIT.equals(seriesMode);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SERIES_AUTO,
+                in.sSeries0, serAutoOn ? theme.accentTint : theme.card2,
+                serAutoOn ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SERIES_VECTOR,
+                in.sSeries1, serVecOn ? theme.accentTint : theme.card2,
+                serVecOn ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SERIES_BLIT,
+                in.sSeries2, serBmpOn ? theme.accentTint : theme.card2,
+                serBmpOn ? theme.accentText : theme.textDim);
         // safe-edge sides row (user request 2026-12-23, POCO C51): label
         // left, four check pills; the enabled sides carry the ✓ prefix
         // and the accent tint (the user asked for «галочками» and
