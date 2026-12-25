@@ -6,6 +6,10 @@
 
 ![Дашборд](docs/screenshots/web-dashboard.png)
 
+Светлая тема:
+
+![Дашборд, светлая тема](docs/screenshots/web-dashboard-light.png)
+
 ## Возможности веб-интерфейса
 
 Всё живёт на одном порту **8090**: backend раздаёт API и собранный фронтенд.
