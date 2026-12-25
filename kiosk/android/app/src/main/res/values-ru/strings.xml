@@ -28,7 +28,6 @@
     <string name="banner_stale">STALE DATA</string>
 
     <!-- dashboard: window toolbar (Dashboard.tsx WINDOWS) -->
-    <string name="dash_window">Окно</string>
     <string name="dash_win_1">1 мин</string>
     <string name="dash_win_5">5 мин</string>
     <string name="dash_win_15">15 мин</string>
@@ -40,14 +39,6 @@
     <string name="dash_procs">Процессы</string>
     <string name="dash_disk">Диск</string>
     <string name="lbl_gpu">GPU</string>
-
-    <!-- dashboard: CPU card stats row and core grid -->
-    <string name="dash_stat_load">Загрузка</string>
-    <string name="dash_stat_load1">Load 1</string>
-    <string name="dash_stat_load5">Load 5</string>
-    <string name="dash_stat_load15">Load 15</string>
-    <string name="dash_cores_badge">%s ядер</string>
-    <string name="dash_no_cores">Нет данных о ядрах</string>
 
     <!-- dashboard: speed card — CtxBar label and the engine IO ledger -->
     <string name="dash_ctx">Контекст</string>
@@ -109,26 +100,18 @@
 
     <!-- dashboard: metric units (Russian, for the ported cards) -->
     <string name="dash_unit_gib">ГиБ</string>
-    <string name="dash_unit_w">Вт</string>
 
     <!-- dashboard: footer and navigation -->
-    <string name="lbl_build">Build</string>
-    <string name="lbl_poll">Poll</string>
     <string name="comfy_label">ComfyUI</string>
     <string name="comfy_error">ComfyUI: error</string>
     <string name="msg_waiting">Waiting for rig data\u2026</string>
     <string name="nav_strata">Strata</string>
     <string name="nav_models">Models</string>
     <string name="nav_settings">Settings</string>
-    <string name="settings_window">Chart window</string>
-    <string name="settings_win_1">1 min</string>
-    <string name="settings_win_5">5 min</string>
-    <string name="settings_win_15">15 min</string>
 
     <!-- shared unit suffixes (Strata/Models screens) -->
     <string name="unit_toks">tok/s</string>
     <string name="unit_c">\u00b0C</string>
-    <string name="unit_gib">GiB</string>
 
     <!-- strata screen -->
     <string name="strata_title">Strata</string>
@@ -235,33 +218,9 @@
     <!-- the second slot hint, web Strata.tsx:697-701 (1:1); the solo suffix
          strata_solo_hint_suffix appends while a request runs outside slots -->
     <string name="sl_hint_curves">кривые в плашках — послестопная скорость слота, tok/s · история 60 с · монитор обновляется раз в 1 с · пропуски показаний рисуются разрывом</string>
-    <string name="lbl_dev">Dev</string>
-    <string name="lbl_elapsed">Elapsed</string>
-    <string name="lbl_reused">Reused</string>
-    <string name="lbl_requests">Requests</string>
-    <string name="col_id">ID</string>
-    <string name="col_prompt_gen">Prompt / gen</string>
-    <string name="col_first_tok">First tok</string>
-    <string name="col_queue_time">Queue time</string>
-    <string name="lbl_admission">Admission</string>
     <string name="lbl_queued">Queued</string>
-    <string name="lbl_rejected">Rejected</string>
-    <string name="lbl_oldest">Oldest in queue</string>
     <string name="lbl_active">Active</string>
-    <string name="lbl_topology">Topology</string>
-    <string name="lbl_mode">Mode</string>
-    <string name="lbl_split">Split</string>
-    <string name="lbl_selected">Selected</string>
-    <string name="lbl_engine_devs">Engine</string>
-    <string name="lbl_ram">RAM</string>
-    <string name="col_slot">Slot</string>
-    <string name="col_state">State</string>
-    <string name="lbl_mean">Mean</string>
     <string name="lbl_prompt">Prompt</string>
-    <string name="lbl_prefill">Prefill</string>
-    <string name="msg_monitor_idle">Monitor idle — engine reports no work</string>
-    <string name="msg_no_requests">No active requests</string>
-    <string name="msg_no_topology">Topology unavailable</string>
 
     <!-- models screen -->
     <string name="models_title">Models</string>
@@ -288,7 +247,6 @@
     <string name="models_engine_loading">Loading model: %1$s — %2$s</string>
     <string name="models_engine_stopped">Engine stopped</string>
     <string name="models_engine_no_response">Engine: no response</string>
-    <string name="models_engine_unknown">Engine state unknown</string>
     <!-- models screen: meta-row abbreviations (engine vocabulary; identical
          in both dictionaries) -->
     <string name="models_ctx">ctx</string>
@@ -315,12 +273,10 @@
     <string name="strata_live_shown">Показано %1$d из %2$d — остальные скрыты</string>
     <string name="strata_live_hint">Live-запросы движка (панель REQUESTS монитора); state — из телеметрии, out и t/s соло-пути — из /metrics live, где движок ведёт эти счётчики</string>
     <string name="strata_route_solo">Solo</string>
-    <string name="strata_route_fmt">R%1$d/S%2$d</string>
     <string name="strata_route_group"> · G%1$d</string>
 
     <string name="strata_recent_title">Последние запросы</string>
     <string name="strata_recent_badge">%1$d в кольце</string>
-    <string name="strata_recent_disclosure">Последние %1$d</string>
     <string name="strata_recent_col_time">Время</string>
     <string name="strata_recent_col_id">Id</string>
     <string name="strata_recent_col_status">Статус</string>

@@ -31,16 +31,27 @@ public final class Draw {
 
     /**
      * API-19-safe rounded rect: the 7-float Canvas.drawRoundRect overload
-     * requires API 21, the RectF overload exists since API 1. The shared
-     * RectF keeps the call allocation-free (drawing is UI-thread only).
+     * requires API 21, the RectF overload exists since API 1. The scratch
+     * is per-thread (kiosk-perf cycle 1 race fix): the bake worker
+     * rasterizes card bodies into bitmaps while the UI thread draws the
+     * screen, and both go through here — one shared RectF let a worker
+     * rewrite the bounds between set() and drawRoundRect(). One object
+     * per thread keeps the draw path allocation-free.
      */
-    private static final RectF sRound = new RectF();
+    private static final ThreadLocal<RectF> sRound =
+            new ThreadLocal<RectF>() {
+                @Override
+                protected RectF initialValue() {
+                    return new RectF();
+                }
+            };
 
     public static void roundRect(Canvas c, Paint p,
                                  float left, float top, float right, float bottom,
                                  float rx, float ry) {
-        sRound.set(left, top, right, bottom);
-        c.drawRoundRect(sRound, rx, ry, p);
+        RectF r = sRound.get();
+        r.set(left, top, right, bottom);
+        c.drawRoundRect(r, rx, ry, p);
     }
 
     private Draw() {
@@ -132,9 +143,15 @@ public final class Draw {
      * Horizontal bar: track + fill for {@code frac} clamped to [0, 1].
      * The fill is skipped entirely at ~zero so idle bars stay clean.
      */
-    /** Scratch stroke paint for the bar outline (single-threaded draw
-     *  path, like {@link #sRound}). */
-    private static final Paint sBarStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Scratch stroke paint for the bar outline (per-thread scratch, like
+     *  {@link #sRound}: the bake worker and the UI thread both draw bars). */
+    private static final ThreadLocal<Paint> sBarStroke =
+            new ThreadLocal<Paint>() {
+                @Override
+                protected Paint initialValue() {
+                    return new Paint(Paint.ANTI_ALIAS_FLAG);
+                }
+            };
 
     public static void bar(Canvas c, Paint track, Paint fill,
                            float x, float y, float w, float h,
@@ -153,10 +170,11 @@ public final class Draw {
                            float frac, float radius, int strokeCol) {
         Draw.roundRect(c, track, x, y, x + w, y + h, radius, radius);
         if (strokeCol != 0) {
-            sBarStroke.setColor(strokeCol);
-            sBarStroke.setStyle(Paint.Style.STROKE);
-            sBarStroke.setStrokeWidth(1f);
-            Draw.roundRect(c, sBarStroke, x, y, x + w, y + h, radius, radius);
+            Paint st = sBarStroke.get();
+            st.setColor(strokeCol);
+            st.setStyle(Paint.Style.STROKE);
+            st.setStrokeWidth(1f);
+            Draw.roundRect(c, st, x, y, x + w, y + h, radius, radius);
         }
         float f = frac;
         if (f < 0f) {
@@ -189,10 +207,11 @@ public final class Draw {
                             float frac, float radius, int strokeCol) {
         Draw.roundRect(c, track, x, yTop, x + w, yTop + h, radius, radius);
         if (strokeCol != 0) {
-            sBarStroke.setColor(strokeCol);
-            sBarStroke.setStyle(Paint.Style.STROKE);
-            sBarStroke.setStrokeWidth(1f);
-            Draw.roundRect(c, sBarStroke, x, yTop, x + w, yTop + h,
+            Paint st = sBarStroke.get();
+            st.setColor(strokeCol);
+            st.setStyle(Paint.Style.STROKE);
+            st.setStrokeWidth(1f);
+            Draw.roundRect(c, st, x, yTop, x + w, yTop + h,
                     radius, radius);
         }
         if (frac < 0f) {

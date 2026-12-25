@@ -8,7 +8,6 @@
 <resources>
 
     <!-- Common dialog actions -->
-    <string name="settings_ok">OK</string>
     <string name="settings_cancel">Cancel</string>
     <string name="settings_save">Save</string>
     <string name="settings_confirm_final_title">Are you sure?</string>

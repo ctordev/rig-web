@@ -810,7 +810,7 @@ public final class GpuPanel {
         float trackX0 = barsX + (slotW - gpuTrackW) * 0.5f;
         float trackX1 = barsX + slotW + gpuBarsGap + (slotW - gpuTrackW) * 0.5f;
         float iconCy = bodyTop + gpuIconS / 2f;
-        float trackTop = gpuTrackTopOff(k) + bodyTop;
+        float trackTop = gpuTrackTopOff() + bodyTop;
         float trackH = bodyBot - trackTop;
 
         // memory: violet, chip icon; no reading -> empty track. The groove
@@ -836,7 +836,7 @@ public final class GpuPanel {
                 gpuTrackW / 2f, theme.border);
     }
 
-    private float gpuTrackTopOff(int k) {
+    private float gpuTrackTopOff() {
         return gpuTrackTopOff - gpuBodyTopOff;
     }
 

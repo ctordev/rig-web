@@ -136,14 +136,7 @@ public class MonitorView extends View implements PanelCtx {
     private static final int MAX_GPU_SERIES = 8;
     private static final double TEMP_YMIN = 20.0;       // Chart yLowerAt=20
     private static final double TEMP_YMAX_AT_LEAST = 75.0; // Chart yMaxAtLeast=75
-    // height cap from the web chart (Chart.tsx): a chart is never taller
-    // than 9/16 of its width (16:9)
-    private static final float CHART_AR_MAX = 9f / 16f;
     private static final int FILL_ALPHA = 0x21;         // styles.css softs: 0.13
-    // temperature strip on the CPU row: the ramp is calibrated 40..80 °C
-    // (heat.ts tempColor); above 80 the bar scale grows with the reading.
-    private static final double TEMP_BAR_LO = 40.0;
-    private static final double TEMP_BAR_HI = 80.0;
     private static final long SETTINGS_HOLD_MS = 700L;  // three-finger hold
     /** Auto-hide delay of the swipe-revealed nav panel (user decision
      *  2026-12-20: the panel hides when no button was pressed). */
@@ -275,7 +268,6 @@ public class MonitorView extends View implements PanelCtx {
      *  re-attach never runs two workers (the old one exits at its next
      *  epoch check). Main thread only, read by the worker under the lock. */
     private int bakeEpoch;
-    private Thread bakeThread;
     /** Latest request slot (bakeLock-guarded); the worker takes it, so a
      *  burst of changes coalesces into one bake with the newest state. */
     private BakeRequest pendingRequest;
@@ -303,10 +295,20 @@ public class MonitorView extends View implements PanelCtx {
     private int lastCapBatDir;
     private int lastCapBatMa;
     private boolean lastCapBatHas;
+    /** Timestamp of the last per-tick battery sysfs re-read (the fixed
+     *  floor below). Main thread only. */
+    private long lastBatRefreshMs;
     /** Fixed floor between body rebakes caused by battery scalar changes
      *  (design §3.6, user-approved option A): the raw mA reading is noisy
      *  read-to-read, so a trigger on any change would storm the worker. */
     private static final long BAT_REBAKE_FLOOR_MS = 1000L;
+    /** Fixed floor between the per-tick battery sysfs re-reads (kiosk-perf
+     *  cycle 1): a per-tick refreshAsync woke the battery worker 30
+     *  times/s and took its lock on the main thread each tick, while every
+     *  consumer is coarser — the badge text re-bakes on the 1 s floor
+     *  above and lowPower() flips on a minutes-scale threshold. A fixed
+     *  floor is a fixed mode, not an adaptive rate. */
+    private static final long BAT_REFRESH_FLOOR_MS = 1000L;
     /** The think-hold expiry was announced (design §3.7): set when
      *  tickOnce sees the deadline pass, reset when a new hold is set. */
     private boolean thinkHoldFired;
@@ -368,7 +370,10 @@ public class MonitorView extends View implements PanelCtx {
         final float[] gpuPcieW = new float[MAX_GPU_SERIES];
         /** plot left edge per GPU chart slot (k * 3 + kind); see spdPlotX. */
         final float[] gpuPlotX = new float[MAX_GPU_SERIES * 3];
-        // theme-derived bake colors (captured at request time)
+        // theme-derived bake colors (captured at request time; the wash
+        // LUTs are copied, not referenced: applyTheme rewrites the view's
+        // arrays in place and a theme switch mid-bake would otherwise mix
+        // old and new tones into one baked layer)
         int fillGreen;
         int fillCyan;
         int lineOk;
@@ -376,8 +381,9 @@ public class MonitorView extends View implements PanelCtx {
         int lineWarn;
         int[] heatLut;
         int[] tempLut;
-        int[] heatFill;
-        int[] tempFill;
+        /** wash LUT copies owned by the request (see the fill-site copy). */
+        final int[] heatFill = new int[Theme.LUT_STEPS];
+        final int[] tempFill = new int[Theme.LUT_STEPS];
         /** chart line stroke width at request time (kiosk-perf 0.6.27:
          *  the worker sets the bake Paint from the capture —
          *  computeLayout does not touch it while a bake may run). */
@@ -457,6 +463,12 @@ public class MonitorView extends View implements PanelCtx {
         boolean ramp;
         Path[] rampLine;
         Path[] rampFill;
+        /** non-empty bucket masks (bit b = bucket b has ink), written by
+         *  the worker together with the copied paths: drawVecRamp skips
+         *  the empty buckets' drawPath recording instead of paying it
+         *  for nothing (pixels identical — an empty path draws nothing). */
+        int rampMaskLine;
+        int rampMaskFill;
     }
 
     /** One published bake generation: the worker fills it completely,
@@ -508,9 +520,7 @@ public class MonitorView extends View implements PanelCtx {
 
     // theme-derived colors (rebuilt on theme switch only)
     private int cFillGreen;
-    private int cFillBlue;
     private int cFillCyan;
-    private int cFillPink;
     /** per-bucket area fill under the heat / temperature ramp lines
      *  (layers.ts: the ramp fills run at the theme alpha, .22 dark / .10
      *  light — Theme.heatFillAlpha); two LUTs so the wash follows the
@@ -608,12 +618,11 @@ public class MonitorView extends View implements PanelCtx {
     private String colCpu;
     private String colRam;
     private String colRss;
-    private String procsBadgeTpl;      // «показано %1$d из %2$d (всего %3$d)»
-    private String swapBadgeTpl;       // allocation in drawRamCard)
+    private String procsBadgeTpl;      // processes badge template: shown of top (total)
+    private String swapBadgeTpl;       // RAM swap-warning badge template
     private String totalBadgeTpl;
 
     private String unitGib;
-    private String unitW;
 
     // data-derived strings: rebuilt ONLY when the underlying value changes
     private String statusLabel = "";
@@ -702,8 +711,7 @@ public class MonitorView extends View implements PanelCtx {
     private float scrollMax;
     private boolean scrollTracking;
     private float lastTouchY;
-    /** The GPU row took its natural (stack) height because the proportional
-     *  share cannot fit the readable chart stacks (set in computeGpuGrid). */
+    /** Scroll-indicator tint (drawScrollIndicator); theme-derived. */
     private int cScrollbar;
 
     // banner strip: space reserved only while a banner is active (the
@@ -734,16 +742,6 @@ public class MonitorView extends View implements PanelCtx {
     private float spdY;
     private float spdW;
     private float spdH;
-    // per-chart split (recomputed when the PCIe availability changes)
-    // speed-card chart typography (computeSpeedCharts): the 16:9 cap frees
-    // height; part of it bumps the axis/legend fonts for readability
-
-    // row 2: GPU cards (per visible slot k; shared interior metrics)
-
-    // row 3: three cards
-    // RAM card: two stacked charts
-    // Процессы card
-    // Диск card
 
     // web-style chart y axis: nice ticks in a slim left gutter (drawYAxis)
     private final double[] yAxisVals = new double[8];
@@ -878,12 +876,6 @@ public class MonitorView extends View implements PanelCtx {
     private long drawnSec = -1;
     private double viewRight;
     private double viewLeft;
-
-    // y ranges (web plot.ts buildScales semantics, recomputed on data
-    // change only — no per-frame work, no hysteresis): speed charts pin the
-    // bottom at 0 and let the top follow the window max + 10 % headroom;
-    // temperature charts clamp the bottom at TEMP_YMIN and the top at
-    // TEMP_YMAX_AT_LEAST, growing past the clamps with the data.
 
     private boolean histDirty = true;
 
@@ -1050,23 +1042,25 @@ public class MonitorView extends View implements PanelCtx {
         // delivery check; TICK ~17 ms verifies the Choreographer path);
         // no-op while the flag is off
         PerfProbe.tickerTick();
-        // Battery state re-read from sysfs every tick (user bug
-        // 2026-12-21: ACTION_BATTERY_CHANGED fires only on level/plug
-        // changes on this board, so the broadcast-only reading froze
-        // the mA text AND the level at the last broadcast values).
-        // The reads run on the BatteryMonitor daemon worker, so this
-        // tick does no file I/O on the main thread; the values below
-        // come from its volatile fields, at most one tick stale —
-        // invisible at 60 Hz (kiosk-perf iteration 2).
-        battery.refreshAsync();
-        // Engine-idle dim: evaluates the 60 s idle streak and runs
-        // the 2 s fade / instant wake on the same tick (main thread,
-        // no locking; kiosk-only, no-op otherwise).
-        idleDim.tick();
         // wall clock through DebugClock: the pixel-diff fixtures freeze
         // it (refactor plan §4.4.2); the default path is the platform
         // clock, one field read per tick
         final long nowMs = DebugClock.nowMs();
+        // Battery re-read on the fixed 1 s floor (kiosk-perf cycle 1):
+        // the reads stay on the BatteryMonitor daemon worker (user bug
+        // 2026-12-21: broadcasts fire only on level/plug on this board,
+        // so the sysfs re-read keeps the mA text and the level moving
+        // between broadcasts); broadcasts refresh at once through
+        // BatteryMonitor.update, the tick keeps the values fresh on the
+        // floor — coarser than every consumer of them.
+        if (nowMs - lastBatRefreshMs >= BAT_REFRESH_FLOOR_MS) {
+            lastBatRefreshMs = nowMs;
+            battery.refreshAsync();
+        }
+        // Engine-idle dim: evaluates the 60 s idle streak and runs
+        // the 2 s fade / instant wake on the same tick (main thread,
+        // no locking; kiosk-only, no-op otherwise).
+        idleDim.tick();
         stepViewEdge(nowMs);
         // body rebake triggers (kiosk-perf 0.6.27 §3.6/§3.7): the
         // battery scalars with a fixed 1 s floor (the raw mA reading is
@@ -1378,7 +1372,6 @@ public class MonitorView extends View implements PanelCtx {
         speedStrings.lgPrefill = lgPrefill;
         speedStrings.lgMeanMib = lgMeanMib;
         speedStrings.lgPcie = lgPcie;
-        unitW = context.getString(R.string.dash_unit_w);
     }
 
     @Override
@@ -1577,9 +1570,7 @@ public class MonitorView extends View implements PanelCtx {
         pFill.setColor(theme.accent);
         pGrid.setColor(theme.borderSoft);   // chart gridlines
         cFillGreen = withAlpha(theme.ok, FILL_ALPHA);
-        cFillBlue = withAlpha(theme.blue, FILL_ALPHA);
         cFillCyan = withAlpha(theme.cyan, FILL_ALPHA);
-        cFillPink = withAlpha(theme.pink, FILL_ALPHA);
         for (int i = 0; i < Theme.LUT_STEPS; i++) {
             cHeatFill[i] = withAlpha(theme.heatLut[i], theme.heatFillAlpha);
             cTempFill[i] = withAlpha(theme.tempLut[i], theme.heatFillAlpha);
@@ -2814,9 +2805,9 @@ public class MonitorView extends View implements PanelCtx {
 
     /** kiosk-perf 0.7.0 vector draw (ramp slot): the bucket washes then
      *  the bucket strokes, in the bake order, with the live theme LUTs.
-     *  Empty buckets draw nothing (the worker's copy resets unused
-     *  buckets), so the fixed 2xLUT_STEPS call count costs recording
-     *  only. */
+     *  Empty buckets are skipped through the worker's masks (cycle 1):
+     *  recording a drawPath for an empty path costs without drawing a
+     *  pixel, and idle buckets usually outnumber busy ones. */
     private void drawVecRamp(Canvas canvas, VecSeries vs, float plotX,
                              float plotY, float plotW, float plotH,
                              float d, int[] lut, int[] fillLut) {
@@ -2824,11 +2815,19 @@ public class MonitorView extends View implements PanelCtx {
         canvas.clipRect(plotX, plotY, plotX + plotW, plotY + plotH);
         canvas.translate(plotX - SLIDE_LEFT_PX - d, plotY);
         pVecLine.setStrokeWidth(chartStrokeW);
+        int maskFill = vs.rampMaskFill;
         for (int b = 0; b < Theme.LUT_STEPS; b++) {
+            if ((maskFill & (1 << b)) == 0) {
+                continue;
+            }
             pVecFill.setColor(fillLut[b]);
             canvas.drawPath(vs.rampFill[b], pVecFill);
         }
+        int maskLine = vs.rampMaskLine;
         for (int b = 0; b < Theme.LUT_STEPS; b++) {
+            if ((maskLine & (1 << b)) == 0) {
+                continue;
+            }
             pVecLine.setColor(lut[b]);
             canvas.drawPath(vs.rampLine[b], pVecLine);
         }
@@ -2941,14 +2940,14 @@ public class MonitorView extends View implements PanelCtx {
         synchronized (bakeLock) {
             bakeEpoch++;
             epoch = bakeEpoch;
-            bakeThread = new Thread(null, new Runnable() {
+            final Thread worker = new Thread(null, new Runnable() {
                 @Override
                 public void run() {
                     bakeWorkerLoop(epoch);
                 }
             }, "rigweb-chart-bake", 0);
-            bakeThread.setDaemon(true);
-            bakeThread.start();
+            worker.setDaemon(true);
+            worker.start();
             // wake a previous-generation thread parked in wait() so it
             // sees the epoch bump and exits instead of sleeping on
             // until the next request
@@ -3127,8 +3126,8 @@ public class MonitorView extends View implements PanelCtx {
         r.lineWarn = theme.warn;
         r.heatLut = theme.heatLut;
         r.tempLut = theme.tempLut;
-        r.heatFill = cHeatFill;
-        r.tempFill = cTempFill;
+        System.arraycopy(cHeatFill, 0, r.heatFill, 0, Theme.LUT_STEPS);
+        System.arraycopy(cTempFill, 0, r.tempFill, 0, Theme.LUT_STEPS);
         r.chartStrokeW = chartStrokeW;
         // ---- body capture (0.6.27 §6.1) ----
         r.nowMs = DebugClock.nowMs();
@@ -3845,12 +3844,22 @@ public class MonitorView extends View implements PanelCtx {
                 vs.rampFill[b] = new Path();
             }
         }
+        int maskLine = 0;
+        int maskFill = 0;
         for (int b = 0; b < Theme.LUT_STEPS; b++) {
             vs.rampFill[b].set(ramp.fills[b]);
             vs.rampFill[b].offset(ox, 0f);
             vs.rampLine[b].set(ramp.paths[b]);
             vs.rampLine[b].offset(ox, 0f);
+            if (!vs.rampFill[b].isEmpty()) {
+                maskFill |= 1 << b;
+            }
+            if (!vs.rampLine[b].isEmpty()) {
+                maskLine |= 1 << b;
+            }
         }
+        vs.rampMaskFill = maskFill;
+        vs.rampMaskLine = maskLine;
     }
 
     /** Copies the published ceilings into the dash state the chrome blits

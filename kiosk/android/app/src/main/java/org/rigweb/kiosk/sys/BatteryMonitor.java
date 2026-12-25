@@ -95,12 +95,14 @@ public final class BatteryMonitor extends BroadcastReceiver {
      *  by the main thread. */
     private volatile boolean hasCurrent;
     private boolean registered;
-    /** Index of the first sysfs node that read OK; -1 = none yet. */
-    private int currentPathIdx = -1;
+    /** Index of the first sysfs node that read OK; -1 = none yet.
+     *  Volatile: written by the receiver and the refresh worker. */
+    private volatile int currentPathIdx = -1;
     /** Direction hint from the last broadcast (status/plugged); refresh()
      *  falls back to it when the gauge reads exactly zero, mirroring the
-     *  update() rule. 0 until the first broadcast arrives. */
-    private int hintDir;
+     *  update() rule. 0 until the first broadcast arrives.
+     *  Volatile: written by the receiver, read by the refresh worker. */
+    private volatile int hintDir;
     /** The node table refresh() reads: the sysfs table in production,
      *  swappable for unit tests via {@link #setCurrentPaths}. */
     private String[] currentPaths = CURRENT_PATHS;
@@ -124,11 +126,6 @@ public final class BatteryMonitor extends BroadcastReceiver {
     /** Current charge percent (0..100), or -1 when unknown. */
     public int levelPct() {
         return levelPct;
-    }
-
-    /** True when the state reads charging (raw sign or status fallback). */
-    public boolean isCharging() {
-        return dir > 0;
     }
 
     /** +1 charging, -1 discharging, 0 unknown. */
@@ -183,9 +180,8 @@ public final class BatteryMonitor extends BroadcastReceiver {
 
 
 
-    /** Discharge turns red below this level (user decision 2026-12-20:
-     *  «при разряде вернём янтарный, красный будет при батарее ниже
-     *  30 процентов»); at or above it discharge shows amber. */
+    /** Discharge tone threshold (user decision 2026-12-20): discharge
+     *  shows amber at or above this level and red below it. */
     static final int LOW_BATTERY_PCT = 30;
 
     /**
@@ -260,16 +256,15 @@ public final class BatteryMonitor extends BroadcastReceiver {
         boolean plugged =
                 intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
         hintDir = statusHintOf(status, plugged);
-
-        int raw = readSysfsCurrentMa();
-        if (raw == NO_CURRENT) {
-            raw = readManagerCurrentMa();
-        }
-        hasCurrent = raw != NO_CURRENT;
-        currentMa = hasCurrent ? raw : 0;
-        // the raw sign is the direction truth; the status hint only covers
-        // the no-reading / zero-reading case
-        dir = hasCurrent && raw != 0 ? dirOfRaw(raw) : hintDir;
+        // kiosk-perf cycle 1 (P0): the sysfs current read and the binder
+        // fallback used to run here, synchronously on the caller's thread
+        // — the receiver runs on main, so a stalled fuel-gauge node would
+        // block the UI. Broadcasts are rare; hand the reads to the
+        // battery-refresh worker exactly like the tick path does
+        // (refreshAsync coalesces them). currentMa/dir follow within one
+        // worker cycle; level/status/hintDir are already fresh from the
+        // intent extras.
+        refreshAsync();
     }
 
     /**
@@ -341,9 +336,9 @@ public final class BatteryMonitor extends BroadcastReceiver {
      * refreshes currentMa/dir/hasCurrent/levelPct (user bugs 2026-12-21:
      * on this board ACTION_BATTERY_CHANGED fires only on level/plug
      * events, so the broadcast-only reading froze the mA text at the last
-     * broadcast value — «разряд на планшете отображён -71 ма» while sysfs
-     * read -583..-671 — and the level percent at 100 while the gauge
-     * drained to 97-98). The MonitorView glide ticker calls
+     * broadcast value — the tablet showed -71 mA while sysfs read
+     * -583..-671 — and the level percent at 100 while the gauge drained
+     * to 97-98). The MonitorView glide ticker calls
      * {@link #refreshAsync()} once per tick (10 Hz full / 5 Hz eco),
      * which runs this method on the battery-refresh daemon worker: two
      * small file reads per call, off the main thread, with the allocation

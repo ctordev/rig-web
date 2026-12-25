@@ -74,7 +74,7 @@ public class SettingsView extends FrameLayout
         void onKioskToggle();
 
         /** Display card pill: screen-off delay index into
-         *  Prefs.SCREEN_OFF_CHOICES_MS (0 = «Выкл», stage 2 disabled). */
+         *  Prefs.SCREEN_OFF_CHOICES_MS (0 = Off, stage 2 disabled). */
         void onScreenOff(int idx);
 
         /** Display card pill pair: engine-idle dim on/off
@@ -862,7 +862,7 @@ public class SettingsView extends FrameLayout
                 serBmpOn ? theme.accentText : theme.textDim);
         // safe-edge sides row (user request 2026-12-23, POCO C51): label
         // left, four check pills; the enabled sides carry the ✓ prefix
-        // and the accent tint (the user asked for «галочками» and
+        // and the accent tint (the user asked for checkmarks and
         // rejected the uniform four-side margin — only checked sides
         // are padded)
         float sidesCy = sections.rect(SettingsSections.ID_SAFE_TOP).y

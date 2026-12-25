@@ -77,9 +77,9 @@ public final class SettingsSections {
      *  phone is a choice in both axes). */
     public static final int ID_ORIENT_LANDSCAPE_REV = 41;
     public static final int ID_ORIENT_PORTRAIT_REV = 42;
-    /** Update row pill (user decision 2026-12-23): «проверить и
-     *  установить» — a manual check that opens the installer when the
-     *  user-mode path has an update. */
+    /** Update row pill (user decision 2026-12-23): "check and install"
+     *  — a manual check that opens the installer when the user-mode
+     *  path has an update. */
     public static final int ID_UPDATE = 43;
     /** Draw-rate row pills (kiosk-perf 0.7.1): auto / 10 Hz / 30 Hz. */
     public static final int ID_DRAW_AUTO = 44;
@@ -92,7 +92,7 @@ public final class SettingsSections {
     public static final int ID_COUNT = 50;
 
     /** Checkmark prefix of an enabled side pill (the user asked for
-     *  «галочками»); measured with the prefix so the pill widths stay
+     *  checkmarks); measured with the prefix so the pill widths stay
      *  stable across toggles. */
     public static final String CHECK_PREFIX = "✓ ";
 
@@ -317,7 +317,7 @@ public final class SettingsSections {
         // rows: brightness slider, theme pair, language pair (E-2),
         // chart-window trio, screen-off quint, engine-idle dim pair,
         // engine-idle dim level quint (user request 2026-12-23),
-        // orientation trio, safe-edge sides quart and safe-edge quint
+        // orientation quint, safe-edge sides quart and safe-edge quint
         // (user request 2026-12-23), draw-rate trio and series-draw
         // trio (kiosk-perf 0.7.1) — eleven pill rows under the slider
         h = pad + titleH + sliderRowH + rowGap + pillH + rowGap + pillH
