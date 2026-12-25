@@ -214,7 +214,7 @@
     <string name="sl_k_time">Время</string>
     <string name="sl_k_req">Req</string>
     <string name="sl_idle_wait">ожидание</string>
-    <string name="sl_hint_cache">кэш — токены диалога, удержанные слотом между запросами (prompt cache); одиночный запрос без параллельных движок ведёт solo-путём (GEN) и слот не занимает — его скорость видна в карточках «Скорость»</string>
+    <string name="sl_hint_cache">кэш — токены диалога, удержанные слотом между запросами (prompt cache); одиночный запрос без параллельных движков ведёт solo-путём (GEN) и слот не занимает — его скорость видна в карточках «Скорость»</string>
     <!-- the second slot hint, web Strata.tsx:697-701 (1:1); the solo suffix
          strata_solo_hint_suffix appends while a request runs outside slots -->
     <string name="sl_hint_curves">кривые в плашках — послестопная скорость слота, tok/s · история 60 с · монитор обновляется раз в 1 с · пропуски показаний рисуются разрывом</string>
