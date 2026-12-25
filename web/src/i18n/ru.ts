@@ -63,7 +63,7 @@ const ru = {
   "shell.terminalLoading": "загрузка терминала…",
   "shell.boundaryTitle": "Интерфейс не смог отрисоваться",
   "shell.boundaryHint": "страница сломалась из-за ошибки в данных или компоненте — перезагрузите её, чтобы продолжить",
-  "shell.reload": "Перезагрузить",
+  "shell.reload": "перезагрузить",
   "shell.chunkTitle": "Вкладка не загрузилась",
   "shell.chunkHint": "приложение обновилось на сервере или вкладка сломалась — обновите страницу, чтобы забрать новую версию",
   "shell.chunkReload": "перезагрузить",
@@ -76,7 +76,7 @@ const ru = {
   "errors.aborted": "запрос отменён",
   "errors.timeout": "нет ответа за {seconds} с",
   "errors.network": "сетевая ошибка",
-  "errors.modelKeyMissing": "сервер не отдал ключ модели; обновите страницу",
+  "errors.modelKeyMissing": "сервер не отдал ключ модели — обновите страницу",
 
   // -- log view (Models tab terminal) --------------------------------------
   "log.streamUnavailable": "поток лога недоступен — переподключение…",
@@ -109,7 +109,7 @@ const ru = {
   "vpn.idleTip": "клик — включить/выключить (wg-quick)",
 
   // -- context-fill bar -----------------------------------------------------
-  "ctx.label": "контекст",
+  "ctx.label": "Контекст",
   "ctx.tipNoData": "движок не сообщает, что занято в контексте (нет ни слота, ни живой операции)",
   "ctx.tipShare": "доля контекстного окна, занятая запросом · мультирежим: самый полный слот, solo — live-операция движка",
 
@@ -130,13 +130,13 @@ const ru = {
   // render time through the spec builders in components/engineActivity.ts,
   // so a language switch repaints the legends (the old module-level
   // constants went stale on a switch)
-  "chart.answer": "answer, tok/s",
-  "chart.meanTok": "среднее, tok/s",
-  "chart.prefill": "prefill, tok/s",
-  "chart.pcieIo": "pcie io, МиБ/с",
-  "chart.meanMib": "среднее, МиБ/с",
-  "chart.loadPct": "загрузка, %",
-  "chart.tempC": "темп., °C",
+  "chart.answer": "Answer, tok/s",
+  "chart.meanTok": "Среднее, tok/s",
+  "chart.prefill": "Prefill, tok/s",
+  "chart.pcieIo": "PCIe io, МиБ/с",
+  "chart.meanMib": "Среднее, МиБ/с",
+  "chart.loadPct": "Загрузка, %",
+  "chart.tempC": "Темп., °C",
 
   // -- model settings modal ---------------------------------------------------
   "modelSettings.title": "Настройки модели",
@@ -195,8 +195,8 @@ const ru = {
   "dashboard.bdPrefill": "Prefill: {rate} tok/s",
   "dashboard.bdInflight": "{n} in flight",
   // engine IO ledger: the speed-card hint line and its tooltip glosses
-  "dashboard.tokOutput": "output всего",
-  "dashboard.tokRequests": "запросов",
+  "dashboard.tokOutput": "Output всего",
+  "dashboard.tokRequests": "Запросов",
   "dashboard.tipOutput": "output всего: {value}",
   "dashboard.tipInput": "input: {value}",
   "dashboard.tipCache": "cache: {value}",
@@ -214,10 +214,10 @@ const ru = {
   "dashboard.noGpus": "видеокарты не обнаружены",
   "dashboard.titleRamNet": "RAM · сеть",
   "dashboard.swapBadge": "swap {v} ГиБ",
-  "dashboard.totalBadge": "всего {v} ГиБ",
+  "dashboard.totalBadge": "Всего {v} ГиБ",
   // processes card
   "dashboard.titleProcs": "Процессы",
-  "dashboard.procsBadge": "показано {shown} из {filtered} (всего {total})",
+  "dashboard.procsBadge": "Показано {shown} из {filtered} (всего {total})",
   "dashboard.procsFilter": "фильтр: имя, PID, команда",
   "dashboard.procsSortHint": "клик по заголовку — сортировка",
   "dashboard.procsSortTip": "сортировать",
@@ -281,7 +281,7 @@ const ru = {
   "models.orphanCurrent": "движок обслуживает модель «{id}», стартер которой не найден в списке — возможно, конфигурация удалена с рига; остановка только через rig-stop.sh в веб-терминале",
 
   // -- strata tab ---------------------------------------------------------------
-  "strata.waiting": "ожидание данных…",
+  "strata.waiting": "Ожидание данных…",
   "strata.instanceState": "Состояние инстанса",
   "strata.engineUnknownTitle": "Состояние движка неизвестно",
   "strata.engineDownTitle": "Движок остановлен",
@@ -293,7 +293,7 @@ const ru = {
   "strata.monitorDownHint": "движок не отдал /v1/telemetry (загружается или не отвечает на запросы). Данные обновятся, как только монитор восстановится.",
   "strata.cardInstance": "Инстанс · модель",
   "strata.badgeUnknown": "неизвестно",
-  "strata.badgeLoaded": "загружена",
+  "strata.badgeLoaded": "Загружена",
   "strata.badgeNotLoaded": "модель не загружена",
   "strata.stdMonitor": "Стандартный монитор",
   "strata.statIdModel": "id модели",
@@ -322,29 +322,29 @@ const ru = {
   "strata.lgActive": "активных запросов",
   "strata.cardProgress": "Прогресс текущей задачи",
   "strata.badgeInWork": "{n} в работе",
-  "strata.idleSimple": "простой",
+  "strata.idleSimple": "Простой",
   "strata.numsRead": "{read} / {total} токенов · {pct} %",
   "strata.numsGen": "{n} токенов",
   "strata.slotsTitle": "Слоты (занято {busy} из {total})",
-  "strata.soloBadge": "solo: {n} вне слотов",
+  "strata.soloBadge": "Solo: {n} вне слотов",
   "strata.lgCache": "кэш {n} tok",
-  "strata.kTime": "время",
+  "strata.kTime": "Время",
   "strata.kCache": "кэш",
   "strata.idleWait": "ожидание",
-  "strata.hintCache": "кэш — токены диалога, удержанные слотом между запросами (prompt cache); одиночный запрос без параллельных движок ведёт solo-путём (GEN) и слот не занимает — его скорость видна в карточках «Скорость»",
+  "strata.hintCache": "кэш — токены диалога, удержанные слотом между запросами (prompt cache); одиночный запрос без параллельных движков ведёт solo-путём (GEN) и слот не занимает — его скорость видна в карточках «Скорость»",
   "strata.hintCurves": "кривые в плашках — послестопная скорость слота, tok/s · история 60 с · монитор обновляется раз в 1 с · пропуски показаний рисуются разрывом",
   "strata.hintSoloSuffix": "сейчас solo-запрос вне слотов — кривые пустуют",
   "strata.cardLive": "Живые запросы",
   "strata.colRoute": "маршрут",
   "strata.colFirst": "1-й токен",
-  "strata.liveEmpty": "нет активных запросов — движок простаивает",
+  "strata.liveEmpty": "Нет активных запросов — движок простаивает",
   "strata.outTip": "счётчик из /metrics live (у соло-пути своих полей в телеметрии нет)",
   "strata.liveShown": "показано {shown} из {total} — остальные скрыты",
-  "strata.liveHint": "live-запросы движка (панель REQUESTS монитора); state — из телеметрии, a out и t/s соло-пути — из `/metrics live`, где движок ведёт эти счётчики",
+  "strata.liveHint": "live-запросы движка (панель REQUESTS монитора); state — из телеметрии, a out и t/s соло-пути — из /metrics live, где движок ведёт эти счётчики",
   "strata.cardRecent": "Последние запросы",
   "strata.badgeInRing": "{n} в кольце",
   "strata.recentSummary": "последние {n}",
-  "strata.colTime": "время",
+  "strata.colTime": "Время",
   "strata.colStatus": "статус",
   "strata.colDur": "длит.",
   "strata.colReuse": "кэш-повтор",
@@ -382,7 +382,7 @@ const ru = {
   "stats.cardByModel": "По моделям",
   "stats.colModel": "модель",
   "stats.colSolo": "соло",
-  "stats.tipSolo": "путь GEN: запросы без перекрыва, окно — до 1000 последних использований пути",
+  "stats.tipSolo": "путь GEN: запросы без перекрытий, окно — до 1000 последних использований пути",
   "stats.colMulti": "мульти",
   "stats.tipMulti": "путь слотов: суммарно по перекрывающимся потокам, окно — до 1000 последних использований пути",
   "stats.colLast": "последний",
@@ -391,7 +391,7 @@ const ru = {
   "stats.tipGenPath": "путь GEN: один поток · окно — последние {n} использований",
   "stats.tipSlotsPath": "путь слотов: суммарно · окно — последние {n} использований",
   "stats.reset": "Сброс",
-  "stats.sure": "Точно?",
+  "stats.sure": "точно?",
   "stats.modelKeyMissing": "сервер не отдал ключ модели — обновите страницу",
   "stats.cardPrices": "Цены и тариф",
   "stats.preset": "пресет",
@@ -652,10 +652,11 @@ const ru = {
   "settings.help.RIG_WEB_BUILD": "Идентичность сборки, которую UI показывает через /api/state и снимки: деплой подставляет короткий git SHA, исходный checkout отвечает «dev»; заблокировано — значение рендерит deploy.sh.",
 
   // -- shared ------------------------------------------------------------------
-  // Seed for the plural mechanism (the shell/component texts above carry no
-  // countable nouns in ru/en): the one/few/many forms are the canonical ru
-  // example and the one/other pair the canonical en example. Later batches
-  // reuse or extend this pattern for their own counted strings.
+  // Seed for the plural mechanism: the one/few/many forms are the canonical
+  // ru example and the one/other pair the canonical en example. Countable
+  // entries above (dashboard.coreCount, models.slotsMeta,
+  // server.sessionsOnRig, settings.dirtyCount) follow the same pattern, and
+  // this entry doubles as the plural fixture for tests/i18n.test.mjs.
   "common.requestCount": {
     one: "{n} запрос",
     few: "{n} запроса",
