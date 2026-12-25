@@ -1,7 +1,9 @@
 package org.rigweb.kiosk.ui;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.res.Configuration;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
@@ -10,7 +12,9 @@ import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -65,12 +69,85 @@ public class ModelsActivity extends Activity {
     private String appliedLang;
     private float uRow = 1f;
 
+    /** The window root (K5 fix 3): the safe-edge padding lives here — the
+     *  band frame around the scroll view — so the ScrollView itself never
+     *  carries padding. On the API 19 tablet a padded ScrollView mis-renders
+     *  its scroll range (the last rows read as cut out while scrolling),
+     *  and on API 21+ the sticky-immersive insets listener re-padded the
+     *  scroll root mid-scroll; both quirks now land on this plain wrapper.
+     *  The screen surface stays theme.bg on the scroll view inside. */
+    private LinearLayout root;
+    /** The scrolling body: header + status line + list container (field so
+     *  onConfigurationChanged can rebuild the header in place). */
+    private LinearLayout content;
+    private LinearLayout header;
     private LinearLayout listContainer;
     private TextView engineStatus;
     private ScrollView scroll;
     /** The list opens at the top once, after the first rebuild (the
-     *  focus/scroll race on a cold start could land on the list bottom). */
+     *  focus/scroll race on a cold start could land on the list bottom).
+     *  K5 fix 5: homing is synchronous now — a posted scrollTo(0,0) could
+     *  land mid-gesture on a slow cold start and snap the first drag back
+     *  to the top. */
     private boolean homed;
+
+    /** K5 P1: the list rebuild races the user's scroll/fling — the 10 s
+     *  refresh and the loading-id change fire exactly while the user
+     *  watches/scrolls during a model load. While a finger is down (or a
+     *  fling is still settling) rebuilds are deferred; the settle watch
+     *  below releases them once the scroll position has been stable for
+     *  two consecutive ticks. */
+    private boolean listTouching;
+    private boolean rebuildPending;
+    private boolean settleActive;
+    private int settleLastY = -1;
+    private int settleStable;
+    private final Handler settleChecker = new Handler(Looper.getMainLooper());
+    private final Runnable settleTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed || isFinishing()) {
+                return;
+            }
+            if (listTouching) {
+                // a new gesture started while settling: watch again
+                settleLastY = -1;
+                settleStable = 0;
+                settleChecker.postDelayed(this, 100L);
+                return;
+            }
+            int y = scroll.getScrollY();
+            if (y == settleLastY) {
+                settleStable++;
+            } else {
+                settleStable = 0;
+                settleLastY = y;
+            }
+            if (settleStable >= 2) {
+                settleActive = false;
+                if (rebuildPending) {
+                    rebuildPending = false;
+                    rebuildList();
+                }
+                // a status text that changed while the list was being
+                // scrolled lands now, never between fling frames
+                if (statusPending) {
+                    updateEngineStatus();
+                }
+                return;
+            }
+            settleChecker.postDelayed(this, 100L);
+        }
+    };
+    /** K5 P2: the status line used to setText/setTextColor on every poll
+     *  (~1 Hz) even when the content was identical — a full text-change
+     *  pipeline re-measuring the list once per second between fling
+     *  frames (worst on the 2013 tablet). The last applied text/color are
+     *  cached and identical updates are skipped; a real change while the
+     *  user scrolls is deferred to the settle watch. */
+    private String lastStatusText;
+    private int lastStatusColor;
+    private boolean statusPending;
 
     /** null while the first fetch is in flight; modelsError marks a failure. */
     private ModelsSnapshot models;
@@ -153,13 +230,7 @@ public class ModelsActivity extends Activity {
         ScreenFonts.ensure(this);
 
         // Resolution unit for programmatic sizing (REQUIREMENTS 1.5).
-        android.view.Display display = getWindowManager().getDefaultDisplay();
-        uRow = Math.min(display.getWidth() / 1024f, display.getHeight() / 600f);
-        if (uRow < 0.9f) {
-            uRow = 0.9f;
-        } else if (uRow > 2.4f) {
-            uRow = 2.4f;
-        }
+        computeURow();
 
         strUnitToks = getString(R.string.unit_toks);
         strGroupOther = getString(R.string.models_group_other);
@@ -168,33 +239,15 @@ public class ModelsActivity extends Activity {
         strModelsMt = getString(R.string.models_mt);
 
         int pad = dp(12f);
-        LinearLayout content = new LinearLayout(this);
+        content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(pad, pad / 2, pad / 2, pad);
 
-        // ---- header: title + back
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(this);
-        title.setText(R.string.models_title);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f * uRow);
-        title.setTypeface(ScreenFonts.bold());
-        title.setSingleLine(true);
-        title.setTextColor(theme.text);
-        header.addView(title, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Pill back = new Pill(this, theme, uRow,
-                getString(R.string.back), Pill.TONE_NEUTRAL, 13f);
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                finish();
-            }
-        });
-        header.addView(back, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
+        // ---- header: title + custom back control (K6: the shared
+        // PageHeader — the same drawn design on every device, compact on
+        // phones via its physical-width scale; replaces the baked title +
+        // neutral Pill that ate the screen on phones)
+        header = buildHeader();
         content.addView(header, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -223,16 +276,35 @@ public class ModelsActivity extends Activity {
         // view-tree screen must never depend on the window background
         // agreeing with it (light-theme bug: light rows over a dark
         // surface when the two sources of the background disagreed).
+        // K5 fix 3: the safe-edge band frame (applySafeEdges paints the
+        // root black/transparent) now lands on the wrapper BELOW this
+        // view, so the theme.bg guarantee holds again — applySafeEdges
+        // used to overwrite the scroll root's background with the band
+        // color.
         scroll.setBackgroundColor(theme.bg);
         scroll.addView(content);
-        setContentView(scroll);
+
+        // K5 fix 3: plain wrapper around the ScrollView carries the
+        // safe-edge padding — a padded ScrollView mis-renders its scroll
+        // range on the API 19 tablet and gets re-padded mid-scroll by the
+        // sticky-immersive insets listener on API 21+.
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
         UiCompat.enterImmersive(this);
         // Forced orientation and safe edges (user request 2026-12-23):
-        // the scroll view is the window root, so its padding insets the
-        // whole screen body.
+        // the padding insets the whole screen body inside the band frame.
         UiCompat.applyOrientation(this, Prefs.orientation(this));
-        UiCompat.applySafeEdges(this, scroll, Prefs.safeMarginDp(this),
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
                 Prefs.safeSides(this));
+
+        // K5 P1: track the user's touch on the list so rebuilds (10 s
+        // refresh, loading-id change) never tear the rows down under an
+        // active scroll/fling.
+        installListTouchTracking();
 
         // ---- engine state feed (status line + loading rows)
         engineCallback = new RigClient.Callback() {
@@ -247,7 +319,7 @@ public class ModelsActivity extends Activity {
                 if (!equalsOrEmpty(loadingId, lastLoadingId)) {
                     lastLoadingId = loadingId != null ? loadingId : "";
                     if (models != null && !modelsError && !isFinishing()) {
-                        rebuildList(); // the loading row appears/disappears
+                        requestRebuild(); // the loading row appears/disappears
                     }
                 }
                 maybeRefreshModels();
@@ -281,8 +353,15 @@ public class ModelsActivity extends Activity {
         UiCompat.applyBrightness(this, Prefs.brightness(this));
         // Orientation and safe edges may have changed in Settings.
         UiCompat.applyOrientation(this, Prefs.orientation(this));
-        UiCompat.applySafeEdges(this, scroll, Prefs.safeMarginDp(this),
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
                 Prefs.safeSides(this));
+        // A gesture interrupted by the pause leaves the settle watch dead
+        // (its tick was removed in onPause) with the deferral flags still
+        // set: drop them so the fetch below rebuilds now instead of
+        // deferring to a watch that will never run again.
+        listTouching = false;
+        settleActive = false;
+        rebuildPending = false;
         resumed = true;
         // Rig feed (finding 23): added while the screen is visible (the
         // onPause removal mirrors it) — the callback fires on every poll,
@@ -302,8 +381,90 @@ public class ModelsActivity extends Activity {
         // re-fetches once anyway.
         resumed = false;
         staleChecker.removeCallbacks(staleTick);
+        settleChecker.removeCallbacks(settleTick);
         // The rig feed stops with the screen (finding 23).
         RigClient.get(this).removeCallback(engineCallback);
+    }
+
+    /**
+     * K5 P1 touch tracking on the list (see {@link #listTouching}). The
+     * listener is a passive gesture tracker: it returns false so the
+     * ScrollView keeps the whole gesture and the row pills keep their
+     * clicks — the listener never detects a click of its own, so there is
+     * nothing to delegate to {@code performClick} (hence the suppression;
+     * the accessibility lint reads a tracking listener as a click sink).
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private void installListTouchTracking() {
+        scroll.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        listTouching = true;
+                        break;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        listTouching = false;
+                        startSettleWatch();
+                        break;
+                    default:
+                        break;
+                }
+                return false;
+            }
+        });
+    }
+
+    /**
+     * Rotation without recreate (the manifest declares configChanges):
+     * the row scale uRow and the baked header sizes were computed at
+     * create time, so with Prefs.orientation=auto a rotation used to leave
+     * every row's text size at the old orientation's value (K5 fix 4).
+     * Recompute the scale, rebuild the baked header and re-fill the rows;
+     * the scroll offset restore is clamped against the new content height.
+     */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        computeURow();
+        content.removeView(header);
+        header = buildHeader();
+        content.addView(header, 0, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        engineStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * uRow);
+        rebuildList();
+    }
+
+    /** The resolution unit for programmatic sizing (REQUIREMENTS 1.5),
+     *  clamped so 960x540 stays readable and 2340x1080 stays sane;
+     *  recomputed on rotation (K5 fix 4). */
+    private void computeURow() {
+        android.view.Display display = getWindowManager().getDefaultDisplay();
+        uRow = Math.min(display.getWidth() / 1024f,
+                display.getHeight() / 600f);
+        if (uRow < 0.9f) {
+            uRow = 0.9f;
+        } else if (uRow > 2.4f) {
+            uRow = 2.4f;
+        }
+    }
+
+    /** The shared custom page header (K6): drawn back control + compact
+     *  title; rebuilt on rotation/theme/language changes like the old
+     *  baked header was. padded=false: the header sits inside the
+     *  scrolling content, whose padding already insets the whole body —
+     *  the bar aligns with the status line and rows below it instead of
+     *  doubling the side inset. */
+    private LinearLayout buildHeader() {
+        return PageHeader.build(this, theme, R.string.models_title,
+                getString(R.string.back), new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        finish();
+                    }
+                }, false);
     }
 
     @Override
@@ -317,6 +478,7 @@ public class ModelsActivity extends Activity {
     @Override
     protected void onDestroy() {
         staleChecker.removeCallbacks(staleTick);
+        settleChecker.removeCallbacks(settleTick);
         if (activeDialog != null) {
             activeDialog.dismiss();   // window leak on recreate()
             activeDialog = null;
@@ -340,7 +502,7 @@ public class ModelsActivity extends Activity {
                 }
                 models = m;
                 modelsError = false;
-                rebuildList();
+                requestRebuild();
             }
 
             @Override
@@ -350,7 +512,7 @@ public class ModelsActivity extends Activity {
                 }
                 models = null;
                 modelsError = true;
-                rebuildList();
+                requestRebuild();
             }
         });
     }
@@ -377,14 +539,46 @@ public class ModelsActivity extends Activity {
 
     // ---------------------------------------------------------- list render
 
+    /**
+     * Rebuild request with the K5 P1 gesture guard: while a finger is on
+     * the list (or a fling is still settling) the teardown is deferred —
+     * the 10 s refresh and the loading-id change used to fire exactly
+     * while the user scrolled, and the removeAllViews/refill/scrollTo
+     * sequence tore rows out under an active fling (the reported ghosts,
+     * trails and blank patches). The settle watch releases the deferred
+     * rebuild once the scroll position has been stable for two ticks.
+     */
+    private void requestRebuild() {
+        if (listTouching || settleActive) {
+            rebuildPending = true;
+            return;
+        }
+        rebuildList();
+    }
+
+    /** Starts the post-gesture settle watch (K5 P1): after ACTION_UP a
+     *  fling keeps scrolling for a while; the watch waits until the
+     *  scroll position has been stable for two consecutive 100 ms ticks
+     *  before releasing a deferred rebuild. */
+    private void startSettleWatch() {
+        settleActive = true;
+        settleChecker.removeCallbacks(settleTick);
+        settleLastY = -1;
+        settleStable = 0;
+        settleChecker.postDelayed(settleTick, 100L);
+    }
+
     /** Rebuilds the whole list: sorting, family grouping, rows, chips. */
     private void rebuildList() {
         // The timed refresh (S2 fix) rebuilds behind a possibly scrolled
         // list: keep the user's position across the swap instead of
-        // snapping back to the top. Restored right after the re-fill —
-        // scrollTo clamps against the pre-layout child height, which is
-        // the previous (steady-state) content height, so the offset
-        // survives the empty-container moment of removeAllViews().
+        // snapping back to the top. K5 P1: the offset is no longer applied
+        // synchronously — stock scrollTo does NOT clamp against the
+        // post-layout content, so a shorter rebuilt list used to over-
+        // scroll into blank space until the next gesture, and during an
+        // active fling the restore fought the pending FlingRunnable. The
+        // restore now runs after the next layout pass, clamped to the NEW
+        // content height ({@link #restoreScrollY}).
         final int scrollY = scroll.getScrollY();
         listContainer.removeAllViews();
         if (modelsError) {
@@ -402,15 +596,13 @@ public class ModelsActivity extends Activity {
         }
         if (!homed) {
             // once per screen open: a cold start could land the focus/scroll
-            // race at the list bottom; the user always sees the first group
+            // race at the list bottom; the user always sees the first group.
+            // K5 fix 5: synchronous — offset 0 is always a valid offset, so
+            // no post-layout clamp is needed and, unlike the old posted
+            // runnable, it can never land mid-gesture and snap the user's
+            // first drag back to the top.
             homed = true;
-            final ScrollView sv = scroll;
-            sv.post(new Runnable() {
-                @Override
-                public void run() {
-                    sv.scrollTo(0, 0);
-                }
-            });
+            scroll.scrollTo(0, 0);
         }
 
         // parallel asc, then context asc, then id (mirrors the web UI order)
@@ -454,8 +646,30 @@ public class ModelsActivity extends Activity {
             }
         }
         if (scrollY > 0) {
-            scroll.scrollTo(0, scrollY);
+            restoreScrollY(scrollY);
         }
+    }
+
+    /**
+     * Restores a captured scroll offset after the next layout pass,
+     * clamped to the rebuilt content height (K5 P1): the one-shot
+     * global-layout listener runs once the new rows are measured and laid
+     * out, so {@link ScrollClamp#clamp} sees the real content height —
+     * a shorter list collapses the offset to its bottom instead of
+     * leaving blank space under the last row.
+     */
+    private void restoreScrollY(final int wanted) {
+        final ViewTreeObserver vto = scroll.getViewTreeObserver();
+        vto.addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override
+            public void onGlobalLayout() {
+                vto.removeOnGlobalLayoutListener(this);
+                View child = scroll.getChildAt(0);
+                int contentH = child != null ? child.getHeight() : 0;
+                scroll.scrollTo(0, ScrollClamp.clamp(wanted, contentH,
+                        scroll.getHeight()));
+            }
+        });
     }
 
     private void addFamilyHeader(String family) {
@@ -666,6 +880,21 @@ public class ModelsActivity extends Activity {
                     : R.string.banner_stale);
             color = noConn ? theme.err : theme.warn;
         }
+        // K5 P2: identical content never re-enters the text-change
+        // pipeline (it re-measured the whole list once per poll between
+        // fling frames); a real change while the user scrolls is deferred
+        // to the settle watch so the loading timer line cannot reflow the
+        // list mid-gesture either.
+        if (text.equals(lastStatusText) && color == lastStatusColor) {
+            return;
+        }
+        if (listTouching || settleActive) {
+            statusPending = true;
+            return;
+        }
+        lastStatusText = text;
+        lastStatusColor = color;
+        statusPending = false;
         engineStatus.setText(text);
         engineStatus.setTextColor(color);
     }

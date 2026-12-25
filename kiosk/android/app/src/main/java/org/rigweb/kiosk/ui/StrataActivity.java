@@ -1,12 +1,11 @@
 package org.rigweb.kiosk.ui;
 
 import android.app.Activity;
+import android.content.res.Configuration;
 import android.os.Bundle;
-import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import org.rigweb.kiosk.Prefs;
 import org.rigweb.kiosk.R;
@@ -27,9 +26,19 @@ import org.rigweb.kiosk.net.Snapshot;
 public class StrataActivity extends Activity {
 
     private StrataMonitorView monitorView;
-    /** The window root: the safe-edge padding lives here (header + canvas
-     *  inset together), so onResume can re-apply it after Settings. */
-    private LinearLayout root;
+    /** The window root (K5 fix 3): the safe-edge band frame —
+     *  applySafeEdges paints it black/transparent and pads it — wrapping
+     *  the themed inner surface below, so onResume can re-apply it after
+     *  Settings without ever overwriting the palette background. */
+    private LinearLayout band;
+    /** The themed surface (theme.bg): header band + canvas live inside, so
+     *  the band frame can never paint over the palette (the old root
+     *  carried theme.bg directly and applySafeEdges overwrote it with the
+     *  band color whenever a margin was enabled). */
+    private LinearLayout inner;
+    /** The shared custom page header (K6): rebuilt on rotation because its
+     *  control scale bakes at build time. */
+    private LinearLayout header;
     private RigClient.Callback rigCallback;
     private RigClient.HistoryListener historyListener;
     /** The theme this screen's view tree was built with (audit S6): the
@@ -60,61 +69,40 @@ public class StrataActivity extends Activity {
 
         Theme theme = Theme.get(appliedTheme);
 
-        // ---- header bar: title + back
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        int pad = dp(12f);
-        header.setPadding(pad, pad / 2, pad / 2, pad / 2);
-
-        TextView title = new TextView(this);
-        title.setText(R.string.strata_title);
-        title.setTextSize(20f);
-        title.setTypeface(ScreenFonts.bold());
-        title.setSingleLine(true);
-        title.setTextColor(theme.text);
-        header.addView(title, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        // the back control is the app's pill family (Pill: tinted fill,
-        // 1u stroke, bold Noto, Draw.chipRadius radius) — a native Holo button
-        // would break the canvas language on this screen (user rule
-        // 2026-12-20: no Holo widgets anywhere)
-        Pill back = new Pill(this, theme, headerU(this),
-                getString(R.string.back), Pill.TONE_NEUTRAL, 13f);
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                finish();
-            }
-        });
-        header.addView(back, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
+        // ---- header bar: compact title + custom back control (K6: the
+        // shared PageHeader — the drawn design on every device, compact
+        // on phones; replaces the baked title + neutral Pill)
+        header = buildHeader();
 
         // ---- the monitor view fills the rest
         monitorView = new StrataMonitorView(this);
 
-        root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        // explicit palette background on the root: the window background
-        // alone is not reliable on old API levels (an API 19 tablet kept the
-        // dark KioskTheme window behind the light screen — the header band
-        // stayed dark while the canvas was light). The canvas view paints
-        // theme.bg itself; this makes the view-tree chrome (header band)
-        // follow the palette on every device.
-        root.setBackgroundColor(theme.bg);
-        root.addView(header, new LinearLayout.LayoutParams(
+        // Inner surface carries theme.bg: the window background alone is
+        // not reliable on old API levels (an API 19 tablet kept the dark
+        // KioskTheme window behind the light screen — the header band
+        // stayed dark while the canvas was light). K5 fix 3 consistency:
+        // the safe-edge band frame (applySafeEdges paints its root
+        // black/transparent) lives on the wrapper BELOW this surface, so
+        // the band can never overwrite theme.bg over the header again.
+        inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.VERTICAL);
+        inner.setBackgroundColor(theme.bg);
+        inner.addView(header, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
-        root.addView(monitorView, new LinearLayout.LayoutParams(
+        inner.addView(monitorView, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        setContentView(root);
+        band = new LinearLayout(this);
+        band.setOrientation(LinearLayout.VERTICAL);
+        band.addView(inner, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT));
+        setContentView(band);
         UiCompat.enterImmersive(this);
         // Forced orientation and safe edges (user request 2026-12-23).
         UiCompat.applyOrientation(this, Prefs.orientation(this));
-        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
+        UiCompat.applySafeEdges(this, band, Prefs.safeMarginDp(this),
                 Prefs.safeSides(this));
 
         // ---- snapshot feed (callback only; the poll loop is KioskActivity's)
@@ -159,10 +147,10 @@ public class StrataActivity extends Activity {
         super.onResume();
         Lang.apply(this);   // self-heal: resources follow the persisted choice
         // Theme or language may have changed in Settings while we paused.
-        // The header bar (title + Back pill + root background) and the
-        // baked strings are built once in onCreate: on a mismatch recreate
-        // the whole screen instead of re-theming the canvas alone — the
-        // mirror of ModelsActivity (audit S6, E-2).
+        // The header bar and the inner surface background (plus the baked
+        // strings) are built once in onCreate: on a mismatch recreate the
+        // whole screen instead of re-theming the canvas alone — the mirror
+        // of ModelsActivity (audit S6, E-2).
         if (!Prefs.theme(this).equals(appliedTheme)
                 || !Prefs.language(this).equals(appliedLang)) {
             recreate();
@@ -172,7 +160,7 @@ public class StrataActivity extends Activity {
         UiCompat.applyBrightness(this, Prefs.brightness(this));
         // Orientation and safe edges may have changed in Settings.
         UiCompat.applyOrientation(this, Prefs.orientation(this));
-        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
+        UiCompat.applySafeEdges(this, band, Prefs.safeMarginDp(this),
                 Prefs.safeSides(this));
         // Snapshot feed (finding 23): the callback is added here — after
         // the recreate() early return above, so a dying instance never
@@ -197,21 +185,33 @@ public class StrataActivity extends Activity {
         RigClient.get(this).removeCallback(rigCallback);
     }
 
-    private int dp(float v) {
-        return (int) (getResources().getDisplayMetrics().density * v + 0.5f);
+    /** The shared custom page header (K6): drawn back control + compact
+     *  title; palette and control scale bake at build time, rebuilt on
+     *  rotation (below) and on the resume theme/language recreate. */
+    private LinearLayout buildHeader() {
+        return PageHeader.build(this, Theme.get(Prefs.theme(this)),
+                R.string.strata_title, getString(R.string.back),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        finish();
+                    }
+                }, true);
     }
 
-    /** The header control scale (the ModelsActivity row clamp): the display
-     *  metrics against the 1024×600 design grid, clamped to [0.9, 2.4]. */
-    private static float headerU(Activity a) {
-        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
-        a.getWindowManager().getDefaultDisplay().getMetrics(dm);
-        float u = Math.min(dm.widthPixels / 1024f, dm.heightPixels / 600f);
-        if (u < 0.9f) {
-            u = 0.9f;
-        } else if (u > 2.4f) {
-            u = 2.4f;
-        }
-        return u;
+    /**
+     * Rotation without recreate (the manifest declares configChanges):
+     * the header bakes its control scale at build time, so rebuild it
+     * against the new physical width (K5 fix 4 / K6 — the same contract
+     * as SettingsActivity's rotation rebuild).
+     */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        inner.removeView(header);
+        header = buildHeader();
+        inner.addView(header, 0, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
     }
 }

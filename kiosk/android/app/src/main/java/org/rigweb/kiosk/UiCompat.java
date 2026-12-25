@@ -188,6 +188,17 @@ public final class UiCompat {
      * entirely). The cutout rects arrive in the window's coordinate
      * space (already rotated), so the edge test below reads them as they
      * are.
+     *
+     * <p>Contract (K5 fix 3): {@code root} receives BOTH the band paint
+     * and the padding — its background is overwritten with black (margin
+     * on) or transparent (margin off), and the listener re-pads it
+     * whenever the insets change. A screen whose surface must keep a
+     * themed background under the band therefore passes a plain wrapper
+     * here and carries the palette on a child inside it (ModelsActivity
+     * and StrataActivity wrap their scroll/canvas surface in a band
+     * wrapper); passing the themed surface itself loses it whenever a
+     * margin is enabled, and a padded ScrollView additionally mis-
+     * renders its scroll range on the API 19 tablet.
      */
     public static void applySafeEdges(Activity activity, View root,
                                       int marginDp, int sidesMask) {

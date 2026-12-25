@@ -15,8 +15,6 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
 import android.util.Log;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -299,8 +297,9 @@ public class SettingsActivity extends Activity
      * Re-applies the persisted theme: view palette at draw time (instant,
      * no recreate()) plus the window background, so a settings screen
      * resumed after a theme switch elsewhere never shows a stale scheme.
-     * The header is rebuilt too — a {@link Pill} bakes its palette into
-     * the constructor, so it cannot be re-themed in place.
+     * The header is rebuilt too — the baked header ({@link PageHeader} +
+     * title) bakes its palette at build time, so it cannot be re-themed
+     * in place.
      */
     private void retheme() {
         String mode = Prefs.theme(this);
@@ -324,57 +323,20 @@ public class SettingsActivity extends Activity
     }
 
     /**
-     * Header bar: title on the left, Back pill on the right — the same
-     * shape and scale as StrataActivity/ModelsActivity (pill family:
-     * tinted fill, 1u stroke, bold Noto, Draw.chipRadius radius). Back
-     * finishes the activity, landing on the dashboard.
+     * Header bar: compact title + the shared custom back control (K6:
+     * {@link PageHeader} — the drawn design on every device, compact on
+     * phones via its physical-width scale; replaces the baked title +
+     * neutral Pill). Back finishes the activity, landing on the dashboard.
      */
     private LinearLayout buildHeader() {
-        Theme theme = Theme.get(Prefs.theme(this));
-        float u = headerU(this);
-
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        int pad = dp(12f);
-        header.setPadding(pad, pad / 2, pad / 2, pad / 2);
-
-        TextView title = new TextView(this);
-        title.setText(R.string.settings_title);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f * u);
-        title.setTypeface(ScreenFonts.bold());
-        title.setSingleLine(true);
-        title.setTextColor(theme.text);
-        header.addView(title, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        Pill back = new Pill(this, theme, u,
-                getString(R.string.settings_back), Pill.TONE_NEUTRAL, 13f);
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                finish();   // back to the dashboard
-            }
-        });
-        header.addView(back, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-        return header;
-    }
-
-    /** The header control scale (the Strata/Models header clamp): the
-     *  display metrics against the 1024×600 design grid, clamped to
-     *  [0.9, 2.4]. */
-    private static float headerU(Activity a) {
-        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
-        a.getWindowManager().getDefaultDisplay().getMetrics(dm);
-        float u = Math.min(dm.widthPixels / 1024f, dm.heightPixels / 600f);
-        if (u < 0.9f) {
-            u = 0.9f;
-        } else if (u > 2.4f) {
-            u = 2.4f;
-        }
-        return u;
+        return PageHeader.build(this, Theme.get(Prefs.theme(this)),
+                R.string.settings_title, getString(R.string.settings_back),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        finish();   // back to the dashboard
+                    }
+                }, true);
     }
 
     private int dp(float v) {
