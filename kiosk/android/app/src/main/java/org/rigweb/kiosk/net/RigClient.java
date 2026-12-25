@@ -917,17 +917,10 @@ public final class RigClient {
 
     // ------------------------------------------------------- base url + posts
 
-    /** Trimmed, trailing-slash-free base URL ("" when not configured). */
+    /** Trimmed, trailing-slash-free base URL ("" when not configured);
+     *  the normalization lives in Prefs.baseUrl (single source). */
     private String baseUrl() {
-        String u = Prefs.baseUrl(ctx);
-        if (u == null) {
-            return "";
-        }
-        u = u.trim();
-        while (u.length() > 0 && u.charAt(u.length() - 1) == '/') {
-            u = u.substring(0, u.length() - 1);
-        }
-        return u;
+        return Prefs.baseUrl(ctx);
     }
 
     private void postSnapshot(final Snapshot s) {

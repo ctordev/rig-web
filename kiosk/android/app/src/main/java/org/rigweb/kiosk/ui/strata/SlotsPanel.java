@@ -371,9 +371,9 @@ public final class SlotsPanel {
         pCard.setColor(theme.panel);
 
         // the two hint pills (web: two div.hint blocks under the grid)
-        chrome.drawHintPill(canvas, ix, rightX, slHintTop, slHintLines);
-        chrome.drawHintPill(canvas, ix, rightX, slHintCurvesTop,
-                slHintCurvesLines);
+        chrome.drawHintPill(canvas, ix, rightX, slHintLines, slHintTop);
+        chrome.drawHintPill(canvas, ix, rightX, slHintCurvesLines,
+                slHintCurvesTop);
     }
 
     /** The head legend chips (web .legend-chip: square + word): Idle,
@@ -467,18 +467,18 @@ public final class SlotsPanel {
         String st = phantom || sl.state == null ? "idle" : sl.state;
         boolean active = !"idle".equals(st);
         int a = active ? 0xFF : 0x9E;   // .slot-idle: opacity .62
-        pCard.setColor(withAlpha(theme.card2, a));
+        pCard.setColor(Draw.withAlpha(theme.card2, a));
         float r = cardR * 0.7f;
         Draw.roundRect(canvas, pCard, cx, cy, cx + slCellW, cy + slCellH, r, r);
         int bc;
         if ("reading".equals(st)) {
-            bc = withAlpha(theme.accent, 0x73);
+            bc = Draw.withAlpha(theme.accent, 0x73);
         } else if ("decoding".equals(st)) {
-            bc = withAlpha(theme.ok, 0x80);
+            bc = Draw.withAlpha(theme.ok, 0x80);
         } else if (active) {
-            bc = withAlpha(theme.warn, 0x73);
+            bc = Draw.withAlpha(theme.warn, 0x73);
         } else {
-            bc = withAlpha(theme.border, a);
+            bc = Draw.withAlpha(theme.border, a);
         }
         pBorder.setColor(bc);
         pBorder.setStrokeWidth(borderW);
@@ -492,7 +492,7 @@ public final class SlotsPanel {
         // tint — all three on one baseline. The number is the cell's OWN
         // slot number (web: c.slot ?? ghost number ?? cell index) — never a
         // grid position, so two plates can never print the same «#N»
-        pText.setColor(withAlpha(theme.text, a));
+        pText.setColor(Draw.withAlpha(theme.text, a));
         pText.setTextSize(fLabel);
         pText.setTypeface(ScreenFonts.bold());
         sb1.setLength(0);
@@ -500,7 +500,7 @@ public final class SlotsPanel {
                 : (sl.slot >= 0 ? sl.slot : cell));
         Draw.text(canvas, pText, sb1, ix, headY);
         float numW = pText.measureText(sb1, 0, sb1.length());
-        pText.setColor(withAlpha(active
+        pText.setColor(Draw.withAlpha(active
                 ? ("reading".equals(st) ? theme.accent
                 : "decoding".equals(st) ? theme.ok : theme.warn)
                 : theme.textFaint, a));
@@ -512,7 +512,7 @@ public final class SlotsPanel {
         // «G<group>» (web .slot-grp: faint 11.5 px regular), centered in
         // the space between «#N» and the state word; dropped when the
         // plate is too narrow to hold all three
-        pText.setColor(withAlpha(theme.textFaint, a));
+        pText.setColor(Draw.withAlpha(theme.textFaint, a));
         pText.setTextSize(fTiny);
         pText.setTypeface(ScreenFonts.regular());
         CharSequence grpTxt = phantom ? strSlotGroupNone : slGroupLabel[wire];
@@ -608,7 +608,7 @@ public final class SlotsPanel {
             }
         } else if (!phantom && sl.heldTokens > 0) {
             // idle slot keeping a prompt cache: «кэш» over the held count
-            pText.setColor(withAlpha(theme.textFaint, a));
+            pText.setColor(Draw.withAlpha(theme.textFaint, a));
             pText.setTextSize(fLabel);
             pText.setTypeface(ScreenFonts.regular());
             Draw.text(canvas, pText, slLgCache, ix, ly);
@@ -618,7 +618,7 @@ public final class SlotsPanel {
             sb2.append(' ').append(strUnitTok);
             Draw.text(canvas, pText, sb2, ix, ly);
         } else {
-            pText.setColor(withAlpha(theme.textFaint, a));
+            pText.setColor(Draw.withAlpha(theme.textFaint, a));
             pText.setTextSize(fLabel);
             pText.setTypeface(ScreenFonts.regular());
             Draw.text(canvas, pText, slIdleWait, ix, ly);
@@ -638,7 +638,7 @@ public final class SlotsPanel {
             canvas.drawPath(sparkLine, pStroke);
             Path sparkFill = slhFill[slCellNum[cell]];
             if (sparkFill != null) {
-                pFill.setColor(withAlpha(theme.ok, 0x22));
+                pFill.setColor(Draw.withAlpha(theme.ok, 0x22));
                 canvas.drawPath(sparkFill, pFill);
             }
             canvas.restore();
@@ -906,11 +906,5 @@ public final class SlotsPanel {
                     SLH_COLS, col, from, w / 60f, left, top, slSparkH,
                     lo, span);
         }
-    }
-
-    /** Compose an alpha into a color (the facade's private helper, same
-     *  four lines — a paint-level setAlpha would be reset by setColor). */
-    private static int withAlpha(int color, int alpha) {
-        return (color & 0x00FFFFFF) | (alpha << 24);
     }
 }

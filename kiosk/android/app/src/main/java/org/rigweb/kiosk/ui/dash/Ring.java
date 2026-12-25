@@ -90,4 +90,18 @@ public final class Ring {
         // head means "iterate over nothing"
         return ts[idx] < minTs ? head : idx;
     }
+
+    /** Newest value of a ring (legend chips); NaN when the ring is empty.
+     *  Insertion order, not array order. Shared by the dash panels
+     *  (kiosk-perf cycle 2 dedup of four identical copies). */
+    public static double lastVal(Ring ring) {
+        if (ring.count == 0) {
+            return Double.NaN;
+        }
+        int idx = ring.head - 1;
+        if (idx < 0) {
+            idx += ring.ts.length;
+        }
+        return ring.v[idx];
+    }
 }

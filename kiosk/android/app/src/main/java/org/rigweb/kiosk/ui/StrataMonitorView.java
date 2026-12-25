@@ -793,11 +793,7 @@ public class StrataMonitorView extends View implements Chrome {
         pTrack.setColor(theme.card2);       // bar track: --st-surface-2
         pFill.setColor(theme.accent);
 
-        cScrollbar = withAlpha(theme.textDim, 0x55);
-    }
-
-    private static int withAlpha(int color, int alpha) {
-        return (color & 0x00FFFFFF) | (alpha << 24);
+        cScrollbar = Draw.withAlpha(theme.textDim, 0x55);
     }
 
     // -------------------------------------------------------------- layout
@@ -1299,14 +1295,14 @@ public class StrataMonitorView extends View implements Chrome {
             bg = theme.card2;
             bd = theme.border;
         } else if (color == theme.err) {
-            bg = withAlpha(color, 0x1F);
-            bd = withAlpha(color, 0x40);
+            bg = Draw.withAlpha(color, 0x1F);
+            bd = Draw.withAlpha(color, 0x40);
         } else if (color == theme.cyan) {
-            bg = withAlpha(color, 0x1A);
-            bd = withAlpha(color, 0x38);
+            bg = Draw.withAlpha(color, 0x1A);
+            bd = Draw.withAlpha(color, 0x38);
         } else {
-            bg = withAlpha(color, 0x21);
-            bd = withAlpha(color, 0x40);
+            bg = Draw.withAlpha(color, 0x21);
+            bd = Draw.withAlpha(color, 0x40);
         }
         float r = Draw.chipRadius(h, u);
         pFill.setColor(bg);
@@ -1352,37 +1348,16 @@ public class StrataMonitorView extends View implements Chrome {
         float cy = baseline - fTiny * 0.35f;
         float w = 2f * padX + 2f * dotR + gap + tw;
         float x = xRight - w;
-        pFill.setColor(withAlpha(color, 0x14));
+        pFill.setColor(Draw.withAlpha(color, 0x14));
         // family border tone for an ON chip (MonitorView drawStateChip:
         // state color at 0x80), not the solid stroke
-        pBorder.setColor(withAlpha(color, 0x80));
+        pBorder.setColor(Draw.withAlpha(color, 0x80));
         pDot.setColor(color);
         Draw.chip(canvas, pFill, pBorder, pDot, pText, text,
                 x, cy, h, padX, dotR, gap, bw, Draw.chipRadius(h, u));
         // leave the shared border paint clean for the next block
         pBorder.setColor(theme.border);
         pBorder.setStrokeWidth(borderW);
-    }
-
-    /** One hint pill (div.hint: card-2 surface under 12.5px text-faint
-     *  lines); `top` is the text top the layout computed. */
-    @Override
-    public void drawHintPill(Canvas canvas, float ix, float rightX,
-                             float top, String[] lines) {
-        float hintH = lines.length * slHintLineH
-                + 2 * Math.max(3f, 4f * u);
-        pSoftFill.setColor(theme.card2);
-        Draw.roundRect(canvas, pSoftFill, ix, top - Math.max(2f, 3f * u),
-                rightX, top + hintH, 6f * u, 6f * u);
-        pText.setColor(theme.textFaint);
-        pText.setTextSize(fTiny);
-        pText.setTypeface(ScreenFonts.regular());
-        float ly = top + Math.max(3f, 4f * u) + fTiny * 0.9f;
-        for (int i = 0; i < lines.length; i++) {
-            Draw.text(canvas, pText, lines[i],
-                    ix + Math.max(7f, 9f * u), ly);
-            ly += slHintLineH;
-        }
     }
 
     /**
@@ -1460,14 +1435,14 @@ public class StrataMonitorView extends View implements Chrome {
             bg = theme.card2;
             bd = theme.border;
         } else if (color == theme.err) {
-            bg = withAlpha(color, 0x1F);
-            bd = withAlpha(color, 0x40);
+            bg = Draw.withAlpha(color, 0x1F);
+            bd = Draw.withAlpha(color, 0x40);
         } else if (color == theme.cyan) {
-            bg = withAlpha(color, 0x1A);
-            bd = withAlpha(color, 0x38);
+            bg = Draw.withAlpha(color, 0x1A);
+            bd = Draw.withAlpha(color, 0x38);
         } else {
-            bg = withAlpha(color, 0x21);
-            bd = withAlpha(color, 0x40);
+            bg = Draw.withAlpha(color, 0x21);
+            bd = Draw.withAlpha(color, 0x40);
         }
         float r = Draw.chipRadius(h, u);
         pFill.setColor(bg);

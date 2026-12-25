@@ -302,7 +302,7 @@ public class SettingsActivity extends Activity
     /**
      * Header bar: title on the left, Back pill on the right — the same
      * shape and scale as StrataActivity/ModelsActivity (pill family:
-     * tinted fill, 1u stroke, bold Noto, Pill.corner radius). Back
+     * tinted fill, 1u stroke, bold Noto, Draw.chipRadius radius). Back
      * finishes the activity, landing on the dashboard.
      */
     private LinearLayout buildHeader() {
@@ -721,6 +721,9 @@ public class SettingsActivity extends Activity
         ScriptDeployer.deployAsync(this, new ScriptDeployer.Callback() {
             @Override
             public void onDone(boolean ok, boolean changed, String detail) {
+                if (isFinishing()) {
+                    return;   // deploy result landed after onDestroy
+                }
                 Log.i(TAG, "kiosk scripts deploy: ok=" + ok + " detail=" + detail);
                 Toast.makeText(SettingsActivity.this,
                         ok ? R.string.settings_kiosk_scripts_ok

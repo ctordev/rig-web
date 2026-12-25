@@ -119,8 +119,9 @@ public final class UpdateClient {
     private volatile String availName;
     /** elapsedRealtime of the last completed check; 0 = none yet. The
      *  interval is aligned to it so every device checks on the same
-     *  cadence and a resume never pulls an early one. */
-    private long lastCheckElapsed;
+     *  cadence and a resume never pulls an early one. Written by the
+     *  check worker, read from the main thread in start(): volatile. */
+    private volatile long lastCheckElapsed;
     /** True until the first check of the process ran: the startup check
      *  is the only one that may open the user-mode installer by itself. */
     private boolean firstCheck = true;
@@ -389,7 +390,9 @@ public final class UpdateClient {
             // User mode: no writable external storage (scoped storage on
             // modern platforms, no root daemon). Keep the APK in the
             // app-private cache — the system installer reads it through
-            // UpdateApkProvider — and open the installer screen.
+            // UpdateApkProvider. Opening the installer screen is not
+            // done here: checkAndStage decides (startup or manual only),
+            // so a cancelled install never pops on a periodic tick.
             File cached = new File(cacheDir(), STAGED_APK_NAME);
             if (cached.exists()) {
                 cached.delete();
@@ -400,7 +403,6 @@ public final class UpdateClient {
                 tmp.delete();
             }
             writeStagedVersion(cacheDir(), versionCode, baseUrl);
-            offerUserModeInstaller();
             return cached;
         } finally {
             c.disconnect();

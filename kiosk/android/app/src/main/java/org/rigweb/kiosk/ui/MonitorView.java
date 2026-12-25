@@ -1407,6 +1407,11 @@ public class MonitorView extends View implements PanelCtx {
             startChartTick();
             hideNavPanel();
             hideQuickPanel();
+            // The rig callback kept feeding the rings while the window
+            // was hidden (bake requests were skipped then): one re-bake
+            // on return. histDirty also covers the frame-skip and the
+            // cold-start fallback paths.
+            markDataDirty();
         }
     }
 
@@ -1569,27 +1574,27 @@ public class MonitorView extends View implements PanelCtx {
         pGpuTrack.setColor(theme.trackBg);  // GPU grooves share it (user 2026-12-21)
         pFill.setColor(theme.accent);
         pGrid.setColor(theme.borderSoft);   // chart gridlines
-        cFillGreen = withAlpha(theme.ok, FILL_ALPHA);
-        cFillCyan = withAlpha(theme.cyan, FILL_ALPHA);
+        cFillGreen = Draw.withAlpha(theme.ok, FILL_ALPHA);
+        cFillCyan = Draw.withAlpha(theme.cyan, FILL_ALPHA);
         for (int i = 0; i < Theme.LUT_STEPS; i++) {
-            cHeatFill[i] = withAlpha(theme.heatLut[i], theme.heatFillAlpha);
-            cTempFill[i] = withAlpha(theme.tempLut[i], theme.heatFillAlpha);
+            cHeatFill[i] = Draw.withAlpha(theme.heatLut[i], theme.heatFillAlpha);
+            cTempFill[i] = Draw.withAlpha(theme.tempLut[i], theme.heatFillAlpha);
         }
         cBannerErrBg = theme.errTint;
         cBannerWarnBg = theme.warnTint;
-        cScrollbar = withAlpha(theme.textDim, 0x55);
-        bOkBg = withAlpha(theme.ok, 0x21);
+        cScrollbar = Draw.withAlpha(theme.textDim, 0x55);
+        bOkBg = Draw.withAlpha(theme.ok, 0x21);
         bOkFg = theme.ok;
-        bOkBd = withAlpha(theme.ok, 0x40);
-        bWarnBg = withAlpha(theme.warn, 0x21);
+        bOkBd = Draw.withAlpha(theme.ok, 0x40);
+        bWarnBg = Draw.withAlpha(theme.warn, 0x21);
         bWarnFg = theme.warn;
-        bWarnBd = withAlpha(theme.warn, 0x40);
-        bErrBg = withAlpha(theme.err, 0x1F);
+        bWarnBd = Draw.withAlpha(theme.warn, 0x40);
+        bErrBg = Draw.withAlpha(theme.err, 0x1F);
         bErrFg = theme.err;
-        bErrBd = withAlpha(theme.err, 0x40);
-        bInfoBg = withAlpha(theme.cyan, 0x1A);
+        bErrBd = Draw.withAlpha(theme.err, 0x40);
+        bInfoBg = Draw.withAlpha(theme.cyan, 0x1A);
         bInfoFg = theme.cyan;
-        bInfoBd = withAlpha(theme.cyan, 0x38);
+        bInfoBd = Draw.withAlpha(theme.cyan, 0x38);
         bDimBg = theme.card2;
         bDimFg = theme.textDim;
         bDimBd = theme.border;
@@ -1608,10 +1613,6 @@ public class MonitorView extends View implements PanelCtx {
         // fresh bake request (the capture below reads the new palette).
         invalidateChartLayers(false);
         requestBake();
-    }
-
-    private static int withAlpha(int color, int alpha) {
-        return (color & 0x00FFFFFF) | (alpha << 24);
     }
 
     private void refreshStatus(Snapshot s) {
@@ -1765,18 +1766,6 @@ public class MonitorView extends View implements PanelCtx {
             idx += ring.ts.length;
         }
         return ring.ts[idx];
-    }
-
-    /** Value of the newest buffered sample (NaN when the ring is empty). */
-    private static double lastVal(Ring ring) {
-        if (ring.count == 0) {
-            return Double.NaN;
-        }
-        int idx = ring.head - 1;
-        if (idx < 0) {
-            idx += ring.ts.length;
-        }
-        return ring.v[idx];
     }
 
     /**
@@ -3053,9 +3042,16 @@ public class MonitorView extends View implements PanelCtx {
      *  The fixture mode (DebugClock.syncWorkerBake) bakes inline instead,
      *  keeping the frozen-clock pixel diffs deterministic. Skipped before
      *  the first layout and before the viewport syncs — histDirty keeps
-     *  the flag until the first onDraw can bake (the fallback covers it). */
+     *  the flag until the first onDraw can bake (the fallback covers it).
+     *  Also skipped while the window is hidden (Strata/Models/Settings in
+     *  front): no frame is drawn then, so the bake would be waste — the
+     *  rings keep filling and onWindowVisibilityChanged marks the data
+     *  dirty once on return, which re-requests the bake. */
     private void requestBake() {
         if (getWidth() <= 0 || getHeight() <= 0) {
+            return;
+        }
+        if (getWindowVisibility() != VISIBLE) {
             return;
         }
         if (DebugClock.syncWorkerBake) {

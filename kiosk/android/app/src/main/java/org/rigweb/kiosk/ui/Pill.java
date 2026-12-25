@@ -14,8 +14,8 @@ import android.widget.TextView;
  *
  * <p>Shared by every screen that builds controls programmatically (user
  * rule 2026-12-20: no Holo widgets anywhere in the app). The corner radius
- * is pinned to half the laid-out height in {@link #onSizeChanged}, the same
- * stadium shape the canvas pills draw.
+ * comes from {@link Draw#chipRadius} (applied in {@link #onSizeChanged}),
+ * the same rounding rhythm the canvas pills draw.
  */
 public class Pill extends TextView {
 
@@ -31,17 +31,6 @@ public class Pill extends TextView {
     private final int normalFg;
     private final int pressFg;
     private final float u;
-
-    /**
-     * Button corner radius, the gentle family the chip writer applies
-     * across Draw/MonitorView/StrataMonitorView/SettingsView (user
-     * 2026-12-20: «скругление на кнопках должно быть менее выраженным»):
-     * radius = clamp(0.3·h, 3u, 8u) — at h≈24 that is ~7 px, visibly less
-     * round than the old stadium (h/2) but the same family as the chips.
-     */
-    public static float corner(float h, float u) {
-        return Math.min(Math.max(0.3f * h, 3f * u), 8f * u);
-    }
 
     public Pill(Context ctx, Theme theme, float u, CharSequence s, int tone,
                 float sizeSp) {
@@ -91,7 +80,7 @@ public class Pill extends TextView {
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         if (h > 0) {
-            float r = corner(h, u);
+            float r = Draw.chipRadius(h, u);
             normalBg.setCornerRadius(r);
             pressBg.setCornerRadius(r);
         }

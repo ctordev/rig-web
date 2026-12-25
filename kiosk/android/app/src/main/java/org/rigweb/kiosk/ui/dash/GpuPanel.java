@@ -757,7 +757,7 @@ public final class GpuPanel {
         Draw.text(canvas, pText, strings.lgLoad, x + sq + 3f * u, yTop + fTiny);
         float vx = x + sq + 3f * u + pText.measureText(strings.lgLoad) + 4f * u;
         sb1.setLength(0);
-        double v = lastVal(rGpuUtil[pos]);
+        double v = Ring.lastVal(rGpuUtil[pos]);
         Draw.fmtFixed(sb1, v, 0);
         pText.setColor(theme.text);
         pText.setTypeface(ScreenFonts.bold());
@@ -781,7 +781,7 @@ public final class GpuPanel {
         Draw.text(canvas, pText, strings.lgPcie, x + sq + 3f * u, yTop + fTiny);
         float vx = x + sq + 3f * u + pText.measureText(strings.lgPcie) + 4f * u;
         sb1.setLength(0);
-        Draw.fmtFixed(sb1, lastVal(rGpuPcie[pos]), 0);
+        Draw.fmtFixed(sb1, Ring.lastVal(rGpuPcie[pos]), 0);
         pText.setColor(theme.text);
         pText.setTypeface(ScreenFonts.bold());
         Draw.text(canvas, pText, sb1, vx, yTop + fTiny);
@@ -838,19 +838,5 @@ public final class GpuPanel {
 
     private float gpuTrackTopOff() {
         return gpuTrackTopOff - gpuBodyTopOff;
-    }
-
-    /** Newest value of a ring (legend chips); NaN when the ring is empty.
-     *  Same source as the facade's legend values (insertion order, not
-     *  array order). */
-    private static double lastVal(Ring ring) {
-        if (ring.count == 0) {
-            return Double.NaN;
-        }
-        int idx = ring.head - 1;
-        if (idx < 0) {
-            idx += ring.ts.length;
-        }
-        return ring.v[idx];
     }
 }

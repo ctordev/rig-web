@@ -77,7 +77,7 @@ public class StrataActivity extends Activity {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         // the back control is the app's pill family (Pill: tinted fill,
-        // 1u stroke, bold Noto, Pill.corner radius) — a native Holo button
+        // 1u stroke, bold Noto, Draw.chipRadius radius) — a native Holo button
         // would break the canvas language on this screen (user rule
         // 2026-12-20: no Holo widgets anywhere)
         Pill back = new Pill(this, theme, headerU(this),
@@ -141,6 +141,9 @@ public class StrataActivity extends Activity {
         historyListener = new RigClient.HistoryListener() {
             @Override
             public void onHistory(HistoryPoint[] points) {
+                if (isFinishing()) {
+                    return;   // one-shot result landed after onDestroy
+                }
                 monitorView.seedHistory(points);
             }
 

@@ -614,16 +614,16 @@ public final class SpeedPanel {
         float cy = chipsCY;
         float r = Draw.chipRadius(h, u);
         if (on) {
-            pFill.setColor(withAlpha(color, 0x14));
+            pFill.setColor(Draw.withAlpha(color, 0x14));
             Draw.roundRect(canvas, pFill, x, cy - h / 2f, x + w, cy + h / 2f,
                     r, r);
-            pBorder.setColor(withAlpha(color, 0x80));
+            pBorder.setColor(Draw.withAlpha(color, 0x80));
             pText.setColor(color);
             pDot.setColor(color);
         } else {
             pBorder.setColor(theme.border);
             pText.setColor(theme.textDim);
-            pDot.setColor(withAlpha(theme.textDim, 0x60));
+            pDot.setColor(Draw.withAlpha(theme.textDim, 0x60));
         }
         pBorder.setStrokeWidth(borderW);
         Draw.roundRect(canvas, pBorder, x + borderW / 2f, cy - h / 2f + borderW / 2f,
@@ -779,27 +779,21 @@ public final class SpeedPanel {
         c.translate(-spdChartX[i], -spdChartTop);
         if (i == 0) {
             ctx.drawLegendChip(c, spdChartX[0], spdChartTop, theme.ok,
-                    strings.lgAnswer, lastVal(rAnsPlot), 1, spdLegendF);
+                    strings.lgAnswer, Ring.lastVal(rAnsPlot), 1, spdLegendF);
             ctx.drawLegendChip(c, spdChartX[0],
                     spdChartTop + spdLegendRowH, theme.warn,
-                    strings.lgMeanToks, lastVal(rAnsMean), 1, spdLegendF);
+                    strings.lgMeanToks, Ring.lastVal(rAnsMean), 1, spdLegendF);
         } else if (i == 1) {
             ctx.drawLegendChip(c, spdChartX[1], spdChartTop, theme.cyan,
-                    strings.lgPrefill, lastVal(rPrePlot), 0, spdLegendF);
+                    strings.lgPrefill, Ring.lastVal(rPrePlot), 0, spdLegendF);
         } else {
             ctx.drawLegendChip(c, spdChartX[2], spdChartTop, theme.cyan,
-                    strings.lgPcie, lastVal(rPcie), 0, spdLegendF);
+                    strings.lgPcie, Ring.lastVal(rPcie), 0, spdLegendF);
             ctx.drawLegendChip(c, spdChartX[2],
                     spdChartTop + spdLegendRowH, theme.warn,
-                    strings.lgMeanMib, lastVal(rPcieMean), 0, spdLegendF);
+                    strings.lgMeanMib, Ring.lastVal(rPcieMean), 0, spdLegendF);
         }
         c.restore();
-    }
-
-    /** Same alpha mask as the facade's (coordinator decision: the helper
-     *  stays duplicated rather than extracted). */
-    private static int withAlpha(int color, int alpha) {
-        return (color & 0x00FFFFFF) | (alpha << 24);
     }
 
     /** Live operation flag (== MonitorView liveActive): a state that is
@@ -807,19 +801,5 @@ public final class SpeedPanel {
     private static boolean liveActive(Snapshot.Live live) {
         String st = live != null ? live.state : null;
         return st != null && !"idle".equals(st) && !"unloaded".equals(st);
-    }
-
-    /** Newest value of a ring (legend chips); NaN when the ring is empty.
-     *  Same source as the facade's legend values (insertion order, not
-     *  array order). */
-    private static double lastVal(Ring ring) {
-        if (ring.count == 0) {
-            return Double.NaN;
-        }
-        int idx = ring.head - 1;
-        if (idx < 0) {
-            idx += ring.ts.length;
-        }
-        return ring.v[idx];
     }
 }

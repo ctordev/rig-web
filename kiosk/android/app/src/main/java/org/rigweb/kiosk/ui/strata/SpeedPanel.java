@@ -406,7 +406,7 @@ public final class SpeedPanel {
                     : (i == 1 || i == 3) ? theme.cyan : theme.warn;
             pStroke.setColor(color);
             canvas.drawPath(charts.spLine(i), pStroke);
-            pFill.setColor(withAlpha(color, 0x22));
+            pFill.setColor(Draw.withAlpha(color, 0x22));
             canvas.drawPath(charts.spFill(i), pFill);
             if (i == 0) {
                 pStroke.setColor(theme.warn);
@@ -489,9 +489,5 @@ public final class SpeedPanel {
         canvas.drawText(sb1, 0, fit, tx, baseline, pText);
         canvas.drawText(strEllipsis, 0, 1,
                 tx + pText.measureText(sb1, 0, fit), baseline, pText);
-    }
-
-    private static int withAlpha(int color, int alpha) {
-        return (color & 0x00FFFFFF) | (alpha << 24);
     }
 }

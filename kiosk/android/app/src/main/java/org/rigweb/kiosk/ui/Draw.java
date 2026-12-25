@@ -54,6 +54,12 @@ public final class Draw {
         c.drawRoundRect(r, rx, ry, p);
     }
 
+    /** Alpha-composed copy of a color (kiosk-perf cycle 2 dedup: seven
+     *  identical private copies lived in the dash and strata panels). */
+    public static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | (alpha << 24);
+    }
+
     private Draw() {
     }
 
@@ -409,30 +415,6 @@ public final class Draw {
         p.setStyle(prevStyle);
     }
 
-    // ---------------------------------------------------------------- pills
-
-    /**
-     * Status pill: rounded fill + optional border + left-padded text, all
-     * vertically centered on {@code cy}. The caller preconfigures the text
-     * paint (size/color/style). Returns the pill width so callers can stack
-     * elements after it.
-     */
-    public static float pill(Canvas c, float x, float cy, float h, float padX, float radius,
-                             Paint bg, Paint border, Paint text, CharSequence s, float borderW) {
-        float tw = text.measureText(s, 0, s.length());
-        float w = tw + 2f * padX;
-        float top = cy - h / 2f;
-        float bottom = cy + h / 2f;
-        Draw.roundRect(c, bg, x, top, x + w, bottom, radius, radius);
-        if (border != null && borderW > 0f) {
-            float hw = borderW / 2f;
-            Draw.roundRect(c, border, x + hw, top + hw, x + w - hw, bottom - hw, radius, radius);
-        }
-        c.drawText(s, 0, s.length(), x + padX,
-                baselineOptical(text, cy), text);
-        return w;
-    }
-
     // ---------------------------------------------------------------- chips
 
     /**
@@ -487,29 +469,6 @@ public final class Draw {
     public static void legendSquare(Canvas c, Paint p, float x, float cy, float size) {
         Draw.roundRect(c, p, x, cy - size / 2f, x + size, cy + size / 2f,
                 size * 0.3f, size * 0.3f);
-    }
-
-    /**
-     * Color of a live phase word (rig-web TaskChips / Strata pills): green
-     * while generating, amber while reading/thinking/queued/loading, red on
-     * error, faint for anything else (idle). Case-insensitive by matching
-     * case-neutral substrings — no toLowerCase allocation per frame.
-     */
-    public static int phaseColor(Theme t, String phase) {
-        if (phase == null) {
-            return t.textFaint;
-        }
-        if (phase.contains("rror")) {
-            return t.err;
-        }
-        if (phase.contains("ener")) {
-            return t.accent;
-        }
-        if (phase.contains("hink") || phase.contains("ead")
-                || phase.contains("ueued") || phase.contains("oading")) {
-            return t.warn;
-        }
-        return t.textFaint;
     }
 
     // ----------------------------------------------------------- formatting
@@ -591,11 +550,6 @@ public final class Draw {
             pad2(sb, (s % 3600) / 60);
             sb.append('m');
         }
-    }
-
-    /** "a / b" token pair. */
-    public static void fmtPair(StringBuilder sb, long a, long b) {
-        sb.append(a).append(" / ").append(b);
     }
 
     /**

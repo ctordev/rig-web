@@ -784,8 +784,8 @@ public class ModelsActivity extends Activity {
         tv.setHeight(h);
         GradientDrawable g = new GradientDrawable();
         g.setColor(bg);
-        // same gentle corner family as the buttons (see Pill.corner)
-        g.setCornerRadius(Pill.corner(h, uRow));
+        // same gentle corner family as the buttons (see Draw.chipRadius)
+        g.setCornerRadius(Draw.chipRadius(h, uRow));
         g.setStroke((int) Math.max(1f, uRow), stroke);
         int padX = dp(8f * uRow);
         tv.setPadding(padX, 0, padX, 0);

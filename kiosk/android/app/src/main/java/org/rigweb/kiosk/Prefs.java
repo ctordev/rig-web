@@ -134,6 +134,38 @@ public final class Prefs {
         return ctx.getApplicationContext().getSharedPreferences(FILE, Context.MODE_PRIVATE);
     }
 
+    // ------------------------------------------------- choice-index helpers
+
+    /** Index of a value inside a settings choice table, or -1 when the
+     *  table does not contain it — the shared first step of the
+     *  screenOffIndex / idleDimIndex / safeMarginIndex lookups. */
+    private static int choiceIndex(long[] choices, long value) {
+        for (int i = 0; i < choices.length; i++) {
+            if (choices[i] == value) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int choiceIndex(float[] choices, float value) {
+        for (int i = 0; i < choices.length; i++) {
+            if (choices[i] == value) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int choiceIndex(int[] choices, int value) {
+        for (int i = 0; i < choices.length; i++) {
+            if (choices[i] == value) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     // ------------------------------------------------------------- base url
 
     /**
@@ -273,17 +305,12 @@ public final class Prefs {
      *  unknown or foreign values fall back to the default choice
      *  (1 minute) instead of selecting nothing in the settings row. */
     public static int screenOffIndex(long ms) {
-        for (int i = 0; i < SCREEN_OFF_CHOICES_MS.length; i++) {
-            if (SCREEN_OFF_CHOICES_MS[i] == ms) {
-                return i;
-            }
+        int idx = choiceIndex(SCREEN_OFF_CHOICES_MS, ms);
+        if (idx >= 0) {
+            return idx;
         }
-        for (int i = 0; i < SCREEN_OFF_CHOICES_MS.length; i++) {
-            if (SCREEN_OFF_CHOICES_MS[i] == DEFAULT_SCREEN_OFF_MS) {
-                return i;
-            }
-        }
-        return 0;
+        idx = choiceIndex(SCREEN_OFF_CHOICES_MS, DEFAULT_SCREEN_OFF_MS);
+        return idx >= 0 ? idx : 0;
     }
 
     // ------------------------------------------------------ engine-idle dim
@@ -326,17 +353,12 @@ public final class Prefs {
      *  of selecting nothing in the settings row (the screenOffIndex
      *  pattern). */
     public static int idleDimIndex(float level) {
-        for (int i = 0; i < IDLE_DIM_CHOICES.length; i++) {
-            if (IDLE_DIM_CHOICES[i] == level) {
-                return i;
-            }
+        int idx = choiceIndex(IDLE_DIM_CHOICES, level);
+        if (idx >= 0) {
+            return idx;
         }
-        for (int i = 0; i < IDLE_DIM_CHOICES.length; i++) {
-            if (IDLE_DIM_CHOICES[i] == DEFAULT_IDLE_DIM_LEVEL) {
-                return i;
-            }
-        }
-        return 0;
+        idx = choiceIndex(IDLE_DIM_CHOICES, DEFAULT_IDLE_DIM_LEVEL);
+        return idx >= 0 ? idx : 0;
     }
 
     // ------------------------------------------------------------ orientation
@@ -454,12 +476,8 @@ public final class Prefs {
      */
     public static int safeMarginDp(Context ctx) {
         int v = get(ctx).getInt(KEY_SAFE_MARGIN_DP, DEFAULT_SAFE_MARGIN_DP);
-        for (int choice : SAFE_MARGIN_CHOICES_DP) {
-            if (choice == v) {
-                return v;
-            }
-        }
-        return DEFAULT_SAFE_MARGIN_DP;
+        return choiceIndex(SAFE_MARGIN_CHOICES_DP, v) >= 0
+                ? v : DEFAULT_SAFE_MARGIN_DP;
     }
 
     public static void setSafeMarginDp(Context ctx, int dp) {
@@ -470,9 +488,8 @@ public final class Prefs {
      *  outside 0..15 falls back to the default instead of selecting
      *  nothing in the settings row. */
     public static int safeSides(Context ctx) {
-        return safeSidesMask(
-                Integer.valueOf(get(ctx).getInt(KEY_SAFE_SIDES,
-                        DEFAULT_SAFE_SIDES)));
+        return safeSidesMask(get(ctx).getInt(KEY_SAFE_SIDES,
+                DEFAULT_SAFE_SIDES));
     }
 
     public static void setSafeSides(Context ctx, int mask) {
@@ -484,10 +501,18 @@ public final class Prefs {
      *  default, testable off-device. */
     public static int safeSidesMask(Object stored) {
         if (stored instanceof Integer) {
-            int v = ((Integer) stored).intValue();
-            if (v >= 0 && v <= SAFE_SIDES_ALL) {
-                return v;
-            }
+            return safeSidesMask(((Integer) stored).intValue());
+        }
+        return DEFAULT_SAFE_SIDES;
+    }
+
+    /** The integer coercion behind {@link #safeSidesMask(Object)}: the
+     *  mask must stay inside 0..SAFE_SIDES_ALL, anything else falls back
+     *  to the default (kiosk-perf cycle 2 dedup: safeSides used to box
+     *  its stored int through Integer.valueOf). */
+    private static int safeSidesMask(int stored) {
+        if (stored >= 0 && stored <= SAFE_SIDES_ALL) {
+            return stored;
         }
         return DEFAULT_SAFE_SIDES;
     }
@@ -497,17 +522,12 @@ public final class Prefs {
      *  instead of selecting nothing in the settings row (the
      *  screenOffIndex pattern). */
     public static int safeMarginIndex(int dp) {
-        for (int i = 0; i < SAFE_MARGIN_CHOICES_DP.length; i++) {
-            if (SAFE_MARGIN_CHOICES_DP[i] == dp) {
-                return i;
-            }
+        int idx = choiceIndex(SAFE_MARGIN_CHOICES_DP, dp);
+        if (idx >= 0) {
+            return idx;
         }
-        for (int i = 0; i < SAFE_MARGIN_CHOICES_DP.length; i++) {
-            if (SAFE_MARGIN_CHOICES_DP[i] == DEFAULT_SAFE_MARGIN_DP) {
-                return i;
-            }
-        }
-        return 0;
+        idx = choiceIndex(SAFE_MARGIN_CHOICES_DP, DEFAULT_SAFE_MARGIN_DP);
+        return idx >= 0 ? idx : 0;
     }
 
     // ---------------------------------------------------------- kiosk state

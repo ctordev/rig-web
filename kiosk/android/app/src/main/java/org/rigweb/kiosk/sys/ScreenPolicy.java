@@ -182,11 +182,11 @@ public final class ScreenPolicy {
     }
 
     /**
-     * Call on every failed poll (RigClient callback). The consecutive
-     * count is not needed: staleness is time-based, which is exactly the
-     * debounce — a single failed poll cannot cross the window.
+     * Call on every failed poll (RigClient callback). The staleness
+     * windows are exactly the debounce: a single failed poll cannot
+     * cross them, so the policy only re-evaluates the state.
      */
-    public void onConnectionError(int consecutiveErrors) {
+    public void onConnectionError() {
         if (!Prefs.kioskActive(activity)) {
             undoIfKioskOff();
             return;

@@ -187,10 +187,6 @@ public final class ProgressPanel {
         return v >= 0 && v < 86400 ? v : -1;
     }
 
-    private static int withAlpha(int color, int alpha) {
-        return (color & 0x00FFFFFF) | (alpha << 24);
-    }
-
     /** Viewport culling gate (wave E E-1 R1): true while the visible
      *  content band [top, bottom) intersects this card's cached rect;
      *  the facade skips a card that sits fully outside the viewport. */
@@ -319,15 +315,15 @@ public final class ProgressPanel {
         // user 2026-12-20: less pill-like rounding, one rhythm family-wide
         float r = Draw.chipRadius(chipsH, geo.u);
         if (on) {
-            pFill.setColor(withAlpha(color, 0x14));
+            pFill.setColor(Draw.withAlpha(color, 0x14));
             Draw.roundRect(canvas, pFill, x, top, x + w, bottom, r, r);
-            pBorder.setColor(withAlpha(color, 0x80));
+            pBorder.setColor(Draw.withAlpha(color, 0x80));
             pText.setColor(color);
             pDot.setColor(color);
         } else {
             pBorder.setColor(theme.border);
             pText.setColor(theme.textDim);
-            pDot.setColor(withAlpha(theme.textDim, 0x60));
+            pDot.setColor(Draw.withAlpha(theme.textDim, 0x60));
         }
         // stroke inset by half its width, like every other pill on both
         // pages: the chipH box (which adds borderW per side) clears it

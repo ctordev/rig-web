@@ -170,7 +170,7 @@ public class KioskActivity extends Activity {
             @Override
             public void onConnectionError(int consecutiveErrors, String detail) {
                 monitorView.setConnectionErrors(consecutiveErrors);
-                screenPolicy.onConnectionError(consecutiveErrors);
+                screenPolicy.onConnectionError();
                 wasOffline = true;
             }
         };
@@ -181,8 +181,12 @@ public class KioskActivity extends Activity {
 
         // Seed the dashboard charts from the rig's history ring
         // (REQUIREMENTS 2.5). Independent of the state poll; errors are
-        // ignored -- the charts fill up from live polls.
-        fetchHistory();
+        // ignored -- the charts fill up from live polls. Skipped while
+        // no backend URL is configured: the fetch worker would fail at
+        // once, and saveUrl seeds the charts after the first address.
+        if (!isBaseUrlMissing()) {
+            fetchHistory();
+        }
 
         // First launch (or cleared URL): ask for the backend address.
         if (isBaseUrlMissing()) {
@@ -198,6 +202,9 @@ public class KioskActivity extends Activity {
             ScriptDeployer.ensureAsync(this, new ScriptDeployer.Callback() {
                 @Override
                 public void onDone(boolean ok, boolean changed, String detail) {
+                    if (isFinishing()) {
+                        return;   // deploy result landed after onDestroy
+                    }
                     if (!ok) {
                         // Silence hides a broken system layer
                         // (acceptance finding C-7): the enable flow in

@@ -27,11 +27,7 @@ public interface Chrome {
                       CharSequence label, CharSequence value);
 
     /** One hint pill (div.hint: card-2 surface under 12.5px text-faint
-     *  lines); `top` is the text top the layout computed. */
-    void drawHintPill(Canvas canvas, float ix, float rightX,
-                      float top, String[] lines);
-
-    /** Same pill with the arguments in table order (lines, then top). */
+     *  lines); {@code top} anchors the text area the layout computed. */
     void drawHintPill(Canvas canvas, float ix, float rightX,
                       String[] lines, float top);
 

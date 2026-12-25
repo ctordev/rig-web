@@ -507,16 +507,6 @@ public class SettingsView extends FrameLayout
         invalidate();
     }
 
-    public void setBrightnessPct(int pct) {
-        pct = SettingsInput.clampPct(pct);
-        if (pct == brightPct) {
-            return;
-        }
-        brightPct = pct;
-        in.sBrightValue = brightLabel(pct);
-        invalidate();
-    }
-
     public void setWifiStatus(boolean connected, CharSequence text) {
         wifiOk = connected;
         wifiKnown = true;

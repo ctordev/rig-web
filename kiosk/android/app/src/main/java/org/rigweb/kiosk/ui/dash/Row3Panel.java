@@ -358,19 +358,13 @@ public final class Row3Panel {
     public void draw(Canvas canvas, Snapshot s, Theme theme, Frame frame) {
         this.theme = theme;
         this.frame = frame;
-        fillBlue = withAlpha(theme.blue, FILL_ALPHA);
-        fillGreen = withAlpha(theme.ok, FILL_ALPHA);
-        fillCyan = withAlpha(theme.cyan, FILL_ALPHA);
-        fillPink = withAlpha(theme.pink, FILL_ALPHA);
+        fillBlue = Draw.withAlpha(theme.blue, FILL_ALPHA);
+        fillGreen = Draw.withAlpha(theme.ok, FILL_ALPHA);
+        fillCyan = Draw.withAlpha(theme.cyan, FILL_ALPHA);
+        fillPink = Draw.withAlpha(theme.pink, FILL_ALPHA);
         drawRamCard(canvas, s);
         drawProcsCard(canvas, s);
         drawDiskCard(canvas, s);
-    }
-
-    /** Same alpha mask as the facade's (coordinator decision: the helper
-     *  stays duplicated rather than extracted). */
-    private static int withAlpha(int color, int alpha) {
-        return (color & 0x00FFFFFF) | (alpha << 24);
     }
 
     // ------------------------------------------------------- row 3: RAM card
@@ -403,10 +397,10 @@ public final class Row3Panel {
         float x = memChartX;
         float y = memChartY;
         x = drawLegendChipAt(canvas, x, y, theme.blue, in.strings.lgMemUsed,
-                lastVal(in.rMemUsed), 1);
+                Ring.lastVal(in.rMemUsed), 1);
         x = drawLegendChipAt(canvas, x, y, theme.ok, in.strings.lgMemAvail,
-                lastVal(in.rMemAvail), 1);
-        double huge = lastVal(in.rHuge);
+                Ring.lastVal(in.rMemAvail), 1);
+        double huge = Ring.lastVal(in.rHuge);
         x = drawLegendChipAt(canvas, x, y, theme.warn, in.strings.lgHuge,
                 huge, 1);
         // wrap check: if the chips exceeded the chart width they stay drawn
@@ -417,9 +411,9 @@ public final class Row3Panel {
         float x = memChartX;
         float y = netChartY;
         x = drawLegendChipAt(canvas, x, y, theme.ok, in.strings.lgNetRx,
-                lastVal(in.rNetRx), 2);
+                Ring.lastVal(in.rNetRx), 2);
         drawLegendChipAt(canvas, x, y, theme.blue, in.strings.lgNetTx,
-                lastVal(in.rNetTx), 2);
+                Ring.lastVal(in.rNetTx), 2);
     }
 
     /** Legend chip returning the x after it (for wrapped rows). */
@@ -652,11 +646,11 @@ public final class Row3Panel {
         float x = diskChartX;
         float y = diskChartY;
         x = drawLegendChipAt(canvas, x, y, theme.cyan,
-                in.strings.lgDiskRead, lastVal(in.rDiskRead), 1);
+                in.strings.lgDiskRead, Ring.lastVal(in.rDiskRead), 1);
         x = drawLegendChipAt(canvas, x, y, theme.pink,
-                in.strings.lgDiskWrite, lastVal(in.rDiskWrite), 1);
+                in.strings.lgDiskWrite, Ring.lastVal(in.rDiskWrite), 1);
         drawLegendChipAt(canvas, x, y, theme.warn, in.strings.lgDiskIo,
-                lastVal(in.rDiskIo), 0);
+                Ring.lastVal(in.rDiskIo), 0);
     }
 
     private void drawDiskPlot(Canvas canvas) {
@@ -712,19 +706,5 @@ public final class Row3Panel {
             in.chrome.drawBadge(canvas, badge, tone, cardX + cardW - innerPad,
                     headY - fLabel * 0.30f);
         }
-    }
-
-    /** Newest value of a ring (legend chips); NaN when the ring is empty.
-     *  Same source as the facade's legend values (insertion order, not
-     *  array order). */
-    private static double lastVal(Ring ring) {
-        if (ring.count == 0) {
-            return Double.NaN;
-        }
-        int idx = ring.head - 1;
-        if (idx < 0) {
-            idx += ring.ts.length;
-        }
-        return ring.v[idx];
     }
 }

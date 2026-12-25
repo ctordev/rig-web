@@ -17,6 +17,7 @@ import java.io.OutputStream;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Deploys the system scripts shipped inside the APK (assets/kiosk/*) to
@@ -72,6 +73,14 @@ public final class ScriptDeployer {
 
     /** Serialises deploy/ensure passes (see the class javadoc). */
     private static final Object SYNC_LOCK = new Object();
+
+    /** Upper bound of a single su run: a hung SuperSU grant prompt must
+     *  not hold the deploy thread — and with it SYNC_LOCK, which
+     *  serialises every later deploy/ensure pass — forever. A watchdog
+     *  thread destroys the process when it is still alive after this
+     *  long; runSu then answers with the same failure shape as a
+     *  non-zero exit (see runSu). */
+    static final long SU_TIMEOUT_MS = 120_000L;
 
     public interface Callback {
         /**
@@ -329,13 +338,45 @@ public final class ScriptDeployer {
         return sb.toString();
     }
 
-    /** Runs su -c with the command; exit 0 is success. */
+    /** Runs su -c with the command; exit 0 is success. A run still
+     *  alive after {@link #SU_TIMEOUT_MS} is destroyed and reported as
+     *  a failure, so a hung SuperSU prompt cannot block the
+     *  SYNC_LOCK-serialised deploy path forever; the success path and
+     *  the Result shape are unchanged. */
     static Result runSu(String command) {
         Process p = null;
+        // Set by the watchdog right before it destroys a process that
+        // outlived SU_TIMEOUT_MS; read after waitFor/readAll return.
+        final AtomicBoolean timedOut = new AtomicBoolean(false);
         try {
             p = new ProcessBuilder("su", "-c", command)
                     .redirectErrorStream(true).start();
             p.getOutputStream().close();
+            final Process proc = p;
+            // Watchdog: Process.waitFor(long, TimeUnit) is API 26+ and
+            // Process.isAlive() API 23+ (minSdk 19), so the timeout is
+            // a sleeping thread that checks the exit once after
+            // SU_TIMEOUT_MS — exitValue() throws while the process
+            // still runs. destroy() kills it, which closes its pipes:
+            // a readAll() blocked on the hung process unblocks too.
+            Thread watchdog = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Thread.sleep(SU_TIMEOUT_MS);
+                    } catch (InterruptedException interrupted) {
+                        return;
+                    }
+                    try {
+                        proc.exitValue();   // finished in time: no-op
+                    } catch (IllegalThreadStateException stillRunning) {
+                        timedOut.set(true);
+                        proc.destroy();
+                    }
+                }
+            }, "su-watchdog");
+            watchdog.setDaemon(true);
+            watchdog.start();
             String out = new String(readAll(p.getInputStream()),
                     Charset.forName("UTF-8")).trim();
             if (out.length() > 300) {
@@ -345,14 +386,32 @@ public final class ScriptDeployer {
             if (code == 0) {
                 return new Result(true, true, "installed");
             }
+            if (timedOut.get()) {
+                return suTimedOut(out);
+            }
             return new Result(false, false,
                     "su exit " + code + (out.length() > 0 ? ": " + out : ""));
         } catch (Exception e) {
             if (p != null) {
                 p.destroy();
             }
+            if (timedOut.get()) {
+                // the watchdog's destroy() broke a blocked read: report
+                // the timeout, not the stream side effect
+                return suTimedOut("");
+            }
             return new Result(false, false, "su: " + e);
         }
+    }
+
+    /** The su timeout refusal: same shape as a non-zero exit, with the
+     *  diagnostic message logged (a hung prompt is an operator-visible
+     *  event, not a routine failure). */
+    private static Result suTimedOut(String out) {
+        String detail = "su timed out after " + (SU_TIMEOUT_MS / 1000L) + "s";
+        Log.w(TAG, detail);
+        return new Result(false, false,
+                out.length() > 0 ? detail + ": " + out : detail);
     }
 
     private static byte[] readAll(InputStream in) throws IOException {
