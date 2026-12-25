@@ -310,9 +310,12 @@ export function fetchModels(opts?: RequestOptions): Promise<ModelsResponse> {
  *  hostname is the host. */
 export function monitorUrl(port: number | null | undefined): string {
   const p = port && port > 0 ? port : 8080;
-  // same scheme as the page itself: an https-served rig-web must not send the
-  // browser to a plain-http engine (mixed content is blocked)
-  return `${window.location.protocol}//${window.location.hostname}:${p}/#monitor`;
+  // Always http, even when the page itself is https: the engine listens on
+  // plain http only. Top-level navigation from an https page to http is
+  // allowed (mixed-content restrictions apply to subresource fetches, not
+  // navigations); nothing fetches these ports from the page — all engine
+  // data arrives same-origin through the backend.
+  return `http://${window.location.hostname}:${p}/#monitor`;
 }
 
 export function startModel(id: string, opts?: RequestOptions): Promise<StartStopResponse> {

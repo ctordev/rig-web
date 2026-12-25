@@ -437,9 +437,10 @@ export function Comfy({
       : st.installed
         ? st.state === "failed" ? "err" : "warn"
         : "dim";
-  // the daemon's own port, same protocol as the page (https must not be sent
-  // to a plain-http daemon)
-  const comfyUrl = `${window.location.protocol}//${window.location.hostname}:${st?.port ?? 8188}/`;
+  // the daemon's own port, always http: the daemon listens on plain http
+  // only (navigating from an https page to http is allowed — mixed-content
+  // blocking applies to subresource fetches, not navigations)
+  const comfyUrl = `http://${window.location.hostname}:${st?.port ?? 8188}/`;
 
   return (
     <div className="comfy-view">
