@@ -437,6 +437,26 @@ span.hint {
   animation: fade-in 0.18s ease-out;
 }
 
+/* content-width presets («Интерфейс» section of the settings tab): the
+   data-width attribute on <html> caps the shared view wrapper for every
+   tab except Settings (it has its own fixed reading-width cap). "full"
+   (the default) leaves the attribute absent — today's unconstrained
+   layout. Every value rule mirrors a whitelist entry in
+   views/widthPrefs.ts; nothing else can reach them. max-width is inert
+   below the preset value, so narrow screens keep the current layout. */
+html[data-width] .view {
+  width: 100%;
+  margin-inline: auto;
+}
+
+html[data-width="960"] .view { max-width: 960px; }
+html[data-width="1200"] .view { max-width: 1200px; }
+html[data-width="1440"] .view { max-width: 1440px; }
+html[data-width="1920"] .view { max-width: 1920px; }
+html[data-width="2560"] .view { max-width: 2560px; }
+html[data-width="3440"] .view { max-width: 3440px; }
+html[data-width="3840"] .view { max-width: 3840px; }
+
 @keyframes fade-in {
   from { opacity: 0; transform: translateY(3px); }
   to { opacity: 1; transform: none; }
@@ -3442,11 +3462,44 @@ select.field {
 
 /* ---------------------------------------------------------- settings tab -- */
 
-/* the view stacks the toolbar, the banners and the category cards */
+/* the view stacks the «Интерфейс» card, the toolbar, the banners and the
+   category cards. Fixed reading width: the long per-key help lines stay
+   readable on large monitors regardless of the user's width preset (the
+   preset caps the other tabs only); inert below 960px */
 .settings-view {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  width: 100%;
+  max-width: 960px;
+  margin-inline: auto;
+}
+
+/* «Интерфейс» section: the label + the preset ladder, the muted explanation
+   below; the row wraps on narrow screens */
+.settings-iface {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-iface-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.settings-iface-label {
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+/* eight buttons: wrap instead of overflow; the base .segmented keeps its
+   margin-left: auto for the single-row gpu-role rows */
+.settings-iface-seg {
+  flex-wrap: wrap;
+  margin-left: 0;
 }
 
 /* toolbar above the category cards: the unsaved-changes badge and the save

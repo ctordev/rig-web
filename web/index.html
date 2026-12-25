@@ -35,6 +35,22 @@
         document.documentElement.lang = "ru";
       }
     </script>
+    <script>
+      // content-width preset before the first paint: the saved choice, else
+      // full. Mirrors views/widthPrefs.ts / the "rig-web.width" key so a
+      // narrow preset never flashes full-width on reload. The inline
+      // whitelist must stay in sync with WIDTH_PRESETS there; "full" (the
+      // default) leaves the attribute absent.
+      try {
+        var w = localStorage.getItem("rig-web.width");
+        if (w === "960" || w === "1200" || w === "1440" || w === "1920" ||
+            w === "2560" || w === "3440" || w === "3840") {
+          document.documentElement.dataset.width = w;
+        }
+      } catch (e) {
+        /* storage blocked: full width, the default */
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

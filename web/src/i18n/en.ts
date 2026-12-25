@@ -534,6 +534,14 @@ const en: Record<DictKeys, DictEntry> = {
   // -- settings tab (RIG_WEB_* section editor, GET/PUT /api/settings) -------
   // the server's own texts (locked_reason, the 400 error bodies) are English
   // and pass through untouched — they are documentation of the deployment
+  // «Интерфейс» section at the top of the tab: the client-side content-width
+  // preset for the other tabs (localStorage rig-web.width), applied
+  // immediately — not a server setting
+  "settings.ifaceSection": "Interface",
+  "settings.widthLabel": "Content width of other tabs",
+  "settings.widthAria": "Content width preset",
+  "settings.widthFull": "full width",
+  "settings.widthHint": "Applies to the tabs other than Settings. Stored in this browser and applied immediately — this is not a server setting.",
   "settings.categories.engine": "Engine",
   "settings.categories.paths": "Paths",
   "settings.categories.timing": "Timing",

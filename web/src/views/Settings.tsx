@@ -9,7 +9,9 @@
 // click-to-edit per row with inline validation (settingsLogic mirrors the
 // server rules); the save sends only the dirty keys and re-fetches the list
 // afterwards — the server stays the truth for sources, defaults and the
-// applied/restart split.
+// applied/restart split. At the top of the view sits the «Интерфейс» card:
+// the client-side content-width preset for the other tabs (widthPrefs.ts),
+// applied immediately — not part of the server section.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -30,6 +32,12 @@ import {
   validateSettingValue,
   type SettingError,
 } from "./settingsLogic";
+import {
+  applyWidth,
+  loadStoredWidth,
+  WIDTH_PRESETS,
+  type WidthPref,
+} from "./widthPrefs";
 
 // the validation codes of settingsLogic map to dictionary keys here — the
 // logic module stays i18n-free (a text built there would bypass t())
@@ -240,6 +248,10 @@ export function Settings() {
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [toast, setToast] = useState<SettingsSaveResponse | null>(null);
+  // the «Интерфейс» section is client-side only: the preset applies to
+  // <html> immediately and survives reloads through localStorage
+  // (widthPrefs.ts), independently of the settings API below
+  const [width, setWidth] = useState<WidthPref>(() => loadStoredWidth());
 
   const { load } = useGuardedFetch(async (signal, isCurrent) => {
     try {
@@ -312,6 +324,33 @@ export function Settings() {
 
   return (
     <div className="settings-view">
+      {/* the interface section is independent of the settings API: it renders
+          while the list loads and even when the load failed */}
+      <Card title={t("settings.ifaceSection")}>
+        <div className="settings-iface">
+          <div className="settings-iface-row">
+            <span className="settings-iface-label">{t("settings.widthLabel")}</span>
+            <div
+              className="segmented settings-iface-seg"
+              role="group"
+              aria-label={t("settings.widthAria")}
+            >
+              {WIDTH_PRESETS.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  className={`seg-btn${width === p ? " seg-btn-active" : ""}`}
+                  aria-pressed={width === p}
+                  onClick={() => setWidth(applyWidth(p))}
+                >
+                  {p === "full" ? t("settings.widthFull") : `${p} px`}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="settings-help">{t("settings.widthHint")}</div>
+        </div>
+      </Card>
       {loadErr !== null && (
         <div className="alert alert-err settings-loaderr">
           <span>{t("settings.loadFailed", { error: loadErr })}</span>

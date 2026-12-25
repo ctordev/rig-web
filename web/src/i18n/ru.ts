@@ -564,6 +564,14 @@ const ru = {
   // -- settings tab (RIG_WEB_* section editor, GET/PUT /api/settings) -------
   // the server's own texts (locked_reason, the 400 error bodies) are English
   // and pass through untouched — they are documentation of the deployment
+  // «Интерфейс» section at the top of the tab: the client-side content-width
+  // preset for the other tabs (localStorage rig-web.width), applied
+  // immediately — not a server setting
+  "settings.ifaceSection": "Интерфейс",
+  "settings.widthLabel": "Ширина содержимого других вкладок",
+  "settings.widthAria": "Пресет ширины содержимого",
+  "settings.widthFull": "вся ширина",
+  "settings.widthHint": "Применяется к вкладкам, кроме «Настроек». Хранится в этом браузере и применяется сразу — это не серверная настройка.",
   "settings.categories.engine": "Движок",
   "settings.categories.paths": "Пути",
   "settings.categories.timing": "Тайминги",
