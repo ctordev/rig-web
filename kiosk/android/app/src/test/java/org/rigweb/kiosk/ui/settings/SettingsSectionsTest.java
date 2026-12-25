@@ -10,20 +10,29 @@ import android.graphics.Typeface;
 
 /**
  * Geometry regression for the settings screen scale (user report
- * 2026-12-25: phone portrait unusable — the body scale was
+ * 2026-12-25: phone portrait unusable — first K1: the body scale was
  * width-only, u = w/1024, with no floor and no density term, so a
  * 720 px portrait phone at density 2.0 rendered the 13 px label at
- * 9.1 px = 4.6 dp physical). Three invariants, one per test group:
+ * 9.1 px = 4.6 dp physical; then variant A of the same user decision,
+ * dpi-proportional controls: the controls followed the tablet's
+ * physical sizes and felt ~3x too large on a 360-dp phone). Four
+ * invariants:
  *
  * <ul>
  * <li>TABLET IDENTITY — at the reference grid (1024x600, density 1.0,
  * the SM-T210-class AVD) every resolved size equals the pre-fix
  * value; the constants below are the old formulas evaluated at u = 1
- * (pillH = max(30u, chipH) with the stub's chipH = 2*3 = 6 < 30, the
- * old display-card formula 11 x (rowGap + pillH), etc.).</li>
- * <li>PHONE FLOORS — at a 720 px density-2.0 layout every glyph sits
- * at its reference-grid physical size (design px x density) and the
- * pill/input/slider controls meet the 40 dp touch floors.</li>
+ * and uC = 1 (uC = clamp((w/density)/1024, 0.7, 1) = 1 there, so the
+ * control geometry is bit-identical to K1). Pinned, never edited.</li>
+ * <li>TEXT FLOOR (K1) — every glyph sits at its reference-grid
+ * physical size (design px x density, u = max(density, w/1024)) on
+ * phones too; the control scale never touches the text sizes.</li>
+ * <li>CONTROL SCALE (variant A) — the control geometry follows the
+ * physical screen width in dp: uC = clamp((w/density)/1024, 0.7, 1);
+ * on the 360-dp phones the 0.7 floor binds (the -30% for the big
+ * controls), the touch floors scale with it but keep the absolute
+ * 24 dp minimum; the clamp bounds and the landscape case are tested
+ * separately (no misfire).</li>
  * <li>NO OVERFLOW — with the actual RU dictionary strings the fixed-
  * count rows either fit beside their label or stack (label on its own
  * line, pills wrap below); they never overlap each other, the label
@@ -327,67 +336,147 @@ public class SettingsSectionsTest {
     // ---------------------------------------------------- phone floors
 
     /**
-     * The reported bug case: a 720 px-wide portrait phone at density
-     * 2.0. The old width-only scale gave u = 0.70 (fLabel 9.1 px =
-     * 4.6 dp physical — illegible); the density-normalised scale gives
-     * u = 2.0, so every glyph renders at its reference-grid physical
-     * size and the controls meet the 40 dp touch floors.
+     * The reported bug case under variant A (user decision 2026-12-25,
+     * dpi-proportional controls first): a 720 px-wide portrait phone at
+     * density 2.0 — 360 dp physical. The TEXT keeps the K1
+     * density-normalised scale (u = 2.0: fLabel 26 px = 13 dp — no
+     * regression to the old 4.6 dp width-only bug), while the control
+     * geometry follows the physical width: uC = clamp(360/1024, 0.7,
+     * 1.0) = 0.7 — the floor binds (360/1024 = 0.35), which lands
+     * exactly on the -30% for the big controls: the 40 dp floors
+     * shrink to max(40 x 0.7, 24) = 28 dp and every control dimension
+     * scales by 0.7.
      */
     @Test
-    public void phonePortraitMeetsPhysicalMinimums() {
+    public void phonePortraitControlsScaleDown() {
         WidthPaint pPillTx = new WidthPaint();
         WidthPaint pTx = new WidthPaint();
         SettingsSections s = layout(720, 2.0f, pPillTx, pTx, ruIn());
 
-        assertEquals(2.0f, s.u, EPS);   // max(density, 720/1024)
-        // discriminating: the old width-only scale gave 13 * 0.703
+        assertEquals(2.0f, s.u, EPS);   // text scale: max(density, 0.703)
+        assertEquals(0.7f, s.uC, EPS);  // floor binds: 360/1024 < 0.7
+        // text sizes unchanged vs the K1 density path
         assertTrue("label must outgrow the old width-only size",
                 s.fLabel > 13f * (720f / 1024f));
-        // physical size of every glyph >= the reference-grid design
         assertTrue("fLabel physical dp", s.fLabel / 2.0f >= 13f);
         assertTrue("fTitle physical dp", s.fTitle / 2.0f >= 12f);
         assertEquals(26f, s.fLabel, EPS);
         assertEquals(24f, s.fTitle, EPS);
-        // touch floors: 40 dp physical on the controls
-        assertEquals(80f, s.inputH, EPS);
-        assertEquals(80f, s.pillH, EPS);
-        assertEquals(80f, s.sliderRowH, EPS);
-        assertTrue("inputH dp", s.inputH / 2.0f >= 40f);
-        assertTrue("pillH dp", s.pillH / 2.0f >= 40f);
-        assertTrue("sliderRowH dp", s.sliderRowH / 2.0f >= 40f);
-        // slider: thumb never below the design diameter, hit band >= 40 dp
-        assertEquals(20f, s.thumbR, EPS);
+        assertEquals(44f, s.titleH, EPS);
+        assertEquals(48f, s.statusH, EPS);
+        // big controls: reference floors x 0.7 = 28 dp, absolute 24 dp
+        // minimum respected (the design terms stay below: 34/30 x u x
+        // uC = 47.6/42 px < 56 px)
+        assertEquals(56f, s.inputH, EPS);
+        assertEquals(56f, s.pillH, EPS);
+        assertEquals(56f, s.sliderRowH, EPS);
+        assertTrue("inputH dp", s.inputH / 2.0f >= 24f);
+        assertTrue("pillH dp", s.pillH / 2.0f >= 24f);
+        assertTrue("sliderRowH dp", s.sliderRowH / 2.0f >= 24f);
+        // thumb + hit band shrink with the control; the band stays
+        // >= 24 dp and covers the thumb overhang
+        assertEquals(14f, s.thumbR, EPS);
         assertTrue("thumb physical diameter dp",
                 2f * s.thumbR / 2.0f >= 14f);
-        assertEquals(40f, s.sliderHitV, EPS);
-        assertTrue("slider band dp", 2f * s.sliderHitV / 2.0f >= 40f);
+        assertEquals(28f, s.sliderHitV, EPS);
+        assertTrue("slider band dp", 2f * s.sliderHitV / 2.0f >= 24f);
         assertTrue("band covers the thumb overhang",
                 s.sliderHitH >= s.thumbR);
-        assertEquals(48f, s.x0, EPS);
-        assertEquals(624f, s.innerW, EPS);
+        // page rhythm stays on the text scale; the card padding and the
+        // row gap are control geometry and carry uC
+        assertEquals(24f, s.margin, EPS);
+        assertEquals(20f, s.gap, EPS);
+        assertEquals(16.8f, s.pad, EPS);
+        assertEquals(11.2f, s.rowGap, EPS);
+        assertEquals(40.8f, s.x0, EPS);
+        assertEquals(638.4f, s.innerW, EPS);
     }
 
     /**
-     * The density-1 freeze: px == dp on a density-1 display, so the
-     * reference design stays authoritative there — the width ratio
-     * still scales (u >= w/1024, never below the old value), but the
-     * physical touch floors do not fire (their dp values would exceed
-     * the frozen design sizes, e.g. inputH 34 < 40).
+     * The density-1 case under variant A: px == dp on a density-1
+     * display, so the TEXT keeps the frozen reference design (u = 1,
+     * fLabel 13) — but the controls no longer copy it blindly: they
+     * follow the physical width in dp (uC = 720/1024 = 0.703, above
+     * the 0.7 floor). The touch floors stay inactive exactly as in K1
+     * (the density > 1 gate that keeps the pinned tablet design
+     * authoritative — its inputH is 34 px, below any physical floor).
      */
     @Test
-    public void densityOneKeepsDesignSizes() {
+    public void densityOneControlsFollowWidthDp() {
         WidthPaint pPillTx = new WidthPaint();
         WidthPaint pTx = new WidthPaint();
         SettingsSections s = layout(720, 1.0f, pPillTx, pTx, ruIn());
 
         assertEquals(1.0f, s.u, EPS);   // max(1, 0.703): the floor lifts
-        assertEquals(13f, s.fLabel, EPS);
-        assertEquals(34f, s.inputH, EPS);
-        assertEquals(30f, s.pillH, EPS);
-        assertEquals(30f, s.sliderRowH, EPS);
-        assertEquals(7f, s.thumbR, EPS);
-        assertEquals(12f, s.sliderHitV, EPS);
-        assertEquals(8f, s.sliderHitH, EPS);
+        assertEquals(720f / 1024f, s.uC, EPS);   // 0.703: above the floor
+        assertEquals(13f, s.fLabel, EPS);        // text frozen at design
+        assertEquals(23.90625f, s.inputH, EPS);  // 34 x 0.703125
+        assertEquals(21.09375f, s.pillH, EPS);  // 30 x 0.703125
+        assertEquals(21.09375f, s.sliderRowH, EPS);
+        assertEquals(4.921875f, s.thumbR, EPS);
+        assertEquals(8.4375f, s.sliderHitV, EPS);
+        assertEquals(5.625f, s.sliderHitH, EPS);
+    }
+
+    /**
+     * The clamp bounds of the control scale (the two tuning knobs): a
+     * hypothetical 512-dp-wide device sits below the floor (uC = 0.7 —
+     * the controls stop shrinking there and the touch targets stay
+     * >= 24 dp); a 1280-dp device sits above the cap (uC = 1.0 — the
+     * controls equal the K1 u-only values, wider screens keep the
+     * reference proportions).
+     */
+    @Test
+    public void controlScaleClampBounds() {
+        // 512 dp wide: 1024 px at density 2.0
+        SettingsSections narrow = layout(1024, 2.0f, new WidthPaint(),
+                new WidthPaint(), ruIn());
+        assertEquals(0.7f, narrow.uC, EPS);
+        assertEquals(56f, narrow.inputH, EPS);   // max(28, 24) x 2
+        assertEquals(56f, narrow.pillH, EPS);
+        assertEquals(56f, narrow.sliderRowH, EPS);
+        assertTrue("narrow inputH dp", narrow.inputH / 2.0f >= 24f);
+
+        // 1280 dp wide: 2560 px at density 2.0 — u = max(2, 2.5) = 2.5
+        SettingsSections wide = layout(2560, 2.0f, new WidthPaint(),
+                new WidthPaint(), ruIn());
+        assertEquals(1.0f, wide.uC, EPS);
+        assertEquals(2.5f, wide.u, EPS);
+        assertEquals(85f, wide.inputH, EPS);   // 34 x 2.5 design dominates
+        assertEquals(80f, wide.pillH, EPS);    // floor max(40, 24) x 2
+        assertEquals(80f, wide.sliderRowH, EPS);
+        assertEquals(20f, wide.thumbR, EPS);
+        assertEquals(40f, wide.sliderHitV, EPS);
+    }
+
+    /**
+     * Landscape sanity (the reduction must never misfire): the same
+     * phone rotated — 1440 px wide at density 2.0 — gives uC = 720/1024
+     * = 0.703, between the floor and the cap: the controls follow the
+     * wider physical screen proportionally, the text stays at the K1
+     * scale and every target stays >= 24 dp. No separate portrait gate
+     * exists: the formula degrades to uC = 1.0 as the screen approaches
+     * the 1024-dp reference width (the landscape tablet).
+     */
+    @Test
+    public void phoneLandscapeScalesProportionally() {
+        WidthPaint pPillTx = new WidthPaint();
+        WidthPaint pTx = new WidthPaint();
+        SettingsSections s = layout(1440, 2.0f, pPillTx, pTx, ruIn());
+
+        assertEquals(720f / 1024f, s.uC, EPS);   // 0.703125
+        assertEquals(2.0f, s.u, EPS);            // max(2, 1.40625)
+        assertEquals(26f, s.fLabel, EPS);        // text unchanged
+        assertEquals(24f, s.fTitle, EPS);
+        // floor = max(40 x 0.703125, 24) x 2 = 56.25 px = 28.125 dp;
+        // the design terms (34 x 2 x 0.703 = 47.8 px) stay below it
+        assertEquals(56.25f, s.inputH, EPS);
+        assertEquals(56.25f, s.pillH, EPS);
+        assertEquals(56.25f, s.sliderRowH, EPS);
+        assertTrue("inputH dp", s.inputH / 2.0f >= 24f);
+        assertEquals(14.0625f, s.thumbR, EPS);   // max(9.84, 14.06)
+        assertEquals(28.125f, s.sliderHitV, EPS);
+        assertTrue("slider band dp", 2f * s.sliderHitV / 2.0f >= 24f);
     }
 
     // ---------------------------------------------------- no overflow
@@ -452,8 +541,10 @@ public class SettingsSectionsTest {
             if (sameLine) {
                 float labelW = p.measureText(ROW_LABELS[r], 0,
                         ROW_LABELS[r].length());
+                // the single-line gutter is control geometry: 12 x u x
+                // uC (variant A), the same number pillRow resolved
                 assertTrue(tag + " row " + r + " label clears the pills",
-                        s.x0 + labelW + 12f * s.u <= s.rect(ids[0]).x
+                        s.x0 + labelW + 12f * s.u * s.uC <= s.rect(ids[0]).x
                                 + EPS);
             } else {
                 stacked++;

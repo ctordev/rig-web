@@ -17,14 +17,24 @@ import org.rigweb.kiosk.ui.ScreenFonts;
  * path); onDraw and the touch hit-test read the same cache. Allocation
  * happens once per width here, never in the draw path. API ≤ 19.
  *
- * <p>Scale (user report 2026-12-25, phone portrait): the body scale is
+ * <p>Scale (user report 2026-12-25, phone portrait; variant A of the
+ * 2026-12-25 user decision — dpi-proportional controls first, the
+ * explicit -30% variant deferred): two scales. The TEXT scale is
  * density-normalised — {@code u = max(density, w/1024)} — so every
- * glyph renders at least at its reference-grid physical (dp) size, the
- * controls carry 40 dp touch floors wherever the density floor is
- * active, and fixed-count pill rows whose group no longer fits beside
- * their label stack (label on its own line, pills wrap below) instead
- * of overflowing the card. The resolved constants are public fields:
- * the draw path reads them and never re-derives sizes from {@code u}.
+ * glyph renders at least at its reference-grid physical (dp) size (the
+ * K1 legibility floor). The CONTROL geometry follows the physical
+ * screen width in dp — {@code uC = clamp((w/density)/1024,
+ * CONTROL_FLOOR, 1)} — because {@code w/density} IS the dpi-aware
+ * px-to-dp conversion (density = dpi/160): a 360-dp phone screen
+ * renders the controls at 0.7 of the reference physical size (the
+ * -30% for the big controls, the floor binding), a 1024-dp tablet at
+ * 1.0 (identity pinned by SettingsSectionsTest). The touch floors
+ * scale with {@code uC} but keep an absolute 24 dp minimum, and
+ * fixed-count pill rows whose group no longer fits beside their label
+ * stack (label on its own line, pills wrap below) instead of
+ * overflowing the card. The resolved constants are public fields: the
+ * draw path reads them and never re-derives sizes from {@code u} or
+ * {@code uC}.
  */
 public final class SettingsSections {
 
@@ -104,6 +114,22 @@ public final class SettingsSections {
      *  checkmarks); measured with the prefix so the pill widths stay
      *  stable across toggles. */
     public static final String CHECK_PREFIX = "✓ ";
+
+    /** Control-scale floor (variant A, user decision 2026-12-25): the
+     *  proportional control scale never drops below this fraction of
+     *  the reference grid. On the 360-dp phones 360/1024 = 0.35 binds
+     *  to it — which is exactly the -30% for the big controls the user
+     *  asked for (the two variants converge at 0.7 on 360-dp devices).
+     *  The floor and the 1024-dp reference are the two tuning knobs if
+     *  the user later wants a stronger/weaker reduction. */
+    public static final float CONTROL_FLOOR = 0.7f;
+
+    /** Absolute touch-target minimum (the WCAG minimum target size):
+     *  the 40 dp floors scale with the control scale but never below
+     *  this — the trade-off the user accepted with the -30% request:
+     *  the biggest controls land at 40 x 0.7 = 28 dp on the reference
+     *  phones, still tappable. The reference path keeps its 40 dp. */
+    public static final float TOUCH_MIN_DP = 24f;
 
     /** One resolved rectangle; filled in computeLayout, read in onDraw. */
     public static final class Rect4 {
@@ -197,6 +223,11 @@ public final class SettingsSections {
     // (SettingsInput) read these fields and never re-derive sizes from
     // u or the raw width (drift hazard, user report 2026-12-25)
     public float u;
+    /** Control scale (variant A): clamp((w/density)/1024, CONTROL_FLOOR,
+     *  1) — the dpi-proportional fraction of the reference grid the
+     *  control geometry carries. Resolved in computeLayout; the draw
+     *  path reads the resolved constants, never uC itself. */
+    public float uC;
     public float fTitle;
     public float fLabel;
     public float x0;
@@ -261,12 +292,12 @@ public final class SettingsSections {
      */
     public void computeLayout(int w, float density, Paint pPillTx, Paint pTx,
                               In in) {
-        // Scale (user report 2026-12-25, phone portrait): the reference
-        // grid is 1024x600 at density 1.0, where design px == dp. The
-        // old width-only u = w/1024 shrank every glyph below physical
-        // legibility on a portrait phone (720 px at density 2.0 gave
-        // u=0.70 — a 13 px label at 4.6 dp). The scale is now the
-        // LARGER of the density — the physical floor: design px x
+        // Text scale (K1, user report 2026-12-25, phone portrait): the
+        // reference grid is 1024x600 at density 1.0, where design px ==
+        // dp. The old width-only u = w/1024 shrank every glyph below
+        // physical legibility on a portrait phone (720 px at density
+        // 2.0 gave u=0.70 — a 13 px label at 4.6 dp). The text scale is
+        // the LARGER of the density — the physical floor: design px x
         // density keeps every glyph at its reference-grid dp size on
         // any display — and the width ratio (the reference proportion
         // on wider screens). It never shrinks a layout: on the
@@ -276,43 +307,66 @@ public final class SettingsSections {
         u = Math.max(density, w / 1024f);
         fTitle = 12f * u;
         fLabel = 13f * u;
-        // Physical touch floors (Material's 40 dp minimum) apply
-        // wherever the density floor lifts the layout off the reference
-        // grid. On a density-1 display px == dp and the reference
-        // design stays frozen (the 1024x600@160 AVD regression guard
-        // pins it — its inputH is 34 px), so the floor is inactive
-        // there; on phones the controls meet 40 dp even where the width
-        // ratio alone would shrink them below it.
+        // Control scale (variant A, user decision 2026-12-25 — dpi-
+        // proportional controls first, the explicit -30% variant
+        // deferred): the control geometry follows the PHYSICAL screen
+        // width in dp instead of copying the tablet's physical sizes
+        // through the density floor. w/density IS the dpi-aware
+        // conversion (density = dpi/160), so
+        // uC = clamp((w/density)/1024, CONTROL_FLOOR, 1): the 1024-dp
+        // reference grid (SM-T210: 1024 px at density 1.0) gives uC =
+        // 1.0 — the tablet identity stays bit-identical — while a
+        // 360-dp phone screen gives 360/1024 = 0.35, clamped up to
+        // CONTROL_FLOOR = 0.7: exactly the -30% for the big controls
+        // (the two variants converge at 0.7 on 360-dp devices; the
+        // floor and the 1024 reference are the tuning knobs). uC never
+        // exceeds 1.0 — wider screens keep the reference proportions —
+        // and never drops below the floor.
+        uC = Math.min(Math.max(w / density / 1024f, CONTROL_FLOOR), 1f);
+        // Touch floors: the K1 40 dp floors scale WITH the controls
+        // (40 x uC) but keep an ABSOLUTE minimum of TOUCH_MIN_DP (the
+        // WCAG minimum target size) — the trade-off the user accepted
+        // with the -30% request: on the reference phones the biggest
+        // controls land at 40 x 0.7 = 28 dp, still tappable. The floors
+        // stay gated on density > 1 exactly as in K1: on a density-1
+        // display px == dp and the reference design stays authoritative
+        // (the pinned tablet test keeps inputH at 34 px, below any
+        // physical floor); on phones the floors lift the controls.
         float touch = density > 1f ? density : 0f;
+        float touchFloor = Math.max(40f * uC, TOUCH_MIN_DP) * touch;
+        // Page rhythm (margins, gaps, text bands) stays on the text
+        // scale; the control geometry (card padding, row gaps, control
+        // heights, thumb and hit band) carries uC.
         margin = 12f * u;
         gap = 10f * u;
-        pad = 12f * u;
+        pad = 12f * u * uC;
         titleH = 22f * u;
-        inputH = Math.max(34f * u, 40f * touch);
+        inputH = Math.max(34f * u * uC, touchFloor);
         pPillTx.setTextSize(fLabel);
         pPillTx.setTypeface(ScreenFonts.bold());
-        pillH = Math.max(Math.max(30f * u,
-                Draw.chipH(pPillTx, Math.max(3f * u, 3f), 0f)), 40f * touch);
-        rowGap = 8f * u;
+        pillH = Math.max(Math.max(30f * u * uC,
+                Draw.chipH(pPillTx, Math.max(3f * u, 3f), 0f)), touchFloor);
+        rowGap = 8f * u * uC;
         statusH = 24f * u;
-        sliderRowH = Math.max(30f * u, 40f * touch);
+        sliderRowH = Math.max(30f * u * uC, touchFloor);
         cardR = 10f * u;
         borderW = 1f * u;
         slotR = 8f * u;
         statusDotR = 3f * u;
         statusTextGap = 12f * u;
         pollLabelGap = 10f * u;
-        sliderTrackH = 5f * u;
-        thumbR = Math.max(7f * u, 10f * touch);
-        thumbRingW = 2f * u;
-        // slider hit band: the vertical half covers the 40 dp row; the
-        // horizontal slack never falls inside the thumb overhang
-        sliderHitV = Math.max(12f * u, 20f * touch);
-        sliderHitH = Math.max(8f * u, thumbR);
+        sliderTrackH = 5f * u * uC;
+        thumbR = Math.max(7f * u * uC, 10f * uC * touch);
+        thumbRingW = 2f * u * uC;
+        // slider hit band: the vertical half covers the reduced row;
+        // the horizontal slack never falls inside the thumb overhang
+        sliderHitV = Math.max(12f * u * uC, 20f * uC * touch);
+        sliderHitH = Math.max(8f * u * uC, thumbR);
         labelRowH = 1.4f * fLabel;
         // label-to-pill gutter of a single-line row (the slider row's
-        // label gutter — one rhythm for every labelled row)
-        float labelGutter = 12f * u;
+        // label gutter — one rhythm for every labelled row); the gutter
+        // is control geometry, so it carries uC
+        float labelGutter = 12f * u * uC;
         x0 = margin + pad;
         innerW = w - 2f * x0;
         pTx.setTypeface(ScreenFonts.regular());
@@ -589,8 +643,11 @@ public final class SettingsSections {
 
     private float pillWidth(Paint pPillTx, CharSequence s) {
         // +2u rule (user decision 2026-12-20): 10u padding per side plus
-        // one extra unit, so pill text keeps clear of the pill edge
-        return pPillTx.measureText(s, 0, s.length()) + 20f * u + 2f * u;
+        // one extra unit, so pill text keeps clear of the pill edge.
+        // The padding is control geometry (variant A): it carries uC
+        // like the control heights; the text itself stays at the text
+        // scale u, so the glyphs never shrink.
+        return pPillTx.measureText(s, 0, s.length()) + 22f * u * uC;
     }
 
     /**

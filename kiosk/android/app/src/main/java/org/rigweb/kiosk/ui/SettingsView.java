@@ -574,9 +574,11 @@ public class SettingsView extends FrameLayout
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         int w = MeasureSpec.getSize(widthSpec);
-        // the density normalises the settings scale (computeLayout):
-        // design px x density keeps every glyph at its reference-grid
-        // physical size on any display (user report 2026-12-25)
+        // two scales inside computeLayout (user report 2026-12-25):
+        // the density normalises the TEXT (design px x density keeps
+        // every glyph at its reference-grid physical size), the control
+        // geometry follows the physical screen width in dp (variant A,
+        // dpi-proportional controls)
         sections.computeLayout(w,
                 getResources().getDisplayMetrics().density, pPillTx, pTx,
                 in);
