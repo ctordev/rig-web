@@ -52,7 +52,41 @@ public final class SettingsSections {
     public static final int ID_IDIM_2 = 26;
     public static final int ID_IDIM_3 = 27;
     public static final int ID_IDIM_4 = 28;
-    public static final int ID_COUNT = 29;
+    /** Orientation row pills (user request 2026-12-23): auto / landscape
+     *  / portrait; the picked value carries the accent tint. */
+    public static final int ID_ORIENT_AUTO = 29;
+    public static final int ID_ORIENT_LANDSCAPE = 30;
+    public static final int ID_ORIENT_PORTRAIT = 31;
+    /** Safe-edge margin row pills (user request 2026-12-23): the quint
+     *  picks Prefs.SAFE_MARGIN_CHOICES_DP[idx] (0 = off). */
+    public static final int ID_SAFE_0 = 32;
+    public static final int ID_SAFE_1 = 33;
+    public static final int ID_SAFE_2 = 34;
+    public static final int ID_SAFE_3 = 35;
+    public static final int ID_SAFE_4 = 36;
+    /** Safe-edge sides row pills (user request 2026-12-23, POCO C51):
+     *  four independent check pills, each toggles one Prefs.SIDE_* bit —
+     *  the margin applies only to the checked sides. */
+    public static final int ID_SAFE_TOP = 37;
+    public static final int ID_SAFE_BOTTOM = 38;
+    public static final int ID_SAFE_LEFT = 39;
+    public static final int ID_SAFE_RIGHT = 40;
+    /** Second landscape direction (user request 2026-12-23): the
+     *  orientation row offers auto plus the four forced directions —
+     *  both landscape and both portrait (the cable side on a mounted
+     *  phone is a choice in both axes). */
+    public static final int ID_ORIENT_LANDSCAPE_REV = 41;
+    public static final int ID_ORIENT_PORTRAIT_REV = 42;
+    /** Update row pill (user decision 2026-12-23): «проверить и
+     *  установить» — a manual check that opens the installer when the
+     *  user-mode path has an update. */
+    public static final int ID_UPDATE = 43;
+    public static final int ID_COUNT = 44;
+
+    /** Checkmark prefix of an enabled side pill (the user asked for
+     *  «галочками»); measured with the prefix so the pill widths stay
+     *  stable across toggles. */
+    public static final String CHECK_PREFIX = "✓ ";
 
     /** One resolved rectangle; filled in computeLayout, read in onDraw. */
     public static final class Rect4 {
@@ -91,8 +125,25 @@ public final class SettingsSections {
         public CharSequence sIdim2;
         public CharSequence sIdim3;
         public CharSequence sIdim4;
+        public CharSequence sOrient0;
+        public CharSequence sOrient1;
+        public CharSequence sOrient2;
+        public CharSequence sOrient3;
+        public CharSequence sOrient4;
+        public CharSequence sSafe0;
+        public CharSequence sSafe1;
+        public CharSequence sSafe2;
+        public CharSequence sSafe3;
+        public CharSequence sSafe4;
+        public CharSequence sSidesLabel;
+        public CharSequence sSide0;
+        public CharSequence sSide1;
+        public CharSequence sSide2;
+        public CharSequence sSide3;
         public CharSequence sSave;
         public CharSequence sOpenWifi;
+        /** Update row pill label (manual check + install). */
+        public CharSequence sUpdateCheck;
         public CharSequence sKioskEnable;
         public CharSequence sKioskExit;
         public boolean kioskActive;
@@ -116,6 +167,8 @@ public final class SettingsSections {
     public float kioskRowY;
     public float buildRowY;
     public float verRowY;
+    /** Update row top (status text left, check pill right). */
+    public float updRowY;
     public int sectionCount;
     public int contentH;
 
@@ -185,6 +238,29 @@ public final class SettingsSections {
                         Math.max(pillWidth(pPillTx, in.sIdim2),
                                 Math.max(pillWidth(pPillTx, in.sIdim3),
                                         pillWidth(pPillTx, in.sIdim4)))));
+        // orientation row (user request 2026-12-23): uniform pill width =
+        // the widest of the five choices (auto + the four forced
+        // directions, the 180° pair per axis for the cable side)
+        float orientW = Math.max(pillWidth(pPillTx, in.sOrient0),
+                Math.max(pillWidth(pPillTx, in.sOrient1),
+                        Math.max(pillWidth(pPillTx, in.sOrient2),
+                                Math.max(pillWidth(pPillTx, in.sOrient3),
+                                        pillWidth(pPillTx, in.sOrient4)))));
+        // safe-edge margin row (user request 2026-12-23): uniform pill
+        // width = the widest of the five dp labels (Выкл / 12 / 24 / 36 / 48)
+        float safeW = Math.max(pillWidth(pPillTx, in.sSafe0),
+                Math.max(pillWidth(pPillTx, in.sSafe1),
+                        Math.max(pillWidth(pPillTx, in.sSafe2),
+                                Math.max(pillWidth(pPillTx, in.sSafe3),
+                                        pillWidth(pPillTx, in.sSafe4)))));
+        // safe-edge sides row (user request 2026-12-23): uniform pill
+        // width = the widest of the four side labels WITH the check
+        // prefix, so toggling a pill never shifts its neighbours
+        float sideW = Math.max(pillWidth(pPillTx, CHECK_PREFIX + in.sSide0),
+                Math.max(pillWidth(pPillTx, CHECK_PREFIX + in.sSide1),
+                        Math.max(pillWidth(pPillTx, CHECK_PREFIX + in.sSide2),
+                                pillWidth(pPillTx, CHECK_PREFIX
+                                        + in.sSide3))));
 
         int n = 0;
         float y = margin;
@@ -214,8 +290,11 @@ public final class SettingsSections {
         // ----------------------------------------------------- display card
         // rows: brightness slider, theme pair, language pair (E-2),
         // chart-window trio, screen-off quint, engine-idle dim pair,
-        // engine-idle dim level quint (user request 2026-12-23)
+        // engine-idle dim level quint (user request 2026-12-23),
+        // orientation trio, safe-edge sides quart and safe-edge quint
+        // (user request 2026-12-23) — nine pill rows under the slider
         h = pad + titleH + sliderRowH + rowGap + pillH + rowGap + pillH
+                + rowGap + pillH + rowGap + pillH + rowGap + pillH
                 + rowGap + pillH + rowGap + pillH + rowGap + pillH
                 + rowGap + pillH + pad;
         cardTop[n] = y;
@@ -270,6 +349,43 @@ public final class SettingsSections {
         setRect(ID_IDIM_3, x0 + innerW - 2f * dimW - 8f * u, ry,
                 dimW, pillH);
         setRect(ID_IDIM_4, x0 + innerW - dimW, ry, dimW, pillH);
+        ry += pillH + rowGap;
+        // orientation row (user request 2026-12-23): five pills like the
+        // chart-window row; the picked orientation carries the accent
+        // tint
+        setRect(ID_ORIENT_AUTO, x0 + innerW - 5f * orientW - 4f * 8f * u,
+                ry, orientW, pillH);
+        setRect(ID_ORIENT_LANDSCAPE, x0 + innerW - 4f * orientW
+                - 3f * 8f * u, ry, orientW, pillH);
+        setRect(ID_ORIENT_LANDSCAPE_REV, x0 + innerW - 3f * orientW
+                - 2f * 8f * u, ry, orientW, pillH);
+        setRect(ID_ORIENT_PORTRAIT, x0 + innerW - 2f * orientW
+                - 8f * u, ry, orientW, pillH);
+        setRect(ID_ORIENT_PORTRAIT_REV, x0 + innerW - orientW, ry, orientW,
+                pillH);
+        ry += pillH + rowGap;
+        // safe-edge sides row (user request 2026-12-23): four check
+        // pills like the other right-aligned groups; the enabled sides
+        // carry the accent tint and the ✓ prefix (drawn below)
+        setRect(ID_SAFE_TOP, x0 + innerW - 4f * sideW - 3f * 8f * u, ry,
+                sideW, pillH);
+        setRect(ID_SAFE_BOTTOM, x0 + innerW - 3f * sideW - 2f * 8f * u,
+                ry, sideW, pillH);
+        setRect(ID_SAFE_LEFT, x0 + innerW - 2f * sideW - 8f * u, ry,
+                sideW, pillH);
+        setRect(ID_SAFE_RIGHT, x0 + innerW - sideW, ry, sideW, pillH);
+        ry += pillH + rowGap;
+        // safe-edge margin row (user request 2026-12-23): five pills like
+        // the screen-off row; the picked margin carries the accent tint
+        setRect(ID_SAFE_0, x0 + innerW - 5f * safeW - 4f * 8f * u, ry,
+                safeW, pillH);
+        setRect(ID_SAFE_1, x0 + innerW - 4f * safeW - 3f * 8f * u, ry,
+                safeW, pillH);
+        setRect(ID_SAFE_2, x0 + innerW - 3f * safeW - 2f * 8f * u, ry,
+                safeW, pillH);
+        setRect(ID_SAFE_3, x0 + innerW - 2f * safeW - 8f * u, ry, safeW,
+                pillH);
+        setRect(ID_SAFE_4, x0 + innerW - safeW, ry, safeW, pillH);
         n++;
         y += h + gap;
 
@@ -322,11 +438,16 @@ public final class SettingsSections {
         y += h + gap;
 
         // ------------------------------------------------------ about card
-        h = pad + titleH + statusH + rowGap + statusH + pad;
+        // rows: build, app version and the update row (user decision
+        // 2026-12-23): status text left, the manual check pill right
+        float updW = pillWidth(pPillTx, in.sUpdateCheck);
+        h = pad + titleH + statusH + rowGap + statusH + rowGap + pillH + pad;
         cardTop[n] = y;
         cardH[n] = h;
         buildRowY = y + pad + titleH;
         verRowY = buildRowY + statusH + rowGap;
+        updRowY = verRowY + statusH + rowGap;
+        setRect(ID_UPDATE, x0 + innerW - updW, updRowY, updW, pillH);
         n++;
         y += h + gap;
 

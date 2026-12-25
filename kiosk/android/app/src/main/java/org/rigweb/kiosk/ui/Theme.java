@@ -175,10 +175,15 @@ public final class Theme {
 
     /**
      * Default palette — styles.css :root (dark); the soft tints are the
-     * rgba(hue, alpha) values precomputed over the dark surface.
+     * rgba(hue, alpha) values precomputed over the dark surface. The
+     * screen background diverges from the web --bg (#0E1113): pure
+     * black, user decision 2026-12-24 (the kiosk is a wall display;
+     * the raised panels stay on their own surface). themes.xml mirrors
+     * both values (its windowBackground flashes before the first canvas
+     * draw).
      */
     public static final Theme DARK = new Theme(
-            0xFF0E1113, 0xFF161A1D, 0xFF1D2226, 0xFF2A3036, 0xFF22272C,
+            0xFF000000, 0xFF161A1D, 0xFF1D2226, 0xFF2A3036, 0xFF22272C,
             0xFF24282C,
             0xFFEEF1F3, 0xFFC7CDD3, 0xFF8E979F,
             0xFF34D399, 0xFF4ADE80, 0x1F34D399,

@@ -9,6 +9,7 @@ import android.os.Bundle;
 import android.text.InputType;
 import android.view.KeyEvent;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import org.rigweb.kiosk.net.HistoryPoint;
@@ -39,6 +40,10 @@ import org.rigweb.kiosk.ui.StrataActivity;
  */
 public class KioskActivity extends Activity {
 
+    /** The window root: MonitorView is a canvas view (padding alone would
+     *  not shrink its drawing), so the safe-edge padding lives on this
+     *  wrapper and the dashboard measures inside it. */
+    private FrameLayout root;
     private MonitorView monitorView;
     private ScreenPolicy screenPolicy;
     private UpdateClient updater;
@@ -68,8 +73,16 @@ public class KioskActivity extends Activity {
         UiCompat.setShowWhenLocked(this);
 
         monitorView = new MonitorView(this);
-        setContentView(monitorView);
+        root = new FrameLayout(this);
+        root.addView(monitorView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
         UiCompat.enterImmersive(this);
+        // Forced orientation and safe edges (user request 2026-12-23).
+        UiCompat.applyOrientation(this, Prefs.orientation(this));
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
+                Prefs.safeSides(this));
 
         monitorView.setNavListener(new MonitorView.NavListener() {
             @Override
@@ -120,7 +133,7 @@ public class KioskActivity extends Activity {
         });
 
         screenPolicy = new ScreenPolicy(this);
-        updater = new UpdateClient(this);
+        updater = UpdateClient.get(this);
         wifiMonitor = new WifiMonitor();
         wifiMonitor.setListener(new WifiMonitor.Listener() {
             @Override
@@ -215,6 +228,10 @@ public class KioskActivity extends Activity {
         monitorView.setThemeMode(Prefs.theme(this));
         monitorView.setWindowIndex(Prefs.chartWindow(this));
         UiCompat.applyBrightness(this, Prefs.brightness(this));
+        // Orientation and safe edges may have changed in Settings.
+        UiCompat.applyOrientation(this, Prefs.orientation(this));
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
+                Prefs.safeSides(this));
         screenPolicy.setVisible(true);
         updater.start();
         registerWifiMonitor();

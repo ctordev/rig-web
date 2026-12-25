@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
 
+import org.rigweb.kiosk.UiCompat;
+
 import java.io.FileInputStream;
 import java.io.IOException;
 
@@ -25,9 +27,12 @@ import java.io.IOException;
  *
  * Current source: sysfs (battery/current_now, sec-fuelgauge/current_now,
  * battery/current_avg — mA on this board; a driver reporting µA is
- * normalized by magnitude). There is no public EXTRA_CURRENT_NOW constant
- * in the SDK, and the user spec degrades to status/level (no current
- * figure) when no node is readable.
+ * normalized by magnitude). Modern platforms seal sysfs away from
+ * untrusted apps (the POCO C51 SELinux policy denies
+ * /sys/class/power_supply), so when no node reads, the official
+ * BatteryManager.getIntProperty(BATTERY_PROPERTY_CURRENT_NOW) takes
+ * over (nanoamperes, gauge sign). The user spec degrades to
+ * status/level (no current figure) when neither source answers.
  *
  * ACTION_BATTERY_CHANGED is a sticky broadcast — registering on API 19
  * yields the current state immediately, and runtime registration keeps
@@ -39,10 +44,14 @@ import java.io.IOException;
  * value (user bug 2026-12-21: «разряд на планшете отображён -71 ма» while
  * sysfs read -583..-671) and the level at the last broadcast percent
  * (same day: «Показывает долгое время ровно 100» while the gauge drained
- * 98 -> 97 within 30 s). {@link #refresh()} re-reads the sysfs current
- * AND the sysfs capacity node on every MonitorView tick (10 Hz full /
- * 5 Hz eco); the receiver keeps owning the status hint. Like the
- * receiver, refresh() runs on the main thread.
+ * 98 -> 97 within 30 s). {@link #refreshAsync()} re-reads the sysfs
+ * current AND the sysfs capacity node on every MonitorView tick
+ * (10 Hz full / 5 Hz eco); the receiver keeps owning the status hint.
+ * The re-read runs on a single daemon worker (kiosk-perf iteration 2),
+ * so the main thread never blocks on the gauge: the reads cost <0.1 ms
+ * on the SM-T210 but a fuel-gauge node can stall for tens of ms on
+ * other boards. Results publish through the volatile fields below, at
+ * most one tick stale.
  */
 public final class BatteryMonitor extends BroadcastReceiver {
 
@@ -70,13 +79,21 @@ public final class BatteryMonitor extends BroadcastReceiver {
     /** No current reading available. */
     public static final int NO_CURRENT = Integer.MIN_VALUE;
 
-    /** -1 until the first reading arrived (the strip shows a dash). */
-    private int levelPct = -1;
-    /** +1 charging, -1 discharging, 0 unknown (raw sign, status fallback). */
-    private int dir;
-    /** Signed mA in display convention (valid when hasCurrent()). */
-    private int currentMa;
-    private boolean hasCurrent;
+    /** -1 until the first reading arrived (the strip shows a dash).
+     *  Volatile: written by the refresh worker (and the receiver), read
+     *  by the main thread. */
+    private volatile int levelPct = -1;
+    /** +1 charging, -1 discharging, 0 unknown (raw sign, status fallback).
+     *  Volatile: written by the refresh worker (and the receiver), read
+     *  by the main thread. */
+    private volatile int dir;
+    /** Signed mA in display convention (valid when hasCurrent()).
+     *  Volatile: written by the refresh worker (and the receiver), read
+     *  by the main thread. */
+    private volatile int currentMa;
+    /** Volatile: written by the refresh worker (and the receiver), read
+     *  by the main thread. */
+    private volatile boolean hasCurrent;
     private boolean registered;
     /** Index of the first sysfs node that read OK; -1 = none yet. */
     private int currentPathIdx = -1;
@@ -87,9 +104,22 @@ public final class BatteryMonitor extends BroadcastReceiver {
     /** The node table refresh() reads: the sysfs table in production,
      *  swappable for unit tests via {@link #setCurrentPaths}. */
     private String[] currentPaths = CURRENT_PATHS;
+    /** Official gauge handle for platforms where sysfs is denied
+     *  (captured at {@link #register}); null until registered. */
+    private BatteryManager batteryManager;
     /** The level node refresh() reads: swappable for unit tests via
      *  {@link #setLevelPath}; the default is the sysfs capacity node. */
     private String levelPath = LEVEL_PATH;
+
+    /** The single daemon worker behind {@link #refreshAsync()}: created
+     *  lazily on the first async request and reused afterwards; null
+     *  while uncreated or after a failed creation. */
+    private Thread refreshWorker;
+    /** Guard for refreshWorker / refreshPending. */
+    private final Object refreshLock = new Object();
+    /** True while a re-read is queued or in flight; the worker parks on
+     *  refreshLock while false. Guarded by refreshLock. */
+    private boolean refreshPending;
 
     /** Current charge percent (0..100), or -1 when unknown. */
     public int levelPct() {
@@ -151,6 +181,8 @@ public final class BatteryMonitor extends BroadcastReceiver {
         return a >= UA_THRESHOLD ? raw / 1000 : raw;
     }
 
+
+
     /** Discharge turns red below this level (user decision 2026-12-20:
      *  «при разряде вернём янтарный, красный будет при батарее ниже
      *  30 процентов»); at or above it discharge shows amber. */
@@ -178,8 +210,8 @@ public final class BatteryMonitor extends BroadcastReceiver {
      * разряде ниже 30 процентов»). The sticky ACTION_BATTERY_CHANGED
      * broadcast re-evaluates this on every level/plug change, and since
      * the 2026-12-21 fix the MonitorView glide ticker also re-reads the
-     * current and the level via {@link #refresh()} on every tick, so the
-     * direction and the level follow the gauge between broadcasts;
+     * current and the level via {@link #refreshAsync()} on every tick, so
+     * the direction and the level follow the gauge between broadcasts;
      * callers that poll it per tick
      * switch back to full smoothness immediately — no listener.
      */
@@ -197,6 +229,7 @@ public final class BatteryMonitor extends BroadcastReceiver {
             return;
         }
         registered = true;
+        batteryManager = UiCompat.batteryManager(context);
         Intent sticky = context.registerReceiver(this,
                 new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         if (sticky != null) {
@@ -229,11 +262,78 @@ public final class BatteryMonitor extends BroadcastReceiver {
         hintDir = statusHintOf(status, plugged);
 
         int raw = readSysfsCurrentMa();
+        if (raw == NO_CURRENT) {
+            raw = readManagerCurrentMa();
+        }
         hasCurrent = raw != NO_CURRENT;
         currentMa = hasCurrent ? raw : 0;
         // the raw sign is the direction truth; the status hint only covers
         // the no-reading / zero-reading case
         dir = hasCurrent && raw != 0 ? dirOfRaw(raw) : hintDir;
+    }
+
+    /**
+     * Ticker entry point (kiosk-perf iteration 2): runs {@link #refresh()}
+     * on a single daemon worker instead of the caller's thread, so the
+     * 10 Hz chart tick does no file I/O on the main thread. The worker is
+     * created lazily on the first call and reused afterwards; requests
+     * arriving while one re-read is in flight coalesce into a single
+     * pending re-read. If the worker cannot be started (thread creation
+     * failure), this degrades to a synchronous {@link #refresh()} on the
+     * caller's thread so the values still update.
+     *
+     * Published results land in the volatile fields; the main thread may
+     * observe them up to one tick stale — invisible at 10 Hz.
+     */
+    public void refreshAsync() {
+        Thread worker;
+        synchronized (refreshLock) {
+            worker = refreshWorker;
+            if (worker == null) {
+                try {
+                    worker = new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            refreshWorkerLoop();
+                        }
+                    }, "battery-refresh");
+                    worker.setDaemon(true);
+                    worker.start();
+                    refreshWorker = worker;
+                } catch (Throwable t) {
+                    // creation failed (typically OutOfMemoryError): fall
+                    // back below instead of losing the re-read
+                    worker = null;
+                }
+            }
+            if (worker != null) {
+                refreshPending = true;
+                refreshLock.notifyAll();
+            }
+        }
+        if (worker == null) {
+            refresh();
+        }
+    }
+
+    /** The refresh worker body: parks on refreshLock until a request is
+     *  queued, then runs one synchronous {@link #refresh()} per request.
+     *  Daemon thread: it never outlives the process. */
+    private void refreshWorkerLoop() {
+        while (true) {
+            synchronized (refreshLock) {
+                while (!refreshPending) {
+                    try {
+                        refreshLock.wait();
+                    } catch (InterruptedException e) {
+                        return;   // nothing interrupts it in practice
+                    }
+                }
+                refreshPending = false;
+            }
+            // the sysfs reads happen here, off the main thread
+            refresh();
+        }
     }
 
     /**
@@ -243,20 +343,28 @@ public final class BatteryMonitor extends BroadcastReceiver {
      * events, so the broadcast-only reading froze the mA text at the last
      * broadcast value — «разряд на планшете отображён -71 ма» while sysfs
      * read -583..-671 — and the level percent at 100 while the gauge
-     * drained to 97-98). The MonitorView glide ticker calls this once per
-     * tick (10 Hz full / 5 Hz eco): two small file reads per call, with
-     * the allocation kept out of onDraw.
+     * drained to 97-98). The MonitorView glide ticker calls
+     * {@link #refreshAsync()} once per tick (10 Hz full / 5 Hz eco),
+     * which runs this method on the battery-refresh daemon worker: two
+     * small file reads per call, off the main thread, with the allocation
+     * kept out of onDraw.
      *
      * Rules mirror update(): a zero current reading keeps currentMa = 0
      * and takes the direction from the last broadcast hint; an unreadable
      * node keeps the last known value (no dash flicker, no level jump)
      * until the next successful read or broadcast corrects it. The two
      * reads are independent: a dead current node must not block the level
-     * update. The status hint stays broadcast-owned. Main thread only,
-     * like the receiver.
+     * update. The status hint stays broadcast-owned. This method stays
+     * synchronous and public: production goes through
+     * {@link #refreshAsync()}, while the JVM unit tests call it directly
+     * with swapped-in temp paths; the result fields are volatile, so a
+     * write from the worker or the receiver is visible to the reader.
      */
     public void refresh() {
         int raw = readSysfsCurrentMa();
+        if (raw == NO_CURRENT) {
+            raw = readManagerCurrentMa();
+        }
         if (raw != NO_CURRENT) {
             hasCurrent = true;
             currentMa = raw;
@@ -298,6 +406,19 @@ public final class BatteryMonitor extends BroadcastReceiver {
             }
         }
         return NO_CURRENT;
+    }
+
+    /**
+     * Official gauge current for platforms where sysfs is denied
+     * (user report 2026-12-23: the tablet shows the pack current from
+     * sysfs while the POCO C51 SELinux policy denies the nodes). The
+     * version branch and the nA→mA conversion live in UiCompat; 0 means
+     * "unavailable" and maps to NO_CURRENT, so the callers degrade to
+     * the status hint.
+     */
+    private int readManagerCurrentMa() {
+        int ma = UiCompat.batteryCurrentMa(batteryManager);
+        return ma == 0 ? NO_CURRENT : ma;
     }
 
     /** Parses a small integer sysfs file; NO_CURRENT on any failure

@@ -13,11 +13,15 @@ import org.rigweb.kiosk.ui.Theme;
 /**
  * The GPU row (refactor plan §4.2, wave A step 5): the visibility
  * selection (engineDeviceIndices semantics), the two-height grid (P2-1)
- * and the card drawing. The offscreen-layer bakes, the chrome helpers
- * and the invalidation hooks stay with the facade and arrive through
- * GpuHost / Chrome; the Paint fields, the StringBuilder pools, the rings,
- * the series paths and the layer arrays are the facade's and arrive
- * through Inputs (zero allocations in the draw path).
+ * and the card drawing. The shared data references (rings, ramp lines,
+ * series paths, layer arrays, the heat/temp fill LUTs, the dash state,
+ * the string holder) arrive through Inputs; every draw resource
+ * (Paints, StringBuilders, theme, host services) arrives per draw
+ * through the PanelCtx context (kiosk-perf 0.6.27 design §3.2), so the
+ * same code runs on the main thread and on the bake worker. The chart
+ * blit block is a separate seam ({@link #drawCharts}): after the body
+ * bake it blits over the body bitmap, the inline path runs it in the
+ * card's original position.
  */
 public final class GpuPanel {
 
@@ -36,17 +40,8 @@ public final class GpuPanel {
      *  strata/SpeedPanel, InstancePanel). */
     private static final String strEllipsis = "…";
 
-    /** Immutable references the panel draws with. */
+    /** Immutable shared data references the panel draws with. */
     public static final class Inputs {
-        public final Chrome chrome;
-        public final GpuHost host;
-        public final Paint pText;
-        public final Paint pBorder;
-        public final Paint pFill;
-        public final Paint pCard;
-        public final Paint pGpuTrack;
-        public final StringBuilder sb1;
-        public final StringBuilder sb2;
         public final Ring[] rGpuUtil;
         public final Ring[] rGpuTemp;
         public final Ring[] rGpuPcie;
@@ -62,24 +57,12 @@ public final class GpuPanel {
         public final DashState dash;
         public final Strings strings;
 
-        public Inputs(Chrome chrome, GpuHost host, Paint pText,
-                      Paint pBorder, Paint pFill, Paint pCard,
-                      Paint pGpuTrack, StringBuilder sb1, StringBuilder sb2,
-                      Ring[] rGpuUtil, Ring[] rGpuTemp, Ring[] rGpuPcie,
+        public Inputs(Ring[] rGpuUtil, Ring[] rGpuTemp, Ring[] rGpuPcie,
                       RampLine[] pGpuUtilRamp, RampLine[] pGpuTempRamp,
                       Path[] pGpuPcieLine, Path[] pGpuPcieFill,
                       ChartLayer[] gpuChrome, ChartLayer[] gpuLegend,
                       ChartLayer[] gpuSeries, int[] cHeatFill,
                       int[] cTempFill, DashState dash, Strings strings) {
-            this.chrome = chrome;
-            this.host = host;
-            this.pText = pText;
-            this.pBorder = pBorder;
-            this.pFill = pFill;
-            this.pCard = pCard;
-            this.pGpuTrack = pGpuTrack;
-            this.sb1 = sb1;
-            this.sb2 = sb2;
             this.rGpuUtil = rGpuUtil;
             this.rGpuTemp = rGpuTemp;
             this.rGpuPcie = rGpuPcie;
@@ -109,15 +92,6 @@ public final class GpuPanel {
     }
 
     private final Inputs in;
-    private final Chrome chrome;
-    private final GpuHost host;
-    private final Paint pText;
-    private final Paint pBorder;
-    private final Paint pFill;
-    private final Paint pCard;
-    private final Paint pGpuTrack;
-    private final StringBuilder sb1;
-    private final StringBuilder sb2;
     private final Ring[] rGpuUtil;
     private final Ring[] rGpuTemp;
     private final Ring[] rGpuPcie;
@@ -209,20 +183,8 @@ public final class GpuPanel {
     private float cardR;
     private float borderW;
 
-    // per-draw context (single-threaded, assigned at draw start)
-    private Theme theme;
-
     public GpuPanel(Inputs in) {
         this.in = in;
-        chrome = in.chrome;
-        host = in.host;
-        pText = in.pText;
-        pBorder = in.pBorder;
-        pFill = in.pFill;
-        pCard = in.pCard;
-        pGpuTrack = in.pGpuTrack;
-        sb1 = in.sb1;
-        sb2 = in.sb2;
         rGpuUtil = in.rGpuUtil;
         rGpuTemp = in.rGpuTemp;
         rGpuPcie = in.rGpuPcie;
@@ -239,9 +201,9 @@ public final class GpuPanel {
         strings = in.strings;
     }
 
-    /** Facade accessors: the path builders (rebuildChartPaths) and the
-     *  ceilings (recomputeCeilings) stay with the orchestrator and read
-     *  the selection / grid numbers through these. */
+    /** Facade accessors: the bake worker (kiosk-perf iteration 3) and the
+     *  ceilings it computes read the selection / grid numbers through
+     *  these. */
     public int selCount() {
         return gpuSelCount;
     }
@@ -267,6 +229,40 @@ public final class GpuPanel {
         return gpuChartsW;
     }
 
+    /** Plot left edge of one GPU chart slot (kind 0/1 = util/temp, 2 =
+     *  pcie io): the exact value the old inline bake used for its
+     *  translate, so the worker's baked pixels stay bit-identical
+     *  (kiosk-perf iteration 3). The pcie chart rides right of the temp
+     *  column (half width when the card has a PCIe source — the only
+     *  case it is drawn at all). */
+    public float plotXAt(int k, int kind) {
+        float chartsX = gpuKX[k] + gpuChartsXOff;
+        if (kind == 2) {
+            return chartsX + gpuTempWHalf + gpuRow2Gap + axisGutterW;
+        }
+        return chartsX + axisGutterW;
+    }
+
+    /** Layer width of one GPU chart slot for the bake worker: mirrors
+     *  drawGpuCards exactly — util is the charts column minus the gutter;
+     *  temp takes the half column when the card has a PCIe source and the
+     *  full column otherwise; pcie exists only where the source does
+     *  (0 otherwise — the panel does not blit it, so the worker skips the
+     *  bake). s is the snapshot the panels draw from (the same one the
+     *  selection was recomputed on). */
+    public float chartLayerW(Snapshot s, int k, int kind) {
+        if (kind == 0) {
+            return gpuChartsW - axisGutterW;
+        }
+        Snapshot.Gpu[] src = s != null ? gpusForDraw(s) : null;
+        boolean hasPcie = src != null && gpuSel[k] < src.length
+                && src[gpuSel[k]].pcieCounters;
+        if (kind == 1) {
+            return (hasPcie ? gpuTempWHalf : gpuTempWFull) - axisGutterW;
+        }
+        return hasPcie ? gpuTempWHalf - axisGutterW : 0f;
+    }
+
     /** Any visible card has a PCIe counters source (the speed card's
      *  column count depends on it). */
     public boolean lastPcieOk() {
@@ -285,10 +281,12 @@ public final class GpuPanel {
     }
 
     /** Per-snapshot GPU state: the fallback set, the visibility selection
-     *  (which may rebuild the grid and rebake the layers through the host)
-     *  and the PCIe source flag. Returns true when the PCIe column state
-     *  changed (the caller rebakes the speed charts). */
-    public boolean onSnapshot(Snapshot s) {
+     *  (which may rebuild the grid and rebake the layers through the
+     *  host) and the PCIe source flag. Returns true when the PCIe column
+     *  state changed (the caller rebakes the speed charts). The host is
+     *  the main-thread facade — the snapshot path never runs on the bake
+     *  worker. */
+    public boolean onSnapshot(Snapshot s, GpuHost host) {
         // Rig-scoped fallback (audit S7): a different rig base URL means
         // a different machine — drop the borrowed GPU cards before the
         // new snapshot's own set (if any) takes over.
@@ -299,7 +297,7 @@ public final class GpuPanel {
         if (s.gpus.length > 0) {
             gpuFallback = s.gpus;
         }
-        recomputeGpuSelection(s);
+        recomputeGpuSelection(s, host);
         boolean po = computePcieOk(s);
         if (po != lastPcieOk || !lastPcieOkInit) {
             lastPcieOk = po;
@@ -318,7 +316,7 @@ public final class GpuPanel {
      * (engine down / set unknown). Rebuilds the row grid only when the
      * visible set changes.
      */
-    private void recomputeGpuSelection(Snapshot s) {
+    private void recomputeGpuSelection(Snapshot s, GpuHost host) {
         Snapshot.Gpu[] src = gpusForDraw(s);
         int n = src != null ? Math.min(src.length, DashState.GPU_SERIES) : 0;
         Snapshot.Topology t = s.topology;
@@ -510,12 +508,41 @@ public final class GpuPanel {
         return row2H;
     }
 
-    public void draw(Canvas canvas, Snapshot s, Theme theme) {
-        this.theme = theme;
-        drawGpuCards(canvas, s);
+    /** The full inline pass: card bodies + chart blits, in the original
+     *  order (transition frames, fixtures, today's steady state until the
+     *  body bake lands). */
+    public void draw(Canvas canvas, PanelCtx ctx, Snapshot s) {
+        drawGpuCards(canvas, ctx, s, true);
     }
 
-    private void drawGpuCards(Canvas canvas, Snapshot s) {
+    /** The body-only pass (0.6.27 §3.1): card frames, heads, badges and
+     *  side bars — no chart blits. What the bake worker rasterizes into
+     *  the body bitmap. */
+    public void drawCardBody(Canvas canvas, PanelCtx ctx, Snapshot s) {
+        drawGpuCards(canvas, ctx, s, false);
+    }
+
+    /** The chart blit block of ALL visible GPU cards (legends + chrome +
+     *  series per card, in card order) — the live part that stays a
+     *  per-frame layer blit over the baked body (0.6.27 §3.1). The
+     *  empty-state card has no charts. */
+    public void drawCharts(Canvas canvas, PanelCtx ctx, Snapshot s) {
+        Snapshot.Gpu[] src = gpusForDraw(s);
+        if (src == null || src.length == 0 || gpuSelCount == 0) {
+            return;
+        }
+        for (int k = 0; k < gpuSelCount; k++) {
+            drawGpuCharts(canvas, ctx, k, src[gpuSel[k]],
+                    gpuKY[k] + gpuBodyTopOff);
+        }
+    }
+
+    private void drawGpuCards(Canvas canvas, PanelCtx ctx, Snapshot s,
+                              boolean charts) {
+        Theme theme = ctx.theme();
+        Paint pText = ctx.pText();
+        Paint pBorder = ctx.pBorder();
+        Paint pCard = ctx.pCard();
         Snapshot.Gpu[] src = gpusForDraw(s);
         if (src == null || src.length == 0 || gpuSelCount == 0) {
             // the empty-state card (Dashboard.tsx: <Card title="GPU"> with
@@ -523,8 +550,8 @@ public final class GpuPanel {
             // head line, the hint sits below it in the body flow
             Draw.card(canvas, pCard, pBorder, pad, row2Y, mainW, row2H, cardR,
                     borderW);
-            host.drawCardHead(canvas, pad, mainW, row2Y + gpuHeadOff, strings.lblGpu, null,
-                    TONE_DIM);
+            ctx.drawCardHead(canvas, pad, mainW, row2Y + gpuHeadOff,
+                    strings.lblGpu, null, TONE_DIM);
             pText.setColor(theme.textDim);
             pText.setTextSize(fLabel);
             pText.setTypeface(ScreenFonts.regular());
@@ -535,11 +562,18 @@ public final class GpuPanel {
         for (int k = 0; k < gpuSelCount; k++) {
             int i = gpuSel[k];              // host position = buffer slot
             Snapshot.Gpu g = src[i];
-            drawGpuCard(canvas, k, g);
+            drawGpuCard(canvas, ctx, k, g, charts);
         }
     }
 
-    private void drawGpuCard(Canvas canvas, int k, Snapshot.Gpu g) {
+    private void drawGpuCard(Canvas canvas, PanelCtx ctx, int k,
+                             Snapshot.Gpu g, boolean charts) {
+        Theme theme = ctx.theme();
+        Paint pText = ctx.pText();
+        Paint pBorder = ctx.pBorder();
+        Paint pCard = ctx.pCard();
+        StringBuilder sb1 = ctx.sb1();
+        StringBuilder sb2 = ctx.sb2();
         float cx = gpuKX[k];
         float cy = gpuKY[k];
         pBorder.setColor(theme.border);
@@ -549,7 +583,7 @@ public final class GpuPanel {
         // the GPU word is the lbl_gpu resource (E-2: no literal words in
         // the draw path — the holder field reads, identical in both
         // dictionaries). The head budgets against the widest possible util
-        // badge («100 %», drawBadge metrics: tw + 2*padX + 2u) and
+        // badge («100 %», badge metrics: tw + 2*padX + 2u) and
         // ellipsises instead of sliding under the badge on narrow columns
         // (E-4 3.4)
         sb2.setLength(0);
@@ -593,30 +627,46 @@ public final class GpuPanel {
         } else {
             sb2.append(Draw.DASH);
         }
-        chrome.drawBadge(canvas, sb2, !Double.isNaN(g.utilPct) && g.utilPct > 50
+        ctx.drawBadge(canvas, sb2, !Double.isNaN(g.utilPct) && g.utilPct > 50
                 ? TONE_OK : TONE_DIM, cx + gpuKW - innerPad,
                 cy + gpuHeadOff - fLabel * 0.30f);
 
         float bodyTop = cy + gpuBodyTopOff;
         float bodyBot = cy + gpuKH - innerPad;
 
-        // charts column: utilization (heat) on top, temperature | PCIe below
-        // — legends, chrome and series as offscreen-layer blits
+        if (charts) {
+            drawGpuCharts(canvas, ctx, k, g, bodyTop);
+        }
+
+        // side bars: memory (violet, chip icon) and power (pink, bolt)
+        drawGpuSideBars(canvas, ctx, k, g, bodyTop, bodyBot);
+    }
+
+    /** The chart blit block of one GPU card: utilization (heat) on top,
+     *  temperature | PCIe below — legends, chrome and series as
+     *  offscreen-layer blits. The body pass skips it (0.6.27 §3.1); the
+     *  inline path runs it in the card's original position (between the
+     *  badge and the side bars — the two blocks do not overlap). */
+    private void drawGpuCharts(Canvas canvas, PanelCtx ctx, int k,
+                               Snapshot.Gpu g, float bodyTop) {
+        Theme theme = ctx.theme();
+        float cx = gpuKX[k];
+        float cy = gpuKY[k];
         float chartsX = cx + gpuChartsXOff;
         float utilY = bodyTop;
         int pos = i2pos(k);
-        blitGpuLegend(canvas, k * 3, chartsX, utilY, gpuChartsW, gpuLegendH,
-                0, pos, g);
+        blitGpuLegend(canvas, ctx, k * 3, chartsX, utilY, gpuChartsW,
+                gpuLegendH, 0, pos, g);
         // breathing row between legend and plot top (web reference)
         float utilPlotY = utilY + gpuLegendH + chartLegPad;
         // web percent branch (plot.ts:106, yRange PCT_RANGE): [-2, 102], so
         // the 0/100 lines never sit on the frame edge (parity item W3)
-        host.blitChromeLayer(canvas, gpuChrome, k * 3, chartsX,
+        ctx.blitChromeLayer(canvas, gpuChrome, k * 3, chartsX,
                 utilPlotY - chartLegPad, gpuChartsW,
                 gpuPlotHUtil + 2 * chartLegPad, chartsX + axisGutterW,
                 utilPlotY, gpuChartsW - axisGutterW, gpuPlotHUtil,
                 -2.0, 102.0, fTiny, false);
-        host.blitRampSeries(canvas, gpuSeries, k * 3, chartsX + axisGutterW,
+        ctx.blitRampSeries(canvas, gpuSeries, k * 3, chartsX + axisGutterW,
                 utilPlotY, gpuChartsW - axisGutterW, gpuPlotHUtil,
                 pxPerSecGpu, pGpuUtilRamp[pos], theme.heatLut, cHeatFill);
 
@@ -624,33 +674,32 @@ public final class GpuPanel {
         boolean hasPcie = g.pcieCounters;
         float tempW = hasPcie ? gpuTempWHalf : gpuTempWFull;
         float tempPlotY = row2y + gpuLegendH + chartLegPad;
-        blitGpuLegend(canvas, k * 3 + 1, chartsX, row2y, tempW, gpuLegendH,
-                1, pos, g);
-        host.blitChromeLayer(canvas, gpuChrome, k * 3 + 1, chartsX,
+        blitGpuLegend(canvas, ctx, k * 3 + 1, chartsX, row2y, tempW,
+                gpuLegendH, 1, pos, g);
+        ctx.blitChromeLayer(canvas, gpuChrome, k * 3 + 1, chartsX,
                 row2y + gpuLegendH, tempW, gpuPlotHTemp + 2 * chartLegPad,
                 chartsX + axisGutterW, tempPlotY, tempW - axisGutterW,
-                gpuPlotHTemp, dash.gpuTempYMin[pos], dash.gpuTempYMax[pos], fTiny,
-                false);
-        host.blitRampSeries(canvas, gpuSeries, k * 3 + 1, chartsX + axisGutterW,
-                tempPlotY, tempW - axisGutterW, gpuPlotHTemp, pxPerSecGpu,
-                pGpuTempRamp[pos], theme.tempLut, cTempFill);
+                gpuPlotHTemp, dash.gpuTempYMin[pos], dash.gpuTempYMax[pos],
+                fTiny, false);
+        ctx.blitRampSeries(canvas, gpuSeries, k * 3 + 1,
+                chartsX + axisGutterW, tempPlotY, tempW - axisGutterW,
+                gpuPlotHTemp, pxPerSecGpu, pGpuTempRamp[pos], theme.tempLut,
+                cTempFill);
         if (hasPcie) {
             float pcieX = chartsX + tempW + gpuRow2Gap;
-            blitGpuLegend(canvas, k * 3 + 2, pcieX, row2y, gpuTempWHalf,
-                    gpuLegendH, 2, pos, g);
-            host.blitChromeLayer(canvas, gpuChrome, k * 3 + 2, pcieX,
+            blitGpuLegend(canvas, ctx, k * 3 + 2, pcieX, row2y,
+                    gpuTempWHalf, gpuLegendH, 2, pos, g);
+            ctx.blitChromeLayer(canvas, gpuChrome, k * 3 + 2, pcieX,
                     row2y + gpuLegendH, gpuTempWHalf,
                     gpuPlotHTemp + 2 * chartLegPad, pcieX + axisGutterW,
                     tempPlotY, gpuTempWHalf - axisGutterW, gpuPlotHTemp,
                     0.0, dash.gpuPcieYMax[pos], fTiny, false);
-            host.blitPlainSeries(canvas, gpuSeries, k * 3 + 2, pcieX + axisGutterW,
-                    tempPlotY, gpuTempWHalf - axisGutterW, gpuPlotHTemp,
-                    pxPerSecGpu, pGpuPcieFill[pos], pGpuPcieLine[pos],
-                    host.fillCyan(), theme.cyan, null, 0);
+            ctx.blitPlainSeries(canvas, gpuSeries, k * 3 + 2,
+                    pcieX + axisGutterW, tempPlotY,
+                    gpuTempWHalf - axisGutterW, gpuPlotHTemp, pxPerSecGpu,
+                    pGpuPcieFill[pos], pGpuPcieLine[pos], ctx.fillCyan(),
+                    theme.cyan, null, 0);
         }
-
-        // side bars: memory (violet, chip icon) and power (pink, bolt)
-        drawGpuSideBars(canvas, k, g, bodyTop, bodyBot);
     }
 
     private int i2pos(int k) {
@@ -659,23 +708,26 @@ public final class GpuPanel {
 
     /** One GPU legend strip (util / temp / pcie io) as a layer blit; the
      *  live value inside is rebaked per snapshot. */
-    private void blitGpuLegend(Canvas canvas, int slot, float x, float y,
-                               float w, float h, int kind, int pos,
-                               Snapshot.Gpu g) {
+    private void blitGpuLegend(Canvas canvas, PanelCtx ctx, int slot,
+                               float x, float y, float w, float h, int kind,
+                               int pos, Snapshot.Gpu g) {
+        if (!ctx.rectVisible(y, h)) {
+            return;
+        }
         ChartLayer lg = ChartLayer.at(gpuLegend, slot, Math.round(w),
                 Math.round(h));
-        if (!lg.valid || host.layersDirty()) {
+        if (!lg.valid || ctx.layersDirty()) {
             lg.clear();
             Canvas c = lg.cnv;
             c.save();
             c.translate(-x, -y);
             if (kind == 0) {
-                drawGpuUtilLegend(c, x, y, pos);
+                drawGpuUtilLegend(c, ctx, x, y, pos);
             } else if (kind == 1) {
-                host.drawLegendChip(c, x, y, tempColorOfTemp(g), strings.lgTemp, g.tempC,
-                        0, fLegend);
+                ctx.drawLegendChip(c, x, y, tempColorOfTemp(ctx.theme(), g),
+                        strings.lgTemp, g.tempC, 0, fLegend);
             } else {
-                drawGpuPcieLegend(c, x, y, pos);
+                drawGpuPcieLegend(c, ctx, x, y, pos);
             }
             c.restore();
             lg.valid = true;
@@ -684,7 +736,12 @@ public final class GpuPanel {
     }
 
     /** Util legend with the heat-gradient swatch (three ramp bands). */
-    private void drawGpuUtilLegend(Canvas canvas, float x, float yTop, int pos) {
+    private void drawGpuUtilLegend(Canvas canvas, PanelCtx ctx, float x,
+                                   float yTop, int pos) {
+        Theme theme = ctx.theme();
+        Paint pFill = ctx.pFill();
+        Paint pText = ctx.pText();
+        StringBuilder sb1 = ctx.sb1();
         float sq = fTiny * 0.75f;
         float cy = yTop + fTiny * 0.5f;
         float bw = sq / 3f;
@@ -708,7 +765,12 @@ public final class GpuPanel {
     }
 
     /** PCIe legend with the current per-card rx+tx value. */
-    private void drawGpuPcieLegend(Canvas canvas, float x, float yTop, int pos) {
+    private void drawGpuPcieLegend(Canvas canvas, PanelCtx ctx, float x,
+                                   float yTop, int pos) {
+        Theme theme = ctx.theme();
+        Paint pFill = ctx.pFill();
+        Paint pText = ctx.pText();
+        StringBuilder sb1 = ctx.sb1();
         float sq = fTiny * 0.75f;
         float cy = yTop + fTiny * 0.5f;
         pFill.setColor(theme.cyan);
@@ -725,7 +787,7 @@ public final class GpuPanel {
         Draw.text(canvas, pText, sb1, vx, yTop + fTiny);
     }
 
-    private int tempColorOfTemp(Snapshot.Gpu g) {
+    private static int tempColorOfTemp(Theme theme, Snapshot.Gpu g) {
         return Double.isNaN(g.tempC) ? theme.warn
                 : theme.tempLut[Theme.tempBucket(g.tempC)];
     }
@@ -737,8 +799,12 @@ public final class GpuPanel {
      * clean bars carry the state (user decision 2026-12-20). No reading ->
      * empty track, never a zero fill.
      */
-    private void drawGpuSideBars(Canvas canvas, int k, Snapshot.Gpu g,
-                                 float bodyTop, float bodyBot) {
+    private void drawGpuSideBars(Canvas canvas, PanelCtx ctx, int k,
+                                 Snapshot.Gpu g, float bodyTop,
+                                 float bodyBot) {
+        Theme theme = ctx.theme();
+        Paint pFill = ctx.pFill();
+        Paint pGpuTrack = ctx.pGpuTrack();
         float barsX = gpuKX[k] + gpuKW - innerPad - gpuBarsW;
         float slotW = (gpuBarsW - gpuBarsGap) * 0.5f;
         float trackX0 = barsX + (slotW - gpuTrackW) * 0.5f;

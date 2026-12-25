@@ -25,6 +25,14 @@ public final class DebugClock {
     /** Monotonic override in milliseconds; < 0 = use the platform clock. */
     public static long upMsOverride = -1L;
 
+    /** Synchronous bake mode (kiosk-perf iteration 3): when true, the
+     *  dashboard bakes the chart layers inline on the calling thread
+     *  instead of waking the bake worker, so a frozen-clock capture is
+     *  deterministic (no race between the pixel diff and the worker).
+     *  DebugClockHook turns it on automatically whenever the clock file
+     *  pins the clocks; nothing else writes it. */
+    public static boolean syncWorkerBake;
+
     /** Wall-clock now in milliseconds (the Frame.nowMs source). */
     public static long nowMs() {
         long v = nowMsOverride;

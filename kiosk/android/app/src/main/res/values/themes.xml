@@ -11,17 +11,19 @@
      Theme.java at draw time, so the screen follows the palette instantly
      and on every API level. Colors mirror ui/Theme.java (DARK/LIGHT),
      whose tokens come from Strata serve/web/tokens.css — they are inlined
-     here because this file must stay self-contained. -->
+     here because this file must stay self-contained. The dark entries
+     carry the pure-black screen background (Theme.DARK diverges from the
+     web dashboard's bg color, user decision 2026-12-24). -->
 <resources>
 
     <style name="KioskTheme" parent="@android:style/Theme.Holo.NoActionBar.Fullscreen">
-        <item name="android:windowBackground">#FF0E1113</item>
-        <item name="android:colorBackground">#FF0E1113</item>
+        <item name="android:windowBackground">#FF000000</item>
+        <item name="android:colorBackground">#FF000000</item>
     </style>
 
     <style name="Kiosk_Dark" parent="KioskTheme">
-        <item name="android:windowBackground">#FF0E1113</item>
-        <item name="android:colorBackground">#FF0E1113</item>
+        <item name="android:windowBackground">#FF000000</item>
+        <item name="android:colorBackground">#FF000000</item>
         <item name="android:textColorPrimary">#FFEEF1F3</item>
         <item name="android:textColorSecondary">#FFC7CDD3</item>
     </style>

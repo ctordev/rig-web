@@ -357,9 +357,10 @@ public class StrataMonitorView extends View implements Chrome {
     // The ticker steps the edge toward now − delay at ~5 Hz (eco 2 Hz while
     // discharging below 30 % — the MonitorView BatteryMonitor#lowPower rule)
     // with the MonitorView chartTick frame-skip: in eco mode no invalidate
-    // when neither the edge, the data nor the second moved. The delay
-    // tracks the poll interval (see SpeedCharts.stepViewEdge) so the curve
-    // reaches the right edge; while the charts draw the edge always moves,
+    // when neither the edge, the data nor the second moved. The delay is
+    // a constant poll-aware formula (kiosk-perf 0.6.18 — see
+    // SpeedCharts.stepViewEdge) so the curve reaches the right edge;
+    // while the charts draw the edge always moves,
     // so the skip only bites in the idle/early-return states (no points,
     // edge holds).
     private static final long TICK_FULL_MS = 200L;   // ~5 Hz glide
@@ -376,10 +377,12 @@ public class StrataMonitorView extends View implements Chrome {
                 // MonitorView chartTick rule): this view's BatteryMonitor
                 // instance keeps its lowPower() direction/level fresh
                 // between the rare broadcasts on this board. Skipped during
-                // a drag (wave E E-1 R4): two sysfs reads on the main thread
-                // per tick, and the value only ages by the gesture length.
+                // a drag (wave E E-1 R4). The reads run on the battery
+                // refresh worker (refreshAsync, perf iteration 2): the main
+                // thread never blocks on sysfs; values age by at most one
+                // tick.
                 if (!scrolling) {
-                    battery.refresh();
+                    battery.refreshAsync();
                 }
                 // Eco poll floor (audit S5): the app-wide RigClient flag
                 // used to be written only by the dashboard ticker, so on

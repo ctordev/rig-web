@@ -40,7 +40,8 @@
 - **shell** (`KioskActivity`, `BootReceiver`): тонкая обвязка — полноэкранный
   режим, пробуждение, автозапуск, диалог URL.
 - **ui** (`MonitorView`): весь дашборд рисуется одним кастомным View.
-- **UiCompat**: единственное место, где ветвится версия API (19 / 27+ / 30+).
+- **UiCompat**: единственное место, где ветвится версия API
+  (19 / 21+ / 27+ / 28+ / 30+).
 
 ## Потоки и данные
 
@@ -137,7 +138,9 @@
   манифест содержит `android:exported` у компонентов с intent-фильтрами.
 - Различия версий — только в `UiCompat`:
   API 19 — флаги `SystemUiVisibility`; API 27+ — `setShowWhenLocked`;
-  API 30+ — `WindowInsetsController`. Остальной код не знает о версиях.
+  API 30+ — `WindowInsetsController`; API 21+ — слушатель оконных
+  insets (безопасные края, `UiCompat.applySafeEdges`), API 28+ —
+  `DisplayCutout`. Остальной код не знает о версиях.
 - Выбранные API стабильны во всех версиях: `HttpURLConnection`,
   `org.json`, `SharedPreferences`, `AlertDialog`, `BroadcastReceiver` на
   `BOOT_COMPLETED` (белый список — запуск активити из receiver'а разрешён).

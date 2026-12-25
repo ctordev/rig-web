@@ -56,6 +56,8 @@ public class BatteryMonitorTest {
         assertEquals(0, BatteryMonitor.normalizeMa(0));
     }
 
+
+
     @Test
     public void weakCableDischargesDespiteChargingStatus() {
         // real SM-T210 case: status=2 but the gauge reads negative —

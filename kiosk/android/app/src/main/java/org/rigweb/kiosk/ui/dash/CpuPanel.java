@@ -15,23 +15,17 @@ import org.rigweb.kiosk.ui.Theme;
  * past 80) and the tablet charge group — bolt (charging only), mini bar,
  * % value and the raw-signed pack current — all on one line. Moved
  * verbatim from MonitorView (computeCpuCard/drawCpuCard): the panel owns
- * the strip geometry and the measured text widths; the Paint fields and
- * the StringBuilder pools stay the facade's and arrive through the
- * constructor (zero allocations in the draw path).
+ * the strip geometry and the measured text widths; every draw resource
+ * (Paints, StringBuilders, theme, battery scalars) arrives through the
+ * PanelCtx draw context (kiosk-perf 0.6.27 design §3.2), so the same
+ * code runs on the main thread (the facade's resources) and on the bake
+ * worker (its own clones and captured scalars) — zero allocations in the
+ * draw path.
  */
 public final class CpuPanel {
 
     private static final double TEMP_BAR_LO = 40.0;
     private static final double TEMP_BAR_HI = 80.0;
-
-    private final Paint pText;
-    private final Paint pBorder;
-    private final Paint pFill;
-    private final Paint pTrack;
-    private final Paint pCard;
-    private final StringBuilder sb1;
-    private final StringBuilder sb2;
-    private final StringBuilder sb3;
 
     // strip geometry + measured text widths (panel-owned state)
     private float cpuX;
@@ -56,10 +50,6 @@ public final class CpuPanel {
     private float batValW;
     private float batCurX;
     private float batCurW;
-    // battery bookkeeping of the last drawn frame (write-only record)
-    private int drawnBatLevel = -1;
-    private int drawnBatDir = -1;
-    private int drawnBatMa = Integer.MIN_VALUE;
     // the strip label, handed in with computeMetrics (string res read by
     // the facade once) and read by draw
     private String pCpuLabel;
@@ -73,33 +63,12 @@ public final class CpuPanel {
     private float cardR;
     private float borderW;
 
-    public CpuPanel(Paint pText, Paint pBorder, Paint pFill, Paint pTrack,
-                    Paint pCard, StringBuilder sb1, StringBuilder sb2,
-                    StringBuilder sb3) {
-        this.pText = pText;
-        this.pBorder = pBorder;
-        this.pFill = pFill;
-        this.pTrack = pTrack;
-        this.pCard = pCard;
-        this.sb1 = sb1;
-        this.sb2 = sb2;
-        this.sb3 = sb3;
-    }
-
     /** Outer rect of the strip, set by the facade layout branches. */
     public void layout(float x, float y, float w, float h) {
         cpuX = x;
         cpuY = y;
         cpuW = w;
         cpuH = h;
-    }
-
-    /** Battery bookkeeping of the frame about to draw (was written in
-     *  onDraw before the card draw; the record is write-only). */
-    public void noteBattery(int level, int dir, int ma) {
-        drawnBatLevel = level;
-        drawnBatDir = dir;
-        drawnBatMa = ma;
     }
 
     /**
@@ -109,10 +78,18 @@ public final class CpuPanel {
      * only), mini bar, % value and the raw-signed pack current — all on one
      * line. The per-core grid, the temperature frame and the load chart were
      * removed; the speed card is the main block.
+     *
+     * The current column is conditional (user request 2026-12-23): when
+     * {@code batCurrent} is false no current text is drawn and its width
+     * (plus the gap before it) is not reserved, so the load bar grows into
+     * the freed space instead of leaving a hole. The facade re-runs the
+     * layout when the source availability flips.
      */
-    public void computeMetrics(float u, float fLabel, float fTiny, float barH,
-                               float innerPad, float cardR, float borderW,
-                               String lblCpu) {
+    public void computeMetrics(PanelCtx ctx, float u, float fLabel,
+                               float fTiny, float barH, float innerPad,
+                               float cardR, float borderW, String lblCpu,
+                               boolean batCurrent) {
+        Paint pText = ctx.pText();
         this.fLabel = fLabel;
         this.fTiny = fTiny;
         this.barH = barH;
@@ -127,7 +104,7 @@ public final class CpuPanel {
         tempValW = pText.measureText("100 °C"); // widest temp sample
         batValW = pText.measureText("100 %");
         pText.setTextSize(fTiny);
-        batCurW = pText.measureText("-2000 mA"); // widest current sample
+        batCurW = batCurrent ? pText.measureText("-2000 mA") : 0f;
         float side = Math.max(6f, 10f * u);
         float mid = Math.max(10f, 16f * u);
         float tight = Math.max(5f, 8f * u);
@@ -137,10 +114,11 @@ public final class CpuPanel {
         cpuBarY = cpuY + (cpuH - barH) / 2f;
         float x = cpuX + innerPad + cpuLabelW + side;
         cpuBarX = x;
-        // the load bar flexes between the label and the fixed right groups
+        // the load bar flexes between the label and the fixed right groups;
+        // the current column (gap + text) only counts while it is drawn
         float fixedRight = cpuValW + side + mid + tempBarW + side + tempValW
-                + mid + batBoltS + side + batBarW + side + batValW + tight
-                + batCurW;
+                + mid + batBoltS + side + batBarW + side + batValW
+                + (batCurrent ? tight + batCurW : 0f);
         cpuBarW = Math.max(30f, (cpuX + cpuW - innerPad) - x - fixedRight);
         cpuValX = cpuBarX + cpuBarW + side;
         tempBarX = cpuValX + cpuValW + mid;
@@ -151,8 +129,16 @@ public final class CpuPanel {
         batCurX = batValX + batValW + tight;
     }
 
-    public void draw(Canvas canvas, Snapshot s, Theme theme, double load,
-                     BatteryMonitor battery) {
+    public void draw(Canvas canvas, PanelCtx ctx, Snapshot s, double load) {
+        Theme theme = ctx.theme();
+        Paint pText = ctx.pText();
+        Paint pBorder = ctx.pBorder();
+        Paint pFill = ctx.pFill();
+        Paint pTrack = ctx.pTrack();
+        Paint pCard = ctx.pCard();
+        StringBuilder sb1 = ctx.sb1();
+        StringBuilder sb2 = ctx.sb2();
+        StringBuilder sb3 = ctx.sb3();
         pBorder.setColor(theme.border); // the banner re-colored it
         Draw.card(canvas, pCard, pBorder, cpuX, cpuY, cpuW, cpuH, cardR,
                 borderW);
@@ -173,7 +159,7 @@ public final class CpuPanel {
         pText.setColor(theme.text);
         pText.setTextSize(fLabel);
         pText.setTypeface(ScreenFonts.bold());
-        Draw.text(canvas, pText, sbStat(load, 0, " %"), cpuValX,
+        Draw.text(canvas, pText, sbStat(sb3, load, 0, " %"), cpuValX,
                 Draw.baseline(pText, cy));
 
         // package temperature: the bar and the value share the 40..80 °C
@@ -195,7 +181,7 @@ public final class CpuPanel {
                     theme.border);
             pText.setColor(tempCol);
             pText.setTypeface(ScreenFonts.bold());
-            Draw.text(canvas, pText, sbStat(temp, 0, " °C"), tempValX,
+            Draw.text(canvas, pText, sbStat(sb3, temp, 0, " °C"), tempValX,
                     Draw.baseline(pText, cy));
         }
 
@@ -204,15 +190,17 @@ public final class CpuPanel {
         // unknown (user decision 2026-12-20) — the direction follows the
         // raw gauge sign (positive = charging, negative = discharging,
         // measured on the SM-T210); the pack current prints with that same
-        // raw sign.
-        int pct = battery.levelPct();
+        // raw sign. The scalars arrive through the context: the main
+        // thread reads the live BatteryMonitor, the bake worker the
+        // captured ones (design §3.6 — battery is baked into the body).
+        int pct = ctx.batteryLevel();
         if (pct < 0) {
             pText.setColor(theme.textDim);
             pText.setTypeface(ScreenFonts.regular());
             Draw.text(canvas, pText, Draw.DASH, batValX,
                     Draw.baseline(pText, cy));
         } else {
-            int dir = battery.stateDir();
+            int dir = ctx.batteryDir();
             // discharge amber, red only below 30 % (BatteryMonitor.toneOf)
             int tone = BatteryMonitor.toneOf(dir, pct);
             int col = tone == 1 ? theme.ok : tone == 2 ? theme.warn
@@ -231,25 +219,26 @@ public final class CpuPanel {
             sb1.setLength(0);
             sb1.append(pct).append(" %");
             Draw.text(canvas, pText, sb1, batValX, Draw.baseline(pText, cy));
-            if (battery.hasCurrent()) {
+            if (ctx.batteryHasCurrent()) {
                 pText.setColor(col);
                 pText.setTextSize(fTiny);
                 pText.setTypeface(ScreenFonts.regular());
                 sb2.setLength(0);
-                sb2.append(battery.currentMa()).append(" mA");
+                sb2.append(ctx.batteryMa()).append(" mA");
                 Draw.text(canvas, pText, sb2, batCurX,
                         Draw.baseline(pText, cy));
             }
         }
     }
 
-    private StringBuilder sbStat(double v, int decimals, String suffix) {
-        sb3.setLength(0);
-        Draw.fmtFixed(sb3, v, decimals);
+    private static StringBuilder sbStat(StringBuilder sb, double v,
+                                        int decimals, String suffix) {
+        sb.setLength(0);
+        Draw.fmtFixed(sb, v, decimals);
         if (suffix != null) {
-            sb3.append(suffix);
+            sb.append(suffix);
         }
-        return sb3;
+        return sb;
     }
 
     private static float clamp01(float v) {

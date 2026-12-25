@@ -20,6 +20,11 @@ public interface GpuHost {
      *  end of onDraw). */
     boolean layersDirty();
 
+    /** True when a content-space rect intersects the viewport after the
+     *  -scrollY translate (perf 2026-12-24); the panel gates off-screen
+     *  legend bakes with it. */
+    boolean rectVisible(float y, float h);
+
     /** The theme-alpha cyan fill (recomputed per theme change). */
     int fillCyan();
 

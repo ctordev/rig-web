@@ -76,4 +76,43 @@ public class PrefsTest {
         // the default choice is the 20 % pill
         assertEquals(3, Prefs.idleDimIndex(Prefs.DEFAULT_IDLE_DIM_LEVEL));
     }
+
+    @Test
+    public void safeMarginIndexFindsTheStoredChoice() {
+        // the settings row writes SAFE_MARGIN_CHOICES_DP[idx] verbatim
+        assertEquals(0, Prefs.safeMarginIndex(Prefs.SAFE_MARGIN_CHOICES_DP[0]));
+        assertEquals(2, Prefs.safeMarginIndex(Prefs.SAFE_MARGIN_CHOICES_DP[2]));
+        assertEquals(4, Prefs.safeMarginIndex(Prefs.SAFE_MARGIN_CHOICES_DP[4]));
+    }
+
+    @Test
+    public void safeSidesMaskAcceptsOnlyValidMasks() {
+        // the settings row toggles SIDE_* bits; a foreign stored value
+        // (hand-edited XML, older build) falls back to the default
+        assertEquals(Prefs.DEFAULT_SAFE_SIDES, Prefs.safeSidesMask(null));
+        assertEquals(Prefs.DEFAULT_SAFE_SIDES, Prefs.safeSidesMask("2"));
+        assertEquals(Prefs.DEFAULT_SAFE_SIDES,
+                Prefs.safeSidesMask(Integer.valueOf(16)));
+        assertEquals(Prefs.DEFAULT_SAFE_SIDES,
+                Prefs.safeSidesMask(Integer.valueOf(-1)));
+        assertEquals(Prefs.SIDE_TOP | Prefs.SIDE_BOTTOM,
+                Prefs.safeSidesMask(Integer.valueOf(3)));
+        assertEquals(Prefs.SAFE_SIDES_ALL,
+                Prefs.safeSidesMask(Integer.valueOf(15)));
+        // the default side is the bottom one (the rounded corners that
+        // ate the dashboard on the POCO C51)
+        assertEquals(Prefs.SIDE_BOTTOM, Prefs.DEFAULT_SAFE_SIDES);
+    }
+
+    @Test
+    public void safeMarginIndexFallsBackToTheDefault() {
+        // a foreign or hand-edited margin selects the default choice
+        // (off) instead of nothing in the settings row
+        assertEquals(Prefs.safeMarginIndex(Prefs.DEFAULT_SAFE_MARGIN_DP),
+                Prefs.safeMarginIndex(7));
+        assertEquals(Prefs.safeMarginIndex(Prefs.DEFAULT_SAFE_MARGIN_DP),
+                Prefs.safeMarginIndex(-12));
+        // the default choice is the «Выкл» pill
+        assertEquals(0, Prefs.safeMarginIndex(Prefs.DEFAULT_SAFE_MARGIN_DP));
+    }
 }

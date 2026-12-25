@@ -32,6 +32,7 @@ import org.rigweb.kiosk.R;
 import org.rigweb.kiosk.UiCompat;
 import org.rigweb.kiosk.net.RigClient;
 import org.rigweb.kiosk.net.Snapshot;
+import org.rigweb.kiosk.net.UpdateClient;
 import org.rigweb.kiosk.sys.ScriptDeployer;
 import org.rigweb.kiosk.sys.WifiMonitor;
 
@@ -138,6 +139,11 @@ public class SettingsActivity extends Activity
         // The screen must not dim while settings are open (REQUIREMENTS 4.3).
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         UiCompat.enterImmersive(this);
+        // Forced orientation and safe edges (user request 2026-12-23):
+        // applied here too, so the settings screen obeys its own rows.
+        UiCompat.applyOrientation(this, Prefs.orientation(this));
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
+                Prefs.safeSides(this));
 
         // poll interval commits on IME done/go/next
         view.pollEdit().setOnEditorActionListener(
@@ -198,6 +204,10 @@ public class SettingsActivity extends Activity
                 updateWifiStatus();
             }
         });
+
+        // Update row (user decision 2026-12-23): while the screen is up
+        // it is the only listener for the shared client's states.
+        UpdateClient.get(this).setListener(updateListener);
     }
 
     @Override
@@ -214,6 +224,9 @@ public class SettingsActivity extends Activity
         retheme();
         relanguage();
         UiCompat.applyBrightness(this, Prefs.brightness(this));
+        UiCompat.applyOrientation(this, Prefs.orientation(this));
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
+                Prefs.safeSides(this));
         // Register BEFORE the first read: any connectivity change after
         // this point re-reads the row, and the read below picks up the
         // current state, so the line can never miss a change (S4).
@@ -242,6 +255,7 @@ public class SettingsActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        UpdateClient.get(this).setListener(null);
         RigClient.get(this).removeCallback(rigCallback);
         if (activeDialog != null) {
             activeDialog.dismiss();   // window leak on config change
@@ -452,6 +466,50 @@ public class SettingsActivity extends Activity
     public void onIdleDimLevel(int idx) {
         Prefs.setIdleDimLevel(this, Prefs.IDLE_DIM_CHOICES[idx]);
         view.setIdleDimLevel(idx);
+    }
+
+    /**
+     * Forced orientation (user request 2026-12-23). Applied live to this
+     * window; the other screens pick the value up on their next resume
+     * (the same live contract as the brightness row).
+     */
+    @Override
+    public void onOrientationPick(String mode) {
+        if (mode.equals(Prefs.orientation(this))) {
+            return;
+        }
+        Prefs.setOrientation(this, mode);
+        UiCompat.applyOrientation(this, mode);
+        view.setOrientation(mode);
+    }
+
+    /**
+     * Safe-edge margin (user request 2026-12-23). Applied live: the root
+     * view's padding follows the window insets plus the margin on the
+     * checked sides, so the screen re-flows without a restart.
+     */
+    @Override
+    public void onSafeMargin(int idx) {
+        int dp = Prefs.SAFE_MARGIN_CHOICES_DP[idx];
+        if (dp == Prefs.safeMarginDp(this)) {
+            return;
+        }
+        Prefs.setSafeMarginDp(this, dp);
+        UiCompat.applySafeEdges(this, root, dp, Prefs.safeSides(this));
+        view.setSafeMargin(idx);
+    }
+
+    /**
+     * Safe-edge sides toggle (user request 2026-12-23, POCO C51 —
+     * «галочками»): flips one SIDE_* bit; the margin then applies only
+     * to the checked sides, live.
+     */
+    @Override
+    public void onSafeSideToggled(int sideBit) {
+        int mask = Prefs.safeSides(this) ^ sideBit;
+        Prefs.setSafeSides(this, mask);
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this), mask);
+        view.setSafeSides(mask);
     }
 
     @Override
@@ -883,6 +941,38 @@ public class SettingsActivity extends Activity
             return pm.getPackageInfo(getPackageName(), 0).versionName;
         } catch (PackageManager.NameNotFoundException e) {
             return "?";
+        }
+    }
+
+    // ------------------------------------------------------------- update
+
+    /** The settings row follows the shared client's update states. */
+    private final UpdateClient.Listener updateListener =
+            new UpdateClient.Listener() {
+                @Override
+                public void onUpdateState(int state, String versionName) {
+                    view.setUpdateStatus(updateStateText(state, versionName));
+                }
+            };
+
+    /** Update row pill (user decision 2026-12-23): check on the spot and
+     *  install when the user-mode path has an update. */
+    @Override
+    public void onUpdateCheck() {
+        UpdateClient.get(this).manualCheck();
+    }
+
+    private CharSequence updateStateText(int state, String versionName) {
+        switch (state) {
+            case UpdateClient.STATE_CHECKING:
+                return getString(R.string.settings_update_checking);
+            case UpdateClient.STATE_AVAILABLE:
+                return getString(R.string.settings_update_available_format,
+                        versionName != null ? versionName : "");
+            case UpdateClient.STATE_UP_TO_DATE:
+                return getString(R.string.settings_update_uptodate);
+            default:
+                return getString(R.string.settings_update_failed);
         }
     }
 }

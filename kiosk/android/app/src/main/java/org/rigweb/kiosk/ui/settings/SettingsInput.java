@@ -213,6 +213,51 @@ public final class SettingsInput {
             case SettingsSections.ID_IDIM_4:
                 listener.onIdleDimLevel(4);
                 break;
+            case SettingsSections.ID_ORIENT_AUTO:
+                listener.onOrientationPick(Prefs.ORIENT_AUTO);
+                break;
+            case SettingsSections.ID_ORIENT_LANDSCAPE:
+                listener.onOrientationPick(Prefs.ORIENT_LANDSCAPE);
+                break;
+            case SettingsSections.ID_ORIENT_LANDSCAPE_REV:
+                listener.onOrientationPick(Prefs.ORIENT_LANDSCAPE_REV);
+                break;
+            case SettingsSections.ID_ORIENT_PORTRAIT:
+                listener.onOrientationPick(Prefs.ORIENT_PORTRAIT);
+                break;
+            case SettingsSections.ID_ORIENT_PORTRAIT_REV:
+                listener.onOrientationPick(Prefs.ORIENT_PORTRAIT_REV);
+                break;
+            case SettingsSections.ID_SAFE_0:
+                listener.onSafeMargin(0);
+                break;
+            case SettingsSections.ID_SAFE_1:
+                listener.onSafeMargin(1);
+                break;
+            case SettingsSections.ID_SAFE_2:
+                listener.onSafeMargin(2);
+                break;
+            case SettingsSections.ID_SAFE_3:
+                listener.onSafeMargin(3);
+                break;
+            case SettingsSections.ID_SAFE_4:
+                listener.onSafeMargin(4);
+                break;
+            case SettingsSections.ID_SAFE_TOP:
+                listener.onSafeSideToggled(Prefs.SIDE_TOP);
+                break;
+            case SettingsSections.ID_SAFE_BOTTOM:
+                listener.onSafeSideToggled(Prefs.SIDE_BOTTOM);
+                break;
+            case SettingsSections.ID_SAFE_LEFT:
+                listener.onSafeSideToggled(Prefs.SIDE_LEFT);
+                break;
+            case SettingsSections.ID_SAFE_RIGHT:
+                listener.onSafeSideToggled(Prefs.SIDE_RIGHT);
+                break;
+            case SettingsSections.ID_UPDATE:
+                listener.onUpdateCheck();
+                break;
             default:
                 break;
         }

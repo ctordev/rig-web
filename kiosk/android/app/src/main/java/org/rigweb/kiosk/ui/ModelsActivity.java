@@ -227,6 +227,12 @@ public class ModelsActivity extends Activity {
         scroll.addView(content);
         setContentView(scroll);
         UiCompat.enterImmersive(this);
+        // Forced orientation and safe edges (user request 2026-12-23):
+        // the scroll view is the window root, so its padding insets the
+        // whole screen body.
+        UiCompat.applyOrientation(this, Prefs.orientation(this));
+        UiCompat.applySafeEdges(this, scroll, Prefs.safeMarginDp(this),
+                Prefs.safeSides(this));
 
         // ---- engine state feed (status line + loading rows)
         engineCallback = new RigClient.Callback() {
@@ -274,6 +280,10 @@ public class ModelsActivity extends Activity {
             return;
         }
         UiCompat.applyBrightness(this, Prefs.brightness(this));
+        // Orientation and safe edges may have changed in Settings.
+        UiCompat.applyOrientation(this, Prefs.orientation(this));
+        UiCompat.applySafeEdges(this, scroll, Prefs.safeMarginDp(this),
+                Prefs.safeSides(this));
         resumed = true;
         fetchModels();
         // not-live re-check cadence while visible (S3)

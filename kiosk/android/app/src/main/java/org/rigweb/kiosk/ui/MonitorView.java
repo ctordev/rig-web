@@ -1,13 +1,16 @@
 package org.rigweb.kiosk.ui;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.Choreographer;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -18,21 +21,24 @@ import org.rigweb.kiosk.net.HistoryPoint;
 import org.rigweb.kiosk.net.RigClient;
 import org.rigweb.kiosk.net.Snapshot;
 import org.rigweb.kiosk.sys.BatteryMonitor;
+import org.rigweb.kiosk.sys.ClockSkew;
 import org.rigweb.kiosk.sys.IdleDimPolicy;
+import org.rigweb.kiosk.sys.PerfProbe;
+import org.rigweb.kiosk.ui.dash.CardHead;
 import org.rigweb.kiosk.ui.dash.ChartLayer;
 import org.rigweb.kiosk.ui.dash.DashState;
-import org.rigweb.kiosk.ui.dash.Chrome;
-import org.rigweb.kiosk.ui.dash.GpuHost;
 import org.rigweb.kiosk.ui.dash.CpuPanel;
 import org.rigweb.kiosk.ui.dash.DebugClockHook;
+import org.rigweb.kiosk.ui.dash.PanelCtx;
 import org.rigweb.kiosk.ui.dash.RampLine;
 import org.rigweb.kiosk.ui.dash.SpeedPanel;
 import org.rigweb.kiosk.ui.dash.GpuPanel;
-import org.rigweb.kiosk.ui.dash.SpeedHost;
 import org.rigweb.kiosk.ui.dash.Row3Panel;
 import org.rigweb.kiosk.ui.dash.Ring;
 import org.rigweb.kiosk.ui.dash.Smooth;
 import org.rigweb.kiosk.ui.settings.SettingsInput;
+
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Kiosk dashboard: a 1:1 port of the rig-web dashboard
@@ -62,20 +68,31 @@ import org.rigweb.kiosk.ui.settings.SettingsInput;
  * Charts mirror the rig-web reference: rolling window (60/300/900 s),
  * NaN = gap (never zero), zero-filled speed series for a verified-up
  * engine (derive.ts speedHist), trailing 30 s means (trailingMean), the
- * viewport clock of ticker.ts (VIEW_DELAY 1.2 s, SNAP_AHEAD 5 s), heat /
+ * viewport clock of ticker.ts (SNAP_AHEAD 5 s; constant poll-aware
+ * delay, kiosk-perf 0.6.18), heat /
  * temperature ramp lines (heat.ts) drawn from the precomputed Theme LUTs,
  * per-core grid after CpuCores.tsx (10 s window, avgTail border glow).
- * Ring buffers and Paths are preallocated once; a Path is rebuilt only
- * when its data changes (dirty flag, at most once per redraw); the
- * viewport slide is a per-redraw canvas translate.
+ * Ring buffers and Paths are preallocated once.
+ *
+ * Chart bake pipeline (kiosk-perf iteration 3): the heavy work — ceilings,
+ * Path rebuild and the series-layer rasterization — runs on ONE worker
+ * thread, not in onDraw. A data/geometry change queues a bake request
+ * (captured main-thread state, one allocation per request); the worker
+ * reads the rings lock-free, rebuilds the paths and rasterizes every
+ * series layer into a double-buffered packet, then publishes the packet
+ * with a single volatile store. onDraw only adopts the published packet
+ * (ceilings into the dash state, anchors) and blits its bitmaps under
+ * the viewport slide; a cold start without a packet yet bakes inline so
+ * the first frame is never empty. The chrome layers and the legends stay
+ * on the main thread (their rasterization is small and their triggers —
+ * y-range moves, live values — are draw-time state).
  *
  * The GPU cards show only the GPUs the engine uses (topology.engineDevs,
  * matched by host idx), falling back to the whole host when the set is
  * unknown — the rig-web engineDeviceIndices rule (kiosk REQUIREMENTS 2.1
  * keeps this filter; the web shows every host card).
  */
-public class MonitorView extends View implements Chrome,
-        GpuHost, SpeedHost {
+public class MonitorView extends View implements PanelCtx {
 
     /** Navigation contract with the kiosk shell (KioskActivity). */
     public interface NavListener {
@@ -110,8 +127,11 @@ public class MonitorView extends View implements Chrome,
     // window-second leaves headroom for the seed burst and a faster tick
     // (3700 pts ≈ 1850 s at the 0.5 s tick, well past the widest window).
     private static final int HIST_CAP = Smooth.CAP;
-    private static final double VIEW_DELAY_SEC = 1.2;   // ticker.ts VIEW_DELAY
     private static final double SNAP_AHEAD_SEC = 5.0;   // ticker.ts SNAP_AHEAD
+    /** Lag beyond which the edge catches up at 2x (kiosk-perf 0.6.13):
+     *  the one-way crawl has no restoring force, so a gap frozen by a
+     *  delay collapse would persist forever; 0.25 s from simulation. */
+    private static final double LAG_CATCHUP_SEC = 0.25;
     private static final double LEAD_SEC = 6.0;         // Dashboard.tsx LEAD_SEC
     private static final int MAX_GPU_SERIES = 8;
     private static final double TEMP_YMIN = 20.0;       // Chart yLowerAt=20
@@ -142,9 +162,6 @@ public class MonitorView extends View implements Chrome,
     private static final int ST_LOADING = 2;
     private static final int ST_STOPPED = 3;
     private static final int ST_NO_RESPONSE = 4;
-    /** The ellipsis glyph of the title/badge budget pattern (GpuPanel's
-     *  head uses the same one). */
-    private static final String strEllipsis = "…";
 
     /** Speed-badge tones (Dashboard.tsx speedBadge). */
     private static final int TONE_OK = 0;
@@ -186,6 +203,13 @@ public class MonitorView extends View implements Chrome,
     private final Paint pFill = new Paint(Paint.ANTI_ALIAS_FLAG);      // bars / logo / chips
     private final Paint pDot = new Paint(Paint.ANTI_ALIAS_FLAG);       // state-chip dot
     private final Paint pGrid = new Paint(Paint.ANTI_ALIAS_FLAG);      // chart grid (stroke)
+    // Chart-line / chart-fill Paints: the bake worker owns them while a
+    // bake runs (it sets the color per path); the main thread only touches
+    // the line stroke width in computeLayout (constructor sets the style
+    // once) — a concurrent write during a bake yields one bake with the
+    // other width, self-healing on the next request. They also ride into
+    // Row3Panel.Inputs; re-enabling SHOW_ROW3 must revisit this sharing
+    // (the row would draw with them on the main thread mid-bake).
     private final Paint pChartLine = new Paint(Paint.ANTI_ALIAS_FLAG); // chart lines (stroke)
     private final Paint pChartFill = new Paint(Paint.ANTI_ALIAS_FLAG); // chart area fills
     private final Paint pSoftFill = new Paint(Paint.ANTI_ALIAS_FLAG);   // ledger band fill
@@ -193,11 +217,19 @@ public class MonitorView extends View implements Chrome,
     private final DashPathEffect pDash53 = new DashPathEffect(new float[]{5f, 3f}, 0f);
     private final DashPathEffect pDash43 = new DashPathEffect(new float[]{4f, 3f}, 0f);
     /** Smooth sub-pixel slide of the series layers: the hardware canvas
-     *  linearly filters the blit, so the 10 Hz viewport crawl stays smooth
+     *  linearly filters the blit, so the 60 Hz viewport crawl stays smooth
      *  instead of stepping whole pixels. The chrome layers blit unfiltered
      *  at their exact float origin (bake and blit share it, round trip is
      *  pixel exact). */
     private final Paint pBlitFilter = new Paint(Paint.FILTER_BITMAP_FLAG);
+
+    /** Vector series paints (kiosk-perf 0.7.0): main-thread-owned so
+     *  the worker's bake paints (pChartFill / pChartLine) stay
+     *  worker-only while a bake may run. Style/width mirror the bake
+     *  paints: fill = AA fill, line = AA stroke at chartStrokeW (set
+     *  per draw — the width follows the layout density scale). */
+    private final Paint pVecFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pVecLine = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     // ---------------------------------------------------- offscreen layers
 
@@ -205,7 +237,7 @@ public class MonitorView extends View implements Chrome,
     // (y axis grid + tick labels + frame), the legends and the series
     // paths are rasterized into offscreen ARGB bitmaps (ChartLayer) and
     // blitted; a bake runs only when geometry, theme or the data shape
-    // changed, so the 10 Hz frame carries drawBitmap blits instead of
+    // changed, so the 60 Hz frame carries drawBitmap blits instead of
     // text/path rasterization. The series bitmap is baked SLIDE_RIGHT_PX
     // wider than the plot rect so the per-frame viewport slide (a sub-px
     // crawl between bakes) never runs out of pixels at the right edge;
@@ -217,9 +249,6 @@ public class MonitorView extends View implements Chrome,
     private static final int SLIDE_RIGHT_PX = 32;
     /** Geometry / theme / chart-shape changed: every layer rebakes. */
     private boolean chartLayersDirty = true;
-    /** viewLeft at the last data bake; the per-frame slide is measured
-     *  from it (d = (viewLeft - seriesBakedLeft) * pxPerSec). */
-    private double seriesBakedLeft;
     // speed charts (2 columns, or 3 with the pcie io column)
     private final ChartLayer[] spdChrome = new ChartLayer[3];
     private final ChartLayer[] spdLegend = new ChartLayer[3];
@@ -228,6 +257,254 @@ public class MonitorView extends View implements Chrome,
     private final ChartLayer[] gpuChrome = new ChartLayer[MAX_GPU_SERIES * 3];
     private final ChartLayer[] gpuLegend = new ChartLayer[MAX_GPU_SERIES * 3];
     private final ChartLayer[] gpuSeries = new ChartLayer[MAX_GPU_SERIES * 3];
+
+    // ---------------------------------------------------- bake worker state
+    // (kiosk-perf iteration 3) The worker owns everything the series bake
+    // touches while it runs: the Paths, the Smooth scratch, the RampLines
+    // and the bake Paints (pChartFill / pChartLine). The main thread only
+    // touches them in the guarded cold-start fallback (bakeSynchronously),
+    // serialized by bakeMutex. Hand-off happens through bakeLock: the
+    // request is captured under the lock, so every main-thread write that
+    // preceded the request (rings included) is visible to the worker.
+
+    private final Object bakeLock = new Object();
+    /** Serializes the bake body between the worker and the main-thread
+     *  fallback; tryLock on the main side (never block the draw path). */
+    private final ReentrantLock bakeMutex = new ReentrantLock();
+    /** Retires the worker thread: bumped on every attach/detach so a
+     *  re-attach never runs two workers (the old one exits at its next
+     *  epoch check). Main thread only, read by the worker under the lock. */
+    private int bakeEpoch;
+    private Thread bakeThread;
+    /** Latest request slot (bakeLock-guarded); the worker takes it, so a
+     *  burst of changes coalesces into one bake with the newest state. */
+    private BakeRequest pendingRequest;
+    /** The published packet (volatile single-store publication); null
+     *  until the first bake completes. Two packets alternate (double
+     *  buffering), each owning its own layer set. */
+    private volatile BakePacket publishedBake;
+    private final BakePacket[] bakePackets = {
+            new BakePacket(0), new BakePacket(1) };
+    /** Layout epoch (kiosk-perf 0.6.27 §3.5): bumped on every geometry /
+     *  theme / strings change (the single convergence point is
+     *  invalidateChartLayers). The body blit gate requires
+     *  pack.bodyEpoch == layoutEpoch, so a stale body (old layout or old
+     *  palette) never blits — transition frames take the inline path. */
+    private int layoutEpoch;
+    /** The bake worker's draw context (§3.2): own Paint/StringBuilder
+     *  clones created once, reused between bakes; the captured request is
+     *  swapped in before each bake (bakeMutex serializes). */
+    private final BakeCtx bakeCtx = new BakeCtx();
+    /** Battery scalars last captured into a BakeRequest and the request
+     *  time (the 1 s floor of the battery trigger, §3.6). Main thread
+     *  only. */
+    private long lastBatBakeMs;
+    private int lastCapBatLevel;
+    private int lastCapBatDir;
+    private int lastCapBatMa;
+    private boolean lastCapBatHas;
+    /** Fixed floor between body rebakes caused by battery scalar changes
+     *  (design §3.6, user-approved option A): the raw mA reading is noisy
+     *  read-to-read, so a trigger on any change would storm the worker. */
+    private static final long BAT_REBAKE_FLOOR_MS = 1000L;
+    /** The think-hold expiry was announced (design §3.7): set when
+     *  tickOnce sees the deadline pass, reset when a new hold is set. */
+    private boolean thinkHoldFired;
+    /** Generation of the packet the main thread last finished drawing
+     *  (frame-ack for the worker's double-buffer guard; see ackFrame). */
+    private volatile int frameAckGen = -1;
+    /** The packet adopted by the CURRENT frame (set in onDraw; the blits
+     *  read it, so a mid-frame publish cannot tear the frame). */
+    private BakePacket framePacket;
+    /** Generation of the packet the last frame drew (frame-skip check in
+     *  the eco ticker: a publish while the ticker idles must wake it). */
+    private int lastDrawnGen = -1;
+
+    /** Bound of the worker's wait for a frame ack before it rewrites the
+     *  other layer set (awaitTargetFree); on timeout it proceeds — the
+     *  worst case is one garbled chart frame, fixed by the next publish. */
+    private static final long BAKE_TARGET_FREE_WAIT_MS = 300L;
+
+    /** One bake request: the main-thread state a bake needs, captured
+     *  when the data or the geometry changed (one allocation per request,
+     *  coalescing — the latest wins). Handed to the worker through
+     *  bakeLock, so every captured field is safely published. */
+    private static final class BakeRequest {
+        /** Viewport edge at request time; the worker anchors the paths
+         *  there (== histAnchor) and derives viewLeft from it. */
+        double viewEdge;
+        double windowSec;
+        // speed charts
+        int spdChartN;
+        float spdPxPerSec;
+        /** layer width per chart (plot width); the bitmap margin is added
+         *  by ensureSeries. */
+        final float[] spdPlotW = new float[3];
+        final float[] spdPlotH = new float[3];
+        /** decimation bucket width per chart (the wrapper width the web
+         *  passes as clientWidth — same value the old rebuild used). */
+        final float[] spdPlotWpx = new float[3];
+        /** plot left edge per chart: the old bake translate was
+         *  (plotX + X) - plotX + margin — float rounding makes the plotX
+         *  round trip visible at the sub-ulp level, so the worker carries
+         *  the exact value to keep the baked pixels bit-identical. */
+        final float[] spdPlotX = new float[3];
+        // GPU charts (selection copied: the main thread may re-select while
+        // the worker bakes; the copy keeps one bake consistent)
+        int gpuSelCount;
+        final int[] gpuSel = new int[MAX_GPU_SERIES];
+        float gpuPxPerSec;
+        float gpuPlotW;        // util layer width (charts column minus the
+                               // gutter — uniform across cards)
+        float gpuPlotWpx;      // decimation bucket width (charts column)
+        float gpuPlotHUtil;
+        float gpuPlotHTemp;
+        /** temp layer width per slot: the temp column widens to the full
+         *  charts width on cards without a PCIe source (drawGpuCards'
+         *  tempW), so it varies per card. */
+        final float[] gpuTempW = new float[MAX_GPU_SERIES];
+        /** pcie layer width per slot; 0 where the card has no PCIe source
+         *  (the panel does not blit the chart there). */
+        final float[] gpuPcieW = new float[MAX_GPU_SERIES];
+        /** plot left edge per GPU chart slot (k * 3 + kind); see spdPlotX. */
+        final float[] gpuPlotX = new float[MAX_GPU_SERIES * 3];
+        // theme-derived bake colors (captured at request time)
+        int fillGreen;
+        int fillCyan;
+        int lineOk;
+        int lineCyan;
+        int lineWarn;
+        int[] heatLut;
+        int[] tempLut;
+        int[] heatFill;
+        int[] tempFill;
+        /** chart line stroke width at request time (kiosk-perf 0.6.27:
+         *  the worker sets the bake Paint from the capture —
+         *  computeLayout does not touch it while a bake may run). */
+        float chartStrokeW;
+        // ---- body bake capture (kiosk-perf 0.6.27 design §6.1): the
+        // main-thread state the body rasterization reads; everything the
+        // worker needs is here, the worker never touches the facade's
+        // live draw resources ----
+        /** DebugClock.nowMs() at request time: the worker never reads
+         *  the clock (§6.4 rule 1). */
+        long nowMs;
+        /** The immutable theme reference (final fields — safe to share). */
+        Theme themeRef;
+        /** cpuAvgLive at request time (the CPU strip load). */
+        double cpuAvg;
+        // battery scalars (the live BatteryMonitor is main-thread only)
+        int batLevel;
+        int batDir;
+        int batMa;
+        boolean batHas;
+        // speed badge (refreshSpeedBadge, main thread only; String is
+        // immutable — reference safe)
+        String speedBadgeText;
+        int speedBadgeTone;
+        // think / error lamps
+        long thinkHoldUntil;
+        int thinkHoldSlot;
+        int errors120;
+        // banner decision (captured by value: the backgrounds are written
+        // in place by applyTheme)
+        boolean bannerActive;
+        int bannerType;
+        int bannerErrBg;
+        int bannerWarnBg;
+        // badge pill tones (applyTheme writes them in place — strictly by
+        // value)
+        int bOkBg;
+        int bOkFg;
+        int bOkBd;
+        int bWarnBg;
+        int bWarnFg;
+        int bWarnBd;
+        int bErrBg;
+        int bErrFg;
+        int bErrBd;
+        int bInfoBg;
+        int bInfoFg;
+        int bInfoBd;
+        int bDimBg;
+        int bDimFg;
+        int bDimBd;
+        // body size + snapshot (the snapshot is immutable per generation:
+        // the parser creates a new object per poll)
+        int contentW;
+        int contentH;
+        boolean hasSnapshot;
+        Snapshot snapshot;
+        /** The layout epoch this request was captured at; the packet
+         *  carries it to the blit gate (§3.5). */
+        int layoutEpoch;
+    }
+
+    /** One series slot's vector form (kiosk-perf 0.7.0): packet-owned
+     *  copies of the worker's built paths, pre-offset into bitmap-local
+     *  coordinates (the bake translate) so the main thread draws them
+     *  under the same clip + translate as the bitmap blit and the two
+     *  channels land pixel-identical. Plain slots use line/fill/mean;
+     *  ramp slots use the per-bucket arrays (allocated on first ramp
+     *  bake). Worker-owned while not published (the packet double-buffer
+     *  guard covers the paths exactly like the bitmaps). */
+    private static final class VecSeries {
+        final Path line = new Path();
+        final Path fill = new Path();
+        final Path mean = new Path();
+        /** true = ramp slot: draw the bucket arrays with the LUT colors
+         *  instead of the plain line/fill/mean triple. */
+        boolean ramp;
+        Path[] rampLine;
+        Path[] rampFill;
+    }
+
+    /** One published bake generation: the worker fills it completely,
+     *  then publishes it with a single volatile store; onDraw and the
+     *  blits only read it. Two packets alternate, each owning its own
+     *  layer set — the worker rewrites a set only after the frame-ack
+     *  guard, so a published packet's bitmaps are immutable while they
+     *  are the current frame's source. */
+    private static final class BakePacket {
+        final int gen;
+        /** viewLeft at bake time: the slide origin (d = (viewLeft - it)). */
+        double viewLeft;
+        /** histAnchor at bake time (== the request's viewEdge). */
+        double anchor;
+        // ceilings the worker computed (recomputeCeilings moved off the
+        // main thread); onDraw copies them into the dash state the chrome
+        // blits read.
+        double ansYMax;
+        double preYMax;
+        double pcieYMax;
+        final double[] gpuTempYMin = new double[MAX_GPU_SERIES];
+        final double[] gpuTempYMax = new double[MAX_GPU_SERIES];
+        final double[] gpuPcieYMax = new double[MAX_GPU_SERIES];
+        // baked series layers (worker-owned while not published)
+        final ChartLayer[] spdSeries = new ChartLayer[3];
+        final ChartLayer[] gpuSeries = new ChartLayer[MAX_GPU_SERIES * 3];
+        // vector series (kiosk-perf 0.7.0): packet-owned copies of the
+        // built paths for the main thread to draw directly on devices
+        // whose GL replay snaps the blit channel (VECTOR_SERIES). Slots
+        // mirror spdSeries / gpuSeries; null = never baked.
+        final VecSeries[] spdVec = new VecSeries[3];
+        final VecSeries[] gpuVec = new VecSeries[MAX_GPU_SERIES * 3];
+        // the body bitmap (kiosk-perf 0.6.27 §3.1/§3.8): the whole
+        // dashboard content (banner + cpu + speed + gpu + footer) in
+        // content coordinates, rasterized once per generation before the
+        // volatile store; recreated on a size change (the ChartLayer.ensure
+        // pattern — the old bitmap goes to GC, no recycle). bodyEpoch is
+        // the request's layout epoch: the blit gate compares it with the
+        // live layoutEpoch (§3.5).
+        Bitmap bodyBmp;
+        Canvas bodyCnv;
+        int bodyEpoch = -1;
+        boolean bodyValid;
+
+        BakePacket(int gen) {
+            this.gen = gen;
+        }
+    }
 
     // theme-derived colors (rebuilt on theme switch only)
     private int cFillGreen;
@@ -348,9 +625,9 @@ public class MonitorView extends View implements Chrome,
     private final StringBuilder sb2 = new StringBuilder(96);
     private final StringBuilder sb3 = new StringBuilder(96);
     // ЦП strip panel (wave A step 3): owns the strip geometry and the
-    // measured widths; Paint fields and sb pools stay the facade's
-    private final CpuPanel cpuPanel = new CpuPanel(pText, pBorder, pFill,
-            pTrack, pCard, sb1, sb2, sb3);
+    // measured widths; the draw resources arrive per draw through
+    // PanelCtx (kiosk-perf 0.6.27)
+    private final CpuPanel cpuPanel = new CpuPanel();
 
     // -------------------------------------------------- cached layout (u-scale)
 
@@ -438,6 +715,11 @@ public class MonitorView extends View implements Chrome,
     private float bannerW;
     private float bannerH;
 
+    // battery current column availability of the last computed layout:
+    // the flip re-computes the layout so the load bar grows into the
+    // freed space (or gives it back) — user request 2026-12-23
+    private boolean lastBatCurrent;
+
     // main area rows
     private float mainW;
     private float row1Y;
@@ -476,7 +758,13 @@ public class MonitorView extends View implements Chrome,
     private float footerMidY;
     private float footerTextY;
     private float footerBarW;
-    private float chartStrokeW;
+    /** Chart line stroke width (computeLayout derives it from u). The
+     *  bake worker sets the bake Paint from the captured request
+     *  (kiosk-perf 0.6.27: computeLayout no longer touches the bake
+     *  Paint, so the stroke width cannot race an in-flight bake); the
+     *  initializer mirrors the constructor width until the first
+     *  computeLayout. */
+    private float chartStrokeW = 1.5f;
 
     // ------------------------------------------------------------- history
 
@@ -553,19 +841,19 @@ public class MonitorView extends View implements Chrome,
     // badge and window selection; the facade writes, panels read
     private final DashState dash = new DashState();
     // GPU panel (wave A step 5): the row-2 selection, grid geometry and
-    // draw code; the layer bakes and chrome stay with the facade
+    // draw code; the layer bakes and chrome stay with the facade, the
+    // draw resources arrive per draw through PanelCtx
     private final GpuPanel.Strings gpuStrings = new GpuPanel.Strings();
     private final GpuPanel gpuPanel = new GpuPanel(new GpuPanel.Inputs(
-            this, this, pText, pBorder, pFill, pCard, pGpuTrack, sb1, sb2,
             rGpuUtil, rGpuTemp, rGpuPcie, pGpuUtilRamp, pGpuTempRamp,
             pGpuPcieLine, pGpuPcieFill, gpuChrome, gpuLegend, gpuSeries,
             cHeatFill, cTempFill, dash, gpuStrings));
     // speed panel (wave A step 6): the speed card interior; the layer
-    // bakes and chrome stay with the facade (shared with the GPU row)
+    // bakes and chrome stay with the facade (shared with the GPU row),
+    // the draw resources arrive per draw through PanelCtx
     private final SpeedPanel.Strings speedStrings = new SpeedPanel.Strings();
     private final SpeedPanel speedPanel = new SpeedPanel(new SpeedPanel.Inputs(
-            this, pText, pBorder, pFill, pCard, pTrack, pSoftFill, pDot,
-            sb1, rAnsPlot, rAnsMean, rPrePlot, rPcie, rPcieMean, pAnsLine,
+            rAnsPlot, rAnsMean, rPrePlot, rPcie, rPcieMean, pAnsLine,
             pAnsFill, pAnsMeanLine, pPreLine, pPreFill, pPcieLine, pPcieFill,
             pPcieMeanLine, spdChrome, spdLegend, spdSeries, dash, gpuPanel,
             speedStrings));
@@ -574,10 +862,16 @@ public class MonitorView extends View implements Chrome,
     private double lastPointTs;       // newest buffered point (dedupe + frontier)
 
     // viewport clock (ticker.ts stepEdge): the right edge crawls toward
-    // target = wall now - poll-aware delay (see stepViewEdge); 0 = not
+    // target = now - data-driven delay (see stepViewEdge); 0 = not
     // synced yet.
     private double viewEdge;
     private long viewEdgeAtMs;
+    /** Device-vs-rig clock offset estimator (kiosk-perf 2026-12-24): the
+     *  edge target is corrected into the points' rig epoch, so a skewed
+     *  device clock no longer shifts the whole window (measured: SM-T210
+     *  ran 5 s behind the rig -> dashboard showed ~6 s old data). Fed
+     *  from setSnapshot, read by stepViewEdge — main thread only. */
+    private final ClockSkew clockSkew = new ClockSkew();
     /** Perf (user 2026-12-20): frame bookkeeping so the 5 Hz ticker can
      *  skip frames when nothing moved/changed (see chartTick). */
     private double lastDrawnEdge;
@@ -621,69 +915,216 @@ public class MonitorView extends View implements Chrome,
      *  (edge >= 1 px, fresh data, or a second tick — the LOADING pill /
      *  staleness banner / mA text are second-granular) ONLY while
      *  discharging below LOW_BATTERY_PCT; every other state (mains,
-     *  discharge >= 30 %) gets the original 10 Hz full redraw. The state
+     *  discharge >= 30 %) gets the original 60 Hz full redraw. The state
      *  is re-read on every tick — the pack current AND the charge level
-     *  come from the sysfs re-read in BatteryMonitor.refresh() (user bug
-     *  2026-12-21: the broadcasts fire only on level/plug changes, so a
-     *  broadcast-only reading froze the mA text at the last broadcast
-     *  value and the level at the last broadcast percent), while the
-     *  sticky ACTION_BATTERY_CHANGED broadcast keeps owning only the
+     *  come from the sysfs re-read in BatteryMonitor.refreshAsync()
+     *  (user bug 2026-12-21: the broadcasts fire only on level/plug
+     *  changes, so a broadcast-only reading froze the mA text at the last
+     *  broadcast value and the level at the last broadcast percent), while
+     *  the sticky ACTION_BATTERY_CHANGED broadcast keeps owning only the
      *  status/plug direction hint (hintDir) for the zero-reading case.
      *  So plugging in or a level rise restores full smoothness within
-     *  one tick — no listener; the only per-tick cost is the small
-     *  sysfs reads inside refresh(), kept out of onDraw. Stops while the
+     *  one tick — no listener; the per-tick sysfs reads run on the
+     *  BatteryMonitor daemon worker (kiosk-perf iteration 2), so the main
+     *  thread does no file I/O here and reads the results from volatile
+     *  fields (at most one tick stale). Stops while the
      *  window is not visible; it is the only ticker and also drives those
      *  timers; the engine-idle dim policy rides the same tick
      *  (IdleDimPolicy#tick). */
-    private static final long GLIDE_FULL_MS = 100L;
+    /** Handler kickoff delay for the glide ticker (kiosk-perf 0.6.22).
+     *  Full mode does NOT ride this timer anymore: the 0.6.21 TICK ring
+     *  measured postDelayed(17) delivering at 34.0/34.8 ms avg on the
+     *  two test devices (exactly 2x, kernel timers ruled out — HRTIMER
+     *  1 ns on the tablet), capping the crawl at ~29 fps. The full-mode
+     *  glide now runs on Choreographer.postFrameCallback — the vsync-fd
+     *  path every Android animation uses — one tick per scanline. The
+     *  constant remains the one-shot kickoff delay of startChartTick
+     *  and the eco hand-off target base (GLIDE_ECO_MS below). */
+    private static final long GLIDE_FULL_MS = 17L;
     private static final long GLIDE_ECO_MS = 200L;
+
+    /** Full-mode glide draws every Nth vsync callback (kiosk-perf
+     *  0.6.26). The 0.6.25 stack sampler found the tablet's hidden
+     *  CPU: on Android 4.4 HWUI draws on the MAIN thread (the
+     *  RenderThread split arrived in 5.0 / API 21) — after onDraw
+     *  records the display list (5.4 ms), the main thread replays the
+     *  whole dashboard through GL (GLES20Canvas.nDrawDisplayList, ~50%
+     *  of samples, the 2013 Vivante driver) plus eglSwapBuffers:
+     *  ~15-17 ms total, over the 16.7 ms budget. The callback then
+     *  runs ~half a vsync late (vslag p90 15.5) and misses ~every 4th
+     *  slot — the visible judder. (The phone runs a modern
+     *  RenderThread: its main thread only records — nativePollOnce is
+     *  its top frame, 2.1 ms lag, clean 60 fps.) Halving the draw rate
+     *  fits recording + replay + swap in a 33.4 ms budget with ~2x
+     *  headroom; the crawl speed is unaffected (stepViewEdge is
+     *  wall-clock driven). N follows the SDK level, not a setting:
+     *  pre-Lollipop HWUI replays on the main thread, so those devices
+     *  halve; Lollipop+ have the RenderThread and keep 60 Hz. A fixed
+     *  per-device mode chosen by measurement — not an adaptive rate.
+     *  kiosk-perf 0.7.0: the tablet stays on the measured 30 Hz half —
+     *  its GL replay snaps the blit channel to whole pixels (marker
+     *  probe 2026-12-25), so the sub-pixel crawl rides the vector series
+     *  draw (VECTOR_SERIES below); the vector frame fits the 33.4 ms
+     *  budget with ~2x headroom (frames p90 7.9 ms on the tablet). */
+    private static final int GLIDE_DRAW_DIVIDER =
+            Build.VERSION.SDK_INT < 21 ? 2 : 1;
+    /** kiosk-perf 0.7.0: vector series draw for the pre-Lollipop tablet.
+     *  The 2013 Vivante HWUI replay snaps drawBitmap origins to whole
+     *  pixels — filtered float origins and POT-padding both step, while a
+     *  drawLine at the same speed glides (marker probe verdict
+     *  2026-12-25) — so the sub-pixel crawl cannot ride the blit channel
+     *  there at all. The worker copies the built series paths into the
+     *  packet, pre-offset into bitmap-local coordinates, and the main
+     *  thread draws them under the same clip + translate as the blit: the
+     *  geometry channel, which the probe proved slides. Gated to
+     *  SDK < 21: the GLES3 phones filter the blit smoothly and keep the
+     *  cheaper blit path. */
+    private static final boolean VECTOR_SERIES = Build.VERSION.SDK_INT < 21;
+    /** Ramp charts (GPU util / temp) ride the same vector path; split
+     *  from VECTOR_SERIES so a frame-budget overrun can fall the ramps
+     *  back to the blit without touching the plain charts. */
+    private static final boolean VECTOR_RAMPS = VECTOR_SERIES;
     /** Economy glide flag; true only in eco mode (see BatteryMonitor#lowPower). */
     private boolean lowPowerMode;
-    private final Runnable chartTick = new Runnable() {
+    /** Full-mode glide callback (kiosk-perf 0.6.22): one tick per vsync
+     *  on the Choreographer path — independent of handler-timer
+     *  delivery, which the 0.6.21 TICK ring measured at 2x the
+     *  requested delay on both test devices (34 ms for postDelayed(17)). */
+    private final Choreographer.FrameCallback glideFrame =
+            new Choreographer.FrameCallback() {
+        /** Delivered-callback counter for GLIDE_DRAW_DIVIDER (0.6.26):
+         *  counts delivered callbacks, so a skipped vsync stretches the
+         *  phase instead of stacking draws. */
+        private int drawCounter;
+
         @Override
-        public void run() {
-            // Battery state re-read from sysfs every tick (user bug
-            // 2026-12-21: ACTION_BATTERY_CHANGED fires only on level/plug
-            // changes on this board, so the broadcast-only reading froze
-            // the mA text AND the level at the last broadcast values).
-            // Two small file reads per tick; the allocation stays out of
-            // onDraw, and the mA/level texts are really second-granular
-            // as claimed above.
-            battery.refresh();
-            // Engine-idle dim: evaluates the 60 s idle streak and runs
-            // the 2 s fade / instant wake on the same tick (main thread,
-            // no locking; kiosk-only, no-op otherwise).
-            idleDim.tick();
-            // wall clock through DebugClock: the pixel-diff fixtures freeze
-            // it (refactor plan §4.4.2); the default path is the platform
-            // clock, one field read per tick
-            stepViewEdge(DebugClock.nowMs());
-            lowPowerMode = battery.lowPower();
-            // one battery source for both the glide mode and the poll floor
-            RigClient.setEcoPollFloor(lowPowerMode);
-            if (!lowPowerMode) {
-                invalidate();                  // full smoothness, 10 Hz
-            } else {
-                boolean need = histDirty;
-                if (!need && speedPanel.pxPerSecSpd() > 0f) {
-                    need = Math.abs(viewEdge - lastDrawnEdge)
-                            * speedPanel.pxPerSecSpd() >= 1f;
-                }
-                if (!need) {
-                    need = DebugClock.nowMs() / 1000L != drawnSec;
-                }
-                if (need) {
-                    invalidate();
-                }
+        public void doFrame(long frameTimeNanos) {
+            if (!chartRunning) {
+                return;
             }
-            if (getWindowVisibility() == VISIBLE) {
-                ui.postDelayed(this,
-                        lowPowerMode ? GLIDE_ECO_MS : GLIDE_FULL_MS);
-            } else {
+            // 0.6.23 diag: the vsync grid as delivered (frame-time stamp)
+            PerfProbe.vsync(frameTimeNanos);
+            // 0.6.24 diag: how late we run this callback vs its stamp
+            PerfProbe.vsyncLag(frameTimeNanos);
+            drawCounter++;
+            if (drawCounter >= GLIDE_DRAW_DIVIDER) {
+                drawCounter = 0;
+                tickOnce();
+            }
+            if (getWindowVisibility() != VISIBLE) {
                 chartRunning = false;
+            } else if (lowPowerMode) {
+                // eco took over: hand the glide to the slow handler timer
+                ui.postDelayed(chartTick, GLIDE_ECO_MS);
+            } else {
+                Choreographer.getInstance().postFrameCallback(this);
             }
         }
     };
+    /** Kickoff + eco ticker: one tick via the handler timer, then hand
+     *  off — eco keeps the timer (battery first), full mode moves to
+     *  the vsync path (0.6.22). */
+    private final Runnable chartTick = new Runnable() {
+        @Override
+        public void run() {
+            tickOnce();
+            if (getWindowVisibility() != VISIBLE) {
+                chartRunning = false;
+            } else if (lowPowerMode) {
+                ui.postDelayed(this, GLIDE_ECO_MS);
+            } else {
+                Choreographer.getInstance().postFrameCallback(glideFrame);
+            }
+        }
+    };
+
+    /** One glide tick: edge step, async state refresh and the draw
+     *  (unconditional in full mode, conditional in eco). Shared by the
+     *  handler-timer ticker (kickoff + eco) and the Choreographer frame
+     *  callback (full mode). */
+    private void tickOnce() {
+        // 0.6.23 diag: body-duration span (TICKB) — the tick cost that
+        // was invisible inside the TICK interval ring
+        final boolean perf = PerfProbe.hooksOn();
+        final long perfT0 = perf ? System.nanoTime() : 0L;
+        // temporary perf probe (kiosk-perf): one volatile read per
+        // tick while disabled, a 5 s logcat dump while enabled
+        // (toggle file /data/local/tmp/rigweb-kiosk-perf)
+        PerfProbe.maybeDump(DebugClock.nowMs());
+        // kiosk-perf 0.6.21 diag: the real tick interval (the timer
+        // delivery check; TICK ~17 ms verifies the Choreographer path);
+        // no-op while the flag is off
+        PerfProbe.tickerTick();
+        // Battery state re-read from sysfs every tick (user bug
+        // 2026-12-21: ACTION_BATTERY_CHANGED fires only on level/plug
+        // changes on this board, so the broadcast-only reading froze
+        // the mA text AND the level at the last broadcast values).
+        // The reads run on the BatteryMonitor daemon worker, so this
+        // tick does no file I/O on the main thread; the values below
+        // come from its volatile fields, at most one tick stale —
+        // invisible at 60 Hz (kiosk-perf iteration 2).
+        battery.refreshAsync();
+        // Engine-idle dim: evaluates the 60 s idle streak and runs
+        // the 2 s fade / instant wake on the same tick (main thread,
+        // no locking; kiosk-only, no-op otherwise).
+        idleDim.tick();
+        // wall clock through DebugClock: the pixel-diff fixtures freeze
+        // it (refactor plan §4.4.2); the default path is the platform
+        // clock, one field read per tick
+        final long nowMs = DebugClock.nowMs();
+        stepViewEdge(nowMs);
+        // body rebake triggers (kiosk-perf 0.6.27 §3.6/§3.7): the
+        // battery scalars with a fixed 1 s floor (the raw mA reading is
+        // noisy read-to-read, a trigger on any change would storm the
+        // worker), and the think-hold expiry edge (the chip dims by the
+        // clock even when the rig went silent right after a thinking
+        // snapshot). Both cheap: a few scalar reads per tick.
+        if (snapshot != null
+                && nowMs - lastBatBakeMs >= BAT_REBAKE_FLOOR_MS
+                && (battery.levelPct() != lastCapBatLevel
+                        || battery.stateDir() != lastCapBatDir
+                        || battery.currentMa() != lastCapBatMa
+                        || battery.hasCurrent() != lastCapBatHas)) {
+            requestBake();
+        }
+        if (thinkHoldUntilMs > 0 && !thinkHoldFired
+                && nowMs >= thinkHoldUntilMs) {
+            thinkHoldFired = true;
+            requestBake();
+        }
+        // temporary perf probe (kiosk-perf): the visible gap between
+        // the curve end and the drawn edge (latency-chain audit)
+        if (PerfProbe.hooksOn() && lastPointTs > 0) {
+            PerfProbe.edgeGap((viewEdge - lastPointTs) * 1000.0);
+        }
+        lowPowerMode = battery.lowPower();
+        // one battery source for both the glide mode and the poll floor
+        RigClient.setEcoPollFloor(lowPowerMode);
+        if (!lowPowerMode) {
+            invalidate();              // full smoothness, one frame per vsync
+        } else {
+            boolean need = histDirty;
+            if (!need) {
+                // the bake worker published a new packet while the
+                // ticker idled: draw it even when nothing else moved
+                BakePacket pub = publishedBake;
+                need = pub != null && pub.gen != lastDrawnGen;
+            }
+            if (!need && speedPanel.pxPerSecSpd() > 0f) {
+                need = Math.abs(viewEdge - lastDrawnEdge)
+                        * speedPanel.pxPerSecSpd() >= 1f;
+            }
+            if (!need) {
+                need = DebugClock.nowMs() / 1000L != drawnSec;
+            }
+            if (need) {
+                invalidate();
+            }
+        }
+        if (perf) {
+            PerfProbe.tickBody(System.nanoTime() - perfT0);
+        }
+    }
 
     private boolean chartRunning;
 
@@ -691,39 +1132,77 @@ public class MonitorView extends View implements Chrome,
      *  stepEdge); extracted from onDraw so the ticker can step the edge
      *  WITHOUT drawing (the frame-skip decision needs the new position).
      *  Capped 0.5 s per call; a gap > SNAP_AHEAD snaps, a backwards
-     *  frontier re-anchors, a stalled feed parks at the target. */
+     *  frontier re-anchors, a stalled feed crawls on at the constant 1x
+     *  rate (kiosk-perf 0.6.18). */
     private void stepViewEdge(long nowMs) {
-        // Wall-clock target (web ticker.ts semantics, user A4 lag fix):
-        // the edge crawls toward now - delay and does NOT wait for the
-        // next snapshot, so between arrivals it keeps advancing and the
-        // curve stops at the newest point with a gap to the edge instead
-        // of the whole window freezing for a poll interval. The delay
-        // tracks the poll interval (poll + 0.3 s, clamped to
-        // [VIEW_DELAY_SEC, 1.5] s) so the live legend numbers land at the
-        // right edge instead of running ahead of it (user A4 sync).
-        // Prefs.pollMs is an in-memory read — no I/O, no allocation.
+        // Constant poll-aware delay (kiosk-perf 0.6.18): delay =
+        // poll/2 + 0.25 s clamped to [0.4, 1.0] — fixed within a
+        // session, so the target advances at EXACTLY 1x wall speed and
+        // the crawl speed is constant by construction (the 0.6.1
+        // architecture the user confirmed smooth). The reactive stack of
+        // 0.6.12-0.6.17 (age EMA + slew limiter) could not hold the
+        // offset steady on a bursty feed: every wobble of the wanted
+        // offset became a speed wave — the 0.6.16 probe measured 0.75x/
+        // 1x/2x plateaus, after the 0.6.17 EMA slowdown still 0.75-1.26
+        // waves. Poll/2 matches the mean age of the poll sawtooth, so
+        // the newest points land at the edge like the EMA did — at a
+        // fixed delay. Without data the edge holds; the first step after
+        // the first point snaps.
+        if (lastPointTs <= 0) {
+            return;
+        }
+        double probePrevEdge = viewEdge;   // perf-probe: pre-step edge
+        // rig-epoch offset: the estimated clock offset (clockSkew, 0
+        // until the first snapshot arrives) plus the constant delay.
+        // Skew moves in small discrete steps; each step shifts the
+        // target POSITION (absorbed by the proportional catch-up), the
+        // speed between steps stays exactly 1x.
         double pollSec = Prefs.pollMs(getContext()) / 1000.0;
-        double delay = Math.min(Math.max(pollSec + 0.3, VIEW_DELAY_SEC), 1.5);
-        double target = nowMs / 1000.0 - delay;
-        if (lastPointTs > 0) {
-            if (viewEdge == 0 || target < viewEdge - SNAP_AHEAD_SEC
-                    || target - viewEdge > SNAP_AHEAD_SEC) {
-                viewEdge = target;             // first sync / re-anchor / snap
-                viewEdgeAtMs = nowMs;
-            } else {
-                if (viewEdgeAtMs == 0) {
-                    viewEdgeAtMs = nowMs;
-                }
-                long stepMs = nowMs - viewEdgeAtMs;
-                if (stepMs < 0) {
-                    stepMs = 0;   // clock step backwards: hold the edge
-                }
-                double dt = Math.min(stepMs / 1000.0, 0.5);
-                viewEdgeAtMs = nowMs;
-                if (viewEdge < target) {
-                    viewEdge = Math.min(viewEdge + dt, target);
-                }
+        double delaySec = Math.min(Math.max(pollSec * 0.5 + 0.25, 0.4), 1.0);
+        double wanted = clockSkew.skewSec() + delaySec;
+        if (viewEdgeAtMs == 0) {
+            viewEdgeAtMs = nowMs;
+        }
+        long stepMs = nowMs - viewEdgeAtMs;
+        if (stepMs < 0) {
+            stepMs = 0;   // clock step backwards: hold the edge
+        }
+        double target = nowMs / 1000.0 - wanted;
+        double probeLagMs;
+        if (viewEdge == 0 || target < viewEdge - SNAP_AHEAD_SEC
+                || target - viewEdge > SNAP_AHEAD_SEC) {
+            probeLagMs = (target - viewEdge) * 1000.0;   // snap jump
+            viewEdge = target;             // first sync / re-anchor / snap
+            viewEdgeAtMs = nowMs;
+        } else {
+            // Catch-up crawl (kiosk-perf 0.6.17): the edge only moves
+            // forward (A4), so a lag opened by an offset transient must
+            // still close — but the 0.6.13 bang-bang (1x, or 2x past
+            // LAG_CATCHUP_SEC) stepped the crawl speed at the threshold
+            // and the 0.6.16 probe caught those steps as 2.0x spikes in
+            // the speed ring. The multiplier now scales linearly with
+            // the lag (1x at zero lag, 2x at LAG_CATCHUP_SEC, capped
+            // beyond): the speed changes continuously. With the constant
+            // offset (0.6.18) the lag only opens on skew steps and snap
+            // re-anchors, so the crawl runs at exactly 1x between them.
+            double lag = target - viewEdge;
+            probeLagMs = lag * 1000.0;
+            double mult = 1.0
+                    + Math.min(Math.max(lag, 0.0) / LAG_CATCHUP_SEC, 1.0);
+            double dt = Math.min(stepMs / 1000.0 * mult, 0.5);
+            viewEdgeAtMs = nowMs;
+            if (viewEdge < target) {
+                viewEdge = Math.min(viewEdge + dt, target);
             }
+        }
+        // temporary perf probe (kiosk-perf smoothness dig): the actual
+        // crawl speed (x realtime), the lag to target and the delay
+        // estimate — the time-resolved edge motion the position rings
+        // cannot show. speedTail in the dump makes the wave shape visible.
+        if (PerfProbe.hooksOn() && probePrevEdge != 0 && stepMs > 0) {
+            PerfProbe.edgeMotion(
+                    (viewEdge - probePrevEdge) / (stepMs / 1000.0),
+                    probeLagMs, wanted * 1000.0);
         }
     }
 
@@ -747,6 +1226,9 @@ public class MonitorView extends View implements Chrome,
         pGrid.setStrokeWidth(1f);
         pChartLine.setStyle(Paint.Style.STROKE);
         pChartLine.setStrokeWidth(1.5f);
+        // vector series line (kiosk-perf 0.7.0): stroke like the bake
+        // paint; the width rides chartStrokeW per draw
+        pVecLine.setStyle(Paint.Style.STROKE);
         pText.setTextAlign(Paint.Align.LEFT);
 
         // Double-tap detection (quick panel, user feature 2026-12-21):
@@ -904,17 +1386,22 @@ public class MonitorView extends View implements Chrome,
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        // 0.6.25 diag: the stack sampler's target (probe-only)
+        PerfProbe.setSampledThread(Thread.currentThread());
         startChartTick();
         battery.register(getContext());
+        startBakeWorker();
     }
 
     @Override
     protected void onDetachedFromWindow() {
         ui.removeCallbacks(chartTick);
+        Choreographer.getInstance().removeFrameCallback(glideFrame);
         ui.removeCallbacks(settingsHold);
         ui.removeCallbacks(navHide);
         ui.removeCallbacks(quickHide);
         chartRunning = false;
+        stopBakeWorker();
         battery.unregister(getContext());
         super.onDetachedFromWindow();
     }
@@ -936,7 +1423,7 @@ public class MonitorView extends View implements Chrome,
         if (!chartRunning) {
             chartRunning = true;
             ui.removeCallbacks(chartTick);
-            ui.postDelayed(chartTick, 100L);
+            ui.postDelayed(chartTick, GLIDE_FULL_MS);
         }
     }
 
@@ -969,8 +1456,9 @@ public class MonitorView extends View implements Chrome,
             rGpuTemp[i].clear();
             rGpuPcie[i].clear();
         }
-        // reset the viewport clock (first sync re-anchors); the 30 s means
-        // ride the server ring now (offload wave) — no client sum state
+        // reset the viewport clock (first sync re-anchors); the 30 s
+        // means ride the server ring now (offload wave) — no client sum
+        // state
         viewEdge = 0;
         viewEdgeAtMs = 0;
         for (int i = 0; i < points.length; i++) {
@@ -978,7 +1466,10 @@ public class MonitorView extends View implements Chrome,
         }
         Ring ref = rLoad1;
         lastPointTs = ref.count > 0 ? lastTs(ref) : 0.0;
-        histDirty = true;
+        // a bake in flight may still read the rings being re-seeded; the
+        // request below re-bakes after the seed lands (one transient
+        // stale publish on recovery, self-healing)
+        markDataDirty();
         invalidate();
     }
 
@@ -989,12 +1480,24 @@ public class MonitorView extends View implements Chrome,
         // ticker evaluates (IdleDimPolicy).
         idleDim.onSnapshot(s);
         if (s != null) {
+            // temporary perf probe (kiosk-perf): data-to-pixel latency
+            // anchor — when the newest snapshot gets applied; the age is
+            // the data age in device time (freshness+transport+poll phase
+            // + clock skew), the arrival period lands in the ARR ring
+            if (PerfProbe.hooksOn()) {
+                PerfProbe.snapshotApplied(System.nanoTime(),
+                        DebugClock.nowMs() / 1000.0 - s.ts);
+            }
+            // clock-skew estimate: age of the newest data in device time
+            // feeds the running minimum (see ClockSkew); the edge target
+            // in stepViewEdge rides the corrected clock
+            clockSkew.observe(DebugClock.nowMs(), s.ts);
             errors120 = countErrors120(s);
             refreshStatus(s);
             refreshSpeedBadge(s);
             refreshBadgeCounts(s);
             appendLivePoint(s);
-            boolean pcieChanged = gpuPanel.onSnapshot(s);
+            boolean pcieChanged = gpuPanel.onSnapshot(s, this);
             if (pcieChanged) {
                 speedPanel.computeCharts();
                 // the column count / plot rects changed: layers rebake
@@ -1110,8 +1613,12 @@ public class MonitorView extends View implements Chrome,
             statusLabel = strConnecting;
             statusColor = theme.textDim;
         }
-        // the palette changed: every layer pixel is stale
+        // the palette changed: every layer pixel is stale. The chrome and
+        // the legends rebake on the main thread via chartLayersDirty; the
+        // series layers carry the worker's captured colors, so they need a
+        // fresh bake request (the capture below reads the new palette).
         invalidateChartLayers(false);
+        requestBake();
     }
 
     private static int withAlpha(int color, int alpha) {
@@ -1424,7 +1931,8 @@ public class MonitorView extends View implements Chrome,
             rGpuPcie[i].add(s.ts, pc);
         }
         lastPointTs = s.ts;
-        histDirty = true;
+        // the worker bakes the new data; the main thread never rebuilds
+        markDataDirty();
     }
 
     /**
@@ -1532,36 +2040,28 @@ public class MonitorView extends View implements Chrome,
         return Math.max(clamp, hi + delta * 0.1);
     }
 
-    private void recomputeCeilings(double minTs) {
-        dash.ansYMax = zeroBasedTop(windowMax(rAnsPlot, minTs));
-        dash.preYMax = zeroBasedTop(windowMax(rPrePlot, minTs));
-        dash.pcieYMax = zeroBasedTop(windowMax(rPcie, minTs));
-        // RAM: hard top at total memory when the host reports it (Chart
-        // yMaxFixed), the bottom auto-ranges with the 10 % pad; without a
-        // cap the top follows the window max.
-        double mm = windowMax3(rMemUsed, rMemAvail, rHuge, minTs);
-        double lo = windowMin3(rMemUsed, rMemAvail, rHuge, minTs);
-        double cap = snapshot != null ? snapshot.mem.totalGib : Double.NaN;
-        if (!Double.isNaN(cap) && cap > 0) {
-            row3Frame.memYMax = cap;
-        } else {
-            row3Frame.memYMax = zeroBasedTop(mm);
-        }
-        if (Double.isNaN(lo)) {
-            lo = 0;
-        }
-        row3Frame.memYMin = Math.max(0, lo - Math.max(mm - lo, 1) * 0.1);
-        row3Frame.netYMax = zeroBasedTop(windowMax2(rNetRx, rNetTx, minTs));
-        row3Frame.diskYMax = zeroBasedTop(windowMax2(rDiskRead, rDiskWrite, minTs));
-        for (int k = 0; k < gpuPanel.selCount(); k++) {
-            int i = gpuPanel.selAt(k);
+    /**
+     * Chart ceilings for one bake (recomputeCeilings moved to the worker,
+     * kiosk-perf iteration 3): the results travel in the published packet
+     * and onDraw copies them into the dash state the chrome blits read.
+     * Every GPU position is computed (not only the selected ones — the
+     * packet arrays must be fully defined), so a position selected between
+     * two bakes already carries fresh values. Row-3 ceilings are NOT
+     * computed: the row is hidden (SHOW_ROW3) and its frame is never read;
+     * flipping the row back on must restore them here.
+     */
+    private void computeCeilings(BakePacket pkt, double minTs) {
+        pkt.ansYMax = zeroBasedTop(windowMax(rAnsPlot, minTs));
+        pkt.preYMax = zeroBasedTop(windowMax(rPrePlot, minTs));
+        pkt.pcieYMax = zeroBasedTop(windowMax(rPcie, minTs));
+        for (int i = 0; i < MAX_GPU_SERIES; i++) {
             double hi = windowMax(rGpuTemp[i], minTs);
             double tlo = windowMin(rGpuTemp[i], minTs, Double.NaN);
             double delta = Double.isNaN(hi) || Double.isNaN(tlo) ? 0
                     : hi - tlo;
-            dash.gpuTempYMax[i] = tempHi(TEMP_YMAX_AT_LEAST, hi, delta);
-            dash.gpuTempYMin[i] = tempLo(TEMP_YMIN, tlo, delta);
-            dash.gpuPcieYMax[i] = zeroBasedTop(windowMax(rGpuPcie[i], minTs));
+            pkt.gpuTempYMax[i] = tempHi(TEMP_YMAX_AT_LEAST, hi, delta);
+            pkt.gpuTempYMin[i] = tempLo(TEMP_YMIN, tlo, delta);
+            pkt.gpuPcieYMax[i] = zeroBasedTop(windowMax(rGpuPcie[i], minTs));
         }
     }
 
@@ -1585,23 +2085,6 @@ public class MonitorView extends View implements Chrome,
         return m;
     }
 
-    private static double windowMax2(Ring a, Ring b, double minTs) {
-        double m = Math.max(windowMax(a, minTs), windowMax(b, minTs));
-        return m;
-    }
-
-    private static double windowMax3(Ring a, Ring b, Ring c, double minTs) {
-        return Math.max(windowMax2(a, b, minTs), windowMax(c, minTs));
-    }
-
-    private static double windowMin3(Ring a, Ring b, Ring c, double minTs) {
-        double m = Double.NaN;
-        m = windowMin(a, minTs, m);
-        m = windowMin(b, minTs, m);
-        m = windowMin(c, minTs, m);
-        return m;
-    }
-
     /** Min over the window slice; see windowMax for the edge-first scan. */
     private static double windowMin(Ring ring, double minTs, double cur) {
         int st = ring.firstInWindow(minTs);
@@ -1619,75 +2102,11 @@ public class MonitorView extends View implements Chrome,
         return cur;
     }
 
-    /**
-     * Rebuilds every series Path — called at most once per redraw, only when
-     * the data changed (histDirty). The Paths live in plot-local time
-     * coordinates anchored at {@link #histAnchor}; the per-frame slide is a
-     * canvas translate, so no Path work happens per frame.
-     */
-    private void rebuildChartPaths() {
-        recomputeCeilings(viewLeft);
-        histAnchor = viewRight;
-        double left = viewLeft;
-
-        // speed charts (zero-filled series + 30 s means). The raw series get
-        // the web smoothing pipeline (smooth=true); the trailing-mean series
-        // stay raw (smooth=false — user decision, «остаются как есть»).
-        // plotWpx is the chart wrapper width (web el.clientWidth, axis
-        // column included) — the decimation bucket lower bound.
-        buildSeries(rAnsPlot, pAnsLine, pAnsFill, true, histAnchor, left, 1.0,
-                speedPanel.pxPerSecSpd(), speedPanel.plotHAt(0), 0.0,
-                dash.ansYMax, true, speedPanel.chartWAt(0));
-        buildSeries(rAnsMean, pAnsMeanLine, pScratch, false, histAnchor,
-                left, 1.0, speedPanel.pxPerSecSpd(), speedPanel.plotHAt(0),
-                0.0, dash.ansYMax, false, speedPanel.chartWAt(0));
-        buildSeries(rPrePlot, pPreLine, pPreFill, true, histAnchor, left, 1.0,
-                speedPanel.pxPerSecSpd(), speedPanel.plotHAt(1), 0.0,
-                dash.preYMax, true, speedPanel.chartWAt(1));
-        if (speedPanel.chartN() == 3) {
-            buildSeries(rPcie, pPcieLine, pPcieFill, true, histAnchor, left,
-                    1.0, speedPanel.pxPerSecSpd(), speedPanel.plotHAt(2), 0.0,
-                    dash.pcieYMax, true, speedPanel.chartWAt(2));
-            buildSeries(rPcieMean, pPcieMeanLine, pScratch, false, histAnchor,
-                    left, 1.0, speedPanel.pxPerSecSpd(),
-                    speedPanel.plotHAt(2), 0.0, dash.pcieYMax, false,
-                    speedPanel.chartWAt(2));
-        }
-
-        // RAM · сеть / Диск series are NOT built: the row3 cards are hidden
-        // (SHOW_ROW3 = false, user decision 2026-12-20) and their draw code
-        // never runs, so rebuilding these Paths on every histDirty was pure
-        // waste (offload-wave dead-code removal). Flipping SHOW_ROW3 back
-        // on requires restoring the buildSeries calls for rMemUsed /
-        // rMemAvail / rHuge / rNetRx / rNetTx / rDiskRead / rDiskWrite /
-        // rDiskIo here. The rings keep being fed (seed + live) regardless.
-
-        // GPU cards (slot = host position)
-        for (int k = 0; k < gpuPanel.selCount(); k++) {
-            int i = gpuPanel.selAt(k);
-            // util rides the web percent scale [-2, 102] (plot.ts buildScales
-            // yRange branch: range[0]-2 / range[1]+2, W3) — the SAME range the
-            // chrome axis is drawn with, so the curve keeps its 2 % margin
-            // from the frame edges; the fill closes at the plot-box floor,
-            // which is now -2 (the web bottom, layers.ts)
-            buildRamp(rGpuUtil[i], pGpuUtilRamp[i], histAnchor, left,
-                    gpuPanel.pxPerSecGpu(), gpuPanel.plotHUtil(), -2.0, 102.0,
-                    false, gpuPanel.chartsW());
-            buildRamp(rGpuTemp[i], pGpuTempRamp[i], histAnchor, left,
-                    gpuPanel.pxPerSecGpu(), gpuPanel.plotHTemp(),
-                    dash.gpuTempYMin[i], dash.gpuTempYMax[i],
-                    true, gpuPanel.chartsW());
-            buildSeries(rGpuPcie[i], pGpuPcieLine[i], pGpuPcieFill[i], true,
-                    histAnchor, left, 1.0, gpuPanel.pxPerSecGpu(),
-                    gpuPanel.plotHTemp(), 0.0, dash.gpuPcieYMax[i], true,
-                    gpuPanel.chartsW());
-        }
-    }
-
     /** Facade plumbing (refactor plan §4.2, wave A step 2): the series
      *  machinery (ring -> Path builders + smoothing pipeline) moved to
-     *  ui/dash/Smooth, which owns the scratch arrays; the orchestrator
-     *  keeps calling it through these wrappers. */
+     *  ui/dash/Smooth, which owns the scratch arrays; the bake worker
+     *  calls it through these wrappers (kiosk-perf iteration 3: the whole
+     *  build runs on the worker thread, never in onDraw). */
     private void buildSeries(Ring ring, Path line, Path fill, boolean filled,
                              double anchor, double left, double vScale,
                              float pxPerSec, float plotH,
@@ -1747,7 +2166,9 @@ public class MonitorView extends View implements Chrome,
         chartStrokeW = Math.max(1.4f, 1.8f * u);
         pBorder.setStrokeWidth(borderW);
         pGrid.setStrokeWidth(Math.max(1f, 0.75f * u));
-        pChartLine.setStrokeWidth(chartStrokeW);
+        // pChartLine is NOT touched here (kiosk-perf 0.6.27): the bake
+        // worker owns the Paint during a bake and sets the stroke width
+        // from the captured request (bakeOnce)
 
         // ---- banner strip (reserved; drawn only when active). The header
         // strip (logo + status pill) and the «окно» toolbar were removed by
@@ -1812,9 +2233,9 @@ public class MonitorView extends View implements Chrome,
             row3Panel.compute(mainW, gap, pad, innerPad, fLabel, fTiny,
                     fLegend, u, cardR, borderW, dash.windowSec);
         }
-        cpuPanel.computeMetrics(u, fLabel, fTiny, barH, innerPad, cardR,
-                borderW, lblCpu);
-        speedPanel.compute(spdX, spdY, spdW, spdH, innerPad, fLabel,
+        cpuPanel.computeMetrics(this, u, fLabel, fTiny, barH, innerPad,
+                cardR, borderW, lblCpu, battery.hasCurrent());
+        speedPanel.compute(this, spdX, spdY, spdW, spdH, innerPad, fLabel,
                 fTiny, fLegend, u, chartLegPad, axisGutterW, cardR,
                 borderW);
         row2H = gpuPanel.computeGrid(mainW, gap, pad, innerPad, fLabel,
@@ -1929,6 +2350,11 @@ public class MonitorView extends View implements Chrome,
         long nowMs = DebugClock.nowMs();
         long nowSec = nowMs / 1000L;
 
+        // temporary perf probe hook (kiosk-perf): one volatile read while
+        // the probe is off, nanoTime only while it is on
+        final boolean perf = PerfProbe.hooksOn();
+        final long perfT0 = perf ? System.nanoTime() : 0L;
+
         // data-driven text caches: rebuilt only when the value changes
         Snapshot s = snapshot;
         if (s != null) {
@@ -1956,16 +2382,32 @@ public class MonitorView extends View implements Chrome,
         viewLeft = viewRight - dash.windowSec - LEAD_SEC;
         lastDrawnEdge = viewEdge;
         drawnSec = nowSec;
-        cpuPanel.noteBattery(battery.levelPct(), battery.stateDir(),
-                battery.currentMa());
+        // the current column exists only while a current source answers;
+        // the flip reflows the strip (same pattern as the banner above)
+        if (battery.hasCurrent() != lastBatCurrent) {
+            lastBatCurrent = battery.hasCurrent();
+            computeLayout(getWidth(), getHeight());
+        }
+        // Chart data pipeline (kiosk-perf iteration 3): the path rebuild
+        // and the series bakes run on the bake worker; onDraw adopts the
+        // published packet and blits it. histDirty means "a bake was
+        // requested since the last frame". With no packet yet (cold start)
+        // the fallback bakes inline so the first frame is never empty; if
+        // the worker is mid-bake the fallback stands down and the curves
+        // land one frame later (the chrome and legends still draw).
+        histAnchor = viewRight;
+        BakePacket pack = publishedBake;
         if (histDirty) {
-            rebuildChartPaths();
             histDirty = false;
-            // legends + series layers read the fresh values and paths;
-            // chrome layers keep their pixels unless their y range moved
-            // (checked at blit time)
-            invalidateDataLayers();
-            seriesBakedLeft = viewLeft;
+            if (pack == null) {
+                bakeSynchronously();
+                pack = publishedBake;
+            }
+        }
+        framePacket = pack;
+        if (pack != null) {
+            adoptPacketState(pack);
+            lastDrawnGen = pack.gen;
         }
 
         canvas.drawColor(theme.bg);
@@ -1977,8 +2419,17 @@ public class MonitorView extends View implements Chrome,
         updateScrollState();
         canvas.save();
         canvas.translate(0f, -scrollY);
-        drawBanner(canvas, s);
+        // body path (kiosk-perf 0.6.27 §3.1/§3.5): the baked body bitmap
+        // carries banner + cpu + speed + gpu + footer as one blit; the
+        // live chart blits (legends / chrome / series) run over it in the
+        // card order (the chart rects do not overlap the body elements).
+        // A geometry / theme / strings change bumps layoutEpoch, so an
+        // old body never blits — transition frames take the inline path
+        // until the worker publishes the new generation.
+        boolean bodyOk = pack != null && pack.bodyValid
+                && pack.bodyEpoch == layoutEpoch;
         if (s == null) {
+            drawBanner(canvas, this, s);
             canvas.restore();
             pText.setColor(theme.textDim);
             pText.setTextSize(fValue);
@@ -1992,17 +2443,30 @@ public class MonitorView extends View implements Chrome,
             if (quickPanelVisible) {
                 drawQuickPanel(canvas);
             }
+            if (perf) {
+                PerfProbe.frameEnd(perfT0, System.nanoTime());
+            }
+            ackFrame();
             return;
         }
-        cpuPanel.draw(canvas, s, theme, cpuAvgLive, battery);
-        speedPanel.draw(canvas, s, theme, nowMs);
-        gpuPanel.draw(canvas, s, theme);
-        if (Row3Panel.SHOW_ROW3) {
-            row3Frame.histAnchor = histAnchor;
-            row3Frame.viewLeft = viewLeft;
-            row3Panel.draw(canvas, s, theme, row3Frame);
+        if (bodyOk) {
+            canvas.drawBitmap(pack.bodyBmp, 0f, 0f, null);
+            speedPanel.drawCharts(canvas, this);
+            gpuPanel.drawCharts(canvas, this, s);
+        } else {
+            // transition frame (or waiting-adjacent first frames): the
+            // full inline pass, exactly the pre-0.6.27 path
+            drawBanner(canvas, this, s);
+            cpuPanel.draw(canvas, this, s, cpuAvgLive);
+            speedPanel.draw(canvas, this, s, nowMs);
+            gpuPanel.draw(canvas, this, s);
+            if (Row3Panel.SHOW_ROW3) {
+                row3Frame.histAnchor = histAnchor;
+                row3Frame.viewLeft = viewLeft;
+                row3Panel.draw(canvas, s, theme, row3Frame);
+            }
+            drawFooter(canvas, this, s);
         }
-        drawFooter(canvas, s);
         canvas.restore();
         if (navPanelVisible) {
             drawNavPanel(canvas);
@@ -2015,23 +2479,35 @@ public class MonitorView extends View implements Chrome,
         // early return above skips this, so a geometry change taken while
         // waiting rebakes on the first real frame
         chartLayersDirty = false;
+        if (perf) {
+            PerfProbe.frameEnd(perfT0, System.nanoTime());
+        }
+        ackFrame();
     }
 
-    private void drawBanner(Canvas canvas, Snapshot s) {
+    /** The banner card (no connection / stale data). The decision comes
+     *  from the context: the facade computes it live (the same expression
+     *  onDraw makes), the bake context from the captured scalars — the
+     *  worker never reads the clocks or the live error counters (§6.4). */
+    private void drawBanner(Canvas canvas, PanelCtx ctx, Snapshot s) {
+        if (!ctx.bannerActive()) {
+            return;
+        }
         String txt;
         int col;
         int bg;
-        if (connectionErrors >= 2) {
+        if (ctx.bannerType() == 1) {
             txt = strBannerNoConn;
-            col = theme.err;
-            bg = cBannerErrBg;
-        } else if (s != null && lastAgoSec > STALE_AFTER_SEC) {
-            txt = strBannerStale;
-            col = theme.warn;
-            bg = cBannerWarnBg;
+            col = ctx.theme().err;
+            bg = ctx.bannerErrBg();
         } else {
-            return;
+            txt = strBannerStale;
+            col = ctx.theme().warn;
+            bg = ctx.bannerWarnBg();
         }
+        Paint pFill = ctx.pFill();
+        Paint pBorder = ctx.pBorder();
+        Paint pText = ctx.pText();
         pFill.setColor(bg);
         pBorder.setColor(col);
         pBorder.setStrokeWidth(borderW);
@@ -2042,18 +2518,21 @@ public class MonitorView extends View implements Chrome,
         pText.setTypeface(ScreenFonts.bold());
         Draw.textCenter(canvas, pText, txt, bannerX + bannerW / 2f,
                 Draw.baseline(pText, bannerY + bannerH / 2f));
-        pBorder.setColor(theme.border);   // leave the paint clean for the cards
+        pBorder.setColor(ctx.theme().border); // leave the paint clean
     }
 
     /**
      * Card head: title left, badge right (styles.css .card-head). The
-     * single-tone form: delegates to the two-tone head with no tail.
+     * single-tone form: the shared head with no tail. The drawing lives
+     * in CardHead (kiosk-perf 0.6.27 §3.2): the facade passes the
+     * main-thread context, the bake worker passes its own — one
+     * implementation for both threads.
      */
     @Override
     public void drawCardHead(Canvas canvas, float cardX, float cardW,
                               float headY, CharSequence title,
                               CharSequence badge, int tone) {
-        drawCardHeadTail(canvas, cardX, cardW, headY, title, null, 0,
+        CardHead.head(canvas, this, cardX, cardW, headY, title, null, 0,
                 badge, tone);
     }
 
@@ -2061,142 +2540,33 @@ public class MonitorView extends View implements Chrome,
      * Card head with a colored tail: the title plus a tail drawn in
      * tailColor right after it — the speed card's served model name in
      * amber (user request 2026-12-23). Title and tail share one budget
-     * against the badge pill (the drawBadge metrics: tw + 2*padX + 2u)
+     * against the badge pill (the badge metrics: tw + 2*padX + 2u)
      * plus a gap, and ellipsis together instead of sliding under the
      * badge — the GPU-card head pattern (E-4 3.4). When the tail does
      * not fit it gives way first (the title keeps its full width); the
      * title ellipsis only when it alone exceeds the budget, so a card
-     * title survives narrow cards.
+     * title survives narrow cards. The drawing lives in CardHead
+     * (shared with the bake context, kiosk-perf 0.6.27 §3.2).
      */
     @Override
     public void drawCardHeadTail(Canvas canvas, float cardX, float cardW,
                                   float headY, CharSequence title,
                                   CharSequence tail, int tailColor,
                                   CharSequence badge, int tone) {
-        pText.setColor(theme.text);
-        pText.setTextSize(fLabel);
-        pText.setTypeface(ScreenFonts.bold());
-        boolean hasBadge = badge != null && badge.length() > 0;
-        float budget = cardW - 2f * innerPad;
-        if (hasBadge) {
-            // the pill width with the drawBadge metrics (fBadge bold);
-            // the measure switches back to the title size below
-            pText.setTextSize(fBadge);
-            float badgeW = pText.measureText(badge, 0, badge.length())
-                    + 2f * (fBadge * 0.95f) + 2f * u;
-            pText.setTextSize(fLabel);
-            budget -= badgeW + Math.max(6f, 8f * u);
-        }
-        budget = Math.max(1f, budget);
-        float x = cardX + innerPad;
-        float titleW = pText.measureText(title, 0, title.length());
-        if (titleW <= budget) {
-            Draw.text(canvas, pText, title, x, headY);
-            x += titleW;
-            if (tail != null && tail.length() > 0) {
-                float rem = budget - titleW;
-                pText.setColor(tailColor);
-                if (pText.measureText(tail, 0, tail.length()) <= rem) {
-                    Draw.text(canvas, pText, tail, x, headY);
-                } else {
-                    // tail ellipsis first: breakText measures the prefix,
-                    // no substring allocation (same pattern as the GPU
-                    // head / legend chips)
-                    float ellW = pText.measureText(strEllipsis, 0, 1);
-                    if (rem >= ellW + 1f) {
-                        int fit = pText.breakText(tail, 0, tail.length(),
-                                true, Math.max(1f, rem - ellW), null);
-                        if (fit < 1) {
-                            fit = 1;
-                        }
-                        canvas.drawText(tail, 0, fit, x, headY, pText);
-                        canvas.drawText(strEllipsis, 0, 1,
-                                x + pText.measureText(tail, 0, fit),
-                                headY, pText);
-                    }
-                    // rem < ellW + 1: no room for even one char plus the
-                    // ellipsis — drop the tail entirely
-                }
-            }
-        } else {
-            // the title alone exceeds the budget: ellipsis it, no tail
-            float ellW = pText.measureText(strEllipsis, 0, 1);
-            int fit = pText.breakText(title, 0, title.length(), true,
-                    Math.max(1f, budget - ellW), null);
-            if (fit < 1) {
-                fit = 1;
-            }
-            canvas.drawText(title, 0, fit, x, headY, pText);
-            canvas.drawText(strEllipsis, 0, 1,
-                    x + pText.measureText(title, 0, fit), headY, pText);
-        }
-        if (hasBadge) {
-            drawBadge(canvas, badge, tone, cardX + cardW - innerPad,
-                    headY - fLabel * 0.30f);
-        }
+        CardHead.head(canvas, this, cardX, cardW, headY, title, tail,
+                tailColor, badge, tone);
     }
 
     /**
-     * Badge pill (styles.css .badge): tint bg + hue text + .25 border,
-     * right-aligned at {@code rightX}, vertically centered on the head line.
+     * Badge pill (styles.css .badge): tint bg + hue text + tint border,
+     * right-aligned at {@code rightX}, vertically centered on the head
+     * line. The drawing lives in CardHead (shared with the bake context,
+     * kiosk-perf 0.6.27 §3.2); the tone colors come from the context.
      */
     @Override
     public void drawBadge(Canvas canvas, CharSequence text, int tone,
                            float rightX, float cy) {
-        int bg;
-        int fg;
-        int bd;
-        switch (tone) {
-            case TONE_OK:
-                bg = bOkBg;
-                fg = bOkFg;
-                bd = bOkBd;
-                break;
-            case TONE_WARN:
-                bg = bWarnBg;
-                fg = bWarnFg;
-                bd = bWarnBd;
-                break;
-            case TONE_ERR:
-                bg = bErrBg;
-                fg = bErrFg;
-                bd = bErrBd;
-                break;
-            case TONE_INFO:
-                bg = bInfoBg;
-                fg = bInfoFg;
-                bd = bInfoBd;
-                break;
-            default:
-                bg = bDimBg;
-                fg = bDimFg;
-                bd = bDimBd;
-                break;
-        }
-        pText.setTextSize(fBadge);
-        pText.setTypeface(ScreenFonts.bold());
-        float tw = pText.measureText(text, 0, text.length());
-        float padX = fBadge * 0.95f;
-        // +2u pill width (user 2026-12-20: the text must not ride onto the
-        // border), split symmetrically: the right-aligned pill grows 1u to
-        // the left, the text sits 1u further right
-        float w = tw + 2 * padX + 2f * u;
-        float h = Math.max(fBadge * 1.75f,
-                Draw.chipH(pText, Math.max(3f * u, 3f), borderW));
-        float x = rightX - w;
-        float r = chipRadius(h);
-        pFill.setColor(bg);
-        Draw.roundRect(canvas, pFill, x, cy - h / 2f, x + w, cy + h / 2f,
-                r, r);
-        pBorder.setColor(bd);
-        pBorder.setStrokeWidth(borderW);
-        Draw.roundRect(canvas, pBorder, x + borderW / 2f, cy - h / 2f + borderW / 2f,
-                x + w - borderW / 2f, cy + h / 2f - borderW / 2f, r, r);
-        pBorder.setColor(theme.border);
-        pBorder.setStrokeWidth(borderW);
-        pText.setColor(fg);
-        Draw.text(canvas, pText, text, x + padX + u,
-                Draw.baselineOptical(pText, cy));
+        CardHead.badge(canvas, this, text, tone, rightX, cy);
     }
 
     /** Pill radius for the chip family (user 2026-12-20: less pill-like). */
@@ -2264,6 +2634,15 @@ public class MonitorView extends View implements Chrome,
 
     // -------------------------------------------------- offscreen layer bakes
 
+    /** True when a content-space rect (y..y+h) intersects the viewport
+     *  after the -scrollY translate (perf 2026-12-24: off-screen chart
+     *  layers skip bake+blit entirely; they rebake lazily on the first
+     *  frame they become visible). */
+    public boolean rectVisible(float y, float h) {
+        float top = scrollY;
+        return y + h > top && y < top + getHeight();
+    }
+
     /** Returns (creating on first use) the layer at {@code arr[slot]} with
      *  its bitmap ensured; the caller checks {@code valid} and bakes. A
      *  size change recreates the bitmap (geometry / chart-shape change). */
@@ -2286,23 +2665,34 @@ public class MonitorView extends View implements Chrome,
                 Math.round(plotH));
     }
 
-    /** The per-frame viewport slide in px: the series layers were baked at
-     *  {@link #seriesBakedLeft}; the crawl since then shifts the content
-     *  left by d px. */
-    private float slidePx(float pxPerSec) {
-        return (float) ((viewLeft - seriesBakedLeft) * pxPerSec);
+    /** The per-frame viewport slide in px from the published packet's bake
+     *  anchor: the crawl since the bake shifts the content left by d px.
+     *  Clamped to the baked right margin — when the crawl outran the last
+     *  publish (starved snapshots, worker stall), an emergency re-bake is
+     *  requested and this frame clamps instead of showing a gap at the
+     *  plot's right edge (kiosk-perf iteration 3, design §4: never draw
+     *  the hole; the re-anchor lands within one bake). */
+    private float clampedSlide(BakePacket pkt, float pxPerSec) {
+        float d = (float) ((viewLeft - pkt.viewLeft) * pxPerSec);
+        if (d > SLIDE_RIGHT_PX) {
+            requestBake();
+            return SLIDE_RIGHT_PX;
+        }
+        return d;
     }
 
-    /** Safety net for the baked slide margin: the crawl only advances
-     *  while new snapshots arrive and every snapshot rebakes the series
-     *  layers (histDirty), so d never outruns SLIDE_RIGHT_PX in practice;
-     *  if it ever does (starved redraws), rebake now instead of showing a
-     *  gap at the plot's right edge. */
-    private void seriesSafetyNet(float pxPerSec) {
-        if ((viewLeft - seriesBakedLeft) * pxPerSec > SLIDE_RIGHT_PX) {
-            invalidateDataLayers();
-            seriesBakedLeft = viewLeft;
+    /** The published series layer a panel blit draws from (null = nothing
+     *  to draw: cold start before the first publish, or a slot this
+     *  generation did not bake — e.g. a GPU selected after the request).
+     *  The packet is the frame-captured one, so a mid-frame publish
+     *  cannot tear the frame. */
+    private ChartLayer publishedSeriesLayer(ChartLayer[] arr, int slot) {
+        BakePacket pkt = framePacket;
+        if (pkt == null || slot < 0) {
+            return null;
         }
+        ChartLayer[] src = (arr == gpuSeries) ? pkt.gpuSeries : pkt.spdSeries;
+        return slot < src.length ? src[slot] : null;
     }
 
     /** Blits a series layer under the per-frame viewport slide, clipped to
@@ -2318,66 +2708,133 @@ public class MonitorView extends View implements Chrome,
         canvas.restore();
     }
 
-    /** Plain series chart (line + fill + optional mean line): the paths are
-     *  baked into the layer canvas on data / geometry change, then blitted
-     *  under the slide. */
+    /** Plain series chart (line + fill + optional mean line). Since
+     *  kiosk-perf iteration 3 the layer comes from the published packet —
+     *  the bake worker rasterized it — and this method only blits it under
+     *  the slide; on the vector-mode devices (kiosk-perf 0.7.0) it draws
+     *  the packet's pre-offset paths instead. The fill/line/mean Path
+     *  parameters are vestigial (the worker bakes from its own scratch
+     *  paths); the colors are live (the vector draw reads them from the
+     *  current theme); the signature stays for the panel and
+     *  host-interface compatibility. */
     @Override
     public void blitPlainSeries(Canvas canvas, ChartLayer[] arr, int slot,
                                  float plotX, float plotY, float plotW,
                                  float plotH, float pxPerSec, Path fill,
                                  Path line, int fillCol, int lineCol,
                                  Path mean, int meanCol) {
-        seriesSafetyNet(pxPerSec);
-        ChartLayer se = ensureSeries(arr, slot, plotW, plotH);
-        float d = slidePx(pxPerSec);
-        if (!se.valid || chartLayersDirty) {
-            se.clear();
-            se.cnv.save();
-            float tx = plotX + (float) ((histAnchor - viewLeft) * pxPerSec);
-            se.cnv.translate(tx - plotX + SLIDE_LEFT_PX, 0f);
-            if (fill != null) {
-                pChartFill.setColor(fillCol);
-                se.cnv.drawPath(fill, pChartFill);
-            }
-            pChartLine.setColor(lineCol);
-            se.cnv.drawPath(line, pChartLine);
-            if (mean != null) {
-                pChartLine.setColor(meanCol);
-                se.cnv.drawPath(mean, pChartLine);
-            }
-            se.cnv.restore();
-            se.valid = true;
+        if (!rectVisible(plotY, plotH)) {
+            return;
         }
+        BakePacket pkt = framePacket;
+        if (pkt == null) {
+            return;   // nothing published yet: the cold-start fallback owns it
+        }
+        if (VECTOR_SERIES && slot >= 0) {
+            // kiosk-perf 0.7.0: the geometry channel glides sub-pixel on
+            // the tablet replay where the blit channel snaps whole pixels
+            // (marker probe verdict 2026-12-25) — draw the packet's
+            // pre-offset paths instead of the bitmap.
+            VecSeries[] vec = (arr == gpuSeries) ? pkt.gpuVec : pkt.spdVec;
+            VecSeries vs = slot < vec.length ? vec[slot] : null;
+            if (vs != null && !vs.ramp) {
+                float d = clampedSlide(pkt, pxPerSec);
+                drawVecPlain(canvas, vs, plotX, plotY, plotW, plotH, d,
+                        fillCol, lineCol, meanCol);
+                return;
+            }
+        }
+        ChartLayer se = publishedSeriesLayer(arr, slot);
+        if (se == null) {
+            return;   // nothing published yet: the cold-start fallback owns it
+        }
+        float d = clampedSlide(pkt, pxPerSec);
         blitSeriesBitmap(canvas, se, plotX, plotY, plotW, plotH, d);
     }
 
     /** Ramp series chart (GPU util / temp): the bucketed washes and strokes
-     *  baked in the same two-pass order as the direct draw was. */
+     *  were baked by the worker in the same two-pass order as the direct
+     *  draw ever did; here they are only blitted under the slide — or, on
+     *  the vector-mode devices (kiosk-perf 0.7.0), drawn from the
+     *  packet's pre-offset bucket paths. The ramp and LUT parameters feed
+     *  the vector draw (the blit ignores them, see blitPlainSeries). */
     @Override
     public void blitRampSeries(Canvas canvas, ChartLayer[] arr, int slot,
                                 float plotX, float plotY, float plotW,
                                 float plotH, float pxPerSec, RampLine ramp,
                                 int[] lut, int[] fillLut) {
-        seriesSafetyNet(pxPerSec);
-        ChartLayer se = ensureSeries(arr, slot, plotW, plotH);
-        float d = slidePx(pxPerSec);
-        if (!se.valid || chartLayersDirty) {
-            se.clear();
-            se.cnv.save();
-            float tx = plotX + (float) ((histAnchor - viewLeft) * pxPerSec);
-            se.cnv.translate(tx - plotX + SLIDE_LEFT_PX, 0f);
-            for (int b = 0; b < Theme.LUT_STEPS; b++) {
-                pChartFill.setColor(fillLut[b]);
-                se.cnv.drawPath(ramp.fills[b], pChartFill);
-            }
-            for (int b = 0; b < Theme.LUT_STEPS; b++) {
-                pChartLine.setColor(lut[b]);
-                se.cnv.drawPath(ramp.paths[b], pChartLine);
-            }
-            se.cnv.restore();
-            se.valid = true;
+        if (!rectVisible(plotY, plotH)) {
+            return;
         }
+        BakePacket pkt = framePacket;
+        if (pkt == null) {
+            return;
+        }
+        if (VECTOR_RAMPS && slot >= 0) {
+            VecSeries[] vec = (arr == gpuSeries) ? pkt.gpuVec : pkt.spdVec;
+            VecSeries vs = slot < vec.length ? vec[slot] : null;
+            if (vs != null && vs.ramp) {
+                float d = clampedSlide(pkt, pxPerSec);
+                drawVecRamp(canvas, vs, plotX, plotY, plotW, plotH, d,
+                        lut, fillLut);
+                return;
+            }
+        }
+        ChartLayer se = publishedSeriesLayer(arr, slot);
+        if (se == null) {
+            return;   // nothing published yet: the cold-start fallback owns it
+        }
+        float d = clampedSlide(pkt, pxPerSec);
         blitSeriesBitmap(canvas, se, plotX, plotY, plotW, plotH, d);
+    }
+
+    /** kiosk-perf 0.7.0 vector draw (plain slot): the packet's
+     *  pre-offset paths under the same clip + translate as the bitmap
+     *  blit, so the geometry lands pixel-identical — except the slide,
+     *  which stays sub-pixel because the geometry channel is not snapped
+     *  on the tablet replay. Colors come from the call site (the current
+     *  theme); the paints are main-thread-owned (the bake paints belong
+     *  to the worker while a bake may run). */
+    private void drawVecPlain(Canvas canvas, VecSeries vs, float plotX,
+                              float plotY, float plotW, float plotH,
+                              float d, int fillCol, int lineCol,
+                              int meanCol) {
+        canvas.save();
+        canvas.clipRect(plotX, plotY, plotX + plotW, plotY + plotH);
+        canvas.translate(plotX - SLIDE_LEFT_PX - d, plotY);
+        pVecFill.setColor(fillCol);
+        canvas.drawPath(vs.fill, pVecFill);
+        pVecLine.setColor(lineCol);
+        pVecLine.setStrokeWidth(chartStrokeW);
+        canvas.drawPath(vs.line, pVecLine);
+        if (meanCol != 0) {
+            pVecLine.setColor(meanCol);
+            canvas.drawPath(vs.mean, pVecLine);
+        }
+        canvas.restore();
+    }
+
+    /** kiosk-perf 0.7.0 vector draw (ramp slot): the bucket washes then
+     *  the bucket strokes, in the bake order, with the live theme LUTs.
+     *  Empty buckets draw nothing (the worker's copy resets unused
+     *  buckets), so the fixed 2xLUT_STEPS call count costs recording
+     *  only. */
+    private void drawVecRamp(Canvas canvas, VecSeries vs, float plotX,
+                             float plotY, float plotW, float plotH,
+                             float d, int[] lut, int[] fillLut) {
+        canvas.save();
+        canvas.clipRect(plotX, plotY, plotX + plotW, plotY + plotH);
+        canvas.translate(plotX - SLIDE_LEFT_PX - d, plotY);
+        pVecLine.setStrokeWidth(chartStrokeW);
+        for (int b = 0; b < Theme.LUT_STEPS; b++) {
+            pVecFill.setColor(fillLut[b]);
+            canvas.drawPath(vs.rampFill[b], pVecFill);
+        }
+        for (int b = 0; b < Theme.LUT_STEPS; b++) {
+            pVecLine.setColor(lut[b]);
+            canvas.drawPath(vs.rampLine[b], pVecLine);
+        }
+        canvas.restore();
     }
 
     /** Chrome layer (y axis grid + tick labels + optional plot frame):
@@ -2390,6 +2847,9 @@ public class MonitorView extends View implements Chrome,
                                  float plotX, float plotY, float plotW,
                                  float plotH, double yMin, double yMax,
                                  float font, boolean frame) {
+        if (!rectVisible(y, h)) {
+            return;
+        }
         ChartLayer ch = layerAt(arr, slot, Math.round(w), Math.round(h));
         if (!ch.valid || chartLayersDirty || ch.yMin != yMin
                 || ch.yMax != yMax) {
@@ -2415,17 +2875,26 @@ public class MonitorView extends View implements Chrome,
     /** Marks every data-driven layer (legends + series) for a rebake: the
      *  ring values and the rebuilt paths changed. Chrome layers keep their
      *  pixels unless their y range or the geometry moved (checked at blit
-     *  time). */
+     *  time). Each array is null-checked on its own: since the bake worker
+     *  (kiosk-perf iteration 3) the series layers live in the bake packet,
+     *  so the main-thread series arrays stay empty while the legends
+     *  already exist — the two are no longer populated in lockstep, and a
+     *  shared guard NPEs on the first markDataDirty after the first frame
+     *  (the 0.6.10 crash on both test devices). */
     private void invalidateDataLayers() {
         for (int i = 0; i < spdLegend.length; i++) {
             if (spdLegend[i] != null) {
                 spdLegend[i].valid = false;
+            }
+            if (spdSeries[i] != null) {
                 spdSeries[i].valid = false;
             }
         }
         for (int i = 0; i < gpuLegend.length; i++) {
             if (gpuLegend[i] != null) {
                 gpuLegend[i].valid = false;
+            }
+            if (gpuSeries[i] != null) {
                 gpuSeries[i].valid = false;
             }
         }
@@ -2433,18 +2902,971 @@ public class MonitorView extends View implements Chrome,
 
     /** Marks every layer for a rebake (geometry / theme / chart-shape
      *  change). geometry=true also re-anchors the series paths: they are
-     *  scaled by the new px-per-second / plot heights. */
+     *  scaled by the new px-per-second / plot heights — the worker needs
+     *  the fresh numbers, so it gets a bake request (kiosk-perf
+     *  iteration 3). */
     @Override
     public void invalidateChartLayers(boolean geometry) {
+        // every geometry / theme / strings change moves the body epoch:
+        // the old body bitmap stops being blit-able at once (§3.5)
+        layoutEpoch++;
         chartLayersDirty = true;
         if (geometry) {
             histDirty = true;
+            requestBake();
         }
     }
 
     @Override
     public boolean layersDirty() {
         return chartLayersDirty;
+    }
+
+    // ------------------------------------------------------- bake worker
+    // (kiosk-perf iteration 3) One daemon thread owns the heavy chart
+    // work: the ceilings, the Path rebuild and the series-layer
+    // rasterization. The main thread queues requests (markDataDirty /
+    // invalidateChartLayers / applyTheme), the worker publishes finished
+    // packets through a single volatile store, onDraw adopts and blits.
+    // Contract details: the class javadoc and BakeRequest/BakePacket.
+
+    /** Starts the worker for this attach. Epoch-guarded: every
+     *  attach/detach bumps the epoch, so a re-attach retires the previous
+     *  thread at its next epoch check and never runs two workers that
+     *  take requests. A fresh thread starts on EVERY attach even when the
+     *  previous one is still alive (mid-bake): it exits at its next epoch
+     *  check without taking anything (the request slot is only handed out
+     *  under bakeLock together with the epoch check), so no request can
+     *  be lost to a dying thread and no attach is left worker-less. */
+    private void startBakeWorker() {
+        final int epoch;
+        synchronized (bakeLock) {
+            bakeEpoch++;
+            epoch = bakeEpoch;
+            bakeThread = new Thread(null, new Runnable() {
+                @Override
+                public void run() {
+                    bakeWorkerLoop(epoch);
+                }
+            }, "rigweb-chart-bake", 0);
+            bakeThread.setDaemon(true);
+            bakeThread.start();
+            // wake a previous-generation thread parked in wait() so it
+            // sees the epoch bump and exits instead of sleeping on
+            // until the next request
+            bakeLock.notifyAll();
+        }
+    }
+
+    /** Retires the worker (detach): the thread exits at its next epoch
+     *  check; no join on the main thread (it is a daemon). */
+    private void stopBakeWorker() {
+        synchronized (bakeLock) {
+            bakeEpoch++;
+            bakeLock.notifyAll();
+        }
+    }
+
+    /** The worker loop: wait for a request, guard the double buffer,
+     *  bake, publish. A request arriving during a bake is picked up right
+     *  after it (coalescing: the newest state wins). */
+    private void bakeWorkerLoop(int epoch) {
+        while (true) {
+            BakeRequest req;
+            synchronized (bakeLock) {
+                while (pendingRequest == null) {
+                    if (bakeEpoch != epoch) {
+                        return;
+                    }
+                    try {
+                        bakeLock.wait();
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+                if (bakeEpoch != epoch) {
+                    return;
+                }
+                req = pendingRequest;
+                pendingRequest = null;
+            }
+            awaitTargetFree(epoch);
+            if (bakeEpoch != epoch) {
+                return;
+            }
+            bakeMutex.lock();
+            try {
+                bakeOnce(req);
+            } catch (RuntimeException e) {
+                // a failed bake leaves the previous packet published; the
+                // next request retries. The kiosk must never crash on the
+                // draw pipeline.
+            } finally {
+                bakeMutex.unlock();
+            }
+        }
+    }
+
+    /** Double-buffer guard: the worker rewrites the layer set that is NOT
+     *  published; a frame may still be recording against it (onDraw read
+     *  the reference before the last swap). Wait — bounded — for the main
+     *  thread to ack one completed frame with the current packet
+     *  (ackFrame), which proves every older frame finished recording.
+     *  On timeout proceed: the worst case is one garbled chart frame,
+     *  fixed by the next publish. */
+    private void awaitTargetFree(int epoch) {
+        long deadline = SystemClock.uptimeMillis() + BAKE_TARGET_FREE_WAIT_MS;
+        synchronized (bakeLock) {
+            while (publishedBake != null && frameAckGen != publishedBake.gen
+                    && bakeEpoch == epoch) {
+                long remain = deadline - SystemClock.uptimeMillis();
+                if (remain <= 0L) {
+                    return;
+                }
+                try {
+                    bakeLock.wait(remain);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /** Frame ack for the worker's double-buffer guard: records that the
+     *  main thread FINISHED drawing the frame's packet (framePacket — a
+     *  mid-frame publish is not credited). One uncontended lock per
+     *  frame; the notify wakes a waiting awaitTargetFree. */
+    private void ackFrame() {
+        // 0.6.23 diag: the ack span (runs after the frameEnd hook, so it
+        // was invisible in the FRAMES/PACE rings)
+        final boolean perf = PerfProbe.hooksOn();
+        final long perfT0 = perf ? System.nanoTime() : 0L;
+        int gen = framePacket != null ? framePacket.gen : -1;
+        synchronized (bakeLock) {
+            frameAckGen = gen;
+            bakeLock.notifyAll();
+        }
+        if (perf) {
+            PerfProbe.ack(System.nanoTime() - perfT0);
+        }
+    }
+
+    /** Queues a bake with the current main-thread state (one request
+     *  allocation; a pending request is replaced, so bursts coalesce).
+     *  The fixture mode (DebugClock.syncWorkerBake) bakes inline instead,
+     *  keeping the frozen-clock pixel diffs deterministic. Skipped before
+     *  the first layout and before the viewport syncs — histDirty keeps
+     *  the flag until the first onDraw can bake (the fallback covers it). */
+    private void requestBake() {
+        if (getWidth() <= 0 || getHeight() <= 0) {
+            return;
+        }
+        if (DebugClock.syncWorkerBake) {
+            bakeSynchronously();
+            return;
+        }
+        synchronized (bakeLock) {
+            BakeRequest req = captureBakeRequest();
+            if (req != null) {
+                pendingRequest = req;
+                bakeLock.notify();
+            }
+        }
+    }
+
+    /** The data-changed entry point: marks the redraw flag, invalidates
+     *  the main-thread layers (the legends, which rebake at the next
+     *  frame) and queues the worker bake. */
+    private void markDataDirty() {
+        histDirty = true;
+        invalidateDataLayers();
+        requestBake();
+    }
+
+    /** Captures the main-thread state a bake needs. Runs on the main
+     *  thread inside bakeLock, so the worker sees every write that
+     *  preceded the request (the rings included — appendLivePoint feeds
+     *  them before markDataDirty). Returns null while the viewport clock
+     *  is not synced yet (viewEdge == 0): there is nothing sensible to
+     *  anchor; the first onDraw steps the edge and bakes via the
+     *  fallback, exactly the frame the old rebuild used. */
+    private BakeRequest captureBakeRequest() {
+        if (viewEdge == 0.0) {
+            return null;
+        }
+        BakeRequest r = new BakeRequest();
+        r.viewEdge = viewEdge;
+        r.windowSec = dash.windowSec;
+        r.spdChartN = speedPanel.chartN();
+        r.spdPxPerSec = speedPanel.pxPerSecSpd();
+        for (int i = 0; i < 3; i++) {
+            r.spdPlotW[i] = speedPanel.chartWAt(i) - axisGutterW;
+            r.spdPlotWpx[i] = speedPanel.chartWAt(i);
+            r.spdPlotH[i] = speedPanel.plotHAt(i);
+            r.spdPlotX[i] = speedPanel.plotXAt(i);
+        }
+        int n = gpuPanel.selCount();
+        r.gpuSelCount = Math.min(n, MAX_GPU_SERIES);
+        for (int k = 0; k < r.gpuSelCount; k++) {
+            r.gpuSel[k] = gpuPanel.selAt(k);
+            r.gpuPlotX[k * 3] = gpuPanel.plotXAt(k, 0);
+            r.gpuPlotX[k * 3 + 1] = gpuPanel.plotXAt(k, 1);
+            r.gpuPlotX[k * 3 + 2] = gpuPanel.plotXAt(k, 2);
+        }
+        r.gpuPxPerSec = gpuPanel.pxPerSecGpu();
+        r.gpuPlotW = gpuPanel.chartsW() - axisGutterW;
+        r.gpuPlotWpx = gpuPanel.chartsW();
+        r.gpuPlotHUtil = gpuPanel.plotHUtil();
+        r.gpuPlotHTemp = gpuPanel.plotHTemp();
+        for (int k = 0; k < r.gpuSelCount; k++) {
+            r.gpuTempW[k] = gpuPanel.chartLayerW(snapshot, k, 1);
+            r.gpuPcieW[k] = gpuPanel.chartLayerW(snapshot, k, 2);
+        }
+        r.fillGreen = cFillGreen;
+        r.fillCyan = cFillCyan;
+        r.lineOk = theme.ok;
+        r.lineCyan = theme.cyan;
+        r.lineWarn = theme.warn;
+        r.heatLut = theme.heatLut;
+        r.tempLut = theme.tempLut;
+        r.heatFill = cHeatFill;
+        r.tempFill = cTempFill;
+        r.chartStrokeW = chartStrokeW;
+        // ---- body capture (0.6.27 §6.1) ----
+        r.nowMs = DebugClock.nowMs();
+        r.themeRef = theme;
+        r.cpuAvg = cpuAvgLive;
+        r.batLevel = battery.levelPct();
+        r.batDir = battery.stateDir();
+        r.batMa = battery.currentMa();
+        r.batHas = battery.hasCurrent();
+        // the battery trigger compares against these (§3.6)
+        lastBatBakeMs = r.nowMs;
+        lastCapBatLevel = r.batLevel;
+        lastCapBatDir = r.batDir;
+        lastCapBatMa = r.batMa;
+        lastCapBatHas = r.batHas;
+        r.speedBadgeText = dash.speedBadgeText;
+        r.speedBadgeTone = dash.speedBadgeTone;
+        r.thinkHoldUntil = thinkHoldUntilMs;
+        r.thinkHoldSlot = thinkHoldSlot;
+        r.errors120 = errors120;
+        // the banner decision drawBanner makes this frame — the same
+        // expression the facade getter computes
+        r.bannerActive = connectionErrors >= 2
+                || (snapshot != null && lastAgoSec > STALE_AFTER_SEC);
+        r.bannerType = connectionErrors >= 2 ? 1 : 2;
+        r.bannerErrBg = cBannerErrBg;
+        r.bannerWarnBg = cBannerWarnBg;
+        r.bOkBg = bOkBg;
+        r.bOkFg = bOkFg;
+        r.bOkBd = bOkBd;
+        r.bWarnBg = bWarnBg;
+        r.bWarnFg = bWarnFg;
+        r.bWarnBd = bWarnBd;
+        r.bErrBg = bErrBg;
+        r.bErrFg = bErrFg;
+        r.bErrBd = bErrBd;
+        r.bInfoBg = bInfoBg;
+        r.bInfoFg = bInfoFg;
+        r.bInfoBd = bInfoBd;
+        r.bDimBg = bDimBg;
+        r.bDimFg = bDimFg;
+        r.bDimBd = bDimBd;
+        r.contentW = getWidth();
+        r.contentH = (int) Math.ceil(contentH);
+        r.hasSnapshot = snapshot != null;
+        r.snapshot = snapshot;
+        r.layoutEpoch = layoutEpoch;
+        return r;
+    }
+
+    /** Inline bake on the CALLING thread: the fixture mode (deterministic
+     *  pixel diffs) and the cold-start fallback of the first frames. The
+     *  mutex comes FIRST: when the worker is mid-bake the call stands down
+     *  without consuming the pending request (its data rides the live
+     *  rings; the next request picks up anything the worker missed), and
+     *  the draw path never blocks. */
+    private void bakeSynchronously() {
+        if (!bakeMutex.tryLock()) {
+            return;
+        }
+        try {
+            BakeRequest req;
+            synchronized (bakeLock) {
+                req = pendingRequest;
+                pendingRequest = null;
+                if (req == null) {
+                    req = captureBakeRequest();
+                }
+            }
+            if (req != null) {
+                bakeOnce(req);
+            }
+        } finally {
+            bakeMutex.unlock();
+        }
+    }
+
+    /** The whole bake: ceilings + Path rebuild + series-layer
+     *  rasterization into the target packet, then ONE volatile store
+     *  publishes it. Runs on the worker thread (normal path) or inline on
+     *  the main thread (fixture mode / cold-start fallback); bakeMutex
+     *  serializes the two. The Paths, the Smooth scratch, the RampLines
+     *  and the bake Paints (pChartFill / pChartLine) belong to this
+     *  pipeline only while it runs.
+     *
+     *  The build calls mirror the old rebuildChartPaths one-for-one (same
+     *  order, same arguments — the ceilings now come from the packet
+     *  instead of the dash state, computed identically), and the layer
+     *  bakes mirror the old inline bake verbatim, so the published pixels
+     *  are bit-identical to the pre-worker build at the same frozen
+     *  clock. */
+    private void bakeOnce(BakeRequest req) {
+        // temporary perf probe (kiosk-perf): one volatile read while the
+        // probe is off; nanoTime + ring write only while it is on
+        final long bakeT0 = PerfProbe.hooksOn() ? System.nanoTime() : 0L;
+        BakePacket published = publishedBake;
+        BakePacket pkt = (published == bakePackets[0])
+                ? bakePackets[1] : bakePackets[0];
+        double anchor = req.viewEdge;
+        double left = anchor - req.windowSec - LEAD_SEC;
+        // the stroke width rides the request (kiosk-perf 0.6.27):
+        // computeLayout no longer touches the bake Paint, so the worker
+        // sets it here — a main-thread geometry change cannot mix into
+        // an in-flight bake's line thickness
+        pChartLine.setStrokeWidth(req.chartStrokeW);
+        // vector-mode offsets (kiosk-perf 0.7.0): the bake translate as
+        // a plain number — the packet paths are pre-offset into the same
+        // bitmap-local coordinates the blit draws from, so the main-thread
+        // vector draw lands pixel-identical to the blit channel
+        final float vecOxSpd =
+                (float) ((anchor - left) * req.spdPxPerSec) + SLIDE_LEFT_PX;
+        final float vecOxGpu =
+                (float) ((anchor - left) * req.gpuPxPerSec) + SLIDE_LEFT_PX;
+
+        // ceilings first (the old rebuild computed them before the paths)
+        computeCeilings(pkt, left);
+
+        // speed charts (zero-filled series + 30 s means). The raw series
+        // get the web smoothing pipeline (smooth=true); the trailing-mean
+        // series stay raw (smooth=false — user decision). plotWpx is the
+        // chart wrapper width (web el.clientWidth, axis column included)
+        // — the decimation bucket lower bound. The size guards only trip
+        // on a degenerate pre-layout geometry; real layouts floor the
+        // plot heights.
+        if (req.spdPlotH[0] > 0f && req.spdPlotW[0] > 0f) {
+            buildSeries(rAnsPlot, pAnsLine, pAnsFill, true, anchor, left,
+                    1.0, req.spdPxPerSec, req.spdPlotH[0], 0.0,
+                    pkt.ansYMax, true, req.spdPlotWpx[0]);
+            buildSeries(rAnsMean, pAnsMeanLine, pScratch, false, anchor,
+                    left, 1.0, req.spdPxPerSec, req.spdPlotH[0], 0.0,
+                    pkt.ansYMax, false, req.spdPlotWpx[0]);
+            bakePlainLayer(pkt.spdSeries, 0, req.spdPlotX[0], req.spdPlotW[0],
+                    req.spdPlotH[0], req.spdPxPerSec, anchor, left,
+                    pAnsFill, req.fillGreen, pAnsLine, req.lineOk,
+                    pAnsMeanLine, req.lineWarn);
+            vecCopyPlain(pkt.spdVec, 0, pAnsFill, pAnsLine, pAnsMeanLine,
+                    vecOxSpd);
+        }
+        if (req.spdPlotH[1] > 0f && req.spdPlotW[1] > 0f) {
+            buildSeries(rPrePlot, pPreLine, pPreFill, true, anchor, left,
+                    1.0, req.spdPxPerSec, req.spdPlotH[1], 0.0,
+                    pkt.preYMax, true, req.spdPlotWpx[1]);
+            bakePlainLayer(pkt.spdSeries, 1, req.spdPlotX[1], req.spdPlotW[1],
+                    req.spdPlotH[1], req.spdPxPerSec, anchor, left,
+                    pPreFill, req.fillCyan, pPreLine, req.lineCyan, null, 0);
+            vecCopyPlain(pkt.spdVec, 1, pPreFill, pPreLine, null, vecOxSpd);
+        }
+        if (req.spdChartN == 3 && req.spdPlotH[2] > 0f
+                && req.spdPlotW[2] > 0f) {
+            buildSeries(rPcie, pPcieLine, pPcieFill, true, anchor, left,
+                    1.0, req.spdPxPerSec, req.spdPlotH[2], 0.0,
+                    pkt.pcieYMax, true, req.spdPlotWpx[2]);
+            buildSeries(rPcieMean, pPcieMeanLine, pScratch, false, anchor,
+                    left, 1.0, req.spdPxPerSec, req.spdPlotH[2], 0.0,
+                    pkt.pcieYMax, false, req.spdPlotWpx[2]);
+            bakePlainLayer(pkt.spdSeries, 2, req.spdPlotX[2], req.spdPlotW[2],
+                    req.spdPlotH[2], req.spdPxPerSec, anchor, left,
+                    pPcieFill, req.fillCyan, pPcieLine, req.lineCyan,
+                    pPcieMeanLine, req.lineWarn);
+            vecCopyPlain(pkt.spdVec, 2, pPcieFill, pPcieLine, pPcieMeanLine,
+                    vecOxSpd);
+        }
+
+        // RAM · сеть / Диск series are NOT built: the row3 cards are hidden
+        // (SHOW_ROW3 = false, user decision 2026-12-20) and their draw code
+        // never runs, so rebuilding these Paths on every histDirty was pure
+        // waste (offload-wave dead-code removal). Flipping SHOW_ROW3 back
+        // on requires restoring the buildSeries calls for rMemUsed /
+        // rMemAvail / rHuge / rNetRx / rNetTx / rDiskRead / rDiskWrite /
+        // rDiskIo here (and their ceilings in computeCeilings). The rings
+        // keep being fed (seed + live) regardless.
+
+        // GPU cards (layer slot = k * 3 + kind; ring/ramp index = the host
+        // position). Widths are per slot: the temp column widens on cards
+        // without a PCIe source, and the pcie chart is baked only where the
+        // source exists (width 0 otherwise — the panel never blits it, the
+        // old lazy bake did not draw it either). The Path builds mirror the
+        // old rebuild: decimation bucket width = the full charts column for
+        // every kind.
+        for (int k = 0; k < req.gpuSelCount; k++) {
+            int i = req.gpuSel[k];
+            float utilW = req.gpuPlotW;
+            float tempW = req.gpuTempW[k];
+            float pcieW = req.gpuPcieW[k];
+            if (req.gpuPlotHUtil > 0f && utilW > 0f) {
+                // util rides the web percent scale [-2, 102] (plot.ts
+                // buildScales yRange branch, W3) — the SAME range the
+                // chrome axis is drawn with
+                buildRamp(rGpuUtil[i], pGpuUtilRamp[i], anchor, left,
+                        req.gpuPxPerSec, req.gpuPlotHUtil, -2.0, 102.0,
+                        false, req.gpuPlotWpx);
+                bakeRampLayer(pkt.gpuSeries, k * 3, req.gpuPlotX[k * 3],
+                        utilW, req.gpuPlotHUtil, req.gpuPxPerSec, anchor,
+                        left, pGpuUtilRamp[i], req.heatLut, req.heatFill);
+                vecCopyRamp(pkt.gpuVec, k * 3, pGpuUtilRamp[i], vecOxGpu);
+            }
+            if (req.gpuPlotHTemp > 0f && tempW > 0f) {
+                buildRamp(rGpuTemp[i], pGpuTempRamp[i], anchor, left,
+                        req.gpuPxPerSec, req.gpuPlotHTemp,
+                        pkt.gpuTempYMin[i], pkt.gpuTempYMax[i],
+                        true, req.gpuPlotWpx);
+                bakeRampLayer(pkt.gpuSeries, k * 3 + 1,
+                        req.gpuPlotX[k * 3 + 1], tempW, req.gpuPlotHTemp,
+                        req.gpuPxPerSec, anchor, left, pGpuTempRamp[i],
+                        req.tempLut, req.tempFill);
+                vecCopyRamp(pkt.gpuVec, k * 3 + 1, pGpuTempRamp[i],
+                        vecOxGpu);
+            }
+            if (req.gpuPlotHTemp > 0f && pcieW > 0f) {
+                buildSeries(rGpuPcie[i], pGpuPcieLine[i], pGpuPcieFill[i],
+                        true, anchor, left, 1.0, req.gpuPxPerSec,
+                        req.gpuPlotHTemp, 0.0, pkt.gpuPcieYMax[i], true,
+                        req.gpuPlotWpx);
+                bakePlainLayer(pkt.gpuSeries, k * 3 + 2,
+                        req.gpuPlotX[k * 3 + 2], pcieW, req.gpuPlotHTemp,
+                        req.gpuPxPerSec, anchor, left, pGpuPcieFill[i],
+                        req.fillCyan, pGpuPcieLine[i], req.lineCyan, null, 0);
+                vecCopyPlain(pkt.gpuVec, k * 3 + 2, pGpuPcieFill[i],
+                        pGpuPcieLine[i], null, vecOxGpu);
+            }
+        }
+
+        // the body rasterization (kiosk-perf 0.6.27 §3.1/§3.8): banner +
+        // cpu + speed + gpu + footer into the packet's body bitmap, in
+        // the onDraw order, before the single volatile store — the body
+        // and the series rows publish atomically as one generation. The
+        // body canvas draws in content coordinates (the blit runs under
+        // the same translate(0, -scrollY) as the inline path). SHOW_ROW3
+        // is a false constant: the hidden row is outside the body;
+        // re-enabling it must add its draw here (mirror of onDraw).
+        pkt.bodyEpoch = req.layoutEpoch;
+        pkt.bodyValid = req.hasSnapshot && req.contentW > 0
+                && req.contentH > 0;
+        if (pkt.bodyValid) {
+            ensureBody(pkt, req.contentW, req.contentH);
+            BakeCtx ctx = bakeCtx;
+            ctx.req = req;
+            // the card border stroke width rides the geometry (the facade
+            // refreshes it in computeLayout; the clone follows the current
+            // value — a racing computeLayout is the accepted tear class)
+            ctx.pBorder.setStrokeWidth(borderW);
+            // mirror applyTheme's paint colours onto the clones: the
+            // panels recolour most paints before each draw, but pCard and
+            // pGpuTrack they never touch — the facade colours them once in
+            // applyTheme, so without this the body cards would bake black
+            // (the 0.6.27 body-bake bug, second half)
+            Theme bt = req.themeRef;
+            ctx.pCard().setColor(bt.panel);
+            ctx.pBorder().setColor(bt.border);
+            ctx.pText().setColor(bt.text);
+            ctx.pTrack().setColor(bt.trackBg);
+            ctx.pGpuTrack().setColor(bt.trackBg);
+            ctx.pFill().setColor(bt.accent);
+            Canvas c = pkt.bodyCnv;
+            c.drawColor(req.themeRef.bg);
+            drawBanner(c, ctx, req.snapshot);
+            cpuPanel.draw(c, ctx, req.snapshot, req.cpuAvg);
+            speedPanel.drawCardBody(c, ctx, req.snapshot, req.nowMs);
+            gpuPanel.drawCardBody(c, ctx, req.snapshot);
+            drawFooter(c, ctx, req.snapshot);
+        }
+
+        pkt.viewLeft = left;
+        pkt.anchor = anchor;
+        // temporary perf probe (kiosk-perf): worker bake cost lands in the
+        // BAKE ring (Ring.add is synchronized — written from the worker,
+        // read from the main thread at dump time)
+        if (bakeT0 != 0L) {
+            PerfProbe.bake(bakeT0, System.nanoTime());
+        }
+        // the single volatile store that publishes every write above
+        publishedBake = pkt;
+    }
+
+    /** The body bitmap size guard: recreated on a size change (the
+     *  ChartLayer.ensure pattern — the old bitmap goes to GC, no
+     *  recycle); the bake clears it with its bg fill right after. */
+    private void ensureBody(BakePacket pkt, int w, int h) {
+        if (pkt.bodyBmp == null || pkt.bodyBmp.getWidth() != w
+                || pkt.bodyBmp.getHeight() != h) {
+            pkt.bodyBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            pkt.bodyCnv = new Canvas(pkt.bodyBmp);
+        }
+    }
+
+    /** The bake worker's draw context (kiosk-perf 0.6.27 §3.2/§6): own
+     *  Paint and StringBuilder clones (created once, reused between
+     *  bakes) plus the captured scalars of the current BakeRequest; the
+     *  host services route to stubs and captured values, the head and
+     *  badge drawing is real onto the body canvas. Worker-owned: only
+     *  bakeOnce touches it (bakeMutex serializes the two bakers). The
+     *  layout scalars (fonts, paddings) are read from the facade fields
+     *  directly — a computeLayout racing a bake yields one "torn" body
+     *  generation, self-healing (the next request always follows the
+     *  layout change, design §6.1). */
+    private final class BakeCtx implements PanelCtx {
+        final Paint pText = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint pBorder = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint pFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint pCard = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint pTrack = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint pGpuTrack = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint pSoftFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint pDot = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final StringBuilder sb1 = new StringBuilder();
+        final StringBuilder sb2 = new StringBuilder();
+        final StringBuilder sb3 = new StringBuilder();
+        {
+            // Mirror the facade Paint styles (the constructor sets them):
+            // a bare clone stays FILL, and Draw.card's border roundRect
+            // would then fill the whole card interior with the border
+            // colour (the 0.6.27 body-bake bug: every card came out in
+            // the border grey). pText alignment mirrors too.
+            pBorder.setStyle(Paint.Style.STROKE);
+            pBorder.setStrokeWidth(1f);
+            pText.setTextAlign(Paint.Align.LEFT);
+        }
+        /** The request whose scalars this context serves; swapped in
+         *  before each bake. */
+        BakeRequest req;
+
+        @Override
+        public Paint pText() {
+            return pText;
+        }
+
+        @Override
+        public Paint pBorder() {
+            return pBorder;
+        }
+
+        @Override
+        public Paint pFill() {
+            return pFill;
+        }
+
+        @Override
+        public Paint pCard() {
+            return pCard;
+        }
+
+        @Override
+        public Paint pTrack() {
+            return pTrack;
+        }
+
+        @Override
+        public Paint pGpuTrack() {
+            return pGpuTrack;
+        }
+
+        @Override
+        public Paint pSoftFill() {
+            return pSoftFill;
+        }
+
+        @Override
+        public Paint pDot() {
+            return pDot;
+        }
+
+        @Override
+        public StringBuilder sb1() {
+            return sb1;
+        }
+
+        @Override
+        public StringBuilder sb2() {
+            return sb2;
+        }
+
+        @Override
+        public StringBuilder sb3() {
+            return sb3;
+        }
+
+        @Override
+        public Theme theme() {
+            return req.themeRef;
+        }
+
+        @Override
+        public float fLabel() {
+            return fLabel;
+        }
+
+        @Override
+        public float fBadge() {
+            return fBadge;
+        }
+
+        @Override
+        public float innerPad() {
+            return innerPad;
+        }
+
+        @Override
+        public float u() {
+            return u;
+        }
+
+        @Override
+        public float borderW() {
+            return borderW;
+        }
+
+        @Override
+        public int badgeBg(int tone) {
+            switch (tone) {
+                case TONE_OK:
+                    return req.bOkBg;
+                case TONE_WARN:
+                    return req.bWarnBg;
+                case TONE_ERR:
+                    return req.bErrBg;
+                case TONE_INFO:
+                    return req.bInfoBg;
+                default:
+                    return req.bDimBg;
+            }
+        }
+
+        @Override
+        public int badgeFg(int tone) {
+            switch (tone) {
+                case TONE_OK:
+                    return req.bOkFg;
+                case TONE_WARN:
+                    return req.bWarnFg;
+                case TONE_ERR:
+                    return req.bErrFg;
+                case TONE_INFO:
+                    return req.bInfoFg;
+                default:
+                    return req.bDimFg;
+            }
+        }
+
+        @Override
+        public int badgeBd(int tone) {
+            switch (tone) {
+                case TONE_OK:
+                    return req.bOkBd;
+                case TONE_WARN:
+                    return req.bWarnBd;
+                case TONE_ERR:
+                    return req.bErrBd;
+                case TONE_INFO:
+                    return req.bInfoBd;
+                default:
+                    return req.bDimBd;
+            }
+        }
+
+        @Override
+        public boolean bannerActive() {
+            return req.bannerActive;
+        }
+
+        @Override
+        public int bannerType() {
+            return req.bannerType;
+        }
+
+        @Override
+        public int bannerErrBg() {
+            return req.bannerErrBg;
+        }
+
+        @Override
+        public int bannerWarnBg() {
+            return req.bannerWarnBg;
+        }
+
+        @Override
+        public String speedBadgeText() {
+            return req.speedBadgeText;
+        }
+
+        @Override
+        public int speedBadgeTone() {
+            return req.speedBadgeTone;
+        }
+
+        @Override
+        public int batteryLevel() {
+            return req.batLevel;
+        }
+
+        @Override
+        public int batteryDir() {
+            return req.batDir;
+        }
+
+        @Override
+        public int batteryMa() {
+            return req.batMa;
+        }
+
+        @Override
+        public boolean batteryHasCurrent() {
+            return req.batHas;
+        }
+
+        // ------------------------------------------- host services (bake)
+
+        @Override
+        public boolean layersDirty() {
+            return false;
+        }
+
+        @Override
+        public boolean rectVisible(float y, float h) {
+            return true;
+        }
+
+        @Override
+        public int fillGreen() {
+            return req.fillGreen;
+        }
+
+        @Override
+        public int fillCyan() {
+            return req.fillCyan;
+        }
+
+        @Override
+        public long thinkHoldUntil() {
+            return req.thinkHoldUntil;
+        }
+
+        @Override
+        public int thinkHoldSlot() {
+            return req.thinkHoldSlot;
+        }
+
+        @Override
+        public int errors120() {
+            return req.errors120;
+        }
+
+        @Override
+        public void drawLegendChip(Canvas canvas, float x, float yTop,
+                                   int color, String label, double value,
+                                   int decimals, float font) {
+            // step 1: the legends stay main-thread lazy bakes blitted
+            // over the body; the body pass never draws them
+        }
+
+        @Override
+        public void drawCardHead(Canvas canvas, float cardX, float cardW,
+                                 float headY, CharSequence title,
+                                 CharSequence badge, int tone) {
+            CardHead.head(canvas, this, cardX, cardW, headY, title, null,
+                    0, badge, tone);
+        }
+
+        @Override
+        public void drawCardHeadTail(Canvas canvas, float cardX, float cardW,
+                                     float headY, CharSequence title,
+                                     CharSequence tail, int tailColor,
+                                     CharSequence badge, int tone) {
+            CardHead.head(canvas, this, cardX, cardW, headY, title, tail,
+                    tailColor, badge, tone);
+        }
+
+        @Override
+        public void drawBadge(Canvas canvas, CharSequence text, int tone,
+                              float rightX, float cy) {
+            CardHead.badge(canvas, this, text, tone, rightX, cy);
+        }
+
+        @Override
+        public void blitChromeLayer(Canvas canvas, ChartLayer[] arr,
+                                    int slot, float x, float y, float w,
+                                    float h, float plotX, float plotY,
+                                    float plotW, float plotH, double yMin,
+                                    double yMax, float font, boolean frame) {
+            // step 1: the chrome stays a main-thread lazy blit over the
+            // body; the body pass skips it
+        }
+
+        @Override
+        public void blitRampSeries(Canvas canvas, ChartLayer[] arr,
+                                   int slot, float plotX, float plotY,
+                                   float plotW, float plotH, float pxPerSec,
+                                   RampLine ramp, int[] lut, int[] fillLut) {
+            // the series layers come from the packet; the body pass skips
+            // them
+        }
+
+        @Override
+        public void blitPlainSeries(Canvas canvas, ChartLayer[] arr,
+                                    int slot, float plotX, float plotY,
+                                    float plotW, float plotH,
+                                    float pxPerSec, Path fill, Path line,
+                                    int fillCol, int lineCol, Path mean,
+                                    int meanCol) {
+        }
+
+        @Override
+        public void invalidateChartLayers(boolean geometry) {
+            // the worker never re-enters the main-thread invalidation
+        }
+
+        @Override
+        public void setRow2H(float row2H) {
+            // the worker never re-enters the main-thread layout
+        }
+    }
+
+    /** Rasterizes one plain series chart into its packet layer: the old
+     *  inline bake moved verbatim (same translate expression — including
+     *  the plotX round trip the float rounding makes visible — same draw
+     *  order, same colors), so the pixels stay bit-identical to the
+     *  pre-worker build. The colors mirror what the panels pass to
+     *  blitPlainSeries (fill via host.fillGreen/fillCyan, line/mean via
+     *  the theme tones), captured into the request. */
+    private void bakePlainLayer(ChartLayer[] arr, int slot, float plotX,
+                                float plotW, float plotH, float pxPerSec,
+                                double anchor, double left, Path fill,
+                                int fillCol, Path line, int lineCol,
+                                Path mean, int meanCol) {
+        ChartLayer se = ensureSeries(arr, slot, plotW, plotH);
+        se.clear();
+        se.cnv.save();
+        float tx = plotX + (float) ((anchor - left) * pxPerSec);
+        se.cnv.translate(tx - plotX + SLIDE_LEFT_PX, 0f);
+        if (fill != null) {
+            pChartFill.setColor(fillCol);
+            se.cnv.drawPath(fill, pChartFill);
+        }
+        pChartLine.setColor(lineCol);
+        se.cnv.drawPath(line, pChartLine);
+        if (mean != null) {
+            pChartLine.setColor(meanCol);
+            se.cnv.drawPath(mean, pChartLine);
+        }
+        se.cnv.restore();
+        se.valid = true;
+    }
+
+    /** Rasterizes one ramp series chart into its packet layer: the old
+     *  inline bake moved verbatim (fills first, then the strokes). */
+    private void bakeRampLayer(ChartLayer[] arr, int slot, float plotX,
+                               float plotW, float plotH, float pxPerSec,
+                               double anchor, double left, RampLine ramp,
+                               int[] lut, int[] fillLut) {
+        ChartLayer se = ensureSeries(arr, slot, plotW, plotH);
+        se.clear();
+        se.cnv.save();
+        float tx = plotX + (float) ((anchor - left) * pxPerSec);
+        se.cnv.translate(tx - plotX + SLIDE_LEFT_PX, 0f);
+        for (int b = 0; b < Theme.LUT_STEPS; b++) {
+            pChartFill.setColor(fillLut[b]);
+            se.cnv.drawPath(ramp.fills[b], pChartFill);
+        }
+        for (int b = 0; b < Theme.LUT_STEPS; b++) {
+            pChartLine.setColor(lut[b]);
+            se.cnv.drawPath(ramp.paths[b], pChartLine);
+        }
+        se.cnv.restore();
+        se.valid = true;
+    }
+
+    /** Copies one built plain series into the packet's vector slot,
+     *  offset into bitmap-local coordinates (the bake translate) — the
+     *  main-thread vector draw then lands exactly where the blit would
+     *  (kiosk-perf 0.7.0). No-op where the vector path is off. */
+    private void vecCopyPlain(VecSeries[] arr, int slot,
+                              Path fill, Path line, Path mean, float ox) {
+        if (!VECTOR_SERIES) {
+            return;
+        }
+        VecSeries vs = arr[slot];
+        if (vs == null) {
+            vs = arr[slot] = new VecSeries();
+        }
+        vs.ramp = false;
+        if (fill != null) {
+            vs.fill.set(fill);
+            vs.fill.offset(ox, 0f);
+        } else {
+            vs.fill.reset();
+        }
+        vs.line.set(line);
+        vs.line.offset(ox, 0f);
+        vs.mean.reset();
+        if (mean != null) {
+            vs.mean.set(mean);
+            vs.mean.offset(ox, 0f);
+        }
+    }
+
+    /** Copies one built ramp series into the packet's vector slot: all
+     *  LUT buckets (an unused bucket copies empty — set() from an empty
+     *  scratch path resets the target, so no stale pixels survive).
+     *  kiosk-perf 0.7.0. */
+    private void vecCopyRamp(VecSeries[] arr, int slot,
+                             RampLine ramp, float ox) {
+        if (!VECTOR_RAMPS) {
+            return;
+        }
+        VecSeries vs = arr[slot];
+        if (vs == null) {
+            vs = arr[slot] = new VecSeries();
+        }
+        vs.ramp = true;
+        if (vs.rampLine == null) {
+            vs.rampLine = new Path[Theme.LUT_STEPS];
+            vs.rampFill = new Path[Theme.LUT_STEPS];
+            for (int b = 0; b < Theme.LUT_STEPS; b++) {
+                vs.rampLine[b] = new Path();
+                vs.rampFill[b] = new Path();
+            }
+        }
+        for (int b = 0; b < Theme.LUT_STEPS; b++) {
+            vs.rampFill[b].set(ramp.fills[b]);
+            vs.rampFill[b].offset(ox, 0f);
+            vs.rampLine[b].set(ramp.paths[b]);
+            vs.rampLine[b].offset(ox, 0f);
+        }
+    }
+
+    /** Copies the published ceilings into the dash state the chrome blits
+     *  read (the worker computed them; the panels stay unchanged). */
+    private void adoptPacketState(BakePacket pkt) {
+        dash.ansYMax = pkt.ansYMax;
+        dash.preYMax = pkt.preYMax;
+        dash.pcieYMax = pkt.pcieYMax;
+        System.arraycopy(pkt.gpuTempYMin, 0, dash.gpuTempYMin, 0,
+                MAX_GPU_SERIES);
+        System.arraycopy(pkt.gpuTempYMax, 0, dash.gpuTempYMax, 0,
+                MAX_GPU_SERIES);
+        System.arraycopy(pkt.gpuPcieYMax, 0, dash.gpuPcieYMax, 0,
+                MAX_GPU_SERIES);
     }
 
     @Override
@@ -2501,23 +3923,226 @@ public class MonitorView extends View implements Chrome,
         Draw.text(canvas, pText, sb1, vx, yTop + font);
     }
 
+    // ------------------------------------------------- PanelCtx (0.6.27)
+
+    /** The main-thread draw context (kiosk-perf 0.6.27 design §3.2):
+     *  every getter wraps the injected field or the live facade state,
+     *  so the panel draw code is unchanged on this thread. The bake
+     *  worker gets its own context with private Paint/StringBuilder
+     *  clones and captured scalars (design §6). */
+
+    @Override
+    public Paint pText() {
+        return pText;
+    }
+
+    @Override
+    public Paint pBorder() {
+        return pBorder;
+    }
+
+    @Override
+    public Paint pFill() {
+        return pFill;
+    }
+
+    @Override
+    public Paint pCard() {
+        return pCard;
+    }
+
+    @Override
+    public Paint pTrack() {
+        return pTrack;
+    }
+
+    @Override
+    public Paint pGpuTrack() {
+        return pGpuTrack;
+    }
+
+    @Override
+    public Paint pSoftFill() {
+        return pSoftFill;
+    }
+
+    @Override
+    public Paint pDot() {
+        return pDot;
+    }
+
+    @Override
+    public StringBuilder sb1() {
+        return sb1;
+    }
+
+    @Override
+    public StringBuilder sb2() {
+        return sb2;
+    }
+
+    @Override
+    public StringBuilder sb3() {
+        return sb3;
+    }
+
+    @Override
+    public Theme theme() {
+        return theme;
+    }
+
+    @Override
+    public float fLabel() {
+        return fLabel;
+    }
+
+    @Override
+    public float fBadge() {
+        return fBadge;
+    }
+
+    @Override
+    public float innerPad() {
+        return innerPad;
+    }
+
+    @Override
+    public float u() {
+        return u;
+    }
+
+    @Override
+    public float borderW() {
+        return borderW;
+    }
+
+    @Override
+    public int badgeBg(int tone) {
+        switch (tone) {
+            case TONE_OK:
+                return bOkBg;
+            case TONE_WARN:
+                return bWarnBg;
+            case TONE_ERR:
+                return bErrBg;
+            case TONE_INFO:
+                return bInfoBg;
+            default:
+                return bDimBg;
+        }
+    }
+
+    @Override
+    public int badgeFg(int tone) {
+        switch (tone) {
+            case TONE_OK:
+                return bOkFg;
+            case TONE_WARN:
+                return bWarnFg;
+            case TONE_ERR:
+                return bErrFg;
+            case TONE_INFO:
+                return bInfoFg;
+            default:
+                return bDimFg;
+        }
+    }
+
+    @Override
+    public int badgeBd(int tone) {
+        switch (tone) {
+            case TONE_OK:
+                return bOkBd;
+            case TONE_WARN:
+                return bWarnBd;
+            case TONE_ERR:
+                return bErrBd;
+            case TONE_INFO:
+                return bInfoBd;
+            default:
+                return bDimBd;
+        }
+    }
+
+    /** The banner decision drawBanner makes this frame (the same
+     *  expression; computed live so a capture never reads a frame-stale
+     *  flag). */
+    @Override
+    public boolean bannerActive() {
+        return connectionErrors >= 2
+                || (snapshot != null && lastAgoSec > STALE_AFTER_SEC);
+    }
+
+    @Override
+    public int bannerType() {
+        return connectionErrors >= 2 ? 1 : 2;
+    }
+
+    @Override
+    public int bannerErrBg() {
+        return cBannerErrBg;
+    }
+
+    @Override
+    public int bannerWarnBg() {
+        return cBannerWarnBg;
+    }
+
+    @Override
+    public String speedBadgeText() {
+        return dash.speedBadgeText;
+    }
+
+    @Override
+    public int speedBadgeTone() {
+        return dash.speedBadgeTone;
+    }
+
+    @Override
+    public int batteryLevel() {
+        return battery.levelPct();
+    }
+
+    @Override
+    public int batteryDir() {
+        return battery.stateDir();
+    }
+
+    @Override
+    public int batteryMa() {
+        return battery.currentMa();
+    }
+
+    @Override
+    public boolean batteryHasCurrent() {
+        return battery.hasCurrent();
+    }
+
     // ---------------------------------------------------------------- footer
 
     /** The build · poll line was removed by user decision 2026-12-20 (it
      *  ate the bottom strip); the ComfyUI progress stays as a compact
      *  overlay at the very bottom while it is active. */
-    private void drawFooter(Canvas canvas, Snapshot s) {
+    /** The ComfyUI progress footer (running bar / error line). Drawn on
+     *  either thread through the context (kiosk-perf 0.6.27): the facade
+     *  on the main path, the bake context inside the body bitmap. */
+    private void drawFooter(Canvas canvas, PanelCtx ctx, Snapshot s) {
         Snapshot.ComfyProgress cp = s.comfy;
+        Paint pText = ctx.pText();
+        Paint pFill = ctx.pFill();
+        Paint pTrack = ctx.pTrack();
+        Theme th = ctx.theme();
+        StringBuilder sb2 = ctx.sb2();
         pText.setTextSize(fTiny);
         pText.setTypeface(ScreenFonts.regular());
         if ("running".equals(cp.state)) {
-            pText.setColor(theme.textDim);
+            pText.setColor(th.textDim);
             Draw.text(canvas, pText, strComfyLabel, pad, footerTextY);
             float lx = pad + pText.measureText(strComfyLabel) + 5f * u;
             float frac = !Double.isNaN(cp.pct) ? (float) (cp.pct / 100.0) : 0f;
-            pFill.setColor(theme.accent);
+            pFill.setColor(th.accent);
             Draw.bar(canvas, pTrack, pFill, lx, footerMidY - barH / 2f,
-                    footerBarW, barH, frac, barH / 2f, theme.border);
+                    footerBarW, barH, frac, barH / 2f, th.border);
             sb2.setLength(0);
             if (Double.isNaN(cp.pct)) {
                 sb2.append(Draw.DASH);      // no "—%" next to an empty bar
@@ -2525,10 +4150,10 @@ public class MonitorView extends View implements Chrome,
                 Draw.fmtFixed(sb2, cp.pct, 0);
                 sb2.append('%');
             }
-            pText.setColor(theme.text);
+            pText.setColor(th.text);
             Draw.text(canvas, pText, sb2, lx + footerBarW + 4f * u, footerTextY);
         } else if ("error".equals(cp.state)) {
-            pText.setColor(theme.err);
+            pText.setColor(th.err);
             Draw.text(canvas, pText, strComfyError, pad, footerTextY);
         }
     }
@@ -2917,10 +4542,10 @@ public class MonitorView extends View implements Chrome,
         // bucket on the window (ui/dash/Smooth)
         smoothing.windowSec = dash.windowSec;
         // the ring capacity covers the widest window; only the px-per-second
-        // mapping and the visible slice change — Paths rebuild on the next
-        // redraw (histDirty), geometry from the fresh computeLayout.
+        // mapping and the visible slice change — computeLayout ends with
+        // invalidateChartLayers(true), which re-anchors the series paths
+        // through a fresh bake request; geometry from the fresh layout.
         computeLayout(getWidth(), getHeight());
-        histDirty = true;
         invalidate();
     }
 
@@ -2947,6 +4572,8 @@ public class MonitorView extends View implements Chrome,
             // sync: one clock for the whole frame pipeline); DebugClock
             // so a frozen fixture freezes the hold too
             thinkHoldUntilMs = DebugClock.nowMs() + 2000L;
+            // a new hold re-arms the expiry edge trigger (§3.7)
+            thinkHoldFired = false;
             if (slot >= 0) {
                 thinkHoldSlot = slot;
             }

@@ -13,26 +13,21 @@ import org.rigweb.kiosk.ui.Theme;
 /**
  * The Strata · скорость card (refactor plan §4.2, wave A step 6): the
  * head badge, CtxBar, state chips, token ledger and the mini charts.
- * The offscreen-layer bakes, the chrome helpers and the invalidation
- * hooks stay with the facade and arrive through SpeedHost / Chrome; the
- * Paint fields, the StringBuilder pool, the rings, the series paths and
- * the layer arrays are the facade's and arrive through Inputs (zero
- * allocations in the draw path). The slide mechanism stays with the
- * facade: the GPU row blits through the same helpers (one owner).
+ * The shared data references (rings, series paths, layer arrays, the
+ * dash state, the string holder) arrive through Inputs; every draw
+ * resource (Paints, StringBuilder, theme, host services) arrives per
+ * draw through the PanelCtx context (kiosk-perf 0.6.27 design §3.2), so
+ * the same code runs on the main thread and on the bake worker. The
+ * chart blit block is a separate seam ({@link #drawCharts}): after the
+ * body bake it blits over the body bitmap, the inline path runs it
+ * right after the card body — one order, both threads. The slide
+ * mechanism stays with the facade: the GPU row blits through the same
+ * helpers (one owner).
  */
 public final class SpeedPanel {
 
-    /** Immutable references the panel draws with. */
+    /** Immutable shared data references the panel draws with. */
     public static final class Inputs {
-        public final SpeedHost host;
-        public final Paint pText;
-        public final Paint pBorder;
-        public final Paint pFill;
-        public final Paint pCard;
-        public final Paint pTrack;
-        public final Paint pSoftFill;
-        public final Paint pDot;
-        public final StringBuilder sb1;
         public final Ring rAnsPlot;
         public final Ring rAnsMean;
         public final Ring rPrePlot;
@@ -53,25 +48,13 @@ public final class SpeedPanel {
         public final GpuPanel gpu;
         public final Strings strings;
 
-        public Inputs(SpeedHost host, Paint pText, Paint pBorder, Paint pFill,
-                      Paint pCard, Paint pTrack, Paint pSoftFill, Paint pDot,
-                      StringBuilder sb1, Ring rAnsPlot, Ring rAnsMean,
-                      Ring rPrePlot, Ring rPcie, Ring rPcieMean,
-                      Path pAnsLine, Path pAnsFill, Path pAnsMeanLine,
-                      Path pPreLine, Path pPreFill, Path pPcieLine,
-                      Path pPcieFill, Path pPcieMeanLine,
-                      ChartLayer[] spdChrome, ChartLayer[] spdLegend,
-                      ChartLayer[] spdSeries, DashState dash, GpuPanel gpu,
-                      Strings strings) {
-            this.host = host;
-            this.pText = pText;
-            this.pBorder = pBorder;
-            this.pFill = pFill;
-            this.pCard = pCard;
-            this.pTrack = pTrack;
-            this.pSoftFill = pSoftFill;
-            this.pDot = pDot;
-            this.sb1 = sb1;
+        public Inputs(Ring rAnsPlot, Ring rAnsMean, Ring rPrePlot,
+                      Ring rPcie, Ring rPcieMean, Path pAnsLine,
+                      Path pAnsFill, Path pAnsMeanLine, Path pPreLine,
+                      Path pPreFill, Path pPcieLine, Path pPcieFill,
+                      Path pPcieMeanLine, ChartLayer[] spdChrome,
+                      ChartLayer[] spdLegend, ChartLayer[] spdSeries,
+                      DashState dash, GpuPanel gpu, Strings strings) {
             this.rAnsPlot = rAnsPlot;
             this.rAnsMean = rAnsMean;
             this.rPrePlot = rPrePlot;
@@ -119,15 +102,6 @@ public final class SpeedPanel {
     }
 
     private final Inputs in;
-    private final SpeedHost host;
-    private final Paint pText;
-    private final Paint pBorder;
-    private final Paint pFill;
-    private final Paint pCard;
-    private final Paint pTrack;
-    private final Paint pSoftFill;
-    private final Paint pDot;
-    private final StringBuilder sb1;
     private final Ring rAnsPlot;
     private final Ring rAnsMean;
     private final Ring rPrePlot;
@@ -189,20 +163,8 @@ public final class SpeedPanel {
     private float cardR;
     private float borderW;
 
-    // per-draw context (single-threaded, assigned at draw start)
-    private Theme theme;
-
     public SpeedPanel(Inputs in) {
         this.in = in;
-        host = in.host;
-        pText = in.pText;
-        pBorder = in.pBorder;
-        pFill = in.pFill;
-        pCard = in.pCard;
-        pTrack = in.pTrack;
-        pSoftFill = in.pSoftFill;
-        pDot = in.pDot;
-        sb1 = in.sb1;
         rAnsPlot = in.rAnsPlot;
         rAnsMean = in.rAnsMean;
         rPrePlot = in.rPrePlot;
@@ -224,7 +186,7 @@ public final class SpeedPanel {
         strings = in.strings;
     }
 
-    /** Facade accessors: the path builder (rebuildChartPaths) and the
+    /** Facade accessors: the bake worker (kiosk-perf iteration 3) and the
      *  eco-mode frame skip read the chart numbers through these. */
     public float pxPerSecSpd() {
         return pxPerSecSpd;
@@ -238,23 +200,40 @@ public final class SpeedPanel {
         return spdChartW[i];
     }
 
+    /** Plot left edge of chart i — the exact value the old inline bake
+     *  used for its translate; the worker reproduces it so the baked
+     *  pixels stay bit-identical (kiosk-perf iteration 3). */
+    public float plotXAt(int i) {
+        return spdChartX[i] + axisGutterW;
+    }
+
     public int chartN() {
         return spdChartN;
     }
 
-    public void draw(Canvas canvas, Snapshot s, Theme theme, long nowMs) {
-        this.theme = theme;
-        drawSpeedCard(canvas, s, nowMs);
+    /** The full inline pass: card body + chart blits, in the original
+     *  order (transition frames, fixtures, today's steady state until
+     *  the body bake lands). */
+    public void draw(Canvas canvas, PanelCtx ctx, Snapshot s, long nowMs) {
+        drawSpeedCard(canvas, ctx, s, nowMs, true);
     }
 
+    /** The body-only pass (0.6.27 §3.1): everything except the chart
+     *  blits — what the bake worker rasterizes into the body bitmap. */
+    public void drawCardBody(Canvas canvas, PanelCtx ctx, Snapshot s,
+                             long nowMs) {
+        drawSpeedCard(canvas, ctx, s, nowMs, false);
+    }
 
     /** Strata · скорость card interior: badge, CtxBar, chips, tok line,
      *  charts. The rect (spdX/spdY/spdW/spdH) and the type/pad scalars
      *  arrive from the facade layout; the panel owns the interior. */
-    public void compute(float spdX, float spdY, float spdW, float spdH,
-                        float innerPad, float fLabel, float fTiny,
-                        float fLegend, float u, float chartLegPad,
-                        float axisGutterW, float cardR, float borderW) {
+    public void compute(PanelCtx ctx, float spdX, float spdY, float spdW,
+                        float spdH, float innerPad, float fLabel,
+                        float fTiny, float fLegend, float u,
+                        float chartLegPad, float axisGutterW, float cardR,
+                        float borderW) {
+        Paint pText = ctx.pText();
         this.spdX = spdX;
         this.spdY = spdY;
         this.spdW = spdW;
@@ -364,7 +343,12 @@ public final class SpeedPanel {
         pxPerSecSpd = (float) ((cw - axisGutterW) / dash.windowSec);
     }
 
-    private void drawSpeedCard(Canvas canvas, Snapshot s, long nowMs) {
+    private void drawSpeedCard(Canvas canvas, PanelCtx ctx, Snapshot s,
+                               long nowMs, boolean charts) {
+        Theme theme = ctx.theme();
+        Paint pBorder = ctx.pBorder();
+        Paint pCard = ctx.pCard();
+        StringBuilder sb1 = ctx.sb1();
         pBorder.setColor(theme.border);
         Draw.card(canvas, pCard, pBorder, spdX, spdY, spdW, spdH, cardR, borderW);
         // The head carries the served model name (user request
@@ -372,27 +356,32 @@ public final class SpeedPanel {
         // name drops out entirely when the engine has none (down/
         // unknown). Title and tail share the facade head budget against
         // the badge pill (E-4 3.4); the amber tail gives way first
-        // (ellipsis, then drop) when it does not fit.
+        // (ellipsis, then drop) when it does not fit. The badge text/tone
+        // ride the context: the bake context carries the captured copies
+        // (design §6.1), the main context the live dash state.
         sb1.setLength(0);
         String name = modelName(s);
         if (name != null) {
             sb1.append(" · ").append(name);
         }
-        host.drawCardHeadTail(canvas, spdX, spdW, spdHeadY,
+        ctx.drawCardHeadTail(canvas, spdX, spdW, spdHeadY,
                 strings.lblStrataSpeed, sb1, theme.warn,
-                dash.speedBadgeText, dash.speedBadgeTone);
+                ctx.speedBadgeText(), ctx.speedBadgeTone());
 
-        drawCtxBar(canvas, s);
-        drawTaskChips(canvas, s, nowMs);
-        drawTokHints(canvas, s);
-        drawSpeedCharts(canvas);
+        drawCtxBar(canvas, ctx, s);
+        drawTaskChips(canvas, ctx, s, nowMs);
+        drawTokHints(canvas, ctx, s);
+        if (charts) {
+            drawCharts(canvas, ctx);
+        }
     }
 
-    /** The served model name the head title carries: monitor.model.id
-     *  (the loaded model) first, engine.model_id (the served id) second;
-     *  null when the engine has none (down / unknown / not loaded yet).
-     *  The snapshot owns both strings — the draw path only reads
-     *  references (zero allocations). */
+    /**
+     * The served model name the head title carries: monitor.model.id
+     * (the loaded model) first, engine.model_id (the served id) second;
+     * null when the engine has none (down / unknown / not loaded yet).
+     * The snapshot owns both strings — the draw path only reads
+     * references (zero allocations). */
     static String modelName(Snapshot s) {
         Snapshot.ModelInfo mi = s.model;
         if (mi != null && mi.id != null && mi.id.length() > 0) {
@@ -403,7 +392,12 @@ public final class SpeedPanel {
     }
 
     /** CtxBar: how much of the context window the busiest request holds. */
-    private void drawCtxBar(Canvas canvas, Snapshot s) {
+    private void drawCtxBar(Canvas canvas, PanelCtx ctx, Snapshot s) {
+        Theme theme = ctx.theme();
+        Paint pText = ctx.pText();
+        Paint pTrack = ctx.pTrack();
+        Paint pFill = ctx.pFill();
+        StringBuilder sb1 = ctx.sb1();
         pText.setColor(theme.textDim);
         pText.setTextSize(fLabel * 0.9f);
         pText.setTypeface(ScreenFonts.regular());
@@ -486,7 +480,10 @@ public final class SpeedPanel {
     }
 
     /** TaskChips row: the engine's own words, lit by the derived states. */
-    private void drawTaskChips(Canvas canvas, Snapshot s, long nowMs) {
+    private void drawTaskChips(Canvas canvas, PanelCtx ctx, Snapshot s,
+                               long nowMs) {
+        Theme theme = ctx.theme();
+        StringBuilder sb1 = ctx.sb1();
         // effective states (effRequestState): queued keeps its own state; the
         // slot-less live state is lent only to the tracked (newest admitted)
         // request
@@ -533,10 +530,10 @@ public final class SpeedPanel {
         // wall-clock now as the chart edge and the stale counters — one
         // (lastSnapshot, now) pair per frame, no second clock read here
         long nowUp = nowMs;
-        // host.thinkHoldSlot() is maintained by updateThinkHold() (snapshot path);
-        // the draw path only reads it — drawing stays allocation- and
-        // state-free.
-        boolean thinkShown = thinking > 0 || nowUp < host.thinkHoldUntil();
+        // ctx.thinkHoldUntil() is maintained by updateThinkHold() (snapshot
+        // path); the draw path only reads it — drawing stays allocation-
+        // and state-free.
+        boolean thinkShown = thinking > 0 || nowUp < ctx.thinkHoldUntil();
 
         float x = spdX + innerPad;
         float rightX = spdX + spdW - innerPad;
@@ -546,46 +543,47 @@ public final class SpeedPanel {
         float padX = Math.max(8f, 10f * u);
         float h = chipsH;
 
-        x = drawStateChip(canvas, x, rightX, strings.chipIdle, idle, theme.ok,
-                dotR, chipGap, padX, h);
+        x = drawStateChip(canvas, ctx, x, rightX, strings.chipIdle, idle,
+                theme.ok, dotR, chipGap, padX, h);
         sb1.setLength(0);
         sb1.append(strings.chipQueued);
         if (s.queue.queued > 0) {
             sb1.append(" ×").append(s.queue.queued);
         }
-        x = drawStateChip(canvas, x, rightX, sb1, s.queue.queued > 0,
+        x = drawStateChip(canvas, ctx, x, rightX, sb1, s.queue.queued > 0,
                 theme.warn, dotR, chipGap, padX, h);
         sb1.setLength(0);
         sb1.append(strings.chipReading);
         if (reading > 1) {
             sb1.append(" ×").append(reading);
         }
-        x = drawStateChip(canvas, x, rightX, sb1, reading > 0, theme.accent,
-                dotR, chipGap, padX, h);
+        x = drawStateChip(canvas, ctx, x, rightX, sb1, reading > 0,
+                theme.accent, dotR, chipGap, padX, h);
         sb1.setLength(0);
         sb1.append(strings.chipThinking);
-        if (thinkShown && host.thinkHoldSlot() >= 0) {
-            sb1.append(" · S").append(host.thinkHoldSlot());
+        if (thinkShown && ctx.thinkHoldSlot() >= 0) {
+            sb1.append(" · S").append(ctx.thinkHoldSlot());
         }
-        x = drawStateChip(canvas, x, rightX, sb1, thinkShown, theme.cyan,
+        x = drawStateChip(canvas, ctx, x, rightX, sb1, thinkShown, theme.cyan,
                 dotR, chipGap, padX, h);
         sb1.setLength(0);
         sb1.append(strings.chipGenerating);
         if (generating > 1) {
             sb1.append(" ×").append(generating);
         }
-        x = drawStateChip(canvas, x, rightX, sb1, generating > 0, theme.ok,
-                dotR, chipGap, padX, h);
+        x = drawStateChip(canvas, ctx, x, rightX, sb1, generating > 0,
+                theme.ok, dotR, chipGap, padX, h);
         // Error lamp (A-14): monitor.recent rows that finished with an
-        // error in the last 120 s (host.errors120() > 0). Like on the web it is an
-        // independent lamp — no priority interaction with the state chips.
-        x = drawStateChip(canvas, x, rightX, strings.chipError, host.errors120() > 0, theme.err,
-                dotR, chipGap, padX, h);
+        // error in the last 120 s (ctx.errors120() > 0). Like on the web it
+        // is an independent lamp — no priority interaction with the state
+        // chips.
+        x = drawStateChip(canvas, ctx, x, rightX, strings.chipError,
+                ctx.errors120() > 0, theme.err, dotR, chipGap, padX, h);
         if (!solo) {
             sb1.setLength(0);
             sb1.append(strings.chipLive).append(": ").append(inflight);
-            x = drawStateChip(canvas, x, rightX, sb1, inflight > 0, theme.warn,
-                    dotR, chipGap, padX, h);
+            x = drawStateChip(canvas, ctx, x, rightX, sb1, inflight > 0,
+                    theme.warn, dotR, chipGap, padX, h);
         }
     }
 
@@ -594,9 +592,15 @@ public final class SpeedPanel {
      * in the state color when ON, dim when OFF. Returns the x after the
      * chip; chips past {@code rightX} are skipped (kiosk fixed row).
      */
-    private float drawStateChip(Canvas canvas, float x, float rightX,
-                                CharSequence text, boolean on, int color,
-                                float dotR, float gap, float padX, float h) {
+    private float drawStateChip(Canvas canvas, PanelCtx ctx, float x,
+                                float rightX, CharSequence text, boolean on,
+                                int color, float dotR, float gap, float padX,
+                                float h) {
+        Theme theme = ctx.theme();
+        Paint pText = ctx.pText();
+        Paint pFill = ctx.pFill();
+        Paint pBorder = ctx.pBorder();
+        Paint pDot = ctx.pDot();
         pText.setTextSize(fLabel);
         pText.setTypeface(ScreenFonts.regular());
         float tw = pText.measureText(text, 0, text.length());
@@ -634,7 +638,10 @@ public final class SpeedPanel {
     }
 
     /** Engine IO ledger line: output / input / cache / requests. */
-    private void drawTokHints(Canvas canvas, Snapshot s) {
+    private void drawTokHints(Canvas canvas, PanelCtx ctx, Snapshot s) {
+        Theme theme = ctx.theme();
+        Paint pText = ctx.pText();
+        Paint pSoftFill = ctx.pSoftFill();
         // raised band behind the ledger (theme.card2 == web --card-2)
         pSoftFill.setColor(theme.card2);
         canvas.drawRoundRect(tokBgRect, Math.max(4f, 6f * u),
@@ -645,15 +652,15 @@ public final class SpeedPanel {
         pText.setTypeface(ScreenFonts.regular());
 
         // word (amber) + value (text) + separator, drawn in run
-        x = drawTokRun(canvas, x, y, strings.tokOutput, s.rates != null
+        x = drawTokRun(canvas, ctx, x, y, strings.tokOutput, s.rates != null
                 ? s.rates.outputTokensServerCounter : Double.NaN);
-        x = drawTokSep(canvas, x, y);
-        x = drawTokRun(canvas, x, y, strings.tokInput,
+        x = drawTokSep(canvas, ctx, x, y);
+        x = drawTokRun(canvas, ctx, x, y, strings.tokInput,
                 s.totals != null ? s.totals.promptTokens : 0);
-        x = drawTokSep(canvas, x, y);
-        x = drawTokRun(canvas, x, y, strings.tokCache, tokCacheSum(s));
-        x = drawTokSep(canvas, x, y);
-        drawTokRun(canvas, x, y, strings.tokRequests,
+        x = drawTokSep(canvas, ctx, x, y);
+        x = drawTokRun(canvas, ctx, x, y, strings.tokCache, tokCacheSum(s));
+        x = drawTokSep(canvas, ctx, x, y);
+        drawTokRun(canvas, ctx, x, y, strings.tokRequests,
                 s.totals != null ? s.totals.requests : 0);
     }
 
@@ -672,8 +679,11 @@ public final class SpeedPanel {
         return sum;
     }
 
-    private float drawTokRun(Canvas canvas, float x, float y, String word,
-                             double value) {
+    private float drawTokRun(Canvas canvas, PanelCtx ctx, float x, float y,
+                             String word, double value) {
+        Theme theme = ctx.theme();
+        Paint pText = ctx.pText();
+        StringBuilder sb1 = ctx.sb1();
         pText.setColor(theme.warn);
         pText.setTypeface(ScreenFonts.bold());
         Draw.text(canvas, pText, word, x, y);
@@ -686,7 +696,9 @@ public final class SpeedPanel {
         return x + pText.measureText(sb1, 0, sb1.length());
     }
 
-    private float drawTokSep(Canvas canvas, float x, float y) {
+    private float drawTokSep(Canvas canvas, PanelCtx ctx, float x, float y) {
+        Theme theme = ctx.theme();
+        Paint pText = ctx.pText();
         pText.setColor(theme.textFaint);
         pText.setTypeface(ScreenFonts.regular());
         Draw.text(canvas, pText, "  ·  ", x, y);
@@ -694,78 +706,92 @@ public final class SpeedPanel {
     }
 
     /** The three (or two) speed mini charts with stacked legends — legend,
-     *  chrome and series as offscreen-layer blits (see blitSpeedChart). */
-    private void drawSpeedCharts(Canvas canvas) {
+     *  chrome and series as offscreen-layer blits (see blitSpeedChart).
+     *  The live chart block: after the body bake (0.6.27 §3.1) it blits
+     *  over the body bitmap; the inline path runs it right after the card
+     *  body — the same order as before. */
+    public void drawCharts(Canvas canvas, PanelCtx ctx) {
+        Theme theme = ctx.theme();
         // answer: raw + 30 s mean
-        blitSpeedChart(canvas, 0, dash.ansYMax, pAnsFill, pAnsLine, host.fillGreen(),
-                theme.ok, pAnsMeanLine, theme.warn);
+        blitSpeedChart(canvas, ctx, 0, dash.ansYMax, pAnsFill, pAnsLine,
+                ctx.fillGreen(), theme.ok, pAnsMeanLine, theme.warn);
         // prefill
-        blitSpeedChart(canvas, 1, dash.preYMax, pPreFill, pPreLine, host.fillCyan(),
-                theme.cyan, null, 0);
+        blitSpeedChart(canvas, ctx, 1, dash.preYMax, pPreFill, pPreLine,
+                ctx.fillCyan(), theme.cyan, null, 0);
         // pcie io (only where a card has a throughput source)
         if (spdChartN == 3) {
-            blitSpeedChart(canvas, 2, dash.pcieYMax, pPcieFill, pPcieLine,
-                    host.fillCyan(), theme.cyan, pPcieMeanLine, theme.warn);
+            blitSpeedChart(canvas, ctx, 2, dash.pcieYMax, pPcieFill,
+                    pPcieLine, ctx.fillCyan(), theme.cyan, pPcieMeanLine,
+                    theme.warn);
         }
     }
 
     /** One speed chart cell: legend strip, y-axis chrome and series, each
      *  a layer blit. Bakes run lazily on their trigger state (geometry via
-     *  host.layersDirty(), data via ChartLayer.valid, chrome additionally on
+     *  ctx.layersDirty(), data via ChartLayer.valid, chrome additionally on
      *  a y-range change), so the steady-state frame only blits. */
-    private void blitSpeedChart(Canvas canvas, int i, double yMax, Path fill,
-                                Path line, int fillCol, int lineCol,
-                                Path mean, int meanCol) {
+    private void blitSpeedChart(Canvas canvas, PanelCtx ctx, int i,
+                                double yMax, Path fill, Path line,
+                                int fillCol, int lineCol, Path mean,
+                                int meanCol) {
         float x = spdChartX[i];
         float cw = spdChartW[i];
         float plotX = x + axisGutterW;
         float plotW = cw - axisGutterW;
         float plotY = spdPlotTop[i];
         float plotH = spdPlotH[i];
-        blitSpeedLegend(canvas, i);
-        host.blitChromeLayer(canvas, spdChrome, i, x, plotY - chartLegPad, cw,
+        blitSpeedLegend(canvas, ctx, i);
+        ctx.blitChromeLayer(canvas, spdChrome, i, x, plotY - chartLegPad, cw,
                 plotH + 2 * chartLegPad, plotX, plotY, plotW, plotH, 0.0,
                 yMax, spdAxisF, true);
-        host.blitPlainSeries(canvas, spdSeries, i, plotX, plotY, plotW, plotH,
-                pxPerSecSpd, fill, line, fillCol, lineCol, mean, meanCol);
+        ctx.blitPlainSeries(canvas, spdSeries, i, plotX, plotY, plotW,
+                plotH, pxPerSecSpd, fill, line, fillCol, lineCol, mean,
+                meanCol);
     }
 
     /** Legend strip layer of one speed chart: the stacked rows above the
      *  plot (swatch + label + live value), rebaked per snapshot. */
-    private void blitSpeedLegend(Canvas canvas, int i) {
+    private void blitSpeedLegend(Canvas canvas, PanelCtx ctx, int i) {
         // +0.25 em tail: the second row's baseline sits at yTop + font, so
         // its descender ink reaches 1.244 em below the row top while the old
         // 2-row bitmap ended at 1.0 em + the row gap — the «р» of «среднее»
         // got cropped (E-4 3.1). The tail stays far above the chart top
         // (legendPad separates the bitmap from the chrome layer).
+        float legendH = 2 * spdLegendRowH + 0.25f * spdLegendF;
+        if (!ctx.rectVisible(spdChartTop, legendH)) {
+            return;
+        }
         ChartLayer lg = ChartLayer.at(spdLegend, i, Math.round(spdChartW[i]),
-                Math.round(2 * spdLegendRowH + 0.25f * spdLegendF));
-        if (!lg.valid || host.layersDirty()) {
-            bakeSpeedLegend(lg, i);
+                Math.round(legendH));
+        if (!lg.valid || ctx.layersDirty()) {
+            bakeSpeedLegend(ctx, lg, i);
             lg.valid = true;
         }
         canvas.drawBitmap(lg.bmp, spdChartX[i], spdChartTop, null);
     }
 
     /** Bakes one speed chart's legend rows into its layer canvas. */
-    private void bakeSpeedLegend(ChartLayer lg, int i) {
+    private void bakeSpeedLegend(PanelCtx ctx, ChartLayer lg, int i) {
+        Theme theme = ctx.theme();
         lg.clear();
         Canvas c = lg.cnv;
         c.save();
         c.translate(-spdChartX[i], -spdChartTop);
         if (i == 0) {
-            host.drawLegendChip(c, spdChartX[0], spdChartTop, theme.ok, strings.lgAnswer,
-                    lastVal(rAnsPlot), 1, spdLegendF);
-            host.drawLegendChip(c, spdChartX[0], spdChartTop + spdLegendRowH,
-                    theme.warn, strings.lgMeanToks, lastVal(rAnsMean), 1, spdLegendF);
+            ctx.drawLegendChip(c, spdChartX[0], spdChartTop, theme.ok,
+                    strings.lgAnswer, lastVal(rAnsPlot), 1, spdLegendF);
+            ctx.drawLegendChip(c, spdChartX[0],
+                    spdChartTop + spdLegendRowH, theme.warn,
+                    strings.lgMeanToks, lastVal(rAnsMean), 1, spdLegendF);
         } else if (i == 1) {
-            host.drawLegendChip(c, spdChartX[1], spdChartTop, theme.cyan, strings.lgPrefill,
-                    lastVal(rPrePlot), 0, spdLegendF);
+            ctx.drawLegendChip(c, spdChartX[1], spdChartTop, theme.cyan,
+                    strings.lgPrefill, lastVal(rPrePlot), 0, spdLegendF);
         } else {
-            host.drawLegendChip(c, spdChartX[2], spdChartTop, theme.cyan, strings.lgPcie,
-                    lastVal(rPcie), 0, spdLegendF);
-            host.drawLegendChip(c, spdChartX[2], spdChartTop + spdLegendRowH,
-                    theme.warn, strings.lgMeanMib, lastVal(rPcieMean), 0, spdLegendF);
+            ctx.drawLegendChip(c, spdChartX[2], spdChartTop, theme.cyan,
+                    strings.lgPcie, lastVal(rPcie), 0, spdLegendF);
+            ctx.drawLegendChip(c, spdChartX[2],
+                    spdChartTop + spdLegendRowH, theme.warn,
+                    strings.lgMeanMib, lastVal(rPcieMean), 0, spdLegendF);
         }
         c.restore();
     }

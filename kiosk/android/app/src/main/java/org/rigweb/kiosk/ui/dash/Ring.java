@@ -3,12 +3,21 @@ package org.rigweb.kiosk.ui.dash;
 /** Ring buffer for one chart series: parallel ts/value arrays, no shifting.
  *  Moved verbatim from MonitorView's nested class (refactor plan §4.2,
  *  wave A step 2): the facade allocates the rings and the panels read
- *  them, so the type lives in its own package. */
+ *  them, so the type lives in its own package.
+ *
+ *  Threading (kiosk-perf iteration 3): the main thread is the only
+ *  writer (seedHistory / appendLivePoint); the chart bake worker reads
+ *  the rings WITHOUT a lock while building paths. head/count are
+ *  volatile so a worker that sees an advanced head also sees the ts/v
+ *  writes that preceded it (publication order). A concurrent append can
+ *  still tear the single in-flight slot (one stale point in one bake,
+ *  fixed by the next one) — bounded, self-healing, never a crash: every
+ *  index stays within the fixed arrays. */
 public final class Ring {
     public final double[] ts;
     public final double[] v;
-    public int head;   // next write slot
-    public int count;
+    public volatile int head;   // next write slot
+    public volatile int count;
 
     public Ring(int cap) {
         ts = new double[cap];

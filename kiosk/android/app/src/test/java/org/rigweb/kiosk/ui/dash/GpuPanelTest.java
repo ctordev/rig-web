@@ -112,15 +112,15 @@ public class GpuPanelTest {
     }
 
     /** A panel wired for the layout path only: the draw-path references
-     *  (Paints, rings, series paths, layers) stay null — computeGrid and
-     *  the onSnapshot selection path touch none of them. */
+     *  (rings, series paths, layers, the fill LUTs) stay null —
+     *  computeGrid and the onSnapshot selection path touch none of
+     *  them. */
     private static GpuPanel panel(int gpuCount) {
         GpuPanel panel = new GpuPanel(new GpuPanel.Inputs(
-                null, new HostStub(), null, null, null, null, null,
                 null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, new DashState(),
+                null, null, null, new DashState(),
                 new GpuPanel.Strings()));
-        panel.onSnapshot(snapshot(gpuCount));
+        panel.onSnapshot(snapshot(gpuCount), new HostStub());
         return panel;
     }
 
@@ -164,6 +164,11 @@ public class GpuPanelTest {
         @Override
         public boolean layersDirty() {
             return false;
+        }
+
+        @Override
+        public boolean rectVisible(float y, float h) {
+            return true;
         }
 
         @Override

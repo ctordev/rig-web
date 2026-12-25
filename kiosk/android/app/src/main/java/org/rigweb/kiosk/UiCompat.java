@@ -1,9 +1,21 @@
 package org.rigweb.kiosk;
 
 import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.Rect;
+import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
+import android.provider.Settings;
+import android.util.Log;
+import android.view.DisplayCutout;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 
@@ -60,6 +72,207 @@ public final class UiCompat {
         } else {
             activity.getWindow().addFlags(
                     WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED);
+        }
+    }
+
+    /**
+     * Screen orientation from the settings row (user request 2026-12-23,
+     * POCO C51): "auto" lets the device sensor decide (the pre-setting
+     * behaviour), the other values force one orientation so a phone held
+     * sideways never renders the dashboard in portrait. Applied by every
+     * activity on create and resume.
+     */
+    public static void applyOrientation(Activity activity, String mode) {
+        activity.setRequestedOrientation(orientationValue(mode));
+    }
+
+    /** Pure mapping: Prefs orientation value -> ActivityInfo constant.
+     *  The two landscape values are the two rotation directions (180°
+     *  apart) so a mounted phone can choose the cable side. */
+    public static int orientationValue(String mode) {
+        if (Prefs.ORIENT_LANDSCAPE.equals(mode)) {
+            return ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+        }
+        if (Prefs.ORIENT_LANDSCAPE_REV.equals(mode)) {
+            return ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE;
+        }
+        if (Prefs.ORIENT_PORTRAIT.equals(mode)) {
+            return ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        }
+        if (Prefs.ORIENT_PORTRAIT_REV.equals(mode)) {
+            return ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT;
+        }
+        return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+    }
+
+    /**
+     * The official battery gauge handle for platforms where the sysfs
+     * nodes are sealed away from untrusted apps (the POCO C51 SELinux
+     * policy denies /sys/class/power_supply; user report 2026-12-23).
+     * BATTERY_SERVICE / getIntProperty are API 21+, so the branch lives
+     * here — the single API-branching point — and returns null below it
+     * (the API 19 tablet reads sysfs instead).
+     */
+    public static BatteryManager batteryManager(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return null;
+        }
+        return (BatteryManager) context.getSystemService(
+                Context.BATTERY_SERVICE);
+    }
+
+    /**
+     * Pack current in milliamps from the official gauge
+     * (BATTERY_PROPERTY_CURRENT_NOW, nanoamperes, gauge sign as-is).
+     * 0 means "unavailable" (platform without the property, or a true
+     * zero reading) so the caller falls through to the next source.
+     */
+    public static int batteryCurrentMa(BatteryManager manager) {
+        if (manager == null
+                || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return 0;
+        }
+        int nanoA = manager.getIntProperty(
+                BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+        return nanoA == 0 ? 0 : nanoA / 1000000;
+    }
+
+    /**
+     * True when this app may start package installations. API 26+ gates
+     * installs behind the per-app "install unknown apps" grant (the
+     * user-mode self-update installer checks this before opening the
+     * system installer); below 26 the grant does not exist, so the
+     * answer is always yes.
+     */
+    public static boolean canRequestPackageInstalls(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return true;
+        }
+        return context.getPackageManager().canRequestPackageInstalls();
+    }
+
+    /**
+     * Opens this app's "install unknown apps" settings screen so the
+     * user can grant the one-time installation permission (API 26+;
+     * a no-op below, where the grant does not exist). Started with
+     * NEW_TASK because the caller holds the application context.
+     */
+    public static void openUnknownSourcesSettings(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        try {
+            Intent i = new Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + context.getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(i);
+        } catch (Exception failure) {
+            Log.w("UiCompat", "unknown-sources settings unavailable: "
+                    + failure);
+        }
+    }
+
+    /**
+     * Safe edges (user request 2026-12-23, POCO C51): pad the root view
+     * by the window insets — system bars while they show plus the display
+     * cutout bounding rects — and by a margin in dp, but the dp margin
+     * only on the sides enabled in {@code sidesMask} (Prefs.SIDE_*; the
+     * user rejected the uniform four-side version). The insets stay on
+     * every side regardless of the mask — the cutout and the bars are
+     * physical chrome. The trimmed band is painted fully black, not the
+     * theme background (user request 2026-12-23). {@code marginDp} 0
+     * removes the listener and restores the old edge-to-edge look.
+     * API 20+ gets the insets listener; the minSdk 19 tablet falls back
+     * to a static margin-only padding (those screens predate cutouts
+     * entirely). The cutout rects arrive in the window's coordinate
+     * space (already rotated), so the edge test below reads them as they
+     * are.
+     */
+    public static void applySafeEdges(Activity activity, View root,
+                                      int marginDp, int sidesMask) {
+        // the trimmed band reads as a black frame (user request
+        // 2026-12-23); off restores the window background through the
+        // transparent root
+        root.setBackgroundColor(marginDp > 0 ? Color.BLACK
+                : Color.TRANSPARENT);
+        final int marginPx = (int) (marginDp * activity.getResources()
+                .getDisplayMetrics().density + 0.5f);
+        final int padLeft = (sidesMask & Prefs.SIDE_LEFT) != 0 ? marginPx : 0;
+        final int padTop = (sidesMask & Prefs.SIDE_TOP) != 0 ? marginPx : 0;
+        final int padRight = (sidesMask & Prefs.SIDE_RIGHT) != 0
+                ? marginPx : 0;
+        final int padBottom = (sidesMask & Prefs.SIDE_BOTTOM) != 0
+                ? marginPx : 0;
+        if (Build.VERSION.SDK_INT >= 21) {
+            if (marginDp <= 0) {
+                root.setOnApplyWindowInsetsListener(null);
+                root.setPadding(0, 0, 0, 0);
+                return;
+            }
+            root.setOnApplyWindowInsetsListener(
+                    new View.OnApplyWindowInsetsListener() {
+                        @Override
+                        public WindowInsets onApplyWindowInsets(View v,
+                                                                WindowInsets insets) {
+                            int left;
+                            int top;
+                            int right;
+                            int bottom;
+                            if (Build.VERSION.SDK_INT
+                                    >= Build.VERSION_CODES.R) {
+                                Insets bars = insets.getInsets(
+                                        WindowInsets.Type.systemBars());
+                                left = bars.left;
+                                top = bars.top;
+                                right = bars.right;
+                                bottom = bars.bottom;
+                            } else {
+                                left = insets.getSystemWindowInsetLeft();
+                                top = insets.getSystemWindowInsetTop();
+                                right = insets.getSystemWindowInsetRight();
+                                bottom = insets.getSystemWindowInsetBottom();
+                            }
+                            if (Build.VERSION.SDK_INT
+                                    >= Build.VERSION_CODES.P) {
+                                DisplayCutout cutout = insets.getDisplayCutout();
+                                if (cutout != null) {
+                                    int w = v.getWidth();
+                                    int h = v.getHeight();
+                                    if (w > 0 && h > 0) {
+                                        for (Rect rect : cutout
+                                                .getBoundingRects()) {
+                                            // a rect touching one window
+                                            // edge pushes that side out
+                                            if (rect.left <= 0) {
+                                                left = Math.max(left,
+                                                        rect.right);
+                                            }
+                                            if (rect.top <= 0) {
+                                                top = Math.max(top,
+                                                        rect.bottom);
+                                            }
+                                            if (rect.right >= w) {
+                                                right = Math.max(right,
+                                                        w - rect.left);
+                                            }
+                                            if (rect.bottom >= h) {
+                                                bottom = Math.max(bottom,
+                                                        h - rect.top);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            v.setPadding(left + padLeft, top + padTop,
+                                    right + padRight, bottom + padBottom);
+                            return insets;
+                        }
+                    });
+            root.requestApplyInsets();
+        } else {
+            // static fallback: only the enabled sides carry the margin
+            root.setPadding(padLeft, padTop, padRight, padBottom);
         }
     }
 

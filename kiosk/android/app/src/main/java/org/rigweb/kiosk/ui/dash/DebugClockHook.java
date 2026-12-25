@@ -42,6 +42,10 @@ public final class DebugClockHook {
         if (v >= 0L) {
             DebugClock.nowMsOverride = v;
             DebugClock.upMsOverride = v;
+            // Frozen clocks mean a pixel-diff capture: the chart bake must
+            // be synchronous too, or the worker's publication would race
+            // the screenshot (kiosk-perf iteration 3).
+            DebugClock.syncWorkerBake = true;
         }
     }
 

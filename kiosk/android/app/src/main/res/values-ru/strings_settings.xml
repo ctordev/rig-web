@@ -121,10 +121,35 @@
     <string name="settings_nav_strata">Открыть Strata</string>
     <string name="settings_nav_models">Открыть Models</string>
 
+    <!-- Display: orientation and safe edges (user request 2026-12-23) -->
+    <string name="settings_orient">Ориентация</string>
+    <string name="settings_orient_auto">Авто</string>
+    <string name="settings_orient_landscape">Ландшафт</string>
+    <string name="settings_orient_landscape_rev">Ландшафт 180°</string>
+    <string name="settings_orient_portrait">Портрет</string>
+    <string name="settings_orient_portrait_rev">Портрет 180°</string>
+    <string name="settings_safe_edges">Безопасные края</string>
+    <string name="settings_safe_sides">Стороны</string>
+    <string name="settings_side_top">Верх</string>
+    <string name="settings_side_bottom">Низ</string>
+    <string name="settings_side_left">Лево</string>
+    <string name="settings_side_right">Право</string>
+    <string name="settings_safe_off">Выкл</string>
+    <string name="settings_safe_12">12</string>
+    <string name="settings_safe_24">24</string>
+    <string name="settings_safe_36">36</string>
+    <string name="settings_safe_48">48</string>
+
     <!-- About section -->
     <string name="settings_sec_about">О приложении</string>
     <string name="settings_about_build_unknown">Сборка рига: неизвестна</string>
     <string name="settings_build_format">Сборка рига: %1$s</string>
     <string name="settings_version_format">Версия приложения %1$s</string>
+    <string name="settings_update_check">Проверить обновления</string>
+    <string name="settings_update_idle">Автопроверка включена</string>
+    <string name="settings_update_checking">Проверка…</string>
+    <string name="settings_update_available_format">Доступно: %1$s</string>
+    <string name="settings_update_uptodate">Версия актуальна</string>
+    <string name="settings_update_failed">Риг недоступен</string>
 
 </resources>

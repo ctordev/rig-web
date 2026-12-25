@@ -7,6 +7,7 @@ import android.graphics.Path;
 import org.rigweb.kiosk.Prefs;
 import org.rigweb.kiosk.net.HistoryPoint;
 import org.rigweb.kiosk.net.Snapshot;
+import org.rigweb.kiosk.sys.ClockSkew;
 import org.rigweb.kiosk.ui.DebugClock;
 import org.rigweb.kiosk.ui.Draw;
 import org.rigweb.kiosk.ui.Geometry;
@@ -56,14 +57,24 @@ public final class SpeedCharts {
     // same anchor, so curves and legend chips never mix two clocks inside
     // one frame (single frame tick).
     private double spWinFrom = Double.NaN;
-    // viewport right edge (epoch seconds): rides the WALL CLOCK (web
-    // ticker.ts VIEW_DELAY, the MonitorView.stepViewEdge mirror), crawling
-    // toward now − delay instead of freezing between snapshots; 0 = not
-    // synced yet (no data point seen)
+    // viewport right edge (epoch seconds): rides the WALL CLOCK (crawl
+    // semantics from web ticker.ts, the MonitorView.stepViewEdge mirror),
+    // crawling toward now − delay (constant poll-aware delay, kiosk-perf
+    // 0.6.18) instead of freezing between snapshots; 0 = not synced yet
+    // (no data point seen)
     private double viewEdge;
     private long viewEdgeAtMs;        // last edge advance stamp (ms)
-    private static final double VIEW_DELAY_SEC = 1.2;   // ticker.ts VIEW_DELAY
+    /** Device-vs-rig clock offset estimator (kiosk-perf 2026-12-24, the
+     *  MonitorView.clockSkew mirror): the edge target is corrected into
+     *  the points' rig epoch so a skewed device clock cannot shift the
+     *  window. Fed from rebuild(), read by stepViewEdge — main thread. */
+    private final ClockSkew clockSkew = new ClockSkew();
     private static final double SNAP_AHEAD_SEC = 5.0;   // ticker.ts SNAP_AHEAD
+    /** Lag unit of the proportional catch-up (kiosk-perf 0.6.13/0.6.17,
+     *  the MonitorView mirror): the one-way crawl has no restoring
+     *  force, so a gap opened by an offset transient would persist
+     *  forever; 0.25 s from simulation. */
+    private static final double LAG_CATCHUP_SEC = 0.25;
     private float spPxPerSec;          // chart 0 px/s (frame-skip reference)
     private int spDataVersion;         // bumped on every data feed
 
@@ -371,31 +382,46 @@ public final class SpeedCharts {
     /** Advances the viewport edge toward the crawl target (web ticker.ts
      *  stepEdge, the MonitorView.stepViewEdge mirror): capped 0.5 s per
      *  call; a gap > SNAP_AHEAD snaps, a backwards frontier re-anchors;
-     *  without data the edge holds. The delay tracks the poll interval
-     *  (poll + 0.3 s, clamped to [VIEW_DELAY_SEC, 1.5] s) so the curve
-     *  reaches the right edge instead of stopping a poll interval short of
-     *  it (user A4 sync). Prefs.pollMs is an in-memory read — no I/O, no
-     *  allocation. */
+     *  without data the edge holds. The delay is a CONSTANT poll-aware
+     *  formula (kiosk-perf 0.6.18: poll/2 + 0.25 s clamped to
+     *  [0.4, 1.0]) so the target advances at exactly 1x wall speed and
+     *  the crawl speed is constant by construction — the reactive age
+     *  EMA + slew stack of 0.6.12-0.6.17 turned every offset wobble
+     *  into a speed wave (0.6.16/0.6.17 probe measurements). */
     private void stepViewEdge(long nowMs) {
         if (spN == 0 || Double.isNaN(spLastTs)) {
             return;                     // no data: hold the edge
         }
+        // rig-epoch offset: the estimated clock offset (clockSkew, 0
+        // until the first observation) plus the constant delay. Skew
+        // steps shift the target POSITION (absorbed by the proportional
+        // catch-up below); the speed between steps stays exactly 1x.
         double pollSec = Prefs.pollMs(context) / 1000.0;
-        double delay = Math.min(Math.max(pollSec + 0.3, VIEW_DELAY_SEC), 1.5);
-        double target = nowMs / 1000.0 - delay;
+        double delaySec = Math.min(Math.max(pollSec * 0.5 + 0.25, 0.4), 1.0);
+        double wanted = clockSkew.skewSec() + delaySec;
+        if (viewEdgeAtMs == 0) {
+            viewEdgeAtMs = nowMs;
+        }
+        long stepMs = nowMs - viewEdgeAtMs;
+        if (stepMs < 0) {
+            stepMs = 0;   // clock step backwards: hold the edge
+        }
+        double target = nowMs / 1000.0 - wanted;
         if (viewEdge == 0 || target < viewEdge - SNAP_AHEAD_SEC
                 || target - viewEdge > SNAP_AHEAD_SEC) {
             viewEdge = target;             // first sync / re-anchor / snap
             viewEdgeAtMs = nowMs;
         } else {
-            if (viewEdgeAtMs == 0) {
-                viewEdgeAtMs = nowMs;
-            }
-            long stepMs = nowMs - viewEdgeAtMs;
-            if (stepMs < 0) {
-                stepMs = 0;   // clock step backwards: hold the edge
-            }
-            double dt = Math.min(stepMs / 1000.0, 0.5);
+            // Catch-up crawl (kiosk-perf 0.6.17, the MonitorView
+            // mirror): the multiplier scales linearly with the lag
+            // (1x at zero, 2x at LAG_CATCHUP_SEC, capped) so the crawl
+            // speed changes continuously — the one-way crawl alone
+            // freezes any gap an offset transient opens, and the 0.6.13
+            // bang-bang stepped the speed at the threshold.
+            double lag = target - viewEdge;
+            double mult = 1.0
+                    + Math.min(Math.max(lag, 0.0) / LAG_CATCHUP_SEC, 1.0);
+            double dt = Math.min(stepMs / 1000.0 * mult, 0.5);
             viewEdgeAtMs = nowMs;
             if (viewEdge < target) {
                 viewEdge = Math.min(viewEdge + dt, target);
@@ -415,6 +441,9 @@ public final class SpeedCharts {
         if (panel.spW <= 0f || snap == null) {
             return;
         }
+        // clock-skew estimate feed (the MonitorView.setSnapshot mirror):
+        // the newest stamp's age in device time tracks the running minimum
+        clockSkew.observe(nowMs, snap.ts);
         stepViewEdge(nowMs);
         int nCharts = 2 + (DevicesPanel.soloEngine(snap) ? 0 : 1)
                 + (pcieCountersAny(snap) ? 1 : 0);

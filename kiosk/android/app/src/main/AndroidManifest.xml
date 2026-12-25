@@ -11,6 +11,11 @@
          scripts shipped in assets/kiosk when kiosk mode is entered. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- User-mode self-update (no root daemon): the staged APK is handed
+         to the system package installer through UpdateApkProvider. API 26+
+         gates installations behind this permission's one-time "install
+         unknown apps" grant; older platforms ignore the declaration. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -64,5 +69,15 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!-- Serves the user-mode staged update APK to the system package
+             installer (content:// URI, read grant per intent, exactly one
+             readable file). Not exported: only the per-intent grant and
+             the fixed staged name resolve. -->
+        <provider
+            android:name=".net.UpdateApkProvider"
+            android:authorities="org.rigweb.kiosk.update"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

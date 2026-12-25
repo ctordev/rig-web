@@ -117,10 +117,35 @@
     <string name="settings_nav_strata">Open Strata</string>
     <string name="settings_nav_models">Open Models</string>
 
+    <!-- Display: orientation and safe edges (user request 2026-12-23) -->
+    <string name="settings_orient">Orientation</string>
+    <string name="settings_orient_auto">Auto</string>
+    <string name="settings_orient_landscape">Landscape</string>
+    <string name="settings_orient_landscape_rev">Landscape 180°</string>
+    <string name="settings_orient_portrait">Portrait</string>
+    <string name="settings_orient_portrait_rev">Portrait 180°</string>
+    <string name="settings_safe_edges">Safe edges</string>
+    <string name="settings_safe_sides">Sides</string>
+    <string name="settings_side_top">Top</string>
+    <string name="settings_side_bottom">Bottom</string>
+    <string name="settings_side_left">Left</string>
+    <string name="settings_side_right">Right</string>
+    <string name="settings_safe_off">Off</string>
+    <string name="settings_safe_12">12</string>
+    <string name="settings_safe_24">24</string>
+    <string name="settings_safe_36">36</string>
+    <string name="settings_safe_48">48</string>
+
     <!-- About section -->
     <string name="settings_sec_about">About</string>
     <string name="settings_about_build_unknown">Rig build: unknown</string>
     <string name="settings_build_format">Rig build: %1$s</string>
     <string name="settings_version_format">App version %1$s</string>
+    <string name="settings_update_check">Check for updates</string>
+    <string name="settings_update_idle">Auto-check on</string>
+    <string name="settings_update_checking">Checking…</string>
+    <string name="settings_update_available_format">Available: %1$s</string>
+    <string name="settings_update_uptodate">Up to date</string>
+    <string name="settings_update_failed">Rig unreachable</string>
 
 </resources>

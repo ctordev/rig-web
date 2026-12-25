@@ -27,6 +27,9 @@ import org.rigweb.kiosk.net.Snapshot;
 public class StrataActivity extends Activity {
 
     private StrataMonitorView monitorView;
+    /** The window root: the safe-edge padding lives here (header + canvas
+     *  inset together), so onResume can re-apply it after Settings. */
+    private LinearLayout root;
     private RigClient.Callback rigCallback;
     private RigClient.HistoryListener historyListener;
     /** The theme this screen's view tree was built with (audit S6): the
@@ -92,7 +95,7 @@ public class StrataActivity extends Activity {
         // ---- the monitor view fills the rest
         monitorView = new StrataMonitorView(this);
 
-        LinearLayout root = new LinearLayout(this);
+        root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         // explicit palette background on the root: the window background
         // alone is not reliable on old API levels (an API 19 tablet kept the
@@ -109,6 +112,10 @@ public class StrataActivity extends Activity {
 
         setContentView(root);
         UiCompat.enterImmersive(this);
+        // Forced orientation and safe edges (user request 2026-12-23).
+        UiCompat.applyOrientation(this, Prefs.orientation(this));
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
+                Prefs.safeSides(this));
 
         // ---- snapshot feed (callback only; the poll loop is KioskActivity's)
         rigCallback = new RigClient.Callback() {
@@ -161,6 +168,10 @@ public class StrataActivity extends Activity {
         }
         monitorView.setThemeMode(Prefs.theme(this));
         UiCompat.applyBrightness(this, Prefs.brightness(this));
+        // Orientation and safe edges may have changed in Settings.
+        UiCompat.applyOrientation(this, Prefs.orientation(this));
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
+                Prefs.safeSides(this));
     }
 
     @Override

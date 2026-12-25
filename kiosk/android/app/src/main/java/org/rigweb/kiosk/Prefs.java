@@ -24,12 +24,19 @@ public final class Prefs {
     public static final String KEY_SCREEN_OFF_MS = "screen_off_ms";
     public static final String KEY_IDLE_DIM_ENABLED = "idle_dim_enabled";
     public static final String KEY_IDLE_DIM_LEVEL = "idle_dim_level";
+    public static final String KEY_ORIENTATION = "orientation";
+    public static final String KEY_SAFE_MARGIN_DP = "safe_margin_dp";
+    public static final String KEY_SAFE_SIDES = "safe_sides";
 
     /** Full-mode poll default (user A4 lag fix: 2 s made the chart edge
      *  freeze for a whole poll interval between snapshots). Existing
      *  installs keep their saved poll_ms; this drives fresh installs and
-     *  the settings row default. */
-    public static final long DEFAULT_POLL_MS = 1000L;
+     *  the settings row default. kiosk-perf 2026-12-24 (user decision):
+     *  default 500 ms — after the ClockSkew fix the dominant residual
+     *  chart-latency term is the poll phase (0..poll); measured cost is
+     *  low on both test devices (bake ~4-12 ms per poll, frames avg
+     *  13-19 ms). Per-device overrides stay possible in the settings UI. */
+    public static final long DEFAULT_POLL_MS = 500L;
     public static final float DEFAULT_BRIGHTNESS = 0.8f;
     public static final String THEME_DARK = "dark";
     public static final String THEME_LIGHT = "light";
@@ -74,6 +81,49 @@ public final class Prefs {
     public static final float[] IDLE_DIM_CHOICES = {
             0.05f, 0.10f, 0.15f, 0.20f, 0.30f,
     };
+
+    /** Screen orientation setting (user request 2026-12-23, POCO C51):
+     *  without it the device sensor decides, which left the dashboard in
+     *  portrait or auto-rotate on a phone; the setting forces one. */
+    public static final String ORIENT_AUTO = "auto";
+    public static final String ORIENT_LANDSCAPE = "landscape";
+    /** The other landscape direction (180° away from ORIENT_LANDSCAPE,
+     *  user request 2026-12-23): which way the dashboard is turned
+     *  decides which side the charging cable comes out on a mounted
+     *  phone, so both directions are offered. */
+    public static final String ORIENT_LANDSCAPE_REV = "landscape_rev";
+    public static final String ORIENT_PORTRAIT = "portrait";
+    /** The other portrait direction (180° away from ORIENT_PORTRAIT,
+     *  user request 2026-12-23): together with the two landscape
+     *  directions this completes the four forced rotations — the cable
+     *  side on a mounted phone is a choice in both axes. */
+    public static final String ORIENT_PORTRAIT_REV = "portrait_rev";
+    /** "auto" keeps the pre-setting behaviour (sensor decides). */
+    public static final String DEFAULT_ORIENTATION = ORIENT_AUTO;
+
+    /** Safe-edge margin choices in dp (user request 2026-12-23): 0 = off
+     *  (edge-to-edge as before), otherwise the root view is inset by the
+     *  window insets (system bars while shown + display cutout) plus this
+     *  margin — but only on the sides enabled in the sides bitmask (the
+     *  user rejected the uniform four-side version: «нужно было только с
+     *  одной»). Kept here so the settings view, UiCompat and the tests
+     *  share one vocabulary (the IDLE_DIM_CHOICES pattern). */
+    public static final int[] SAFE_MARGIN_CHOICES_DP = {0, 12, 24, 36, 48};
+    public static final int DEFAULT_SAFE_MARGIN_DP = 0;
+
+    /** Which edges carry the margin (user request 2026-12-23, POCO C51):
+     *  a bitmask over the four screen sides, toggled independently with
+     *  check pills in settings. The cutout/system-bar insets stay
+     *  independent of the mask — they are physical chrome. */
+    public static final int SIDE_TOP = 1;
+    public static final int SIDE_BOTTOM = 2;
+    public static final int SIDE_LEFT = 4;
+    public static final int SIDE_RIGHT = 8;
+    public static final int SAFE_SIDES_ALL = 15;
+    /** Bottom by default: the complaint that motivated the setting was
+     *  the rounded bottom corners eating the dashboard; the camera side
+     *  is protected by the cutout insets on its own. */
+    public static final int DEFAULT_SAFE_SIDES = SIDE_BOTTOM;
 
     private Prefs() {
     }
@@ -281,6 +331,97 @@ public final class Prefs {
         }
         for (int i = 0; i < IDLE_DIM_CHOICES.length; i++) {
             if (IDLE_DIM_CHOICES[i] == DEFAULT_IDLE_DIM_LEVEL) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    // ------------------------------------------------------------ orientation
+
+    /**
+     * "auto", "landscape" or "portrait" (see ORIENT_*); a foreign stored
+     * value falls back to the default instead of selecting nothing in the
+     * settings row.
+     */
+    public static String orientation(Context ctx) {
+        String v = get(ctx).getString(KEY_ORIENTATION, DEFAULT_ORIENTATION);
+        return ORIENT_LANDSCAPE.equals(v)
+                || ORIENT_LANDSCAPE_REV.equals(v)
+                || ORIENT_PORTRAIT.equals(v)
+                || ORIENT_PORTRAIT_REV.equals(v)
+                ? v : DEFAULT_ORIENTATION;
+    }
+
+    public static void setOrientation(Context ctx, String mode) {
+        String safe = ORIENT_LANDSCAPE.equals(mode)
+                || ORIENT_LANDSCAPE_REV.equals(mode)
+                || ORIENT_PORTRAIT.equals(mode)
+                || ORIENT_PORTRAIT_REV.equals(mode)
+                ? mode : DEFAULT_ORIENTATION;
+        get(ctx).edit().putString(KEY_ORIENTATION, safe).apply();
+    }
+
+    // ----------------------------------------------------------- safe edges
+
+    /**
+     * Uniform safe-edge margin in dp (one of SAFE_MARGIN_CHOICES_DP, or 0
+     * for off). UiCompat turns it into view padding on top of the window
+     * insets; read on every apply (settings change and resume), so the
+     * row applies live.
+     */
+    public static int safeMarginDp(Context ctx) {
+        int v = get(ctx).getInt(KEY_SAFE_MARGIN_DP, DEFAULT_SAFE_MARGIN_DP);
+        for (int choice : SAFE_MARGIN_CHOICES_DP) {
+            if (choice == v) {
+                return v;
+            }
+        }
+        return DEFAULT_SAFE_MARGIN_DP;
+    }
+
+    public static void setSafeMarginDp(Context ctx, int dp) {
+        get(ctx).edit().putInt(KEY_SAFE_MARGIN_DP, dp).apply();
+    }
+
+    /** Bitmask of enabled safe-edge sides (see SIDE_*); a stored value
+     *  outside 0..15 falls back to the default instead of selecting
+     *  nothing in the settings row. */
+    public static int safeSides(Context ctx) {
+        return safeSidesMask(
+                Integer.valueOf(get(ctx).getInt(KEY_SAFE_SIDES,
+                        DEFAULT_SAFE_SIDES)));
+    }
+
+    public static void setSafeSides(Context ctx, int mask) {
+        get(ctx).edit().putInt(KEY_SAFE_SIDES, mask & SAFE_SIDES_ALL).apply();
+    }
+
+    /** Pure coercion (the coercePollMs pattern): a value from a
+     *  hand-edited XML or an older build becomes a valid mask or the
+     *  default, testable off-device. */
+    public static int safeSidesMask(Object stored) {
+        if (stored instanceof Integer) {
+            int v = ((Integer) stored).intValue();
+            if (v >= 0 && v <= SAFE_SIDES_ALL) {
+                return v;
+            }
+        }
+        return DEFAULT_SAFE_SIDES;
+    }
+
+    /** Index of a stored margin inside {@link #SAFE_MARGIN_CHOICES_DP};
+     *  unknown or foreign values fall back to the default choice (off)
+     *  instead of selecting nothing in the settings row (the
+     *  screenOffIndex pattern). */
+    public static int safeMarginIndex(int dp) {
+        for (int i = 0; i < SAFE_MARGIN_CHOICES_DP.length; i++) {
+            if (SAFE_MARGIN_CHOICES_DP[i] == dp) {
+                return i;
+            }
+        }
+        for (int i = 0; i < SAFE_MARGIN_CHOICES_DP.length; i++) {
+            if (SAFE_MARGIN_CHOICES_DP[i] == DEFAULT_SAFE_MARGIN_DP) {
                 return i;
             }
         }

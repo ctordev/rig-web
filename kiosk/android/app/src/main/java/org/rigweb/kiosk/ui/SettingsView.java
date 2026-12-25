@@ -89,9 +89,31 @@ public class SettingsView extends FrameLayout
          *  screen above the user value). */
         void onIdleDimLevel(int idx);
 
+        /** Display card pill trio: forced orientation, Prefs.ORIENT_*
+         *  (user request 2026-12-23); the activity persists, applies it
+         *  to the window and re-applies it to the other screens on their
+         *  next resume. */
+        void onOrientationPick(String mode);
+
+        /** Display card pill quint: safe-edge margin index into
+         *  Prefs.SAFE_MARGIN_CHOICES_DP (0 = off; user request
+         *  2026-12-23); the activity persists and re-applies the window
+         *  padding live. */
+        void onSafeMargin(int idx);
+
+        /** Display card check pill quart: safe-edge sides (user request
+         *  2026-12-23, POCO C51 — «галочками»): each pill toggles one
+         *  Prefs.SIDE_* bit; the margin applies only to the checked
+         *  sides, the activity re-applies the window padding live. */
+        void onSafeSideToggled(int sideBit);
+
         void onOpenStrata();
 
         void onOpenModels();
+
+        /** Update row pill (user decision 2026-12-23): manual check on
+         *  the spot; the activity hands it to UpdateClient.manualCheck. */
+        void onUpdateCheck();
     }
 
     private Listener listener;
@@ -131,6 +153,9 @@ public class SettingsView extends FrameLayout
     private CharSequence sScreenOffLabel;
     private CharSequence sIdleDimLabel;
     private CharSequence sIdleDimLevelLabel;
+    private CharSequence sOrientLabel;
+    private CharSequence sSafeLabel;
+    private CharSequence sSidesLabel;
     private CharSequence sPowerReboot;
     private CharSequence sPowerShutdown;
     private CharSequence sNavStrata;
@@ -139,6 +164,8 @@ public class SettingsView extends FrameLayout
     private CharSequence sKiosk;
     private CharSequence sBuild;
     private CharSequence sVersion;
+    /** Update row status line (activity pushes the localized state). */
+    private CharSequence sUpdateStatus;
 
     // strings the layout measures against (single source: the model reads
     // the same holders the draw path reads)
@@ -153,6 +180,12 @@ public class SettingsView extends FrameLayout
     private int screenOffIdx;
     private boolean idleDimOn;
     private int idleDimIdx;
+    /** Prefs.ORIENT_*: which orientation pill carries the tint. */
+    private String orientMode;
+    /** Index into Prefs.SAFE_MARGIN_CHOICES_DP for the safe-edge row. */
+    private int safeIdx;
+    /** Prefs.SIDE_* mask: which side pills carry the ✓ and the tint. */
+    private int sidesMask;
     private boolean wifiOk;
     private boolean wifiKnown;
     private boolean kioskActive;
@@ -178,6 +211,9 @@ public class SettingsView extends FrameLayout
         screenOffIdx = Prefs.screenOffIndex(Prefs.screenOffMs(ctx));
         idleDimOn = Prefs.idleDimEnabled(ctx);
         idleDimIdx = Prefs.idleDimIndex(Prefs.idleDimLevel(ctx));
+        orientMode = Prefs.orientation(ctx);
+        safeIdx = Prefs.safeMarginIndex(Prefs.safeMarginDp(ctx));
+        sidesMask = Prefs.safeSides(ctx);
         readStrings();
 
         chrome = new SettingsChrome(pBg, pCard, pBorder, pSlot, pPillBg,
@@ -254,8 +290,27 @@ public class SettingsView extends FrameLayout
         in.sIdim2 = ctx.getString(R.string.settings_idle_dim_15);
         in.sIdim3 = ctx.getString(R.string.settings_idle_dim_20);
         in.sIdim4 = ctx.getString(R.string.settings_idle_dim_30);
+        sOrientLabel = ctx.getString(R.string.settings_orient);
+        in.sOrient0 = ctx.getString(R.string.settings_orient_auto);
+        in.sOrient1 = ctx.getString(R.string.settings_orient_landscape);
+        in.sOrient2 = ctx.getString(R.string.settings_orient_landscape_rev);
+        in.sOrient3 = ctx.getString(R.string.settings_orient_portrait);
+        in.sOrient4 = ctx.getString(R.string.settings_orient_portrait_rev);
+        sSafeLabel = ctx.getString(R.string.settings_safe_edges);
+        sSidesLabel = ctx.getString(R.string.settings_safe_sides);
+        in.sSide0 = ctx.getString(R.string.settings_side_top);
+        in.sSide1 = ctx.getString(R.string.settings_side_bottom);
+        in.sSide2 = ctx.getString(R.string.settings_side_left);
+        in.sSide3 = ctx.getString(R.string.settings_side_right);
+        in.sSafe0 = ctx.getString(R.string.settings_safe_off);
+        in.sSafe1 = ctx.getString(R.string.settings_safe_12);
+        in.sSafe2 = ctx.getString(R.string.settings_safe_24);
+        in.sSafe3 = ctx.getString(R.string.settings_safe_36);
+        in.sSafe4 = ctx.getString(R.string.settings_safe_48);
         sBuild = ctx.getString(R.string.settings_about_build_unknown);
         sVersion = ctx.getString(R.string.settings_version_format, "?");
+        in.sUpdateCheck = ctx.getString(R.string.settings_update_check);
+        sUpdateStatus = ctx.getString(R.string.settings_update_idle);
         // the activity always pushes the live state right after a
         // reload (relanguage), so the defaults above never stick
         lang = Prefs.language(ctx);
@@ -386,6 +441,33 @@ public class SettingsView extends FrameLayout
         invalidate();
     }
 
+    /** Selection state of the orientation row (settings -> activity). */
+    public void setOrientation(String mode) {
+        if (mode == null || mode.equals(orientMode)) {
+            return;
+        }
+        orientMode = mode;
+        invalidate();
+    }
+
+    /** Selection state of the safe-edge margin row (settings -> activity). */
+    public void setSafeMargin(int idx) {
+        if (idx == safeIdx) {
+            return;
+        }
+        safeIdx = idx;
+        invalidate();
+    }
+
+    /** Check state of the safe-edge sides row (settings -> activity). */
+    public void setSafeSides(int mask) {
+        if (mask == sidesMask) {
+            return;
+        }
+        sidesMask = mask;
+        invalidate();
+    }
+
     public void setBrightnessPct(int pct) {
         pct = SettingsInput.clampPct(pct);
         if (pct == brightPct) {
@@ -428,6 +510,12 @@ public class SettingsView extends FrameLayout
     public void setAbout(CharSequence build, CharSequence version) {
         sBuild = build;
         sVersion = version;
+        invalidate();
+    }
+
+    /** Update row status line (activity pushes the localized state). */
+    public void setUpdateStatus(CharSequence status) {
+        sUpdateStatus = status;
         invalidate();
     }
 
@@ -476,11 +564,33 @@ public class SettingsView extends FrameLayout
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         styleInputs();
         SettingsSections.Rect4 s = sections.rect(SettingsSections.ID_URL);
-        urlEdit.layout((int) s.x, (int) s.y, (int) (s.x + s.w),
-                (int) (s.y + s.h));
+        layoutInput(urlEdit, s);
         SettingsSections.Rect4 p = sections.rect(SettingsSections.ID_POLL);
-        pollEdit.layout((int) p.x, (int) p.y, (int) (p.x + p.w),
-                (int) (p.y + p.h));
+        layoutInput(pollEdit, p);
+    }
+
+    /**
+     * Places one input child into its section rect. Two guards against
+     * the platform TextView misrendering inside a hand-laid-out screen
+     * (user report 2026-12-23, POCO C51: glyph tops sliced off the
+     * fields; API 19 tablet unaffected):
+     * - measure() first: an unmeasured TextView draws from stale metrics;
+     * - the view overhangs the rect symmetrically (over) so any internal
+     *   clip line lands outside the visible box; the text stays centered
+     *   on the box centre (gravity), hence zero visual change;
+     * - software layer: the two fields are small, so rasterizing them
+     *   off the hardware path removes HWUI text-clip quirks for good.
+     */
+    private void layoutInput(EditText e, SettingsSections.Rect4 r) {
+        int over = (int) (4f * sections.u) + 2;
+        int w = (int) (r.x + r.w) - (int) r.x;
+        int h = (int) (r.y + r.h) - (int) r.y;
+        e.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h + 2 * over,
+                        View.MeasureSpec.EXACTLY));
+        e.layout((int) r.x, (int) r.y - over, (int) (r.x + r.w),
+                (int) (r.y + r.h) + over);
+        e.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
     }
 
     // --------------------------------------------------------------- draw
@@ -633,6 +743,99 @@ public class SettingsView extends FrameLayout
         chrome.drawPill(canvas, theme, SettingsSections.ID_IDIM_4,
                 in.sIdim4, idleDimIdx == 4 ? theme.accentTint : theme.card2,
                 idleDimIdx == 4 ? theme.accentText : theme.textDim);
+        // orientation row (user request 2026-12-23): label left, the
+        // picked orientation's pill carries the accent tint — the
+        // chart-window row's shape and tones
+        float orientCy = sections.rect(SettingsSections.ID_ORIENT_AUTO).y
+                + pillH / 2f;
+        pTx.setColor(theme.textDim);
+        pTx.setTextSize(sections.fLabel);
+        pTx.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pTx, sOrientLabel, sections.x0,
+                Draw.baseline(pTx, orientCy));
+        boolean autoOn = Prefs.ORIENT_AUTO.equals(orientMode);
+        boolean landOn = Prefs.ORIENT_LANDSCAPE.equals(orientMode);
+        boolean landRevOn = Prefs.ORIENT_LANDSCAPE_REV.equals(orientMode);
+        boolean portOn = Prefs.ORIENT_PORTRAIT.equals(orientMode);
+        boolean portRevOn = Prefs.ORIENT_PORTRAIT_REV.equals(orientMode);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_ORIENT_AUTO,
+                in.sOrient0, autoOn ? theme.accentTint : theme.card2,
+                autoOn ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_ORIENT_LANDSCAPE,
+                in.sOrient1, landOn ? theme.accentTint : theme.card2,
+                landOn ? theme.accentText : theme.textDim);
+        // second landscape direction (user request 2026-12-23): the two
+        // landscape pills are the two rotation directions, so a mounted
+        // phone can put the charging cable on either side
+        chrome.drawPill(canvas, theme, SettingsSections.ID_ORIENT_LANDSCAPE_REV,
+                in.sOrient2, landRevOn ? theme.accentTint : theme.card2,
+                landRevOn ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_ORIENT_PORTRAIT,
+                in.sOrient3, portOn ? theme.accentTint : theme.card2,
+                portOn ? theme.accentText : theme.textDim);
+        // second portrait direction (user request 2026-12-23): completes
+        // the four forced rotations
+        chrome.drawPill(canvas, theme, SettingsSections.ID_ORIENT_PORTRAIT_REV,
+                in.sOrient4, portRevOn ? theme.accentTint : theme.card2,
+                portRevOn ? theme.accentText : theme.textDim);
+        // safe-edge sides row (user request 2026-12-23, POCO C51): label
+        // left, four check pills; the enabled sides carry the ✓ prefix
+        // and the accent tint (the user asked for «галочками» and
+        // rejected the uniform four-side margin — only checked sides
+        // are padded)
+        float sidesCy = sections.rect(SettingsSections.ID_SAFE_TOP).y
+                + pillH / 2f;
+        pTx.setColor(theme.textDim);
+        pTx.setTextSize(sections.fLabel);
+        pTx.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pTx, sSidesLabel, sections.x0,
+                Draw.baseline(pTx, sidesCy));
+        boolean topOn = (sidesMask & Prefs.SIDE_TOP) != 0;
+        boolean bottomOn = (sidesMask & Prefs.SIDE_BOTTOM) != 0;
+        boolean leftOn = (sidesMask & Prefs.SIDE_LEFT) != 0;
+        boolean rightOn = (sidesMask & Prefs.SIDE_RIGHT) != 0;
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SAFE_TOP,
+                topOn ? SettingsSections.CHECK_PREFIX + in.sSide0 : in.sSide0,
+                topOn ? theme.accentTint : theme.card2,
+                topOn ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SAFE_BOTTOM,
+                bottomOn
+                        ? SettingsSections.CHECK_PREFIX + in.sSide1 : in.sSide1,
+                bottomOn ? theme.accentTint : theme.card2,
+                bottomOn ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SAFE_LEFT,
+                leftOn ? SettingsSections.CHECK_PREFIX + in.sSide2
+                        : in.sSide2,
+                leftOn ? theme.accentTint : theme.card2,
+                leftOn ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SAFE_RIGHT,
+                rightOn
+                        ? SettingsSections.CHECK_PREFIX + in.sSide3 : in.sSide3,
+                rightOn ? theme.accentTint : theme.card2,
+                rightOn ? theme.accentText : theme.textDim);
+        // safe-edge margin row (user request 2026-12-23): five pills like
+        // the screen-off row; the picked margin carries the accent tint
+        float safeCy = sections.rect(SettingsSections.ID_SAFE_0).y + pillH / 2f;
+        pTx.setColor(theme.textDim);
+        pTx.setTextSize(sections.fLabel);
+        pTx.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pTx, sSafeLabel, sections.x0,
+                Draw.baseline(pTx, safeCy));
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SAFE_0, in.sSafe0,
+                safeIdx == 0 ? theme.accentTint : theme.card2,
+                safeIdx == 0 ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SAFE_1, in.sSafe1,
+                safeIdx == 1 ? theme.accentTint : theme.card2,
+                safeIdx == 1 ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SAFE_2, in.sSafe2,
+                safeIdx == 2 ? theme.accentTint : theme.card2,
+                safeIdx == 2 ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SAFE_3, in.sSafe3,
+                safeIdx == 3 ? theme.accentTint : theme.card2,
+                safeIdx == 3 ? theme.accentText : theme.textDim);
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SAFE_4, in.sSafe4,
+                safeIdx == 4 ? theme.accentTint : theme.card2,
+                safeIdx == 4 ? theme.accentText : theme.textDim);
 
         chrome.drawTitle(canvas, theme, 2, sTitleKiosk);
         chrome.drawStatusRow(canvas, theme, sections.kioskRowY,
@@ -674,6 +877,12 @@ public class SettingsView extends FrameLayout
                 Draw.baseline(pTx, sections.buildRowY + statusH / 2f));
         Draw.text(canvas, pTx, sVersion, sections.x0,
                 Draw.baseline(pTx, sections.verRowY + statusH / 2f));
+        // update row (user decision 2026-12-23): status text left, the
+        // manual check/install pill right
+        Draw.text(canvas, pTx, sUpdateStatus, sections.x0,
+                Draw.baseline(pTx, sections.updRowY + statusH / 2f));
+        chrome.drawPill(canvas, theme, SettingsSections.ID_UPDATE,
+                in.sUpdateCheck, theme.card2, theme.textDim);
     }
 
     // -------------------------------------------------------------- touch
