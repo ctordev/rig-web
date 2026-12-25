@@ -45,6 +45,7 @@ export function Bars({
   series,
   labels,
   fmt,
+  yLines,
   onBarClick,
   clickHint,
   extra,
@@ -53,6 +54,11 @@ export function Bars({
   series: BarsSeries[];
   labels: string[];
   fmt: (v: number) => string;
+  /** optional multi-line Y-axis labels (e.g. the value over its unit): the
+   *  lines are joined with newlines and rendered pre-line, so a unit word
+   *  stays inside the fixed axis gutter; without it the axis keeps the
+   *  single-line fmt(v) */
+  yLines?: (v: number) => string[];
   onBarClick?: (i: number) => void;
   clickHint?: string;
   /** extra tooltip lines for bucket i */
@@ -88,8 +94,11 @@ export function Bars({
       <div className="bars-plot">
         <div className="bars-grid mono">
           {ticks.map((v) => (
-            <span key={v} style={{ bottom: `${(v / top) * 100}%` }}>
-              {fmt(v)}
+            <span
+              key={v}
+              style={{ bottom: `${(v / top) * 100}%`, ...(yLines ? { whiteSpace: "pre-line" } : {}) }}
+            >
+              {yLines ? yLines(v).join("\n") : fmt(v)}
             </span>
           ))}
         </div>

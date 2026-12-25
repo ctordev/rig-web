@@ -15,6 +15,7 @@ import {
   fmtRub,
   fmtUsd,
   fmtWh,
+  fmtWhParts,
   fromYmd,
   normalizeCustomRange,
   plain,
@@ -627,6 +628,12 @@ export const Stats = memo(function Stats() {
             <Bars
               labels={labels}
               fmt={(v) => fmtWh(v)}
+              // two-line Y-axis labels (value over unit): the single-line
+              // label would overflow the fixed 44px axis gutter
+              yLines={(v) => {
+                const p = fmtWhParts(v);
+                return p.unit ? [p.value, p.unit] : [p.value];
+              }}
               onBarClick={onDayClick}
               clickHint={t("stats.drillHint")}
               showAvg={!cum}

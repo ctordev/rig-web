@@ -100,6 +100,19 @@ export function fmtWh(wh: number | undefined): string {
   return `${wh.toFixed(0)} ${u.Wh}`;
 }
 
+/** energy split into its value and unit parts for stacked axis labels: the
+ *  same ladder and decimals as fmtWh, but kept separate so a chart can put
+ *  the unit on a second line; a no-data read carries «—» as the value with
+ *  an empty unit (fmtWh prints the bare «—») */
+export function fmtWhParts(wh: number | undefined): { value: string; unit: string } {
+  if (wh === undefined || !Number.isFinite(wh)) return { value: "—", unit: "" };
+  if (wh <= 0) return { value: "—", unit: "" };
+  const u = UNITS[formatLang];
+  if (wh >= 1000) return { value: (wh / 1000).toFixed(2), unit: u.kWh };
+  if (wh < 10) return { value: wh.toFixed(1), unit: u.Wh };
+  return { value: wh.toFixed(0), unit: u.Wh };
+}
+
 /** a duration carried in milliseconds (decode time): hours above one, minutes
  *  above one, seconds below — the same resolution ladder as fmtDuration */
 export function fmtHours(ms: number | undefined): string {
