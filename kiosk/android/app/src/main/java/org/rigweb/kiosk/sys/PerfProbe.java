@@ -36,8 +36,9 @@ public final class PerfProbe {
     private static final long DUMP_MS = 5_000L;
 
     /** One rolling ring of samples (nanoseconds converted at add time).
-     *  Synchronized: the BAKE ring is written from the bake worker while
-     *  the main thread dumps the stats (probe-only cost). */
+     *  Synchronized on both sides: the BAKE ring is written from the bake
+     *  worker while the main thread dumps the stats — add() and every
+     *  dump reader lock on the ring instance (probe-only cost). */
     private static final class Ring {
         final double[] v = new double[CAP];
         int n;
@@ -416,54 +417,65 @@ public final class PerfProbe {
 
     private static int countOver(Ring r, double ms) {
         int c = 0;
-        for (int i = 0; i < r.n; i++) {
-            if (r.v[i] > ms) {
-                c++;
+        synchronized (r) {
+            for (int i = 0; i < r.n; i++) {
+                if (r.v[i] > ms) {
+                    c++;
+                }
             }
         }
         return c;
     }
 
-    /** n/avg/p90/max over the ring, sorted once per dump. */
+    /** n/avg/p90/max over the ring, sorted once per dump. The ring state
+     *  is copied under the ring lock (finding 28: the BAKE ring is written
+     *  from the bake worker); the sort and the formatting run on the copy. */
     private static String stats(Ring r, double[] scratch) {
-        if (r.n == 0) {
-            return "n=0";
+        int n;
+        synchronized (r) {
+            n = r.n;
+            if (n == 0) {
+                return "n=0";
+            }
+            System.arraycopy(r.v, 0, scratch, 0, n);
         }
-        System.arraycopy(r.v, 0, scratch, 0, r.n);
-        Arrays.sort(scratch, 0, r.n);
+        Arrays.sort(scratch, 0, n);
         double sum = 0;
-        for (int i = 0; i < r.n; i++) {
+        for (int i = 0; i < n; i++) {
             sum += scratch[i];
         }
-        int i90 = (int) (r.n * 0.9);
-        if (i90 >= r.n) {
-            i90 = r.n - 1;
+        int i90 = (int) (n * 0.9);
+        if (i90 >= n) {
+            i90 = n - 1;
         }
         return String.format(
                 java.util.Locale.US,
                 "[n=%d avg=%.1f p90=%.1f max=%.1f]",
-                r.n, sum / r.n, scratch[i90], scratch[r.n - 1]);
+                n, sum / n, scratch[i90], scratch[n - 1]);
     }
 
     /** Last k samples of a ring in chronological order (oldest first,
      *  newest last), for the raw wave-tail dump. Probe-only; the same
-     *  unsynchronized read as stats() (these rings are main-thread only).
-     *  Speed values ~1.0 mean a steady crawl; 0 / 0.75 / 2.0 expose a
-     *  held / clamped / catch-up edge step. */
+     *  ring-locked read as stats() (SPEED/EDGE are main-thread only, so
+     *  the lock never contends there). Speed values ~1.0 mean a steady
+     *  crawl; 0 / 0.75 / 2.0 expose a held / clamped / catch-up edge step. */
     private static String rawTail(Ring r, int k) {
-        int m = Math.min(k, r.n);
-        if (m == 0) {
-            return "[]";
+        synchronized (r) {
+            int m = Math.min(k, r.n);
+            if (m == 0) {
+                return "[]";
+            }
+            StringBuilder sb = new StringBuilder(m * 7 + 2);
+            int start = r.head - m;
+            while (start < 0) {
+                start += CAP;
+            }
+            for (int i = 0; i < m; i++) {
+                sb.append(i == 0 ? "[" : ",").append(String.format(
+                        java.util.Locale.US, "%.3f",
+                        r.v[(start + i) % CAP]));
+            }
+            return sb.append(']').toString();
         }
-        StringBuilder sb = new StringBuilder(m * 7 + 2);
-        int start = r.head - m;
-        while (start < 0) {
-            start += CAP;
-        }
-        for (int i = 0; i < m; i++) {
-            sb.append(i == 0 ? "[" : ",").append(String.format(
-                    java.util.Locale.US, "%.3f", r.v[(start + i) % CAP]));
-        }
-        return sb.append(']').toString();
     }
 }

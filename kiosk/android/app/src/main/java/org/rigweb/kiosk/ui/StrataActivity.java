@@ -133,7 +133,6 @@ public class StrataActivity extends Activity {
                 monitorView.setConnectionErrors(consecutiveErrors);
             }
         };
-        RigClient.get(this).addCallback(rigCallback);
 
         // ---- seed the speed mini charts from the rig's history ring (the
         // Strata page has no history endpoint of its own; errors are ignored,
@@ -175,6 +174,11 @@ public class StrataActivity extends Activity {
         UiCompat.applyOrientation(this, Prefs.orientation(this));
         UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
                 Prefs.safeSides(this));
+        // Snapshot feed (finding 23): the callback is added here — after
+        // the recreate() early return above, so a dying instance never
+        // registers itself — and removed in onPause: it fires on every
+        // poll, and a hidden screen must not rebuild its view tree.
+        RigClient.get(this).addCallback(rigCallback);
     }
 
     @Override
@@ -186,9 +190,11 @@ public class StrataActivity extends Activity {
     }
 
     @Override
-    protected void onDestroy() {
+    protected void onPause() {
+        super.onPause();
+        // Mirror of the onResume registration (finding 23): stop feeding
+        // a screen the user cannot see.
         RigClient.get(this).removeCallback(rigCallback);
-        super.onDestroy();
     }
 
     private int dp(float v) {

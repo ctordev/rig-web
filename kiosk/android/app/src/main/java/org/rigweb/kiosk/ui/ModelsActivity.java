@@ -264,7 +264,6 @@ public class ModelsActivity extends Activity {
                 updateEngineStatus();
             }
         };
-        RigClient.get(this).addCallback(engineCallback);
     }
 
     @Override
@@ -285,6 +284,11 @@ public class ModelsActivity extends Activity {
         UiCompat.applySafeEdges(this, scroll, Prefs.safeMarginDp(this),
                 Prefs.safeSides(this));
         resumed = true;
+        // Rig feed (finding 23): added while the screen is visible (the
+        // onPause removal mirrors it) — the callback fires on every poll,
+        // and a hidden screen must not rebuild its rows. fetchModels()
+        // below refreshes the list on every return, so nothing goes stale.
+        RigClient.get(this).addCallback(engineCallback);
         fetchModels();
         // not-live re-check cadence while visible (S3)
         staleChecker.removeCallbacks(staleTick);
@@ -298,6 +302,8 @@ public class ModelsActivity extends Activity {
         // re-fetches once anyway.
         resumed = false;
         staleChecker.removeCallbacks(staleTick);
+        // The rig feed stops with the screen (finding 23).
+        RigClient.get(this).removeCallback(engineCallback);
     }
 
     @Override
@@ -310,7 +316,6 @@ public class ModelsActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        RigClient.get(this).removeCallback(engineCallback);
         staleChecker.removeCallbacks(staleTick);
         if (activeDialog != null) {
             activeDialog.dismiss();   // window leak on recreate()

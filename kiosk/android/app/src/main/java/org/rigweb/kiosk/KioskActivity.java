@@ -277,9 +277,16 @@ public class KioskActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        // Polling itself is app-wide (other screens use it), so only the
-        // callback is removed here -- the client keeps running.
         RigClient.get(this).removeCallback(rigCallback);
+        // Finding 24: a finished shell tears the poll worker down with it
+        // (stop() interrupts and joins it, bounded). The isFinishing()
+        // gate is mandatory: recreate() (theme/language change) also
+        // passes through onDestroy, and a multi-second join on the main
+        // thread during recreate is unacceptable. A returning shell's
+        // onCreate calls start() again, which respawns the worker.
+        if (isFinishing()) {
+            RigClient.get(this).stop();
+        }
         if (urlDialog != null) {
             urlDialog.dismiss();   // window leak: the dialog holds the activity
             urlDialog = null;

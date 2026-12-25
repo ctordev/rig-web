@@ -184,7 +184,6 @@ public class SettingsActivity extends Activity
                 // The power gate follows the last good snapshot; nothing to do.
             }
         };
-        RigClient.get(this).addCallback(rigCallback);
 
         // Wi-Fi row follow (audit S4): the status line was a one-shot
         // onResume read, so a network switch made from the system shade
@@ -235,6 +234,12 @@ public class SettingsActivity extends Activity
         updateKioskStatus();
         updatePowerVisibility();
         updateAboutBuild();
+        // Rig feed (finding 23): the callback follows the same
+        // onResume..onPause lifecycle as the Wi-Fi monitor above — it
+        // fires on every poll, so a hidden screen must not rebuild rows.
+        // The update* calls above seed the rows on every resume, so the
+        // move leaves no stale window.
+        RigClient.get(this).addCallback(rigCallback);
     }
 
     @Override
@@ -243,6 +248,8 @@ public class SettingsActivity extends Activity
         // The Wi-Fi row only follows the network while the screen is up
         // (S4, same lifecycle contract as KioskActivity).
         unregisterWifiMonitor();
+        // The rig feed stops with the screen (finding 23).
+        RigClient.get(this).removeCallback(rigCallback);
     }
 
     @Override
@@ -256,7 +263,6 @@ public class SettingsActivity extends Activity
     @Override
     protected void onDestroy() {
         UpdateClient.get(this).setListener(null);
-        RigClient.get(this).removeCallback(rigCallback);
         if (activeDialog != null) {
             activeDialog.dismiss();   // window leak on config change
             activeDialog = null;
@@ -964,13 +970,23 @@ public class SettingsActivity extends Activity
                 getString(R.string.settings_version_format, appVersion()));
     }
 
+    /** The app version name, cached after the first read (finding 23):
+     *  the PackageInfo query is binder IPC and updateAboutBuild() runs on
+     *  every snapshot — the version never changes inside one process. */
+    private static volatile String sAppVersion;
+
     private String appVersion() {
-        try {
-            PackageManager pm = getPackageManager();
-            return pm.getPackageInfo(getPackageName(), 0).versionName;
-        } catch (PackageManager.NameNotFoundException e) {
-            return "?";
+        String v = sAppVersion;
+        if (v == null) {
+            try {
+                PackageManager pm = getPackageManager();
+                v = pm.getPackageInfo(getPackageName(), 0).versionName;
+            } catch (PackageManager.NameNotFoundException e) {
+                v = "?";
+            }
+            sAppVersion = v;
         }
+        return v;
     }
 
     // ------------------------------------------------------------- update
