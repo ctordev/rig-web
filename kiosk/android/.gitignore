@@ -15,6 +15,13 @@ keystore.properties
 *.jks
 *.keystore
 
+# The rig CA pinned into the APK (network_security_config @raw/rigweb_ca):
+# personal infrastructure, never committed. build.sh substitutes
+# tools/rigweb-ca-placeholder.pem when it is missing (loud warning);
+# kiosk/tools/fetch-ca.sh writes the real certificate once the rig has
+# TLS (plan 2026-12-25 §9 step 4). See kiosk/API.md.
+app/src/main/res/raw/rigweb_ca.pem
+
 # Build artifacts
 bin/
 *.apk

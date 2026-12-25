@@ -24,13 +24,13 @@
     <!-- First-launch URL dialog (KioskActivity) -->
     <string name="settings_url_dialog_title">Адрес бэкенда рига</string>
     <string name="settings_url_dialog_message">Введите адрес бэкенда рига, за которым следит этот киоск. Адрес хранится на устройстве и может быть изменён позже в настройках.</string>
-    <string name="settings_url_dialog_hint">http://host:port</string>
-    <string name="settings_url_invalid">Введите адрес бэкенда в формате http://host:port</string>
+    <string name="settings_url_dialog_hint">http://host:port или https://host:port</string>
+    <string name="settings_url_invalid">Введите адрес бэкенда в формате http://host:port или https://host:port</string>
     <string name="settings_url_saved">Адрес сохранён</string>
 
     <!-- Connection section -->
     <string name="settings_sec_connection">Подключение</string>
-    <string name="settings_url_hint">http://host:port</string>
+    <string name="settings_url_hint">http://host:port или https://host:port</string>
     <string name="settings_poll_interval">Интервал опроса</string>
     <string name="settings_ms_unit">мс</string>
     <string name="settings_poll_invalid">Интервал опроса должен быть от 500 до 60000 мс.</string>

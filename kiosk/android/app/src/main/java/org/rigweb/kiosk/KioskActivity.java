@@ -343,8 +343,12 @@ public class KioskActivity extends Activity {
         fetchHistory();
     }
 
-    /** Accepts http(s)://host[:port][/...]; returns it without trailing slashes, or null. */
-    private static String normalizeBaseUrl(String raw) {
+    /** Accepts http(s)://host[:port][/...]; returns it without trailing slashes, or null.
+     *  Package-private for the unit test (the RigClient.historyPath
+     *  pattern): SettingsActivity.normalizeUrl is the twin —
+     *  KioskUrlValidatorTest pins both entry points of the first-launch
+     *  dialog against https. */
+    static String normalizeBaseUrl(String raw) {
         if (raw == null) {
             return null;
         }

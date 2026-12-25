@@ -114,3 +114,38 @@ make dev
   REQUIREMENTS 6.6); прод-эндпоинты read-only, мутации — только явными
   действиями пользователя, функциональные проверки — на локальном
   fake-инстансе.
+
+## HTTPS, NSC и плейсхолдер CA (батч A3, 2026-12-26)
+
+- Эмулятор остаётся на **http** (`http://10.0.2.2:8090`): fake-режим
+  бэкенда не знает TLS, и `base-config
+  cleartextTrafficPermitted="true"` в
+  `app/src/main/res/xml/network_security_config.xml` (подключён в
+  манифесте, батч A3) сохраняет прежнее поведение — cleartext разрешён.
+  Раздел «Грабли» выше про `android:usesCleartextTraffic`: на API 24+
+  (наш AVD — API 34) решение принимает NSC-файл, а атрибут манифеста
+  игнорируется; атрибут оставлен для API < 24 (планшет SM-T210), где
+  NSC платформой не читается.
+- CA рига шлётся в APK через `@raw/rigweb_ca`. Реальный сертификат
+  появляется только после включения TLS на риге (план §9 шаг 4) и
+  забирается `kiosk/tools/fetch-ca.sh`; до этого `build.sh` подставляет
+  `tools/rigweb-ca-placeholder.pem` (self-signed заглушка с подписью
+  «BUILD PLACEHOLDER») и печатает крупное предупреждение — его видно в
+  выводе любой gradle-сабкоманды (`apk|release|lint|test|gradle`), пока
+  в слоте `app/src/main/res/raw/rigweb_ca.pem` нет настоящего CA
+  (отсутствует файл или в нём остаётся плейсхолдер — предупреждение
+  печатается каждый раз, R4):
+
+  ```text
+  ############################################################
+  # WARNING: the APK trust anchor is the BUILD PLACEHOLDER
+  # (rigweb_ca.pem). This APK CANNOT trust the rig's real CA: ...
+  ############################################################
+  ```
+
+  Для эмуляторного цикла по http предупреждение косметически (данные
+  ходят по http), но APK с плейсхолдером не доверяет настоящему CA рига —
+  перед любым https-деплоем запусти `fetch-ca.sh` и пересобери.
+- Файл `rigweb_ca.pem` в `.gitignore` — личный CA не коммитится;
+  подробности и порядок включения: `kiosk/API.md`, «HTTPS, CA и
+  каталог `kiosk/tools/`».

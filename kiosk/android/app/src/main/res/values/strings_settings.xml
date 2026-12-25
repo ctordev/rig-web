@@ -20,13 +20,13 @@
     <!-- First-launch URL dialog (KioskActivity) -->
     <string name="settings_url_dialog_title">Rig backend address</string>
     <string name="settings_url_dialog_message">Enter the address of the rig backend this kiosk watches. The address is stored on the device and can be changed later in settings.</string>
-    <string name="settings_url_dialog_hint">http://host:port</string>
-    <string name="settings_url_invalid">Enter the backend address as http://host:port</string>
+    <string name="settings_url_dialog_hint">http://host:port or https://host:port</string>
+    <string name="settings_url_invalid">Enter the backend address as http://host:port or https://host:port</string>
     <string name="settings_url_saved">Address saved</string>
 
     <!-- Connection section -->
     <string name="settings_sec_connection">Connection</string>
-    <string name="settings_url_hint">http://host:port</string>
+    <string name="settings_url_hint">http://host:port or https://host:port</string>
     <string name="settings_poll_interval">Poll interval</string>
     <string name="settings_ms_unit">ms</string>
     <string name="settings_poll_invalid">The poll interval must be between 500 and 60000 ms.</string>

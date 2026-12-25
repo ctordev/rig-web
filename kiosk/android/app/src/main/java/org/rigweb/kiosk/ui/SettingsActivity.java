@@ -566,8 +566,14 @@ public class SettingsActivity extends Activity
                 Toast.LENGTH_SHORT).show();
     }
 
-    /** Applies http(s)://host[:port]; returns it trimmed, or null when invalid. */
-    private static String normalizeUrl(String raw) {
+    /** Applies http(s)://host[:port]; returns it trimmed, or null when invalid.
+     *  Both schemes are accepted end-to-end (batch A3): the stored URL goes
+     *  verbatim into java.net.URL (RigClient/UpdateClient), and the platform
+     *  trust for https comes from res/xml/network_security_config.xml.
+     *  Package-private for the unit test (the RigClient.historyPath
+     *  pattern): KioskActivity.normalizeBaseUrl is the twin —
+     *  UrlValidatorTest pins both. */
+    static String normalizeUrl(String raw) {
         if (raw == null) {
             return null;
         }

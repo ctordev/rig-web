@@ -41,6 +41,42 @@ RELEASE_OUTPUT="$ROOT/bin/kiosk-release.apk"
 KEYSTORE="${RIGWEB_KIOSK_KEYSTORE:-$HOME/.local/share/rigweb-kiosk/keystore.jks}"
 KEYSTORE_DIR="$(dirname "$KEYSTORE")"
 KEYSTORE_PROPS="$KEYSTORE_DIR/keystore.properties"
+# The rig CA pinned into the APK (res/xml/network_security_config.xml ->
+# @raw/rigweb_ca; plan 2026-12-25 §2.3, batch A3). The real certificate
+# is personal infrastructure and never committed: kiosk/tools/fetch-ca.sh
+# writes it once the rig has TLS (plan §9 step 4). Until then every
+# gradle target substitutes the committed placeholder — a self-signed
+# dummy cert whose subject marks it — so a fresh clone builds (R1), and
+# the warning below makes the substitution impossible to miss: an APK
+# shipping the placeholder cannot trust the rig's CA (R4). The template
+# lives inside this module's mount (tools/) so the JVM gate test sees
+# it too (kiosk/tools is outside the build container).
+CA_RAW="$ROOT/app/src/main/res/raw/rigweb_ca.pem"
+CA_PLACEHOLDER="$ROOT/tools/rigweb-ca-placeholder.pem"
+
+ensure_rigweb_ca() {
+    # The real CA is in place only when the file exists AND is not the
+    # placeholder: a previous build may have left the placeholder behind,
+    # and every build shipping it must warn (R4 — never silently).
+    if [ -f "$CA_RAW" ] && ! grep -q "BUILD PLACEHOLDER" "$CA_RAW"; then
+        return 0
+    fi
+    [ -f "$CA_PLACEHOLDER" ] || {
+        echo "error: $CA_PLACEHOLDER is missing — the repository is broken." >&2
+        exit 1
+    }
+    mkdir -p "$(dirname "$CA_RAW")"
+    cp "$CA_PLACEHOLDER" "$CA_RAW"
+    echo
+    echo "############################################################"
+    echo "# WARNING: the APK trust anchor is the BUILD PLACEHOLDER"
+    echo "# (rigweb_ca.pem). This APK CANNOT trust the rig's real CA:"
+    echo "# run kiosk/tools/fetch-ca.sh (the rig must have TLS: plan"
+    echo "# §9 step 4) and rebuild before any https deployment. See"
+    echo "# kiosk/API.md."
+    echo "############################################################"
+    echo
+}
 # Deploy over Wi-Fi (adb). KIOSK_ADB_TARGET (host:port of the tablet's adb-tcp
 # endpoint) is REQUIRED and deliberately has no default: the tablet address is
 # personal infrastructure and lives only in the environment, never in the repo.
@@ -109,6 +145,7 @@ case "${1:-apk}" in
     apk)
         require_docker
         build_image
+        ensure_rigweb_ca
         run_in_image ./gradlew assembleDebug
         mkdir -p "$ROOT/bin"
         cp "$DEBUG_APK" "$DEBUG_OUTPUT"
@@ -119,6 +156,7 @@ case "${1:-apk}" in
         require_docker
         require_keystore
         build_image
+        ensure_rigweb_ca
         docker run --rm \
             -v "$ROOT:$WORKSPACE" \
             -v "$GRADLE_VOL:/root/.gradle" \
@@ -164,6 +202,7 @@ EOF
     lint)
         require_docker
         build_image
+        ensure_rigweb_ca
         run_in_image ./gradlew lintDebug
         echo
         echo "Lint report: app/build/reports/lint-results-debug.html"
@@ -174,6 +213,7 @@ EOF
         # emulator; the debug variant is the gate target.
         require_docker
         build_image
+        ensure_rigweb_ca
         run_in_image ./gradlew testDebugUnitTest
         echo
         echo "Test report: app/build/reports/tests/testDebugUnitTest/index.html"
@@ -182,6 +222,7 @@ EOF
         require_docker
         shift
         build_image
+        ensure_rigweb_ca
         run_in_image ./gradlew "$@"
         ;;
     deploy)
