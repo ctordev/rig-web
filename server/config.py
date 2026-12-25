@@ -1,8 +1,10 @@
 """Configuration from environment variables."""
+import json
 import logging
 import math
 import os
 import re
+from functools import partial
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -71,6 +73,166 @@ def _env_positive_float(name: str, default: float) -> float:
     return v
 
 
+# -- settings section: the validation rules (single source) ------------------
+
+# The settings section edits the values below at runtime
+# (server/settings_api.py). The same rules answer both consumers: the
+# startup overlay (DATA_DIR/settings.json, applied at the end of this module
+# — the restart keys are captured by their modules at import time, so the
+# overlay has to land before anything else imports config) and PUT
+# /api/settings. Non-fatal by contract: every validator returns
+# ``(coerced value, None)`` or ``(None, English error naming the variable)``
+# — the overlay warns and skips (a typo in the file must never keep the
+# service from starting), the API answers 400. The fail-fast _env_* helpers
+# above keep their own contract: a bad environment value still stops the
+# import, with the variable named.
+
+def validate_text(name: str, raw: str) -> tuple:
+    """A non-empty string (hosts, paths, command overrides)."""
+    if not raw.strip():
+        return None, f"{name}: expected a non-empty string, got {raw!r}"
+    return raw, None
+
+
+def validate_port(name: str, raw: str) -> tuple:
+    """A TCP port in 1..65535 — the _env_port bound without the SystemExit."""
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return None, f"{name}: expected a TCP port in 1..65535, got {raw!r}"
+    if not 1 <= value <= 65535:
+        return None, f"{name}: expected a TCP port in 1..65535, got {value!r}"
+    return value, None
+
+
+def validate_positive_float(name: str, raw: str) -> tuple:
+    """A finite number above zero — the _env_positive_float bound without
+    the SystemExit (an engine poll interval, a price seed, a ring period)."""
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        return None, f"{name}: expected a number, got {raw!r}"
+    if not math.isfinite(value) or value <= 0:
+        return None, f"{name}: expected a positive finite number, got {raw!r}"
+    return value, None
+
+
+def validate_int_min(name: str, raw: str, minimum: int) -> tuple:
+    """An integer at or above ``minimum`` — the _env_int_min bound without
+    the SystemExit."""
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return None, f"{name}: expected an integer, got {raw!r}"
+    if value < minimum:
+        return None, f"{name}: expected >= {minimum}, got {value!r}"
+    return value, None
+
+
+def validate_choice(name: str, raw: str, choices) -> tuple:
+    """Exact membership in ``choices`` — the GPU_BACKEND/POWER_ENABLED
+    style enum check without the SystemExit."""
+    if raw not in choices:
+        return None, f"{name}: expected {'|'.join(choices)}, got {raw!r}"
+    return raw, None
+
+
+def _validate_log_dir(name: str, raw: str) -> tuple:
+    """A path: the text rule plus the Path coercion the attribute carries."""
+    value, error = validate_text(name, raw)
+    if error:
+        return None, error
+    return Path(value), None
+
+
+# The editable set with its single-source rules: env name -> (config
+# attribute, validator). The section's locked keys are absent here:
+# validate_setting rejects them and the startup overlay skips them with the
+# locked reason below (the per-key reason texts live in
+# server/settings_api.py; the membership only classifies the warning).
+_SETTINGS_RULES = {
+    # apply "runtime"
+    "RIG_WEB_ENGINE_HOST": ("ENGINE_HOST", validate_text),
+    "RIG_WEB_ENGINE_PORT": ("ENGINE_PORT", validate_port),
+    "RIG_WEB_LOG_DIR": ("LOG_DIR", _validate_log_dir),
+    "RIG_WEB_USD_RUB": ("USD_RUB", validate_positive_float),
+    "RIG_WEB_TARIFF_RUB_KWH": ("TARIFF_RUB_KWH", validate_positive_float),
+    "RIG_WEB_MAX_TERM_SESSIONS": ("MAX_TERM_SESSIONS",
+                                  partial(validate_int_min, minimum=1)),
+    # apply "restart": persisted now, captured by their modules at import
+    "RIG_WEB_TICK_SEC": ("TICK_SEC", validate_positive_float),
+    "RIG_WEB_HISTORY_SEC": ("HISTORY_SEC", validate_positive_float),
+    "RIG_WEB_MODELS_POLL_SEC": ("MODELS_POLL_SEC", validate_positive_float),
+    "RIG_WEB_STOP_TIMEOUT_SEC": ("STOP_TIMEOUT_SEC", validate_positive_float),
+    "RIG_WEB_STARTING_TTL_SEC": ("STARTING_TTL_SEC", validate_positive_float),
+    "RIG_WEB_RETENTION_DAYS": ("RETENTION_DAYS",
+                               partial(validate_int_min, minimum=1)),
+    "RIG_WEB_MAX_LOG_SESSIONS": ("MAX_LOG_SESSIONS",
+                                 partial(validate_int_min, minimum=1)),
+    "RIG_WEB_MAX_TERM_CLIENTS": ("MAX_TERM_CLIENTS",
+                                 partial(validate_int_min, minimum=1)),
+    "RIG_WEB_GPU_BACKEND": ("GPU_BACKEND",
+                            partial(validate_choice,
+                                    choices=("auto", "nvidia", "amd", "off"))),
+}
+
+# The deployment-level keys the section shows read-only. They are never
+# applied — at runtime (PUT answers 400 with the locked reason) nor at
+# startup (the overlay below skips them) — because each one moves the
+# service's trust surface: bind/allowlists, privilege switches, executed
+# commands and paths, the WireGuard target, the kiosk staging dir, the
+# journal location itself or the ComfyUI mirror (comfy.py reads it straight
+# from the environment at import).
+_SETTINGS_LOCKED = frozenset({
+    "RIG_WEB_ALLOWED_NET", "RIG_WEB_ALLOWED_HOSTS", "RIG_WEB_HOST",
+    "RIG_WEB_PORT", "RIG_WEB_BUILD", "RIG_WEB_FAKE", "RIG_WEB_DATA_DIR",
+    "RIG_WEB_STRATA_DIR", "RIG_WEB_STARTER_GLOB", "RIG_WEB_STOP_SCRIPT",
+    "RIG_WEB_CPU_POWER_CMD", "RIG_WEB_POWER_REBOOT_CMD",
+    "RIG_WEB_POWER_SHUTDOWN_CMD", "RIG_WEB_POWER_ENABLED",
+    "RIG_WEB_TERM_ENABLED", "RIG_WEB_NVIDIA_SMI", "RIG_WEB_LSPCI",
+    "RIG_WEB_VPN_IFACE", "RIG_WEB_VPN_CONF_DIR", "RIG_WEB_KIOSK_RELEASE_DIR",
+    "RIGWEB_COMFY_PROGRESS",
+})
+
+
+def validate_setting(key: str, raw):
+    """Validate one settings value against the editable rules.
+
+    ``(coerced value, None)`` on success, ``(None, English error naming the
+    key)`` on failure. The single validation entry point shared by the
+    startup overlay (below) and PUT /api/settings — the bounds live here
+    once. ``raw`` must be a string: settings.json stores strings and PUT
+    refuses anything else, so a hand-edited number is rejected like a bad
+    value."""
+    if not isinstance(raw, str):
+        return None, f"{key}: expected a string value, got {raw!r}"
+    rule = _SETTINGS_RULES.get(key)
+    if rule is None:
+        if key in _SETTINGS_LOCKED:
+            return None, f"{key}: locked (deployment-level setting)"
+        return None, f"{key}: unknown setting"
+    _attr, validator = rule
+    return validator(key, raw)
+
+
+def setting_attribute(key: str) -> str | None:
+    """The config attribute a settings key writes to; None when the key is
+    not editable (unknown or locked)."""
+    rule = _SETTINGS_RULES.get(key)
+    return rule[0] if rule else None
+
+
+def history_points_error(points: float) -> str | None:
+    """The history-points guard as a reusable non-fatal check: None when the
+    pair is usable, else an English error naming both variables. The import
+    below raises SystemExit with this message; PUT /api/settings answers 400
+    with it — one source for the rule."""
+    if not math.isfinite(points) or points > 1_000_000:
+        return ("RIG_WEB_HISTORY_SEC/RIG_WEB_TICK_SEC: too many history "
+                f"points ({points!r})")
+    return None
+
+
 def _url_host(host: str) -> str:
     """Host part of an engine URL, IPv6 wrapped in brackets.
 
@@ -132,6 +294,23 @@ STRATA_TELEMETRY = (f"http://{_url_host(ENGINE_HOST)}:{ENGINE_PORT}"
 # ledger (collectors/usage.py) samples the request list from here.
 STRATA_METRICS = f"http://{_url_host(ENGINE_HOST)}:{ENGINE_PORT}/metrics"
 
+
+def refresh_derived() -> None:
+    """Re-freeze the three engine URL constants from the current
+    ENGINE_HOST/ENGINE_PORT.
+
+    The constants are frozen f-strings at import and the consumers read them
+    per call (collectors/strata.py, collectors/usage_ingest.py), so a
+    runtime change of either engine key (PUT /api/settings) must recompute
+    them here — without this the pollers would keep the old host/port. Call
+    after changing ENGINE_HOST or ENGINE_PORT."""
+    global STRATA_API, STRATA_TELEMETRY, STRATA_METRICS
+    STRATA_API = f"http://{_url_host(ENGINE_HOST)}:{ENGINE_PORT}/v1/models"
+    STRATA_TELEMETRY = (f"http://{_url_host(ENGINE_HOST)}:{ENGINE_PORT}"
+                        f"/v1/telemetry")
+    STRATA_METRICS = f"http://{_url_host(ENGINE_HOST)}:{ENGINE_PORT}/metrics"
+
+
 # Log file for a started model: <LOG_DIR>/rig-web-<id>.log. /tmp by default;
 # move it out of /tmp if the rig wipes /tmp on reboot. Empty means the default
 # (/tmp), not Path("") == the CWD.
@@ -168,12 +347,12 @@ TICK_SEC = _env_positive_float("RIG_WEB_TICK_SEC", 0.5)
 HISTORY_SEC = _env_positive_float("RIG_WEB_HISTORY_SEC", 1200)
 # Even finite env values can divide into an infinite/unsized ring (1e308 /
 # 1e-308). A clear fail-fast beats an OverflowError inside events.deque
-# after startup.
+# after startup. The rule itself lives in history_points_error — the settings
+# API answers 400 with the same message instead of raising.
 _HISTORY_POINTS = HISTORY_SEC / TICK_SEC
-if not math.isfinite(_HISTORY_POINTS) or _HISTORY_POINTS > 1_000_000:
-    raise SystemExit(
-        "RIG_WEB_HISTORY_SEC/RIG_WEB_TICK_SEC: too many history points "
-        f"({_HISTORY_POINTS!r})")
+_POINTS_ERROR = history_points_error(_HISTORY_POINTS)
+if _POINTS_ERROR:
+    raise SystemExit(_POINTS_ERROR)
 # The ring size in points, computed once: events.py uses this value instead
 # of recomputing the formula, so a guard change here cannot diverge silently
 # from the hub's deque.
@@ -319,3 +498,119 @@ KIOSK_MANIFEST_NAME = "kiosk-release.json"
 
 def fake_flag() -> bool:
     return FAKE
+
+
+# -- settings overlay (the settings section persistence) ---------------------
+
+# DATA_DIR/settings.json: the saved values of the section, applied at import
+# — BEFORE any other module reads config, because the restart keys are
+# captured at import time (events.py's ring, strata_ctl's TTLs, the usage
+# retention, the session caps). Priority: saved > env > code default; a
+# valid entry lands here via setattr, an invalid or locked one is skipped
+# with a warning naming the variable and the reason — a typo in the file
+# must never keep the service from starting. The write side (PUT
+# /api/settings) lives in server/settings_api.py; the validation rules are
+# shared (validate_setting above).
+
+
+def settings_overlay_path() -> Path:
+    """The settings file in DATA_DIR (rsync-excluded: it survives every
+    deploy, like the usage journal)."""
+    return DATA_DIR / "settings.json"
+
+
+def load_settings_overlay() -> None:
+    """Apply DATA_DIR/settings.json onto the attributes above (idempotent).
+
+    Runs at import; the QA suite re-runs it to exercise the overlay path.
+    Every entry goes through validate_setting — the same rules PUT
+    /api/settings enforces — and only editable keys are applied; locked and
+    invalid ones are warned about by name and skipped (env/default stays in
+    effect), so a broken file degrades to the environment, never to a
+    failed start. The TICK_SEC/HISTORY_SEC pair gets the ring-size guard
+    BEFORE either key lands (a pathological pair would size a huge ring or
+    leave HISTORY_POINTS stale), and HISTORY_POINTS is recomputed when the
+    pair changes — events.py captures it at import for the deque maxlen."""
+    path = settings_overlay_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return  # the common case: nothing saved yet
+    except (OSError, ValueError) as exc:
+        _price_log.warning("settings overlay %s unreadable (%s) — "
+                           "starting without it", path, exc)
+        return
+    if not isinstance(raw, dict):
+        _price_log.warning("settings overlay %s: expected a JSON object — "
+                           "starting without it", path)
+        return
+    # The ring-size pair guard: TICK_SEC and HISTORY_SEC decide the history
+    # ring, so the effective pair (overlay value where valid, else the
+    # current attribute) is checked with the very rule the import and PUT
+    # enforce — before either key lands. A failing pair skips BOTH keys:
+    # neither lands, the attributes keep the env/default values and
+    # HISTORY_POINTS stays consistent with them.
+    pair_skipped = False
+    if "RIG_WEB_TICK_SEC" in raw or "RIG_WEB_HISTORY_SEC" in raw:
+        tick = TICK_SEC
+        history = HISTORY_SEC
+        for key in ("RIG_WEB_TICK_SEC", "RIG_WEB_HISTORY_SEC"):
+            if key in raw:
+                coerced, error = validate_setting(key, raw[key])
+                if error is None:
+                    if key == "RIG_WEB_TICK_SEC":
+                        tick = coerced
+                    else:
+                        history = coerced
+        points_error = history_points_error(history / tick)
+        if points_error:
+            pair_skipped = True
+            _price_log.warning(
+                "settings overlay: skipping RIG_WEB_TICK_SEC and "
+                "RIG_WEB_HISTORY_SEC — %s", points_error)
+    engine_changed = False
+    pair_applied = False
+    applied = 0
+    for key in sorted(raw):
+        value = raw[key]
+        if pair_skipped and key in ("RIG_WEB_TICK_SEC", "RIG_WEB_HISTORY_SEC"):
+            # warned above: the pair is rejected together, neither lands
+            continue
+        rule = _SETTINGS_RULES.get(key)
+        if rule is None:
+            if key in _SETTINGS_LOCKED:
+                _price_log.warning("settings overlay: skipping %s — locked "
+                                   "(deployment-level setting)", key)
+            else:
+                _price_log.warning("settings overlay: skipping %s — unknown "
+                                   "setting", key)
+            continue
+        coerced, error = validate_setting(key, value)
+        if error:
+            _price_log.warning("settings overlay: skipping %s — %s",
+                               key, error)
+            continue
+        attr = rule[0]
+        # the overlay lands on this module itself; the engine pair also
+        # re-freezes the derived URL constants below
+        globals()[attr] = coerced
+        applied += 1
+        if attr in ("ENGINE_HOST", "ENGINE_PORT"):
+            engine_changed = True
+        if attr in ("TICK_SEC", "HISTORY_SEC"):
+            pair_applied = True
+    if engine_changed:
+        refresh_derived()
+    if pair_applied:
+        # the ring size follows the applied pair — the same formula the
+        # import uses — so events.py's import-time read sizes the deque for
+        # the new tick instead of keeping the pre-overlay one
+        points = HISTORY_SEC / TICK_SEC
+        globals()["_HISTORY_POINTS"] = points
+        globals()["HISTORY_POINTS"] = max(1, int(points))
+    if applied:
+        _price_log.info("settings overlay: applied %d value(s) from %s",
+                        applied, path)
+
+
+load_settings_overlay()

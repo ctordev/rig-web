@@ -964,6 +964,83 @@ def check_stats():
            status == 200 and body.get("ok") is True and "deleted" in body, f"body={body}")
 
 
+def check_settings():
+    """GET/PUT /api/settings: the section's shape, the rejections and the
+    persistence. The app runs on the throwaway DATA_DIR, so the settings.json
+    the checks write is discarded with it — the isolated rig smoke never
+    touches the production journal's directory."""
+    status, body = http("GET", "/api/settings")
+    report("GET /api/settings -> 200",
+           status == 200 and isinstance(body, dict), f"status={status}")
+    if status != 200 or not isinstance(body, dict):
+        return
+    items = body.get("items")
+    report("settings: items is a non-empty list",
+           isinstance(items, list) and bool(items),
+           f"items={type(items).__name__}")
+    if not isinstance(items, list) or not items:
+        return
+    fields = {"key", "category", "type", "value", "default", "source",
+              "editable", "apply", "choices", "min", "max", "locked_reason"}
+    report("settings: every item carries the full contract shape",
+           all(isinstance(it, dict) and fields <= set(it) for it in items))
+    report("settings: value/default are strings, source/type/apply known",
+           all(isinstance(it.get("value"), str)
+               and isinstance(it.get("default"), str)
+               and it.get("source") in ("saved", "env", "default")
+               and it.get("type") in ("str", "int", "float", "enum")
+               and it.get("apply") in ("runtime", "restart", "static")
+               for it in items))
+    report("settings: locked items carry a reason, editable ones never",
+           all((it.get("locked_reason") is not None) == (not it.get("editable"))
+               for it in items))
+    status, body = http("PUT", "/api/settings",
+                        {"values": {"RIG_WEB_POWER_REBOOT_CMD": "sudo x"}})
+    report("PUT settings locked key -> 400",
+           status == 400 and isinstance(body, dict) and body.get("ok") is False,
+           f"status={status} body={body}")
+    status, body = http("PUT", "/api/settings",
+                        {"values": {"RIG_WEB_NOT_A_SETTING": "1"}})
+    report("PUT settings unknown key -> 400",
+           status == 400 and isinstance(body, dict) and body.get("ok") is False,
+           f"status={status} body={body}")
+    status, body = http("PUT", "/api/settings",
+                        {"values": {"RIG_WEB_ENGINE_PORT": "0"}})
+    report("PUT settings bad port -> 400",
+           status == 400 and isinstance(body, dict) and body.get("ok") is False,
+           f"status={status} body={body}")
+    status, body = http("PUT", "/api/settings", {"values": {}})
+    report("PUT settings empty values -> 200 no-op",
+           status == 200 and isinstance(body, dict) and body.get("ok") is True
+           and body.get("applied") == [] and body.get("restart_required") == [],
+           f"status={status} body={body}")
+    # a runtime key round-trip: the value persists into the throwaway
+    # DATA_DIR and the next GET shows it as saved
+    logs = os.path.join(tempfile.gettempdir(),
+                        f"rigweb-smoke-settings-{os.getpid()}")
+    before = next((it for it in items
+                   if isinstance(it, dict) and it.get("key") == "RIG_WEB_LOG_DIR"),
+                  {})
+    original = before.get("value", "")
+    status, body = http("PUT", "/api/settings",
+                        {"values": {"RIG_WEB_LOG_DIR": logs}})
+    report("PUT settings runtime key -> 200 + applied",
+           status == 200 and isinstance(body, dict) and body.get("ok") is True
+           and "RIG_WEB_LOG_DIR" in (body.get("applied") or []),
+           f"status={status} body={body}")
+    status, body = http("GET", "/api/settings")
+    item = next((it for it in (body.get("items") or [])
+                 if isinstance(it, dict) and it.get("key") == "RIG_WEB_LOG_DIR"),
+                None)
+    report("settings: saved value visible via GET (source saved)",
+           status == 200 and isinstance(item, dict)
+           and item.get("source") == "saved" and item.get("value") == logs,
+           f"item={item}")
+    if original:
+        # restore what the check read (the prices checks do the same)
+        http("PUT", "/api/settings", {"values": {"RIG_WEB_LOG_DIR": original}})
+
+
 def check_write_protection():
     """Mutating routes must not be drivable from a foreign page.
 
@@ -1610,6 +1687,7 @@ def main():
         else:
             check_term_registry()
         check_stats()
+        check_settings()
         check_write_protection()
         check_usage_ledger()
         check_sse()

@@ -26,6 +26,7 @@ import config
 import engine_stream
 import model_settings
 import power
+import settings_api
 import strata as models_ctl
 import term
 import vpn
@@ -331,6 +332,56 @@ def api_stats_prices_put(req: PricesPatch):
         return JSONResponse(usage.set_prices(req.model_dump(exclude_none=True)))
     except Exception as exc:
         return JSONResponse({"error": f"failed to save prices: {exc}"}, status_code=400)
+
+
+# ------------------------------------------------------------------ settings
+# GET/PUT /api/settings: the settings section. The spec table, the value
+# resolution and the persistence live in server/settings_api.py; these are
+# the thin handlers (see the note on power above — why without
+# include_router). Registered before the static mount at "/" on purpose.
+@api.get("/api/settings")
+def api_settings():
+    return settings_api.settings_response()
+
+
+@api.put("/api/settings")
+async def api_settings_put(request: Request):
+    """The body is read by hand, like api_stats_reset: a pydantic body would
+    answer 422 in its own shape, breaking the {ok:false, error} convention
+    and the contract's 400/415 codes."""
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype != "application/json":
+        return JSONResponse({"ok": False,
+                             "error": "Content-Type: application/json required"},
+                            status_code=415)
+    raw = await request.body()
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "body is not JSON"},
+                            status_code=400)
+    if not isinstance(payload, dict):
+        # null/list/str/number are not a settings body
+        return JSONResponse({"ok": False, "error": "expected a JSON object"},
+                            status_code=400)
+    values = payload.get("values")
+    if values is None:
+        # a missing values object is treated as the empty no-op; a
+        # wrong-typed one is refused below
+        values = {}
+    if not isinstance(values, dict):
+        return JSONResponse({"ok": False,
+                             "error": "values must be a JSON object"},
+                            status_code=400)
+    for key, value in values.items():
+        if not isinstance(value, str):
+            # settings.json stores strings; a number would arrive unquoted
+            # from a hand-rolled client — name the offending key
+            return JSONResponse(
+                {"ok": False,
+                 "error": f"values must be an object of strings: {key} is not"},
+                status_code=400)
+    return settings_api.apply_settings(values, request)
 
 
 @api.post("/api/stats/reset")
