@@ -577,6 +577,11 @@ const en: Record<DictKeys, DictEntry> = {
     one: "{n} unsaved change",
     other: "{n} unsaved changes",
   },
+  // the compact counter for a collapsed spoiler header
+  "settings.dirtyShort": {
+    one: "{n} edit",
+    other: "{n} edits",
+  },
   // degradation and validation
   "settings.loadFailed": "the settings section is unavailable: {error}",
   "settings.retry": "retry",

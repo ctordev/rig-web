@@ -609,6 +609,15 @@ const ru = {
     many: "{n} правок не сохранено",
     other: "{n} правок не сохранено",
   },
+  // the compact counter for a collapsed spoiler header: the full «не
+  // сохранено» wording lives in the toolbar badge; a collapsed category
+  // only carries the count
+  "settings.dirtyShort": {
+    one: "{n} правка",
+    few: "{n} правки",
+    many: "{n} правок",
+    other: "{n} правок",
+  },
   // degradation and validation
   "settings.loadFailed": "раздел «Настройки» недоступен: {error}",
   "settings.retry": "обновить",
@@ -666,8 +675,9 @@ const ru = {
   // Seed for the plural mechanism: the one/few/many forms are the canonical
   // ru example and the one/other pair the canonical en example. Countable
   // entries above (dashboard.coreCount, models.slotsMeta,
-  // server.sessionsOnRig, settings.dirtyCount) follow the same pattern, and
-  // this entry doubles as the plural fixture for tests/i18n.test.mjs.
+  // server.sessionsOnRig, settings.dirtyCount, settings.dirtyShort) follow
+  // the same pattern, and this entry doubles as the plural fixture for
+  // tests/i18n.test.mjs.
   "common.requestCount": {
     one: "{n} запрос",
     few: "{n} запроса",

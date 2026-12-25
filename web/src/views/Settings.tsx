@@ -15,8 +15,14 @@
 // the client-side content-width presets — the global default plus optional
 // per-tab overrides (widthPrefs.ts), applied immediately — not part of the
 // server section.
+// Every block of the tab — the «Интерфейс» card and each category card — is a
+// collapsible spoiler (SettingsBlock below, sectionPrefs.ts): default
+// collapsed, the open/closed choice persists in localStorage. A collapsed
+// header keeps the changes visible: a category carries its unsaved-edits
+// counter, «Интерфейс» the active global width preset; an open header is
+// exactly the plain card head of before.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   errorText,
   fetchSettings,
@@ -25,7 +31,7 @@ import {
   type SettingsSaveResponse,
   type SettingsSource,
 } from "../api";
-import { Badge, Card } from "../components/ui";
+import { Badge } from "../components/ui";
 import { useGuardedFetch } from "../components/useGuardedFetch";
 import { t, tPlural, useLang } from "../i18n";
 import {
@@ -35,6 +41,13 @@ import {
   validateSettingValue,
   type SettingError,
 } from "./settingsLogic";
+import {
+  IFACE_SECTION_ID,
+  isSectionOpen,
+  loadSections,
+  saveSection,
+  type SectionState,
+} from "./sectionPrefs";
 import {
   applyWidthForTab,
   loadWidths,
@@ -246,6 +259,60 @@ function SettingRow({ item, draft, editing, onEdit, onDone, onReset, onDraft }: 
   );
 }
 
+interface BlockProps {
+  /** the stable block id: the storage key in sectionPrefs, also a data hook */
+  id: string;
+  title: string;
+  /** the collapsed-header note (a dirty-edits counter, a width summary);
+   *  hidden while the block is open — an open header is exactly today's */
+  note?: ReactNode;
+  open: boolean;
+  onToggle: (open: boolean) => void;
+  children: ReactNode;
+}
+
+/** one collapsible settings block: a card whose header toggles the body.
+ *  Native <details>/<summary>: keyboard operable (Enter/Space) and labelled
+ *  for screen readers without extra wiring — the title is the summary's
+ *  accessible name and the expanded state rides the native semantics (the
+ *  same pattern as the Disclosure component in ui.tsx). Expanded, the card
+ *  renders exactly like a plain one (the summary takes the place of the old
+ *  card head, the body div wraps the rows, same classes); collapsed, only
+ *  the header plus its note remain. */
+function SettingsBlock({ id, title, note, open, onToggle, children }: BlockProps) {
+  return (
+    <section className="card settings-block" data-section={id}>
+      <details open={open} onToggle={(e) => onToggle(e.currentTarget.open)}>
+        <summary className="card-head settings-block-head">
+          <h2 className="card-title settings-block-title">
+            {/* the caret: points right when collapsed, down when open (CSS) */}
+            <svg
+              className="settings-block-caret"
+              viewBox="0 0 24 24"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden
+            >
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+            {title}
+          </h2>
+          {!open && note !== undefined && (
+            /* the same badge slot a plain Card head would render */
+            <div className="card-badge">{note}</div>
+          )}
+        </summary>
+        <div className="settings-block-body">{children}</div>
+      </details>
+    </section>
+  );
+}
+
 export interface SettingsProps {
   /** the active tab id: a width change re-applies the effective preset for it */
   activeTab: string;
@@ -270,6 +337,16 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
   // per-tab overrides apply to <html> immediately and survive reloads
   // through localStorage (widthPrefs.ts), independently of the settings API
   const [widths, setWidths] = useState<WidthsState>(() => loadWidths());
+  // the spoiler state of every block (which ones the user left open) from
+  // localStorage (sectionPrefs.ts); a missing entry reads as collapsed, so a
+  // never-seen block — including a new server category — starts closed
+  const [sections, setSections] = useState<SectionState>(() => loadSections());
+
+  /** one write path for every block toggle: persist the choice, then render
+   *  from the stored state (the merge-write pattern of widthPrefs) */
+  const toggleSection = useCallback((id: string, open: boolean) => {
+    setSections(saveSection(id, open));
+  }, []);
 
   /** one write path for every width control: persist the partial, then keep
    *  the data-width attribute in sync with the effective preset of the
@@ -303,6 +380,20 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
 
   const changes = useMemo(() => (items === null ? {} : collectChanges(items, drafts)), [items, drafts]);
   const dirtyCount = Object.keys(changes).length;
+
+  // unsaved edits per category: a collapsed header carries its count, so the
+  // changes stay visible while the block is closed (the toolbar badge keeps
+  // the global total)
+  const dirtyByCategory = useMemo(() => {
+    const counts: Record<string, number> = {};
+    if (items === null) return counts;
+    for (const item of items) {
+      if (isRowDirty(item, drafts[item.key])) {
+        counts[item.category] = (counts[item.category] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [items, drafts]);
 
   // a dirty row with an invalid draft blocks the save: the server would
   // answer 400 for the whole batch (it is all-or-nothing)
@@ -357,7 +448,18 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
     <div className="settings-view">
       {/* the interface section is independent of the settings API: it renders
           while the list loads and even when the load failed */}
-      <Card title={t("settings.ifaceSection")}>
+      <SettingsBlock
+        id={IFACE_SECTION_ID}
+        title={t("settings.ifaceSection")}
+        open={isSectionOpen(sections, IFACE_SECTION_ID)}
+        onToggle={(open) => toggleSection(IFACE_SECTION_ID, open)}
+        note={
+          /* the collapsed header summarises the active global preset */
+          <Badge tone="dim">
+            {widths.global === "full" ? t("settings.widthFull") : `${widths.global} px`}
+          </Badge>
+        }
+      >
         <div className="settings-iface">
           <div className="settings-iface-row">
             <span className="settings-iface-label">{t("settings.widthLabel")}</span>
@@ -406,7 +508,7 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
             ))}
           <div className="settings-help">{t("settings.widthHint")}</div>
         </div>
-      </Card>
+      </SettingsBlock>
       {loadErr !== null && (
         <div className="alert alert-err settings-loaderr">
           <span>{t("settings.loadFailed", { error: loadErr })}</span>
@@ -452,27 +554,44 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
           {items.length === 0 ? (
             <div className="hint">{t("settings.empty")}</div>
           ) : (
-            groups.map((g) => (
-              <Card key={g.category} title={CATEGORY_KEYS[g.category] !== undefined ? t(CATEGORY_KEYS[g.category]) : g.category}>
-                <div className="settings-rows">
-                  {g.items.map((item) => (
-                    <SettingRow
-                      key={item.key}
-                      item={item}
-                      draft={drafts[item.key]}
-                      editing={editing === item.key}
-                      onEdit={() => {
-                        setToast(null);
-                        setEditing(item.key);
-                      }}
-                      onDone={() => setEditing(null)}
-                      onReset={() => resetRow(item.key)}
-                      onDraft={(value) => setDraft(item.key, value)}
-                    />
-                  ))}
-                </div>
-              </Card>
-            ))
+            groups.map((g) => {
+              // the collapsed header carries the block's own unsaved count
+              const edits = dirtyByCategory[g.category] ?? 0;
+              return (
+                <SettingsBlock
+                  key={g.category}
+                  id={g.category}
+                  title={CATEGORY_KEYS[g.category] !== undefined ? t(CATEGORY_KEYS[g.category]) : g.category}
+                  open={isSectionOpen(sections, g.category)}
+                  onToggle={(open) => toggleSection(g.category, open)}
+                  note={
+                    edits > 0 ? (
+                      <Badge tone="accent">
+                        {tPlural("settings.dirtyShort", edits, { n: edits })}
+                      </Badge>
+                    ) : undefined
+                  }
+                >
+                  <div className="settings-rows">
+                    {g.items.map((item) => (
+                      <SettingRow
+                        key={item.key}
+                        item={item}
+                        draft={drafts[item.key]}
+                        editing={editing === item.key}
+                        onEdit={() => {
+                          setToast(null);
+                          setEditing(item.key);
+                        }}
+                        onDone={() => setEditing(null)}
+                        onReset={() => resetRow(item.key)}
+                        onDraft={(value) => setDraft(item.key, value)}
+                      />
+                    ))}
+                  </div>
+                </SettingsBlock>
+              );
+            })
           )}
         </>
       )}

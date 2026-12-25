@@ -3476,6 +3476,61 @@ select.field {
   margin-inline: auto;
 }
 
+/* every block of the tab is a collapsible spoiler: a card whose header
+   toggles the body (native <details>/<summary> in Settings.tsx — keyboard
+   operability and the expanded/collapsed semantics come free). Expanded,
+   the card renders exactly like a plain one: the summary takes the place of
+   the old card head (same classes, same rhythm), the body div wraps the
+   rows. Collapsed, only the header plus its note remain */
+.settings-block .settings-block-head {
+  /* the head/body gap moves to the body, so a collapsed card carries no
+     dead margin; the native disclosure marker yields to the caret */
+  margin-bottom: 0;
+  cursor: pointer;
+  list-style: none;
+}
+
+.settings-block-head::-webkit-details-marker {
+  display: none; /* Safari's marker */
+}
+
+.settings-block-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius);
+}
+
+/* the title groups the caret and the text as one flex item, keeping the
+   title-left / note-right rhythm of .card-head when the note wraps below */
+.settings-block-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* the caret: points down when open, rotated right when collapsed */
+.settings-block-caret {
+  flex: none;
+  color: var(--text-faint);
+  transform: rotate(-90deg);
+  transition: transform 0.15s ease;
+}
+
+.settings-block details[open] > .settings-block-head .settings-block-caret {
+  transform: none;
+}
+
+.settings-block-head:hover .settings-block-caret {
+  color: var(--text-dim);
+}
+
+/* the head/body gap — the old card-head margin-bottom, moved under the
+   head: expanded the rhythm is identical, collapsed stays compact */
+.settings-block-body {
+  margin-top: 8px;
+}
+
 /* «Интерфейс» section: the global preset row, one override row per nav tab,
    the muted explanation below; the rows wrap on narrow screens */
 .settings-iface {
