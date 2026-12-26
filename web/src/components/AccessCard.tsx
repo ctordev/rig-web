@@ -1,4 +1,4 @@
-// «Доступ» card (Server tab): the device-token registry behind the auth
+// «Доступ» card (Settings tab): the device-token registry behind the auth
 // plan — list with created / last-activity stamps, add-device (the secret
 // and the pair QR appear ONCE), two-click revoke. Row anatomy follows the
 // settings tab's single-column rows (Card + settings-rows + Badge).

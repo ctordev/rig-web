@@ -2783,11 +2783,11 @@ a.btn {
   text-overflow: ellipsis;
 }
 
-/* the «Доступ» card (Server tab, below the fixed-height terminal block):
-   device rows reuse the settings row anatomy; the created-token panel
-   carries the one-time secret and the pair QR */
+/* the «Доступ» card (Settings tab, the standalone section closing the
+   settings-view): device rows reuse the settings row anatomy; the
+   created-token panel carries the one-time secret and the pair QR. The
+   gap above it comes from the settings-view spacing, no extra margin. */
 .card-access {
-  margin-top: 10px;
   flex: 0 0 auto;
 }
 

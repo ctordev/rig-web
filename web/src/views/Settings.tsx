@@ -21,6 +21,10 @@
 // header keeps the changes visible: a category carries its unsaved-edits
 // counter, «Интерфейс» the active global width preset; an open header is
 // exactly the plain card head of before.
+// The «Доступ» card (AccessCard) is the one standalone section: it closes
+// the tab after the category blocks and renders nothing while authorization
+// is disabled (its own gate inside the card), so the tab layout is intact
+// in both states.
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -31,6 +35,7 @@ import {
   type SettingsSaveResponse,
   type SettingsSource,
 } from "../api";
+import { AccessCard } from "../components/AccessCard";
 import { Badge } from "../components/ui";
 import { useGuardedFetch } from "../components/useGuardedFetch";
 import { t, tPlural, useLang } from "../i18n";
@@ -595,6 +600,9 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
           )}
         </>
       )}
+      {/* the «Доступ» card closes the tab as its own section after the
+          category stack; it renders nothing while authorization is disabled */}
+      <AccessCard />
     </div>
   );
 }
