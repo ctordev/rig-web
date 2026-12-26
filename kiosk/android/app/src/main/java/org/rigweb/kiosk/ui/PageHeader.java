@@ -221,6 +221,21 @@ public final class PageHeader {
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
+        // The band carries the palette itself (K10, backlog #44, user
+        // report 2026-12-26: in the LIGHT theme the header band rendered
+        // black with the dark title ink on it). The safe-edge frame
+        // (UiCompat.applySafeEdges) paints its root fully black whenever a
+        // margin is enabled — the trimmed band reads as a black frame by
+        // design (user request 2026-12-23) — and Settings places this
+        // header directly on that root, outside the themed scroll surface,
+        // so a transparent band showed the root black behind the title.
+        // Models/Strata keep the header inside their theme.bg surface and
+        // were unaffected, but the band must never depend on whatever is
+        // behind it: paint the active background here, once at build time
+        // (the palette bakes with the rest of the header; no per-frame
+        // cost). Dark theme: theme.bg is the same black that was behind
+        // the band anyway — no visual change.
+        header.setBackgroundColor(theme.bg);
         if (padded) {
             int pad = dp(ctx, 12f * uC);
             header.setPadding(pad, pad / 2, pad / 2, pad / 2);
