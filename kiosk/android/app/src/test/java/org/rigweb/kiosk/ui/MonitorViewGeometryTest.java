@@ -281,13 +281,13 @@ public class MonitorViewGeometryTest {
      */
     @Test
     public void gearChipActiveIsWaitingOnly() {
-        // waiting screen, geometry resolved: drawn + hit-testable
-        assertTrue(MonitorView.gearChipActive(36f, false));
+        // waiting screen (no snapshot), geometry resolved: drawn + hit-testable
+        assertTrue(MonitorView.gearChipActive(36f, true));
+        // working dashboard (snapshot present): no gear, no hit
+        assertFalse(MonitorView.gearChipActive(36f, false));
         // pre-layout frame: nothing resolved yet -> never exposed
-        assertFalse(MonitorView.gearChipActive(0f, false));
-        // working dashboard: the snapshot is present -> no gear, no hit
-        assertFalse(MonitorView.gearChipActive(36f, true));
         assertFalse(MonitorView.gearChipActive(0f, true));
+        assertFalse(MonitorView.gearChipActive(0f, false));
     }
 
     /**

@@ -4543,13 +4543,18 @@ public class MonitorView extends View implements PanelCtx {
      * finger falls through to the normal tap/panel logic. The pure
      * form keeps the predicate unit-testable off-device, like
      * {@link #gearChipRect}.
+     *
+     * <p>The flag IS the waiting condition: true exactly while no
+     * snapshot is present (snapshot == null) — the instance form
+     * passes it through verbatim.
      */
-    static boolean gearChipActive(float gearSize, boolean hasSnapshot) {
-        return gearSize > 0f && !hasSnapshot;
+    static boolean gearChipActive(float gearSize, boolean waiting) {
+        return gearSize > 0f && waiting;
     }
 
     /** The instance form of {@link #gearChipActive(float, boolean)}:
-     *  the cached gear size and the live snapshot field. */
+     *  the cached gear size and the WAITING flag — {@code snapshot ==
+     *  null} IS the waiting condition, passed through as-is. */
     private boolean gearChipActive() {
         return gearChipActive(gearSize, snapshot == null);
     }
