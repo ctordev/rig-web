@@ -1,7 +1,10 @@
 package org.rigweb.kiosk;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.view.Display;
+import android.view.WindowManager;
 
 /**
  * Single storage point for every kiosk setting (SharedPreferences).
@@ -29,6 +32,16 @@ public final class Prefs {
     public static final String KEY_SERIES_MODE = "series_mode";
     public static final String KEY_SAFE_MARGIN_DP = "safe_margin_dp";
     public static final String KEY_SAFE_SIDES = "safe_sides";
+    /** Migration marker (K8, user bug report 2026-12-26): present once
+     *  KEY_SAFE_SIDES stores the PHYSICAL-side frame. Builds before K8
+     *  wrote no marker and stored the logical (view-space) mask, which
+     *  moved the reservation to a different physical edge on every
+     *  orientation change; ensureSafeSidesFrame converts the legacy
+     *  value once (see {@link #migratedPhysicalSides}) and sets this
+     *  key. The value is the frame version, so a future storage change
+     *  can migrate again. */
+    public static final String KEY_SAFE_SIDES_FRAME = "safe_sides_frame";
+    public static final int SAFE_SIDES_FRAME_PHYSICAL = 1;
 
     /** Full-mode poll default (user A4 lag fix: 2 s made the chart edge
      *  freeze for a whole poll interval between snapshots). Existing
@@ -114,9 +127,21 @@ public final class Prefs {
     public static final int DEFAULT_SAFE_MARGIN_DP = 0;
 
     /** Which edges carry the margin (user request 2026-12-23, POCO C51):
-     *  a bitmask over the four screen sides, toggled independently with
-     *  check pills in settings. The cutout/system-bar insets stay
-     *  independent of the mask — they are physical chrome. */
+     *  a bitmask over the four sides, toggled independently with check
+     *  pills in settings. The cutout/system-bar insets stay independent
+     *  of the mask — they are physical chrome.
+     *
+     *  K8 (user bug report 2026-12-26, Redmi): the mask stored under
+     *  KEY_SAFE_SIDES is a PHYSICAL-side mask since the one-time
+     *  migration — the device hardware frame, defined relative to the
+     *  natural orientation (Surface rotation 0). Before K8 it stored the
+     *  logical (view-space) mask, so the same bit padded a different
+     *  physical edge after an orientation change: «резервирование
+     *  переносится в зависимости от ориентации» — the reservation must
+     *  stay on the same physical edge (the charging port does not move
+     *  when software rotates). The bits below name the edges in both
+     *  frames; consumers convert physical->logical for the current
+     *  display rotation (safeSides / setSafeSides). */
     public static final int SIDE_TOP = 1;
     public static final int SIDE_BOTTOM = 2;
     public static final int SIDE_LEFT = 4;
@@ -124,7 +149,9 @@ public final class Prefs {
     public static final int SAFE_SIDES_ALL = 15;
     /** Bottom by default: the complaint that motivated the setting was
      *  the rounded bottom corners eating the dashboard; the camera side
-     *  is protected by the cutout insets on its own. */
+     *  is protected by the cutout insets on its own. Since K8 the
+     *  default means the PHYSICAL bottom edge (the natural-portrait
+     *  bottom edge, where the charging port sits). */
     public static final int DEFAULT_SAFE_SIDES = SIDE_BOTTOM;
 
     private Prefs() {
@@ -484,21 +511,208 @@ public final class Prefs {
         get(ctx).edit().putInt(KEY_SAFE_MARGIN_DP, dp).apply();
     }
 
-    /** Bitmask of enabled safe-edge sides (see SIDE_*); a stored value
-     *  outside 0..15 falls back to the default instead of selecting
-     *  nothing in the settings row. */
+    /**
+     * Logical (view-space) bitmask of the safe-edge sides for the CURRENT
+     * display rotation (see SIDE_*). Since K8 the stored mask is a
+     * PHYSICAL-side mask (the device hardware frame), so every read
+     * converts physical->logical for the current rotation: the returned
+     * mask names the edges exactly as they appear on screen right now —
+     * the frame UiCompat.applySafeEdges and the settings pills consume.
+     * The first read of a pre-K8 install runs the one-time migration
+     * ({@link #ensureSafeSidesFrame}) before the conversion. A stored
+     * value outside 0..15 falls back to the default instead of selecting
+     * nothing in the settings row.
+     */
     public static int safeSides(Context ctx) {
-        return safeSidesMask(get(ctx).getInt(KEY_SAFE_SIDES,
-                DEFAULT_SAFE_SIDES));
+        ensureSafeSidesFrame(ctx);
+        int physical = safeSidesMask(get(ctx).getAll().get(KEY_SAFE_SIDES));
+        return logicalMaskForPhysical(physical, displayRotation(ctx));
     }
 
+    /**
+     * Stores the logical mask the caller sees — the settings pills XOR one
+     * SIDE_* bit of {@link #safeSides} — converted into the physical frame
+     * of the current display rotation (the inverse of {@link #safeSides}).
+     * The reservation therefore stays on the same physical edges across
+     * any orientation change (K8, user bug report 2026-12-26: the
+     * charging-port edge does not move when software rotates).
+     */
     public static void setSafeSides(Context ctx, int mask) {
-        get(ctx).edit().putInt(KEY_SAFE_SIDES, mask & SAFE_SIDES_ALL).apply();
+        ensureSafeSidesFrame(ctx);
+        int physical = physicalMaskForLogical(mask & SAFE_SIDES_ALL,
+                displayRotation(ctx));
+        get(ctx).edit().putInt(KEY_SAFE_SIDES, physical).apply();
+    }
+
+    // ------------------------------------ physical/logical side mapping (K8)
+
+    /** Surface rotation snapped to the four legal steps (degrees,
+     *  0/90/180/270); anything unexpected reads as 0, so a broken
+     *  rotation source can never scramble the stored frame. */
+    static int normalizeRotation(int rotationDegrees) {
+        int r = ((rotationDegrees % 360) + 360) % 360;
+        if (r == 90 || r == 180 || r == 270) {
+            return r;
+        }
+        return 0;
+    }
+
+    /**
+     * Pure physical->logical placement (K8): where each enabled physical
+     * edge appears on screen while the display shows
+     * {@code rotationDegrees} — Surface rotation, the degrees the device
+     * is rotated counter-clockwise from its natural orientation (the
+     * Display.getRotation / CameraX definition). Natural-portrait
+     * reference, verified against AOSP DisplayRotation.configure
+     * (PORTRAIT -> 0, REVERSE_PORTRAIT -> 180, LANDSCAPE -> 90,
+     * REVERSE_LANDSCAPE -> 270): at rotation 90 the device's physical
+     * TOP edge sits on the screen's LEFT. Android-free and static, so
+     * the JVM tests can exercise all 16 masks x 4 rotations.
+     */
+    static int logicalMaskForPhysical(int physical, int rotationDegrees) {
+        int m = physical & SAFE_SIDES_ALL;
+        switch (normalizeRotation(rotationDegrees)) {
+            case 90:
+                // TOP->LEFT, LEFT->BOTTOM, BOTTOM->RIGHT, RIGHT->TOP
+                return ((m & SIDE_TOP) != 0 ? SIDE_LEFT : 0)
+                        | ((m & SIDE_LEFT) != 0 ? SIDE_BOTTOM : 0)
+                        | ((m & SIDE_BOTTOM) != 0 ? SIDE_RIGHT : 0)
+                        | ((m & SIDE_RIGHT) != 0 ? SIDE_TOP : 0);
+            case 180:
+                // TOP<->BOTTOM, LEFT<->RIGHT
+                return ((m & SIDE_TOP) != 0 ? SIDE_BOTTOM : 0)
+                        | ((m & SIDE_BOTTOM) != 0 ? SIDE_TOP : 0)
+                        | ((m & SIDE_LEFT) != 0 ? SIDE_RIGHT : 0)
+                        | ((m & SIDE_RIGHT) != 0 ? SIDE_LEFT : 0);
+            case 270:
+                // TOP->RIGHT, RIGHT->BOTTOM, BOTTOM->LEFT, LEFT->TOP
+                return ((m & SIDE_TOP) != 0 ? SIDE_RIGHT : 0)
+                        | ((m & SIDE_RIGHT) != 0 ? SIDE_BOTTOM : 0)
+                        | ((m & SIDE_BOTTOM) != 0 ? SIDE_LEFT : 0)
+                        | ((m & SIDE_LEFT) != 0 ? SIDE_TOP : 0);
+            default:
+                return m;
+        }
+    }
+
+    /**
+     * Pure logical->physical inverse (K8): the physical mask whose
+     * placement at {@code rotationDegrees} is exactly {@code logical}.
+     * Reading the logical mask at the inverse rotation does the job —
+     * the two permutations are inverses of each other — and the
+     * round-trip identity (all 16 masks x 4 rotations) is a unit test.
+     */
+    static int physicalMaskForLogical(int logical, int rotationDegrees) {
+        int r = normalizeRotation(rotationDegrees);
+        return logicalMaskForPhysical(logical & SAFE_SIDES_ALL,
+                (360 - r) % 360);
+    }
+
+    /**
+     * The Surface rotation a forced orientation setting produces on a
+     * natural-portrait device (AOSP DisplayRotation: PORTRAIT -> 0,
+     * REVERSE_PORTRAIT -> 180, LANDSCAPE -> 90, REVERSE_LANDSCAPE ->
+     * 270), or -1 when the setting forces none ("auto" or a foreign
+     * value — the sensor decides). Devices whose natural orientation is
+     * landscape (config_reverseDefaultRotation) swap these values; all
+     * three kiosk test devices are natural-portrait.
+     */
+    static int rotationForOrientation(String mode) {
+        if (ORIENT_PORTRAIT.equals(mode)) {
+            return 0;
+        }
+        if (ORIENT_PORTRAIT_REV.equals(mode)) {
+            return 180;
+        }
+        if (ORIENT_LANDSCAPE.equals(mode)) {
+            return 90;
+        }
+        if (ORIENT_LANDSCAPE_REV.equals(mode)) {
+            return 270;
+        }
+        return -1;
+    }
+
+    /**
+     * Pure one-time migration decision (K8): the physical mask to store
+     * for a pre-K8 install. A forced orientation setting is read in the
+     * frame it forced — the legacy mask was logical in that setting's
+     * rotation (deterministic setting->Surface rotation, see
+     * {@link #rotationForOrientation}); "auto"/unknown falls back to the
+     * current display rotation. No legacy key at all: the physical
+     * default (bottom). Android-free, so the decision is unit-testable.
+     */
+    static int migratedPhysicalSides(boolean hasLegacyMask,
+                                     int legacyLogicalMask,
+                                     String orientationMode,
+                                     int currentRotationDegrees) {
+        int rotation = rotationForOrientation(orientationMode);
+        if (rotation < 0) {
+            rotation = normalizeRotation(currentRotationDegrees);
+        }
+        if (!hasLegacyMask) {
+            return DEFAULT_SAFE_SIDES;
+        }
+        return physicalMaskForLogical(safeSidesMask(legacyLogicalMask),
+                rotation);
+    }
+
+    /**
+     * Current display surface rotation in degrees (0 when unknown): the
+     * window manager's default display is the rotation source; a context
+     * without a window (tests, odd callers) simply reads as rotation 0.
+     * API 19-safe (Display.getRotation exists since API 8).
+     */
+    static int displayRotation(Context ctx) {
+        try {
+            if (ctx instanceof Activity) {
+                WindowManager wm = ((Activity) ctx).getWindowManager();
+                if (wm != null) {
+                    Display display = wm.getDefaultDisplay();
+                    if (display != null) {
+                        return normalizeRotation(display.getRotation() * 90);
+                    }
+                }
+            }
+        } catch (Throwable unavailable) {
+            // a missing window manager means "rotation unknown"; the
+            // callers fall back to rotation 0 (natural orientation)
+        }
+        return 0;
+    }
+
+    /**
+     * One-time conversion of a pre-K8 install (K8, user bug report
+     * 2026-12-26, Redmi): KEY_SAFE_SIDES used to store the logical
+     * (view-space) mask, so the reservation jumped to a different
+     * physical edge on every orientation change («резервирование
+     * переносится в зависимости от ориентации»). This rewrites the
+     * value into the physical frame once and stamps
+     * KEY_SAFE_SIDES_FRAME; the marker makes it idempotent — later
+     * calls are a single contains() check. Every safeSides/setSafeSides
+     * access calls it, so the migration runs inside the app on the
+     * first read after the upgrade — no manual prefs edits, no separate
+     * updater.
+     */
+    static void ensureSafeSidesFrame(Context ctx) {
+        SharedPreferences sp = get(ctx);
+        if (sp.contains(KEY_SAFE_SIDES_FRAME)) {
+            return;
+        }
+        boolean hasLegacy = sp.contains(KEY_SAFE_SIDES);
+        int physical = migratedPhysicalSides(hasLegacy,
+                safeSidesMask(sp.getAll().get(KEY_SAFE_SIDES)),
+                orientation(ctx), displayRotation(ctx));
+        sp.edit()
+                .putInt(KEY_SAFE_SIDES, physical)
+                .putInt(KEY_SAFE_SIDES_FRAME, SAFE_SIDES_FRAME_PHYSICAL)
+                .apply();
     }
 
     /** Pure coercion (the coercePollMs pattern): a value from a
      *  hand-edited XML or an older build becomes a valid mask or the
-     *  default, testable off-device. */
+     *  default, testable off-device. Since K8 the mask it coerces is
+     *  the PHYSICAL-side frame (see {@link #ensureSafeSidesFrame}). */
     public static int safeSidesMask(Object stored) {
         if (stored instanceof Integer) {
             return safeSidesMask(((Integer) stored).intValue());

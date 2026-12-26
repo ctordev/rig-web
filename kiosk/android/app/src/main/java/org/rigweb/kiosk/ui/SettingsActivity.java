@@ -264,6 +264,10 @@ public class SettingsActivity extends Activity
      * "orientation|screenSize|keyboardHidden" — user report 2026-12-25,
      * phone portrait): the header bakes its clamp scale at build time,
      * so rebuild it against the new metrics and re-apply the safe edges.
+     * Since K8 the stored sides mask is physical, so the logical mask
+     * changes with the rotation — the sides row must be refreshed too,
+     * otherwise the check pills would keep the pre-rotation logical bits
+     * while the band itself already moved with the physical edges.
      * The body re-measures itself through onMeasure ->
      * SettingsSections.computeLayout(w, density); nothing else is
      * stateful across the rotation.
@@ -272,8 +276,9 @@ public class SettingsActivity extends Activity
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         rebuildHeader();
-        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
-                Prefs.safeSides(this));
+        int sides = Prefs.safeSides(this);
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this), sides);
+        view.setSafeSides(sides);
     }
 
     @Override

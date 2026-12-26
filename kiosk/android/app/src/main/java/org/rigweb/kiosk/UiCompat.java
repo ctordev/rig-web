@@ -178,7 +178,11 @@ public final class UiCompat {
      * by the window insets — system bars while they show plus the display
      * cutout bounding rects — and by a margin in dp, but the dp margin
      * only on the sides enabled in {@code sidesMask} (Prefs.SIDE_*; the
-     * user rejected the uniform four-side version). The insets stay on
+     * user rejected the uniform four-side version). Since K8 the mask is
+     * the LOGICAL frame for the current display rotation — Prefs.safeSides
+     * converts the physical storage on every read — so a screen must
+     * re-apply after a rotation change to follow it (the settings screen
+     * does; the monitor screens re-apply on resume). The insets stay on
      * every side regardless of the mask — the cutout and the bars are
      * physical chrome. The trimmed band is painted fully black, not the
      * theme background (user request 2026-12-23). {@code marginDp} 0

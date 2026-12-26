@@ -90,7 +90,9 @@ public class PrefsTest {
     @Test
     public void safeSidesMaskAcceptsOnlyValidMasks() {
         // the settings row toggles SIDE_* bits; a foreign stored value
-        // (hand-edited XML, older build) falls back to the default
+        // (hand-edited XML, older build) falls back to the default.
+        // Since K8 the stored mask is the PHYSICAL-side frame — the
+        // coercion itself is frame-agnostic (0..15 either way).
         assertEquals(Prefs.DEFAULT_SAFE_SIDES, Prefs.safeSidesMask(null));
         assertEquals(Prefs.DEFAULT_SAFE_SIDES, Prefs.safeSidesMask("2"));
         assertEquals(Prefs.DEFAULT_SAFE_SIDES,
@@ -102,8 +104,135 @@ public class PrefsTest {
         assertEquals(Prefs.SAFE_SIDES_ALL,
                 Prefs.safeSidesMask(Integer.valueOf(15)));
         // the default side is the bottom one (the rounded corners that
-        // ate the dashboard on the POCO C51)
+        // ate the dashboard on the POCO C51); since K8 it means the
+        // PHYSICAL bottom edge (the natural-portrait charging-port side)
         assertEquals(Prefs.SIDE_BOTTOM, Prefs.DEFAULT_SAFE_SIDES);
+    }
+
+    // ------------------------------------------- K8 physical side frame
+
+    @Test
+    public void sideFrameRoundTripsAcrossAllRotations() {
+        // K8 invariant: physical -> logical at rotation R and back at
+        // the same R is the identity — for all 16 masks x 4 rotations
+        for (int physical = 0; physical <= Prefs.SAFE_SIDES_ALL; physical++) {
+            for (int rotation : new int[]{0, 90, 180, 270}) {
+                int logical =
+                        Prefs.physicalMaskForLogical(physical, rotation);
+                assertEquals(physical,
+                        Prefs.logicalMaskForPhysical(logical, rotation));
+            }
+        }
+    }
+
+    @Test
+    public void logicalPlacementFollowsTheRotationTable() {
+        // anchored on the natural-portrait reference (AOSP
+        // DisplayRotation: Display rotation = degrees the device is
+        // rotated counter-clockwise from its natural orientation):
+        // rotation 90 puts the physical TOP edge on the screen LEFT
+        assertEquals(Prefs.SIDE_TOP,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_TOP, 0));
+        assertEquals(Prefs.SIDE_LEFT,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_TOP, 90));
+        assertEquals(Prefs.SIDE_BOTTOM,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_TOP, 180));
+        assertEquals(Prefs.SIDE_RIGHT,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_TOP, 270));
+        assertEquals(Prefs.SIDE_BOTTOM,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_LEFT, 90));
+        assertEquals(Prefs.SIDE_RIGHT,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_BOTTOM, 90));
+        assertEquals(Prefs.SIDE_TOP,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_RIGHT, 90));
+        assertEquals(Prefs.SIDE_RIGHT,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_LEFT, 180));
+        assertEquals(Prefs.SIDE_TOP,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_BOTTOM, 180));
+        assertEquals(Prefs.SIDE_RIGHT,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_TOP, 270));
+        assertEquals(Prefs.SIDE_BOTTOM,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_RIGHT, 270));
+        assertEquals(Prefs.SIDE_LEFT,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_BOTTOM, 270));
+        assertEquals(Prefs.SIDE_TOP,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_LEFT, 270));
+    }
+
+    @Test
+    public void redmiReportedCaseStaysAnchored() {
+        // user bug report 2026-12-26 (Redmi, landscape_rev): the old
+        // build stored logical LEFT (4); the migration reads it in the
+        // frame the setting forced (REVERSE_LANDSCAPE -> 270), so the
+        // physical reservation is BOTTOM (2) — the charging-port edge.
+        // The same physical bottom edge is logical LEFT at 270 and
+        // logical RIGHT at 90: the band follows the device hardware,
+        // not the orientation setting.
+        assertEquals(Prefs.SIDE_BOTTOM, Prefs.migratedPhysicalSides(true,
+                Prefs.SIDE_LEFT, Prefs.ORIENT_LANDSCAPE_REV, 0));
+        assertEquals(Prefs.SIDE_LEFT,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_BOTTOM, 270));
+        assertEquals(Prefs.SIDE_RIGHT,
+                Prefs.logicalMaskForPhysical(Prefs.SIDE_BOTTOM, 90));
+    }
+
+    @Test
+    public void migrationReadsEachForcedOrientationInItsOwnFrame() {
+        // a forced setting is deterministic (natural-portrait
+        // reference): the legacy logical mask is converted at the
+        // rotation the setting forces, whatever the current rotation is
+        assertEquals(Prefs.SIDE_TOP, Prefs.migratedPhysicalSides(true,
+                Prefs.SIDE_TOP, Prefs.ORIENT_PORTRAIT, 270));
+        assertEquals(Prefs.SIDE_RIGHT, Prefs.migratedPhysicalSides(true,
+                Prefs.SIDE_LEFT, Prefs.ORIENT_PORTRAIT_REV, 0));
+        // legacy logical BOTTOM at landscape (90): the physical LEFT
+        // edge is the one that appears at logical BOTTOM there
+        assertEquals(Prefs.SIDE_LEFT, Prefs.migratedPhysicalSides(true,
+                Prefs.SIDE_BOTTOM, Prefs.ORIENT_LANDSCAPE, 0));
+        // "auto" and a foreign value: the current display rotation decides
+        assertEquals(Prefs.SIDE_TOP, Prefs.migratedPhysicalSides(true,
+                Prefs.SIDE_LEFT, Prefs.ORIENT_AUTO, 90));
+        assertEquals(Prefs.SIDE_TOP, Prefs.migratedPhysicalSides(true,
+                Prefs.SIDE_LEFT, "bogus", 90));
+    }
+
+    @Test
+    public void migrationWithoutLegacyKeyStoresThePhysicalDefault() {
+        // the fresh-install shape (legacy key missing): the physical
+        // default (bottom) + the frame marker, whatever the orientation
+        // setting or the current rotation happens to be
+        assertEquals(Prefs.DEFAULT_SAFE_SIDES, Prefs.migratedPhysicalSides(
+                false, 0, Prefs.ORIENT_LANDSCAPE_REV, 180));
+        assertEquals(Prefs.DEFAULT_SAFE_SIDES, Prefs.migratedPhysicalSides(
+                false, Prefs.SAFE_SIDES_ALL, Prefs.ORIENT_AUTO, 270));
+    }
+
+    @Test
+    public void rotationForOrientationMapsTheFourForcedModes() {
+        // natural-portrait reference (AOSP DisplayRotation.configure);
+        // auto/foreign force no rotation and read as -1
+        assertEquals(0, Prefs.rotationForOrientation(Prefs.ORIENT_PORTRAIT));
+        assertEquals(180,
+                Prefs.rotationForOrientation(Prefs.ORIENT_PORTRAIT_REV));
+        assertEquals(90,
+                Prefs.rotationForOrientation(Prefs.ORIENT_LANDSCAPE));
+        assertEquals(270,
+                Prefs.rotationForOrientation(Prefs.ORIENT_LANDSCAPE_REV));
+        assertEquals(-1, Prefs.rotationForOrientation(Prefs.ORIENT_AUTO));
+        assertEquals(-1, Prefs.rotationForOrientation("bogus"));
+        assertEquals(-1, Prefs.rotationForOrientation(null));
+    }
+
+    @Test
+    public void normalizeRotationSnapsToTheLegalSteps() {
+        // a broken rotation source must never scramble the frame: only
+        // 0/90/180/270 survive, everything else reads as rotation 0
+        assertEquals(0, Prefs.normalizeRotation(0));
+        assertEquals(0, Prefs.normalizeRotation(360));
+        assertEquals(90, Prefs.normalizeRotation(90));
+        assertEquals(270, Prefs.normalizeRotation(-90));
+        assertEquals(180, Prefs.normalizeRotation(180));
+        assertEquals(0, Prefs.normalizeRotation(45));
     }
 
     @Test
