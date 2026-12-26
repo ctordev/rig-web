@@ -35,10 +35,10 @@ import { useArmConfirm } from "./useArmConfirm";
 import { useGuardedFetch } from "./useGuardedFetch";
 
 // the provisioning QR pixel size shared by BOTH QRs (creation panel +
-// reveal dialog): the user asked for a much larger code on 2026-12-26 —
-// «пробуем 1200px»; styles.css caps the display size at the container
-// width, so narrow screens never overflow
-const QR_PX = 1200;
+// reveal dialog): the user asked to shrink the code on 2026-12-26 —
+// «1200 пикселей сократи до 800»; styles.css caps the display size at the
+// container width, so narrow screens never overflow
+const QR_PX = 800;
 
 // clipboard write with the legacy fallback: the async clipboard API needs a
 // secure context (https or localhost), and the rig serves plain http on the
