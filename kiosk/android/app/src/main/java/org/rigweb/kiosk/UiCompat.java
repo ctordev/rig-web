@@ -302,4 +302,20 @@ public final class UiCompat {
         attributes.screenBrightness = clamped;
         activity.getWindow().setAttributes(attributes);
     }
+
+    /**
+     * Hands the window back to the SYSTEM auto-brightness (K18, user
+     * report 2026-12-26, POCO: «автояркости нет» on the scan screen).
+     * Any fixed screenBrightness override — including the clamped Prefs
+     * value applyBrightness pins — disables the ambient-light sensor
+     * for that window; BRIGHTNESS_OVERRIDE_NONE (-1, API 5+) restores
+     * the system policy. The scan screen uses this instead of the
+     * pinned value; every other screen keeps applyBrightness untouched.
+     */
+    public static void applyBrightnessAuto(Activity activity) {
+        WindowManager.LayoutParams attributes = activity.getWindow().getAttributes();
+        attributes.screenBrightness =
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        activity.getWindow().setAttributes(attributes);
+    }
 }

@@ -3,6 +3,7 @@ package org.rigweb.kiosk.ui;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
@@ -71,7 +72,14 @@ import java.util.Map;
  * worker thread (a dedicated HandlerThread) — the camera callback only
  * copies the Y plane and hands it over, so the UI thread never decodes.
  * QR detection is rotation-invariant (the three finder patterns), so
- * the sensor orientation needs no correction.
+ * DETECTION needs no orientation correction — the PREVIEW DISPLAY does
+ * (K18, live reports 2026-12-26): setDisplayOrientation corrects the
+ * sensor orientation for the effective orientation (the SM-T210 showed
+ * it 180°-flipped), the SurfaceView is letterboxed to the chosen
+ * frame's aspect instead of stretched over the body (the POCO showed a
+ * squashed frame), the focus mode is picked continuous-first instead
+ * of the fixed-lens default, and the window brightness stays on the
+ * system auto instead of a pinned override.
  *
  * <p>Permission handling: CAMERA is a normal (install-time) permission;
  * API 23+ additionally gates it behind a runtime request, made when the
@@ -98,9 +106,20 @@ public class ScanActivity extends Activity {
     /** The success state stays on screen this long, then the screen
      *  closes back to the settings (the reconnect already runs). */
     private static final long SUCCESS_SHOW_MS = 2000L;
-    /** Target preview resolution for the decoder: enough for a QR at
-     *  arm's length, the smallest comfortable buffer for the heap. */
-    private static final long PREVIEW_TARGET_PIXELS = 640L * 480L;
+    /** Decode-quality floor for the preview frame (K18): below ~640x480
+     *  pixels a QR at arm's length stops reliably decodable. */
+    private static final long PREVIEW_MIN_PIXELS = 640L * 480L;
+    /** CPU ceiling for the preview frame (K18): above ~1280x720 the
+     *  per-frame Y-plane copy plus the ZXing pass gets heavy on the
+     *  API 19 tablet's weak cores. */
+    private static final long PREVIEW_MAX_PIXELS = 1280L * 720L;
+    /** Tie tolerance for the aspect-distance comparison in the pure
+     *  preview size pick (identical 4:3 frames tie, larger wins). */
+    private static final double ASPECT_EPS = 1e-9;
+    /** AUTO focus re-trigger interval (K18): a device without a
+     *  continuous focus mode only focuses on demand; ~2 s keeps a held
+     *  QR sharp without hammering the lens. */
+    private static final long AUTOFOCUS_INTERVAL_MS = 2000L;
 
     // screen states
     private static final int ST_WAITING_PERMISSION = 0;
@@ -123,6 +142,18 @@ public class ScanActivity extends Activity {
     private boolean surfaceReady;
     private int camW = 640;
     private int camH = 480;
+    /** The viewfinder container the SurfaceView is letterboxed into
+     *  (K18): its laid-out dimensions drive the preview rectangle. */
+    private FrameLayout body;
+    /** True once the camera parameters (size, focus, format) are
+     *  applied: the first onResume can run before the first layout,
+     *  and surfaceCreated completes the setup once the viewfinder has
+     *  its dimensions (K18 — the size pick reads the body aspect). */
+    private boolean parametersApplied;
+    /** True when the focus pick chose AUTO (no continuous mode
+     *  available): the autoFocusTask re-trigger chain runs while the
+     *  scan is up. */
+    private boolean needAutoFocus;
     /** Written on the camera-callback thread, read there only. */
     private volatile long lastDecodeMs;
     /** Written by the main thread, read by the camera callback thread:
@@ -161,6 +192,40 @@ public class ScanActivity extends Activity {
             }
         }
     };
+    /** AUTO focus result sink (K18): the re-trigger chain runs on its
+     *  own throttle; a missed lock is only logged — the next tick
+     *  tries again while the scan runs. */
+    @SuppressWarnings("deprecation")
+    private final Camera.AutoFocusCallback autoFocusCallback =
+            new Camera.AutoFocusCallback() {
+                @Override
+                public void onAutoFocus(boolean success, Camera cam) {
+                    if (!success) {
+                        Log.i(TAG, "autoFocus did not lock focus");
+                    }
+                }
+            };
+    /** AUTO focus re-trigger (K18, POCO «камера не фокусируется»): a
+     *  camera without a continuous focus mode only focuses on demand —
+     *  without the periodic re-trigger the lens drifts out of focus
+     *  while the user aims. Throttled to ~2 s, only while the scan
+     *  runs; any refusal (lens busy, mode gone) stops the chain. */
+    private final Runnable autoFocusTask = new Runnable() {
+        @Override
+        public void run() {
+            Camera cam = camera;
+            if (cam == null || !previewStarted || state != ST_SCANNING) {
+                return;   // the scan moved on: the chain stops itself
+            }
+            try {
+                cam.autoFocus(autoFocusCallback);
+            } catch (RuntimeException refused) {
+                Log.w(TAG, "autoFocus refused", refused);
+                return;   // the lens is done: stop retrying
+            }
+            main.postDelayed(this, AUTOFOCUS_INTERVAL_MS);
+        }
+    };
 
     // ------------------------------------------------------------- lifecycle
 
@@ -189,7 +254,10 @@ public class ScanActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        UiCompat.applyBrightness(this, Prefs.brightness(this));
+        // system auto-brightness, NOT the pinned Prefs value (K18,
+        // POCO «автояркости нет»: a fixed screenBrightness override
+        // disables the ambient-light sensor for this window)
+        UiCompat.applyBrightnessAuto(this);
         UiCompat.applyOrientation(this, Prefs.orientation(this));
         UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
                 Prefs.safeSides(this));
@@ -229,14 +297,23 @@ public class ScanActivity extends Activity {
     /** Rotation without recreate (the manifest declares configChanges):
      *  the header bakes its scale at build time — rebuild it and
      *  re-apply the safe edges (the SettingsActivity pattern). The
-     *  camera keeps running across the rotation; QR detection is
-     *  rotation-invariant. */
+     *  camera keeps running across the rotation; the preview follows
+     *  the new effective orientation (K18, the SM-T210 «при повороте
+     *  экрана слетел интерфейс» report): the orientation policy is
+     *  re-asserted, the rotation correction re-applied, and the
+     *  letterbox refits through the body's layout listener once the
+     *  new dimensions land. QR detection stays rotation-invariant. */
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        // re-assert the app orientation policy (K18): a forced setting
+        // snaps the window back when the buffer rotated against it,
+        // "auto" is a no-op (the sensor keeps deciding)
+        UiCompat.applyOrientation(this, Prefs.orientation(this));
         rebuildHeader();
         UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
                 Prefs.safeSides(this));
+        applyPreviewRotation();
     }
 
     // -------------------------------------------------------------------- ui
@@ -252,9 +329,13 @@ public class ScanActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        // preview area: the SurfaceView fills it, the frame-hint overlay
-        // draws on top (transparent)
-        FrameLayout body = new FrameLayout(this);
+        // preview area: the SurfaceView starts match-parent and is
+        // letterboxed to the chosen frame's aspect once the body has
+        // its dimensions (K18 — a stretched 4:3 frame was the POCO's
+        // «изображение сплюснуто»); the frame-hint overlay draws on
+        // top and is letterboxed together with it, so the brackets
+        // keep framing the actual preview
+        body = new FrameLayout(this);
         surfaceView = new SurfaceView(this);
         body.addView(surfaceView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -264,6 +345,20 @@ public class ScanActivity extends Activity {
         body.addView(overlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
+        body.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int left, int top,
+                                       int right, int bottom,
+                                       int oldLeft, int oldTop,
+                                       int oldRight, int oldBottom) {
+                // the viewfinder dimensions changed (first layout or a
+                // rotation): refit the preview rectangle (K18)
+                if (right - left != oldRight - oldLeft
+                        || bottom - top != oldBottom - oldTop) {
+                    letterboxPreview();
+                }
+            }
+        });
         root.addView(body, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -443,14 +538,62 @@ public class ScanActivity extends Activity {
             setState(ST_ERROR, getString(R.string.scan_camera_unavailable));
             return;
         }
+        if (body != null && (body.getWidth() <= 0 || body.getHeight() <= 0)) {
+            // first resume before the first layout (K18): the size
+            // pick needs the viewfinder's laid-out aspect —
+            // surfaceCreated completes the parameter setup once the
+            // surface (and the layout with it) is up, then starts
+            // the preview
+            setState(ST_SCANNING, getString(R.string.scan_hint));
+            return;
+        }
+        if (!configureCamera()) {
+            return;   // configureCamera already landed on the error state
+        }
+        // surface readiness is tracked by the surfaceCreated /
+        // surfaceDestroyed callbacks (SurfaceHolder has no hasSurface);
+        // tryStartPreview waits for both the camera and the surface
+        tryStartPreview();
+        if (camera != null) {
+            setState(ST_SCANNING, getString(R.string.scan_hint));
+        }
+    }
+
+    /**
+     * Applies the preview configuration to the open camera: the
+     * rotation correction first (K18), then the size/focus/format
+     * picks. The size pick reads the viewfinder's laid-out aspect —
+     * the first onResume can run before the first layout, and
+     * surfaceCreated re-runs this once the body has its dimensions
+     * (K18: the aspect drives the no-stretch letterbox). Every pick is
+     * individually guarded — a refused focus mode or orientation never
+     * kills the scan; only a parameter setup the device outright
+     * refuses lands on the error state. Returns false when the error
+     * state is already set.
+     */
+    @SuppressWarnings("deprecation")
+    private boolean configureCamera() {
+        applyPreviewRotation();
+        Camera.Parameters p;
         try {
-            Camera.Parameters p = camera.getParameters();
-            Camera.Size size = pickPreviewSize(p.getSupportedPreviewSizes());
+            p = camera.getParameters();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "camera parameters unavailable", e);
+            releaseCamera();
+            setState(ST_ERROR, getString(R.string.scan_camera_unavailable));
+            return false;
+        }
+        try {
+            int bodyW = body != null ? body.getWidth() : 0;
+            int bodyH = body != null ? body.getHeight() : 0;
+            Camera.Size size = pickPreviewSize(
+                    p.getSupportedPreviewSizes(), bodyW, bodyH);
             if (size != null) {
                 p.setPreviewSize(size.width, size.height);
                 camW = size.width;
                 camH = size.height;
             }
+            applyFocusMode(p);
             try {
                 // NV21: the Y plane the decoder reads sits first in the
                 // frame buffer. A device refusing NV21 keeps its default
@@ -465,34 +608,206 @@ public class ScanActivity extends Activity {
             Log.w(TAG, "camera parameter setup failed", e);
             releaseCamera();
             setState(ST_ERROR, getString(R.string.scan_camera_unavailable));
-            return;
+            return false;
         }
-        // surface readiness is tracked by the surfaceCreated /
-        // surfaceDestroyed callbacks (SurfaceHolder has no hasSurface);
-        // tryStartPreview waits for both the camera and the surface
-        tryStartPreview();
-        if (camera != null) {
-            setState(ST_SCANNING, getString(R.string.scan_hint));
+        parametersApplied = true;
+        letterboxPreview();
+        return true;
+    }
+
+    /**
+     * Focus pick (K18, POCO «камера для скана кода не фокусируется»):
+     * the legacy Camera defaults to a fixed lens on most devices — it
+     * never focuses at arm's length, so the QR stays blurry and
+     * undecodable. pickFocusMode orders the supported modes
+     * continuous-first; a device without continuous focus gets AUTO,
+     * re-triggered by autoFocusTask while the scan runs. A refused
+     * mode keeps the device default and never kills the scan.
+     */
+    private void applyFocusMode(Camera.Parameters p) {
+        try {
+            String focusMode = pickFocusMode(p.getSupportedFocusModes());
+            needAutoFocus =
+                    Camera.Parameters.FOCUS_MODE_AUTO.equals(focusMode);
+            if (focusMode != null) {
+                p.setFocusMode(focusMode);
+            }
+        } catch (RuntimeException refused) {
+            needAutoFocus = false;
+            Log.i(TAG, "device kept its default focus mode");
         }
     }
 
-    /** The supported preview size closest to 640x480 by pixel count. */
+    /**
+     * The supported preview size within the pixel bounds whose aspect
+     * is closest to the viewfinder body (K18) — the letterbox then
+     * fits the SurfaceView to it, so the preview is never stretched.
+     * Exotic device (every supported size outside the bounds): keeps
+     * the legacy closest-to-the-floor pick, so camW/camH still match
+     * the real buffer (the letterbox fits the rectangle to it either
+     * way, so nothing stretches).
+     */
     @SuppressWarnings("deprecation")
-    private static Camera.Size pickPreviewSize(List<Camera.Size> sizes) {
-        if (sizes == null) {
+    private static Camera.Size pickPreviewSize(List<Camera.Size> sizes,
+                                               int bodyW, int bodyH) {
+        if (sizes == null || sizes.isEmpty()) {
             return null;
+        }
+        int[][] wh = new int[sizes.size()][2];
+        for (int i = 0; i < sizes.size(); i++) {
+            Camera.Size s = sizes.get(i);
+            wh[i][0] = s.width;
+            wh[i][1] = s.height;
+        }
+        int idx = pickPreviewIndex(wh, bodyW, bodyH);
+        if (idx >= 0) {
+            return sizes.get(idx);
         }
         Camera.Size best = null;
         long bestScore = Long.MAX_VALUE;
         for (Camera.Size s : sizes) {
             long score = Math.abs(s.width * (long) s.height
-                    - PREVIEW_TARGET_PIXELS);
+                    - PREVIEW_MIN_PIXELS);
             if (score < bestScore) {
                 bestScore = score;
                 best = s;
             }
         }
         return best;
+    }
+
+    /**
+     * Pure preview size pick (K18, the «сплюснуто»/wide-angle look):
+     * among the supported sizes WITHIN the pixel bounds
+     * ([{@link #PREVIEW_MIN_PIXELS}, {@link #PREVIEW_MAX_PIXELS}]),
+     * the index of the one whose aspect ratio is closest to the
+     * viewfinder body's — sizes outside the bounds are never picked,
+     * however close their aspect is. Ties on the aspect distance
+     * resolve to the larger frame (more decode margin); a body
+     * without laid-out dimensions (0) falls back to the classic 4:3
+     * target; -1 when nothing survives the bounds.
+     */
+    static int pickPreviewIndex(int[][] sizesWH, int bodyW, int bodyH) {
+        if (sizesWH == null) {
+            return -1;
+        }
+        double bodyAspect = bodyW > 0 && bodyH > 0
+                ? (double) bodyW / bodyH : 4.0 / 3.0;
+        int best = -1;
+        double bestDist = Double.MAX_VALUE;
+        long bestPixels = -1L;
+        for (int i = 0; i < sizesWH.length; i++) {
+            int[] wh = sizesWH[i];
+            if (wh == null || wh.length < 2 || wh[0] <= 0 || wh[1] <= 0) {
+                continue;
+            }
+            long pixels = (long) wh[0] * wh[1];
+            if (pixels < PREVIEW_MIN_PIXELS || pixels > PREVIEW_MAX_PIXELS) {
+                continue;
+            }
+            double dist = Math.abs((double) wh[0] / wh[1] - bodyAspect);
+            boolean better = dist < bestDist - ASPECT_EPS
+                    || (Math.abs(dist - bestDist) <= ASPECT_EPS
+                            && pixels > bestPixels);
+            if (better) {
+                best = i;
+                bestDist = dist;
+                bestPixels = pixels;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Pure focus-mode priority (K18): CONTINUOUS_PICTURE first (the
+     * lens keeps hunting without a tap), then CONTINUOUS_VIDEO, then
+     * on-demand AUTO (the caller re-triggers it), then FIXED last;
+     * null when nothing is supported — the caller keeps the device
+     * default. The FOCUS_MODE_* constants are compile-time strings,
+     * so the JVM tests exercise this directly.
+     */
+    static String pickFocusMode(List<String> supported) {
+        if (supported == null) {
+            return null;
+        }
+        String[] priority = {
+                Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE,
+                Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO,
+                Camera.Parameters.FOCUS_MODE_AUTO,
+                Camera.Parameters.FOCUS_MODE_FIXED,
+        };
+        for (String mode : priority) {
+            if (supported.contains(mode)) {
+                return mode;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Pure letterbox fit (K18, the «изображение сплюснуто» report):
+     * the largest rectangle with the preview frame's aspect ratio
+     * that fits inside the body, centered — the camera's own preview
+     * scaling then never stretches the image. {0,0} on degenerate
+     * dimensions (the caller keeps match-parent until the body has
+     * its laid-out size).
+     */
+    static int[] letterboxSize(int bodyW, int bodyH,
+                               int previewW, int previewH) {
+        if (bodyW <= 0 || bodyH <= 0 || previewW <= 0 || previewH <= 0) {
+            return new int[]{0, 0};
+        }
+        double scale = Math.min((double) bodyW / previewW,
+                (double) bodyH / previewH);
+        int w = (int) Math.round(previewW * scale);
+        int h = (int) Math.round(previewH * scale);
+        return new int[]{Math.min(w, bodyW), Math.min(h, bodyH)};
+    }
+
+    /**
+     * Pure preview rotation correction (K18, live reports 2026-12-26):
+     * the angle for camera.setDisplayOrientation for the effective
+     * orientation of the screen.
+     *
+     * <p>Table from the observations (BACK CAMERA assumed — a
+     * front-camera device would need its own row, a one-line change
+     * here):
+     * <ul>
+     * <li>effective LANDSCAPE — SM-T210 (API 19), landscape-locked
+     *     activity: the raw preview showed the scene 180°-flipped
+     *     («Камера вверх ногами», the UI itself normal) ⇒ 180;</li>
+     * <li>effective PORTRAIT — POCO (natural portrait), held upright:
+     *     no flip reported ⇒ 0.</li>
+     * </ul>
+     *
+     * <p>The forced landscape/portrait constants decide regardless of
+     * the buffer rotation; anything that forces none ("auto") follows
+     * the display surface rotation (0/180 = portrait holds, 90/270 =
+     * landscape holds; anything unexpected reads as 0).
+     *
+     * @param orientationConst   the forced orientation as an
+     *                           ActivityInfo constant (the value
+     *                           UiCompat.orientationValue returns)
+     * @param displayRotationDeg the display surface rotation in
+     *                           degrees (Display.getRotation * 90)
+     */
+    static int previewRotationDeg(int orientationConst,
+                                  int displayRotationDeg) {
+        boolean landscape;
+        if (orientationConst == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                || orientationConst
+                == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE) {
+            landscape = true;
+        } else if (orientationConst
+                == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                || orientationConst
+                == ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT) {
+            landscape = false;
+        } else {
+            int r = ((displayRotationDeg % 360) + 360) % 360;
+            landscape = (r == 90 || r == 270);
+        }
+        return landscape ? 180 : 0;
     }
 
     /** Starts the preview once the camera AND the surface are both up
@@ -508,6 +823,7 @@ public class ScanActivity extends Activity {
             camera.setPreviewDisplay(surfaceView.getHolder());
             camera.startPreview();
             previewStarted = true;
+            armAutoFocus();
         } catch (Exception e) {
             Log.w(TAG, "startPreview failed", e);
             releaseCamera();
@@ -515,9 +831,19 @@ public class ScanActivity extends Activity {
         }
     }
 
+    /** Arms the AUTO-focus re-trigger chain after the preview starts
+     *  (K18: no-op when the device picked a continuous mode). */
+    private void armAutoFocus() {
+        main.removeCallbacks(autoFocusTask);
+        if (needAutoFocus) {
+            main.post(autoFocusTask);
+        }
+    }
+
     /** Stops the preview (the camera stays open for a quick restart). */
     @SuppressWarnings("deprecation")
     private void stopPreview() {
+        main.removeCallbacks(autoFocusTask);
         if (camera == null) {
             return;
         }
@@ -537,6 +863,8 @@ public class ScanActivity extends Activity {
     @SuppressWarnings("deprecation")
     private void releaseCamera() {
         stopPreview();
+        parametersApplied = false;
+        needAutoFocus = false;
         if (camera != null) {
             try {
                 camera.release();
@@ -547,11 +875,80 @@ public class ScanActivity extends Activity {
         }
     }
 
+    /**
+     * Re-applies the preview rotation correction for the effective
+     * orientation (K18, SM-T210 «камера вверх ногами»): safe while the
+     * preview runs — the API allows it — and re-run from
+     * onConfigurationChanged after a rotation. A refused call never
+     * kills the scan: the preview simply keeps its current angle.
+     */
+    private void applyPreviewRotation() {
+        Camera cam = camera;
+        if (cam == null) {
+            return;
+        }
+        try {
+            cam.setDisplayOrientation(previewRotationDeg(
+                    UiCompat.orientationValue(Prefs.orientation(this)),
+                    displayRotationDeg()));
+        } catch (RuntimeException refused) {
+            Log.w(TAG, "setDisplayOrientation refused", refused);
+        }
+    }
+
+    /** Current display surface rotation in degrees (0 when unknown) —
+     *  the same source the safe-edge frame reads (Display.getRotation,
+     *  API 8+; minSdk 19 needs no guard). */
+    private int displayRotationDeg() {
+        try {
+            return getWindowManager().getDefaultDisplay().getRotation() * 90;
+        } catch (Throwable unavailable) {
+            return 0;
+        }
+    }
+
+    /**
+     * Letterboxes the preview (K18, the «изображение сплюснуто»
+     * report): the SurfaceView — and the frame-hint overlay, so the
+     * brackets keep framing the actual preview — is sized to the
+     * largest rectangle of the chosen frame's aspect that fits the
+     * viewfinder, centered; the trimmed band shows the window
+     * background. Match-parent stays until the body has laid-out
+     * dimensions. Runs from the body's layout listener (first layout,
+     * rotation), surfaceCreated and the parameter setup.
+     */
+    private void letterboxPreview() {
+        if (body == null) {
+            return;
+        }
+        int[] rect = letterboxSize(body.getWidth(), body.getHeight(),
+                camW, camH);
+        if (rect[0] <= 0 || rect[1] <= 0) {
+            return;   // not laid out yet: keep match-parent
+        }
+        surfaceView.setLayoutParams(new FrameLayout.LayoutParams(
+                rect[0], rect[1], Gravity.CENTER));
+        if (overlay != null) {
+            overlay.setLayoutParams(new FrameLayout.LayoutParams(
+                    rect[0], rect[1], Gravity.CENTER));
+        }
+    }
+
     private final SurfaceHolder.Callback surfaceCallback =
             new SurfaceHolder.Callback() {
                 @Override
                 public void surfaceCreated(SurfaceHolder holder) {
                     surfaceReady = true;
+                    if (camera != null && !parametersApplied) {
+                        // the camera opened before the first layout
+                        // (K18): the viewfinder now has its dimensions
+                        // — finish the parameter setup (the size pick
+                        // reads the real aspect) before starting
+                        if (!configureCamera()) {
+                            return;   // error state already set
+                        }
+                    }
+                    letterboxPreview();
                     tryStartPreview();
                 }
 
