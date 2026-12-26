@@ -26,28 +26,48 @@ import org.rigweb.kiosk.ui.settings.SettingsSections;
  * design on EVERY device including the tablet, sized by the established
  * DPI mechanism.
  *
- * <p>Design language (drawn, not a standard control): the back control is
- * a softly-rounded square in the pill family's vocabulary — card2 fill,
- * border stroke, corner radius from {@link Draw#chipRadius} (the same
- * rounding rhythm as every chip/pill), pressed state swapping to the
- * border fill with bg ink (the {@link Pill} neutral press recipe). The
- * glyph is a stroked chevron (‹) with round caps/joins, drawn from plain
- * Canvas lines — API 19 safe, no text widget, no Holo chrome. Neutral
- * tones on purpose: amber in this app means warn/loading (Theme.warn), so
- * a back control in amber would mis-signal state; the accent green stays
- * reserved for actions, exactly as the old neutral Pill back was.
+ * <p>K7 redesign (user feedback 2026-12-26: «Кнопка назад слишком
+ * незаметная, сделай текстом, выдели другим цветом, чтобы отличалась от
+ * остальных кнопок на странице»): the K6 chevron-square sat in the
+ * NEUTRAL pill recipe (card2 fill + border stroke) — exactly what the
+ * other buttons on these pages use — so it merged with them. The control
+ * is now a TEXT pill in the accent vocabulary: the localized label
+ * («Назад» / «Back», the caller's R.string.back / settings_back value)
+ * is the prominent element, drawn in the drawn twin of
+ * {@link Pill#TONE_ACCENT} — accentTint fill, accent border stroke,
+ * accentText ink — unmistakable next to the neutral pills, and pressed
+ * it inverts to the solid accent fill with bg ink (the Pill tone swap).
+ * The K6 chevron stays as a compact prefix inside the pill (same
+ * stroked-chevron glyph language, scaled to the label size), so the
+ * directional cue survives the redesign. All colors come from the active
+ * Theme; nothing is hardcoded.
  *
- * <p>Sizing (the K3/K4 rule): one physical-width control scale
+ * <p>Design language (drawn, not a standard control): rounded rectangle
+ * with the corner radius from {@link Draw#chipRadius} (the same rounding
+ * rhythm as every chip/pill), 1u border stroke (the settings-pill rule),
+ * bold Noto label measured with the same Paint that draws it, pressed
+ * state read from {@link #isPressed()} in {@link #onDraw}. The label sits
+ * at the K1 physical text floor — {@code LABEL_DP x max(density,
+ * w/1024)} — because the control scale must NEVER shrink text below its
+ * reference physical size (the K1 lesson: the width-only scale rendered
+ * the 13 px settings label at 4.6 dp on phones). The padding carries the
+ * control scale instead; the chevron scales with the label.
+ *
+ * <p>Sizing (the K3/K4 rule, unchanged): one physical-width control scale
  * {@code uC = clamp((w/density)/1024, CONTROL_FLOOR, 1)} — the
  * {@link SettingsSections.CONTROL_FLOOR} precedent — so the 1024-dp
  * reference tablet renders the reference sizes (uC = 1) and phones render
- * compact (uC 0.7..0.85). The drawn button edge is 30 dp x uC; the TOUCH
- * target never falls below {@link SettingsSections.TOUCH_MIN_DP} (24 dp):
- * the drawn glyph may be smaller than the hit area, so the view measures
- * to the hit size and draws the smaller button centered. The title keeps
- * the reference 20 dp on the tablet and scales down with the same uC on
- * phones (20 x uC sp) — the old headers baked 20 x headerU sp, where
- * headerU was a pixel-ratio unit that inflated the title on phones.
+ * compact (uC 0.7..0.85). The pill width derives from the measured label
+ * (+ chevron prefix) plus the horizontal padding scaled by uC; the height
+ * stays in the compact header band: {@code max(PILL_H_DP x uC, label ink
+ * clearance, HIT_MIN_DP)} x density. The TOUCH target never falls below
+ * {@link SettingsSections.TOUCH_MIN_DP} (24 dp) in either axis: the view
+ * measures to the hit size and draws the smaller pill centered (the K6
+ * measured-size/drawn-size merge). The title keeps the reference 20 dp on
+ * the tablet and scales down with the same uC on phones (20 x uC sp),
+ * single line + ellipsised: it takes the remainder after the back pill +
+ * gap, so no header overflows even at 360 dp with the longest localized
+ * title («Настройки»).
  *
  * <p>Press feedback needs no touch override: the control is clickable, so
  * the stock {@link View} touch handling owns the pressed state and the
@@ -59,12 +79,35 @@ public final class PageHeader {
     /** Reference title size in dp at uC = 1 (the old reference-grid value;
      *  phones now carry 20 x uC sp instead of the pixel-ratio-inflated one). */
     public static final float TITLE_SP = 20f;
-    /** Reference drawn back-button edge in dp at uC = 1. */
-    public static final float DRAWN_DP = 30f;
+    /** Reference back-label size in dp at the K1 physical text floor: the
+     *  label renders at {@code LABEL_DP x max(density, w/1024)} px, so it
+     *  keeps its reference physical size on every device (the same 13 dp
+     *  the old baked Pill back carried; the control scale never touches
+     *  text sizes — the K1 lesson). */
+    public static final float LABEL_DP = 13f;
+    /** Reference drawn pill height in dp at uC = 1 (the compact header
+     *  band; phones may drop to the 24 dp touch floor). */
+    public static final float PILL_H_DP = 30f;
+    /** Horizontal padding per pill side in dp at uC = 1 (scaled by uC —
+     *  the settings pillWidth rhythm, 11 dp per side). */
+    public static final float PAD_X_DP = 11f;
+    /** Title-to-pill gap in dp at uC = 1 (scaled by uC). */
+    public static final float GAP_DP = 8f;
     /** Control-scale floor — reused from the settings body (variant A). */
     public static final float CONTROL_FLOOR = SettingsSections.CONTROL_FLOOR;
     /** Absolute touch-target floor — reused from settings. */
     public static final float HIT_MIN_DP = SettingsSections.TOUCH_MIN_DP;
+
+    // The compact chevron prefix, in fractions of the label px (K6 glyph
+    // language scaled down: height 0.60 em, horizontal span 0.33 em, gap
+    // to the label 0.26 em). The TEXT is the prominent element (K7); the
+    // chevron only keeps the directional cue.
+    /** Chevron height, x labelPx. */
+    public static final float CHEV_H = 0.60f;
+    /** Chevron horizontal span (vertex to arm tips), x labelPx. */
+    public static final float CHEV_W = 0.33f;
+    /** Chevron-to-label gap, x labelPx. */
+    public static final float CHEV_GAP = 0.26f;
 
     private PageHeader() {
     }
@@ -87,17 +130,66 @@ public final class PageHeader {
         return u > 1f ? 1f : u;
     }
 
-    /** The drawn button edge in px: DRAWN_DP x uC x density. */
-    public static float drawnPx(float uC, float density) {
-        return DRAWN_DP * uC * density;
+    /**
+     * The label text scale (the K1 physical floor, the settings fLabel
+     * rule): the LARGER of the density — design px x density keeps every
+     * glyph at its reference-grid dp size on any display — and the width
+     * ratio (the reference proportion on screens wider than 1024 dp).
+     */
+    public static float labelScale(float density, float widthPx) {
+        return Math.max(density, widthPx / 1024f);
     }
 
-    /** The touch target in px: max(DRAWN_DP x uC, HIT_MIN_DP) x density —
-     *  the hit area never falls below the physical 24 dp floor even when
-     *  the drawn glyph shrinks with uC. */
-    public static float hitPx(float uC, float density) {
-        float dp = DRAWN_DP * uC < HIT_MIN_DP ? HIT_MIN_DP : DRAWN_DP * uC;
-        return dp * density;
+    /** The label text size in px: LABEL_DP x labelScale. */
+    public static float labelPx(float density, float widthPx) {
+        return LABEL_DP * labelScale(density, widthPx);
+    }
+
+    /**
+     * The drawn pill height in px: the compact header band
+     * (PILL_H_DP x uC x density), never below the label ink clearance
+     * ({@link Draw#chipH} on the label Paint — the caller must have set
+     * the final text size on it) and never below the physical 24 dp touch
+     * floor.
+     */
+    public static float pillH(float uC, float density, float widthPx,
+                              Paint pLabel) {
+        float uT = labelScale(density, widthPx);
+        float padV = Math.max(3f, 2f * uC * density);
+        float borderW = Math.max(1f, uT);
+        float h = PILL_H_DP * uC * density;
+        float ink = Draw.chipH(pLabel, padV, borderW);
+        if (ink > h) {
+            h = ink;
+        }
+        float floor = HIT_MIN_DP * density;
+        return h > floor ? h : floor;
+    }
+
+    /**
+     * The drawn pill width in px: 2 x the uC-scaled horizontal padding +
+     * the chevron prefix + the gap + the label measured with {@code
+     * pLabel} (the caller must have set the final text size — labelPx —
+     * on it). Text-driven by design (K7): the label is the prominent
+     * element, the pill wraps whatever the dictionary says.
+     */
+    public static float pillW(float uC, float density, float widthPx,
+                              Paint pLabel, CharSequence label) {
+        float textPx = labelPx(density, widthPx);
+        float padX = PAD_X_DP * uC * density;
+        float content = pLabel.measureText(label, 0, label.length());
+        return 2f * padX + (CHEV_W + CHEV_GAP) * textPx + content;
+    }
+
+    /**
+     * The touch target for a drawn size in px: never below the physical
+     * {@link #HIT_MIN_DP} floor — the measured-size/drawn-size merge that
+     * lets the view measure to the hit area and draw the smaller pill
+     * centered.
+     */
+    public static float touchSize(float drawnPx, float density) {
+        float floor = HIT_MIN_DP * density;
+        return drawnPx > floor ? drawnPx : floor;
     }
 
     /**
@@ -113,13 +205,16 @@ public final class PageHeader {
      *               inset body container (Models' scrolling content)
      *               pass false so the header aligns with the rows below
      *               it instead of doubling the inset.
-     * @param backLabel accessibility label of the back control (the
-     *                  screen's R.string.back / settings_back value)
+     * @param backLabel the localized back label («Назад» / «Back» — the
+     *                  screen's R.string.back / settings_back value):
+     *                  drawn inside the pill (K7) AND set as the view's
+     *                  content description, so TalkBack announces exactly
+     *                  what the user sees
      */
     public static LinearLayout build(Context ctx, Theme theme, int titleRes,
-                                     CharSequence backLabel,
-                                     View.OnClickListener onBack,
-                                     boolean padded) {
+                                      CharSequence backLabel,
+                                      View.OnClickListener onBack,
+                                      boolean padded) {
         DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
         float uC = controlScale(dm.widthPixels, dm.density);
 
@@ -141,12 +236,14 @@ public final class PageHeader {
         header.addView(title, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        BackButton back = new BackButton(ctx, theme, uC);
+        BackButton back = new BackButton(ctx, theme, uC, backLabel);
         back.setContentDescription(backLabel);
         back.setOnClickListener(onBack);
-        header.addView(back, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        backLp.setMarginStart(dp(ctx, GAP_DP * uC));
+        header.addView(back, backLp);
         return header;
     }
 
@@ -156,75 +253,129 @@ public final class PageHeader {
     }
 
     /**
-     * The custom back control: a drawn rounded square with a stroked
-     * chevron. Measures to the touch-target size (>= 24 dp physical) and
-     * draws the smaller button centered, so a finger landing beside the
-     * glyph still presses it. Press feedback mirrors the Pill neutral
-     * recipe (border fill, bg ink); all colors from the active Theme.
+     * The custom back control (K7): a drawn TEXT pill — accentTint fill,
+     * accent border, accentText label with a compact chevron prefix —
+     * measures to the touch-target size (>= 24 dp physical on both axes)
+     * and draws the pill centered, so a finger landing beside the pill
+     * still presses it. Pressed inverts to the solid accent fill with bg
+     * ink (the {@link Pill#TONE_ACCENT} recipe: tint stroke kept, tone
+     * swap); all colors from the active Theme. The geometry (label
+     * measurement included) resolves once at construction — the same
+     * bake-at-build contract as the palette — and onDraw only paints.
      *
      * <p>Built programmatically only — the app has no layout XML anywhere
      * — so the tools-visible (Context) constructor this lint looks for
-     * can never be used; the theme and scale arrive from the builder.
+     * can never be used; the theme, scale and label arrive from the
+     * builder.
      */
     @SuppressLint("ViewConstructor") // never inflated from XML
     static final class BackButton extends View {
 
         private final Theme theme;
         private final float uC;
+        private final CharSequence label;
+        private final float density;
+        private final float widthPx;
         private final Paint pFill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint pStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint pGlyph = new Paint(Paint.ANTI_ALIAS_FLAG);
-        /** Per-view scratch for the round rect (no allocation in onDraw). */
+        private final Paint pText = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint pChev = new Paint(Paint.ANTI_ALIAS_FLAG);
+        /** Per-view scratch for the pill body (no allocation in onDraw). */
         private final RectF box = new RectF();
+        // Resolved geometry (constructor): the drawn pill and its content
+        // layout. onMeasure/onDraw read these fields, never re-derive.
+        private float pillW;
+        private float pillH;
+        private float padX;
+        private float chevW;
+        private float chevH;
+        private float chevGap;
+        private float chevStroke;
+        private float radius;
+        private float borderW;
 
-        BackButton(Context ctx, Theme theme, float uC) {
+        BackButton(Context ctx, Theme theme, float uC, CharSequence label) {
             super(ctx);
             this.theme = theme;
             this.uC = uC;
+            this.label = label;
+            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            this.density = dm.density;
+            this.widthPx = dm.widthPixels;
             setClickable(true);
             pStroke.setStyle(Paint.Style.STROKE);
-            pGlyph.setStyle(Paint.Style.STROKE);
-            pGlyph.setStrokeCap(Paint.Cap.ROUND);
-            pGlyph.setStrokeJoin(Paint.Join.ROUND);
+            pChev.setStyle(Paint.Style.STROKE);
+            pChev.setStrokeCap(Paint.Cap.ROUND);
+            pChev.setStrokeJoin(Paint.Join.ROUND);
+            pText.setTypeface(ScreenFonts.bold());
+            pText.setTextSize(labelPx(density, widthPx));
+            resolve();
+        }
+
+        /** Resolves the drawn geometry once (the label measurement is the
+         *  only non-trivial term); runs before any measure/draw. */
+        private void resolve() {
+            float uT = labelScale(density, widthPx);
+            float textPx = labelPx(density, widthPx);
+            pillW = PageHeader.pillW(uC, density, widthPx, pText, label);
+            pillH = PageHeader.pillH(uC, density, widthPx, pText);
+            padX = PAD_X_DP * uC * density;
+            chevW = CHEV_W * textPx;
+            chevH = CHEV_H * textPx;
+            chevGap = CHEV_GAP * textPx;
+            chevStroke = Math.max(2f, 2f * uC * density);
+            radius = Draw.chipRadius(pillH, uT);
+            borderW = Math.max(1f, uT);
         }
 
         @Override
         protected void onMeasure(int widthSpec, int heightSpec) {
-            float density = getResources().getDisplayMetrics().density;
-            int hit = (int) (hitPx(uC, density) + 0.5f);
-            setMeasuredDimension(hit, hit);
+            // measured-size/drawn-size merge (the K6 pattern): the view
+            // measures to the touch target (>= 24 dp physical per axis)
+            // and draws the smaller pill centered.
+            setMeasuredDimension(
+                    (int) (touchSize(pillW, density) + 0.5f),
+                    (int) (touchSize(pillH, density) + 0.5f));
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            float density = getResources().getDisplayMetrics().density;
-            float drawn = drawnPx(uC, density);
-            float cx = getWidth() / 2f;
-            float cy = getHeight() / 2f;
-            float half = drawn / 2f;
-            float r = Draw.chipRadius(drawn, uC * density);
+            // center the drawn pill inside the (possibly larger) hit area
+            float ox = (getWidth() - pillW) / 2f;
+            float oy = (getHeight() - pillH) / 2f;
+            float cy = oy + pillH / 2f;
             boolean pressed = isPressed();
 
-            // button body: pill-family fill + border stroke
-            box.set(cx - half, cy - half, cx + half, cy + half);
-            pFill.setColor(pressed ? theme.border : theme.card2);
-            canvas.drawRoundRect(box, r, r, pFill);
-            float sw = Math.max(1f, 1.2f * uC);
-            pStroke.setColor(theme.border);
-            pStroke.setStrokeWidth(sw);
-            Draw.roundRect(canvas, pStroke, box.left + sw, cy - half + sw,
-                    box.right - sw, cy + half - sw, r, r);
+            // pill body: the accent tint fill + accent border (the drawn
+            // Pill.TONE_ACCENT recipe); pressed swaps the fill to the
+            // solid accent — the tone inversion, border kept
+            box.set(ox, oy, ox + pillW, oy + pillH);
+            pFill.setColor(pressed ? theme.accent : theme.accentTint);
+            canvas.drawRoundRect(box, radius, radius, pFill);
+            float hw = borderW / 2f;
+            pStroke.setColor(theme.accent);
+            pStroke.setStrokeWidth(borderW);
+            Draw.roundRect(canvas, pStroke, box.left + hw, oy + hw,
+                    box.right - hw, oy + pillH - hw, radius, radius);
 
-            // chevron ‹ : vertex left, arms opening right, round caps
-            float gw = drawn * 0.46f;
-            float gh = drawn * 0.56f;
-            float vx = cx - gw * 0.10f;
-            float ax = cx + gw * 0.42f;
-            float ay = gh * 0.5f;
-            pGlyph.setColor(pressed ? theme.bg : theme.textDim);
-            pGlyph.setStrokeWidth(Math.max(2f, uC * density));
-            canvas.drawLine(ax, cy - ay, vx, cy, pGlyph);
-            canvas.drawLine(vx, cy, ax, cy + ay, pGlyph);
+            int ink = pressed ? theme.bg : theme.accentText;
+
+            // compact chevron prefix (the K6 glyph language scaled to the
+            // label): vertex left, arms opening right, round caps
+            pChev.setColor(ink);
+            pChev.setStrokeWidth(chevStroke);
+            float vx = ox + padX;
+            float ax = vx + chevW;
+            float ay = chevH / 2f;
+            canvas.drawLine(ax, cy - ay, vx, cy, pChev);
+            canvas.drawLine(vx, cy, ax, cy + ay, pChev);
+
+            // the label: the prominent element, optically centered like
+            // every Draw.chip text (baselineOptical), left edge after the
+            // chevron + gap
+            pText.setColor(ink);
+            Draw.text(canvas, pText, label, ox + padX + chevW + chevGap,
+                    Draw.baselineOptical(pText, cy));
         }
     }
 }
