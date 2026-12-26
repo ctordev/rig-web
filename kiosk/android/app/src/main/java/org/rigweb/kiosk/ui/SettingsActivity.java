@@ -550,6 +550,17 @@ public class SettingsActivity extends Activity
         startActivity(new Intent(this, ModelsActivity.class));
     }
 
+    /**
+     * QR provisioning entry (K13b, user requirement 2026-12-26): the
+     * connection card's «Сканировать QR» pill opens the scan screen —
+     * the kiosk provisions itself from the «Доступ» card QR instead of
+     * the manual URL+secret typing, which stays fully intact.
+     */
+    @Override
+    public void onScanQr() {
+        startActivity(new Intent(this, ScanActivity.class));
+    }
+
     // ------------------------------------------------------------ connection
 
     /** Validates, persists and applies the rig URL (REQUIREMENTS 2.4). */

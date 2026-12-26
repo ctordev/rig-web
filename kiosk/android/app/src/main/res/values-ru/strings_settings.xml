@@ -2,11 +2,12 @@
 <!-- Russian dictionary of the kiosk settings screen (E-2, user decision
      2026-12-21): the settings screen was Russian-only until the language
      choice landed; values/ now holds the English default and this file
-     the Russian text of the same keys. Every key of values/
+     the Russian text of the same keys (including the QR provisioning
+     strings, K13b). Every key of values/
      strings_settings.xml is present here (key-set equality is the
      pre-build check); the neutral ones (OK, http://host:port, SSID
      format, the language autonyms) repeat the English value. Keys are
-     prefixed settings_ so they never collide with the dashboard
+     prefixed settings_/scan_ so they never collide with the dashboard
      strings.xml. -->
 <resources>
 
@@ -36,6 +37,28 @@
     <string name="settings_auth_secret_hint">Секрет устройства (хранится на устройстве, используется для мутаций рига)</string>
     <string name="settings_auth_secret_invalid">Секрет устройства не может содержать пробелы</string>
     <string name="settings_auth_secret_saved">Секрет устройства сохранён</string>
+
+    <!-- QR provisioning (K13b, user requirement 2026-12-26): киоск
+         сканирует QR-код карточки «Доступ» (<origin>/#prov=<код>) и
+         меняет одноразовый код на секрет устройства
+         (POST /api/auth/provision) — второй способ настройки подключения
+         рядом с ручными полями, которые остаются полностью рабочими.
+         Правило https — граница безопасности: секрет не передаётся по
+         открытому соединению, поэтому http-QR отклоняется. -->
+    <string name="settings_scan_qr">Сканировать QR</string>
+    <string name="scan_title">Подключение по QR-коду</string>
+    <string name="scan_hint">Наведите камеру на QR-код из карточки «Доступ»</string>
+    <string name="scan_exchanging">Обмен кода…</string>
+    <string name="scan_success">Устройство подключено</string>
+    <string name="scan_success_named">Устройство подключено: %1$s</string>
+    <string name="scan_retry">Повторить</string>
+    <string name="scan_permission_needed">Для сканирования QR-кода нужен доступ к камере</string>
+    <string name="scan_camera_unavailable">Камера недоступна на этом устройстве</string>
+    <string name="scan_error_scheme">QR-код должен использовать https: секрет не передаётся по открытому соединению</string>
+    <string name="scan_error_payload">Этот QR-код не является кодом подключения к ригу</string>
+    <string name="scan_error_code_rejected">Код недействителен, истёк или уже использован — создайте новый QR-код в карточке «Доступ»</string>
+    <string name="scan_error_rate_limited">Слишком много попыток — подождите минуту и повторите</string>
+    <string name="scan_error_failed">Не удалось выполнить подключение: %1$s</string>
 
     <!-- Connection section -->
     <string name="settings_sec_connection">Подключение</string>

@@ -82,8 +82,14 @@ android {
 }
 
 dependencies {
+    // QR decoding (K13b provisioning): the ZXing core decoder, resolved
+    // from mavenCentral into the persistent kiosk-gradle volume (the
+    // build container reaches the network — verified 2026-12-26). Java
+    // 8 bytecode, no transitive runtime dependencies; only the scan
+    // screen (ui.ScanActivity) uses it.
+    implementation("com.google.zxing:core:3.6.0")
     // Test-only: org.json for the JVM parser tests (the platform provides
-    // org.json on-device, so the APK stays dependency-free).
+    // org.json on-device).
     testImplementation("org.json:json:20231013")
     testImplementation("junit:junit:4.13.2")
 }

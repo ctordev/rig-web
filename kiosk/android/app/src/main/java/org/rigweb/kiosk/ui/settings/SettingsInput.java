@@ -146,6 +146,9 @@ public final class SettingsInput {
             case SettingsSections.ID_WIFI_OPEN:
                 listener.onOpenWifi();
                 break;
+            case SettingsSections.ID_SCAN_QR:
+                listener.onScanQr();
+                break;
             case SettingsSections.ID_THEME_DARK:
                 listener.onThemePick(Prefs.THEME_DARK);
                 break;

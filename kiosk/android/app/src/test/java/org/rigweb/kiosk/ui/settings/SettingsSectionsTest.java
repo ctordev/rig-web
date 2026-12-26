@@ -206,6 +206,7 @@ public class SettingsSectionsTest {
         in.sSafeLabel = L_SAFE;
         in.sSave = "Сохранить";
         in.sOpenWifi = "Открыть настройки Wi-Fi";
+        in.sScanQr = "Сканировать QR";
         in.sUpdateCheck = "Проверить обновления";
         in.sKioskEnable = "Включить режим киоска";
         in.sKioskExit = "Выйти из режима киоска";
@@ -231,12 +232,14 @@ public class SettingsSectionsTest {
      * touch floors inactive (density 1.0 freezes the reference design;
      * its inputH is 34 px, below any physical 40 dp floor). The card
      * heights follow the old fixed formulas (display: 11 x (rowGap +
-     * pillH) pairs); the ONE deliberate exception is the connection card
-     * (Auth + TLS milestone, batch V1): its third input row — the
-     * device-secret slot — adds inputH + rowGap = 42, so cardH(0) is
-     * 234 and everything below shifts by 42. contentH = the accumulation
-     * 12 + (234+10) + (494+10) + (108+10) + (76+10) + (140+10) - 10 + 12
-     * = 1116.
+     * pillH) pairs); the ONE deliberate exception is the connection
+     * card, which grew a row twice: the device-secret slot (Auth + TLS
+     * milestone, batch V1) added inputH + rowGap = 42 (cardH(0)
+     * 192 -> 234) and the QR provisioning pill (K13b, user requirement
+     * 2026-12-26) adds pillH + rowGap = 38 (cardH(0) 234 -> 272), so
+     * everything below shifts by 38 against the V1 pins. contentH =
+     * the accumulation 12 + (272+10) + (494+10) + (108+10) + (76+10) +
+     * (140+10) - 10 + 12 = 1154.
      */
     @Test
     public void tabletReferenceGridIdentity() {
@@ -274,27 +277,28 @@ public class SettingsSectionsTest {
         assertEquals(12f, s.sliderHitV, EPS);
 
         // cards: tops, heights, count, content height (the connection
-        // card carries the device-secret row since batch V1: +42)
+        // card carries the device-secret row since batch V1 (+42) and
+        // the QR provisioning pill since K13b (+38))
         assertEquals(5, s.sectionCount);
         assertEquals(12f, s.cardTop(0), EPS);
-        assertEquals(256f, s.cardTop(1), EPS);
-        assertEquals(760f, s.cardTop(2), EPS);
-        assertEquals(878f, s.cardTop(3), EPS);
-        assertEquals(964f, s.cardTop(4), EPS);
-        assertEquals(234f, s.cardH(0), EPS);
+        assertEquals(294f, s.cardTop(1), EPS);
+        assertEquals(798f, s.cardTop(2), EPS);
+        assertEquals(916f, s.cardTop(3), EPS);
+        assertEquals(1002f, s.cardTop(4), EPS);
+        assertEquals(272f, s.cardH(0), EPS);
         assertEquals(494f, s.cardH(1), EPS);
         assertEquals(108f, s.cardH(2), EPS);
         assertEquals(76f, s.cardH(3), EPS);
         assertEquals(140f, s.cardH(4), EPS);
-        assertEquals(1116, s.contentH);
+        assertEquals(1154, s.contentH);
 
         // row anchors and the slider span
-        assertEquals(172f, s.wifiRowY, EPS);
-        assertEquals(794f, s.kioskRowY, EPS);
-        assertEquals(998f, s.buildRowY, EPS);
-        assertEquals(1030f, s.verRowY, EPS);
-        assertEquals(1062f, s.updRowY, EPS);
-        assertEquals(305f, s.sliderCy, EPS);
+        assertEquals(210f, s.wifiRowY, EPS);
+        assertEquals(832f, s.kioskRowY, EPS);
+        assertEquals(1036f, s.buildRowY, EPS);
+        assertEquals(1068f, s.verRowY, EPS);
+        assertEquals(1100f, s.updRowY, EPS);
+        assertEquals(343f, s.sliderCy, EPS);
         // stub widths: «Яркость» 3.5 em, «87 %» 2.04 em, «Сохранить»
         // 4.5 em, «Тёмная»/«Светлая» 3/3.5 em, «1 мин» 2.42 em
         assertEquals(81.5f, s.sliderX, EPS);
@@ -318,23 +322,34 @@ public class SettingsSectionsTest {
         assertEquals(976f, auth.w, EPS);    // the full inner width
         assertEquals(34f, auth.h, EPS);
 
+        // QR provisioning pill (K13b): right-aligned under the secret
+        // slot; the stub measures «Сканировать QR» as 13*0.5 em + 1
+        // space = 6.8 em * fLabel 13 = 88.4, plus the 22 pill padding
+        // (u = uC = 1) -> w 110.4 at x = 24 + 976 - 110.4
+        SettingsSections.Rect4 scanQr =
+                s.rect(SettingsSections.ID_SCAN_QR);
+        assertEquals(889.6f, scanQr.x, EPS);
+        assertEquals(130f, scanQr.y, EPS);  // 88 + 34 + 8
+        assertEquals(110.4f, scanQr.w, EPS);
+        assertEquals(30f, scanQr.h, EPS);   // pillH
+
         // display card rows at their old single-line positions
-        // (theme 328, lang 366, win 404, soff 442, idle 480, idim 518,
-        // orient 556, draw 594, series 632, sides 670, safe 708 — all
-        // shifted +42 by the connection card's secret row)
+        // (theme 366, lang 404, win 442, soff 480, idle 518, idim 556,
+        // orient 594, draw 632, series 670, sides 708, safe 746 — all
+        // shifted +42 by the secret row and +38 by the QR pill row)
         SettingsSections.Rect4 dark =
                 s.rect(SettingsSections.ID_THEME_DARK);
         assertEquals(857f, dark.x, EPS);    // 1000 - 2*67.5 - 8
-        assertEquals(328f, dark.y, EPS);
+        assertEquals(366f, dark.y, EPS);
         assertEquals(67.5f, dark.w, EPS);
         assertEquals(30f, dark.h, EPS);
         assertEquals(932.5f,
                 s.rect(SettingsSections.ID_THEME_LIGHT).x, EPS);
-        assertEquals(442f,
+        assertEquals(480f,
                 s.rect(SettingsSections.ID_SOFF_0).y, EPS);
         assertEquals(700.7f,
                 s.rect(SettingsSections.ID_SOFF_0).x, EPS); // 1000-5*53.46-32
-        assertEquals(708f, s.rect(SettingsSections.ID_SAFE_0).y, EPS);
+        assertEquals(746f, s.rect(SettingsSections.ID_SAFE_0).y, EPS);
 
         // every labelled row stays single-line at the reference grid:
         // the resolved label centre equals what the old draw code

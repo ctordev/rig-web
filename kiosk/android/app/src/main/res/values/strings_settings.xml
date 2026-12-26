@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Settings-screen strings and the first-run URL dialog owned by
-     KioskActivity — the DEFAULT (English) dictionary (E-2, user decision
+<!-- Settings-screen strings, the first-run URL dialog owned by
+     KioskActivity and the QR provisioning screen strings (K13b) — the
+     DEFAULT (English) dictionary (E-2, user decision
      2026-12-21): values-ru/strings_settings.xml holds the Russian text of
-     every key here. Keys are prefixed settings_ so they never collide with
-     the dashboard strings.xml. The screen was redrawn 2026-12-20 in the
-     app canvas language. -->
+     every key here. Keys are prefixed settings_/scan_ so they never
+     collide with the dashboard strings.xml. The screen was redrawn
+     2026-12-20 in the app canvas language. -->
 <resources>
 
     <!-- Common dialog actions -->
@@ -32,6 +33,29 @@
     <string name="settings_auth_secret_hint">Device secret (stored on this device, used for rig mutations)</string>
     <string name="settings_auth_secret_invalid">The device secret cannot contain spaces</string>
     <string name="settings_auth_secret_saved">Device secret saved</string>
+
+    <!-- QR provisioning (K13b, user requirement 2026-12-26): the kiosk
+         scans the «Доступ» card QR (<origin>/#prov=<code>) and exchanges
+         the one-time code for its device secret (POST /api/auth/provision)
+         — the second way into the connection next to the manual fields,
+         which stay fully intact. The entry pill lives in the connection
+         section below; the scan screen (ui.ScanActivity) carries the
+         rest. The https rule is the security boundary: the secret must
+         never travel in clear, so an http payload is refused. -->
+    <string name="settings_scan_qr">Scan QR</string>
+    <string name="scan_title">QR provisioning</string>
+    <string name="scan_hint">Point the camera at the QR code from the «Access» card</string>
+    <string name="scan_exchanging">Exchanging the code…</string>
+    <string name="scan_success">Device connected</string>
+    <string name="scan_success_named">Device connected: %1$s</string>
+    <string name="scan_retry">Try again</string>
+    <string name="scan_permission_needed">Camera access is required to scan the QR code</string>
+    <string name="scan_camera_unavailable">Camera is unavailable on this device</string>
+    <string name="scan_error_scheme">The QR code must use https — the secret never travels over a clear connection</string>
+    <string name="scan_error_payload">This QR code is not a rig provisioning code</string>
+    <string name="scan_error_code_rejected">The code is invalid, expired or already used — create a new QR code in the «Access» card</string>
+    <string name="scan_error_rate_limited">Too many attempts — wait a minute and try again</string>
+    <string name="scan_error_failed">Provisioning failed: %1$s</string>
 
     <!-- Connection section -->
     <string name="settings_sec_connection">Connection</string>

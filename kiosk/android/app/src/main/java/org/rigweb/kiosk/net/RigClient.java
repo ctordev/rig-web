@@ -32,7 +32,8 @@ import javax.net.ssl.SSLSocketFactory;
 /**
  * The single HTTP client of the kiosk app: polls GET /api/kiosk/state on a
  * background thread with exponential backoff, fetches the model list and the
- * chart history on demand, and fires the power/model start/stop actions.
+ * chart history on demand, fires the power/model start/stop actions, and
+ * exchanges a scanned provisioning QR code for the device secret (K13b).
  *
  * Mutations run under the in-memory auth session ({@link AuthSession}):
  * the device secret from {@link Prefs} is exchanged once for the
@@ -86,6 +87,11 @@ public final class RigClient {
      *  milestone, API.md «Мутации под авторизацией»): the request body
      *  carries the device secret and is never logged. */
     private static final String LOGIN_PATH = "/api/auth/login";
+    /** The QR provisioning exchange (K13b, user requirement 2026-12-26):
+     *  the scanned «Доступ» QR carries the rig origin + a one-time code,
+     *  exchanged HERE for the new device account's secret. Both bodies
+     *  carry credentials and are NEVER logged (the login contract). */
+    private static final String PROVISION_PATH = "/api/auth/provision";
 
     private static final String USER_AGENT = "rigweb-kiosk/0.1";
     private static final int CONNECT_TIMEOUT_MS = 3000;
@@ -358,6 +364,33 @@ public final class RigClient {
         void onResult(boolean ok, int httpCode, String serverError);
     }
 
+    /**
+     * Result of the QR provisioning exchange (K13b). Unlike every other
+     * mutation this one runs WITHOUT the auth session: the kiosk has no
+     * secret yet — receiving it IS the point of the exchange — so the
+     * request carries only the one-time code and no cookie.
+     */
+    public interface ProvisionListener {
+        /**
+         * The code was exchanged (main thread): the new device-account
+         * secret plus the account name ("" when the answer carries
+         * none). The secret is the value the store keeps only its hash
+         * of — persist it through the same setters as the manual save
+         * and discard nothing else yet.
+         */
+        void onProvisioned(String secret, String name);
+
+        /**
+         * The exchange failed (main thread): httpCode (0 on network
+         * errors) plus a detail text safe to show — the server "error"
+         * field or an HTTP status fallback, NEVER the response body
+         * (a 2xx body carries the secret; an error body carries the
+         * failure text only). 404 = invalid/expired/used code, 429 =
+         * the per-IP rate limit.
+         */
+        void onProvisionFailed(int httpCode, String detail);
+    }
+
     // ------------------------------------------------------ mutation auth
 
     /** The mutation auth session (Auth + TLS milestone): the in-memory
@@ -391,6 +424,105 @@ public final class RigClient {
      *  again. */
     public void clearAuthSession() {
         auth.clear();
+    }
+
+    /**
+     * POST {base}/api/auth/provision {"code": ...} — the QR provisioning
+     * exchange (K13b, user requirement 2026-12-26). The base comes from
+     * the scanned QR and was validated by the caller: https origin only
+     * (net.ProvisionPayload — the secret must never travel in clear).
+     * The request goes through the SAME {@link #open} helper as every
+     * other rig connection, so the K12 {@link TlsSocketFactory} applies
+     * on the API 19 tablet; it carries NO session cookie (the kiosk has
+     * no session yet — this exchange is how it gets its first secret).
+     * Async on its own worker thread; the listener fires on the main
+     * thread; the worker catches Throwable like every other one (E-5
+     * F3) and neither body is ever logged.
+     */
+    public void provision(final String base, final String code,
+                          final ProvisionListener l) {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpResult r;
+                try {
+                    String body = "{}";
+                    try {
+                        JSONObject json = new JSONObject();
+                        json.put("code", code);
+                        body = json.toString();
+                    } catch (JSONException e) {
+                        // put(String, String) cannot fail on org.json;
+                        // the server answers 400 for the empty code
+                    }
+                    r = httpPost(base + PROVISION_PATH, body,
+                            MAX_BODY_CHARS_SMALL, null);
+                } catch (Throwable err) {
+                    Log.e(TAG, "provision worker failed", err);
+                    postProvisionFailed(l, 0, describe(err));
+                    return;
+                }
+                if (!r.isOk()) {
+                    postProvisionFailed(l, r.code, failureText(r));
+                    return;
+                }
+                String secret = null;
+                String name = "";
+                try {
+                    JSONObject o = new JSONObject(r.body);
+                    secret = o.optString("secret", "");
+                    if (o.has("name") && !o.isNull("name")) {
+                        name = String.valueOf(o.opt("name"));
+                    }
+                } catch (JSONException e) {
+                    // 2xx without a JSON body: no secret to hand over
+                }
+                if (secret == null || secret.length() == 0) {
+                    // the answer lied: 2xx without the secret is a
+                    // failed exchange, never a partial persist
+                    postProvisionFailed(l, r.code,
+                            "provision answer carried no secret");
+                    return;
+                }
+                postProvisioned(l, secret, name);
+            }
+        }, "rigclient-provision");
+        t.start();
+    }
+
+    private void postProvisioned(final ProvisionListener l,
+                                 final String secret, final String name) {
+        if (l == null) {
+            return;
+        }
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    l.onProvisioned(secret, name);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "ProvisionListener callback failed", e);
+                }
+            }
+        });
+    }
+
+    private void postProvisionFailed(final ProvisionListener l,
+                                     final int httpCode,
+                                     final String detail) {
+        if (l == null) {
+            return;
+        }
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    l.onProvisionFailed(httpCode, detail);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "ProvisionListener callback failed", e);
+                }
+            }
+        });
     }
 
     /** POST /api/power {"action": "reboot"|"shutdown"}. */

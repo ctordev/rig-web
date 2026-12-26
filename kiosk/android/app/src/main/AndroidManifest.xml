@@ -17,6 +17,18 @@
          gates installations behind this permission's one-time "install
          unknown apps" grant; older platforms ignore the declaration. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- QR provisioning (K13b, user requirement 2026-12-26): the scan
+         screen reads the «Доступ» card QR so the kiosk can provision
+         itself. Normal permission; API 23+ gates it behind a runtime
+         request (ui.ScanActivity asks when the screen opens), API
+         19-22 grant it at install. The camera is used ONLY while the
+         scan screen is open; frames are decoded in memory, nothing is
+         recorded or stored. required="false": the kiosk keeps working
+         on camera-less tablets — the scan screen then shows its
+         «camera unavailable» state. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera"
+        android:required="false" />
 
     <!-- Network security config (batch A3, plan 2026-12-25 §2.3): on API
          24+ it governs cleartext and trust anchors and the
@@ -69,6 +81,15 @@
 
         <activity
             android:name=".ui.StrataActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="false" />
+
+        <!-- QR provisioning scan screen (K13b): opened from the settings
+             connection card; requests the CAMERA permission at runtime
+             on API 23+ (none needed on API 19). -->
+        <activity
+            android:name=".ui.ScanActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:excludeFromRecents="true"
             android:exported="false" />

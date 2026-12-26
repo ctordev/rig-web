@@ -118,6 +118,11 @@ public class SettingsView extends FrameLayout
 
         void onOpenModels();
 
+        /** QR provisioning entry (K13b): the connection card's «Сканировать
+         *  QR» pill opens the scan screen — the second way into the
+         *  connection next to the manual URL/secret fields. */
+        void onScanQr();
+
         /** Update row pill (user decision 2026-12-23): manual check on
          *  the spot; the activity hands it to UpdateClient.manualCheck. */
         void onUpdateCheck();
@@ -287,6 +292,7 @@ public class SettingsView extends FrameLayout
         in.sThemeLight = ctx.getString(R.string.settings_theme_light_label);
         in.sSave = ctx.getString(R.string.settings_save);
         in.sOpenWifi = ctx.getString(R.string.settings_open_wifi);
+        in.sScanQr = ctx.getString(R.string.settings_scan_qr);
         in.sWin0 = ctx.getString(R.string.dash_win_1);
         in.sWin1 = ctx.getString(R.string.dash_win_5);
         in.sWin2 = ctx.getString(R.string.dash_win_15);
@@ -676,6 +682,10 @@ public class SettingsView extends FrameLayout
         // device secret slot (Auth + TLS milestone): drawn like the URL
         // slot; the EditText child carries its own hint text
         chrome.drawSlot(canvas, theme, SettingsSections.ID_AUTH_SECRET);
+        // QR provisioning pill (K13b): neutral tone like the open-Wi-Fi
+        // pill — it opens a screen, it saves nothing by itself
+        chrome.drawPill(canvas, theme, SettingsSections.ID_SCAN_QR,
+                in.sScanQr, theme.card2, theme.textDim);
         chrome.drawSlot(canvas, theme, SettingsSections.ID_POLL);
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);

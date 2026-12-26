@@ -113,7 +113,12 @@ public final class SettingsSections {
      *  secret the rig-web UI handed out once; never prefilled (hint
      *  only), saved by the same Save pill as the URL. */
     public static final int ID_AUTH_SECRET = 50;
-    public static final int ID_COUNT = 51;
+    /** QR provisioning entry (K13b, user requirement 2026-12-26): the
+     *  «Сканировать QR» pill under the device-secret slot — the second
+     *  way into the connection card next to the manual fields; opens
+     *  the scan screen (ui.ScanActivity). */
+    public static final int ID_SCAN_QR = 51;
+    public static final int ID_COUNT = 52;
 
     /** Checkmark prefix of an enabled side pill (the user asked for
      *  checkmarks); measured with the prefix so the pill widths stay
@@ -211,6 +216,9 @@ public final class SettingsSections {
         public CharSequence sSide3;
         public CharSequence sSave;
         public CharSequence sOpenWifi;
+        /** QR provisioning pill label (K13b): the connection card's
+         *  «Сканировать QR» entry next to the manual fields. */
+        public CharSequence sScanQr;
         /** Update row pill label (manual check + install). */
         public CharSequence sUpdateCheck;
         public CharSequence sKioskEnable;
@@ -383,6 +391,9 @@ public final class SettingsSections {
         pPillTx.setTextSize(fLabel);
         float saveW = pillWidth(pPillTx, in.sSave);
         float wifiOpenW = pillWidth(pPillTx, in.sOpenWifi);
+        // QR provisioning pill (K13b): measured with the other pills so
+        // the connection card's row fits at every scale
+        float scanQrW = pillWidth(pPillTx, in.sScanQr);
         float themeW = Math.max(pillWidth(pPillTx, in.sThemeDark),
                 pillWidth(pPillTx, in.sThemeLight));
         // language row (E-2): uniform pill width = the wider of the two
@@ -449,9 +460,11 @@ public final class SettingsSections {
 
         // ------------------------------------------------- connection card
         // rows: URL + Save pill, device secret slot (Auth + TLS milestone:
-        // third input, full width — password field, never prefilled), poll
-        // slot, Wi-Fi status row, open-Wi-Fi pill
+        // third input, full width — password field, never prefilled), QR
+        // provisioning pill (K13b: the scan-screen entry next to the
+        // manual fields), poll slot, Wi-Fi status row, open-Wi-Fi pill
         float h = pad + titleH + inputH + rowGap + inputH + rowGap
+                + pillH + rowGap
                 + inputH + rowGap + statusH + rowGap + pillH + pad;
         cardTop[n] = y;
         cardH[n] = h;
@@ -465,6 +478,10 @@ public final class SettingsSections {
         // value — see SettingsView)
         setRect(ID_AUTH_SECRET, x0, ry, innerW, inputH);
         ry += inputH + rowGap;
+        // QR provisioning pill (K13b): right-aligned under the secret
+        // slot, the same rhythm as the open-Wi-Fi pill below
+        setRect(ID_SCAN_QR, x0 + innerW - scanQrW, ry, scanQrW, pillH);
+        ry += pillH + rowGap;
         float pollSlotW = 110f * u;
         // the «мс» unit keeps its own gutter at the card edge so the slot
         // and the unit never clip against each other
