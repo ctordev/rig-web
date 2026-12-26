@@ -51,16 +51,17 @@ public final class CpuPanel {
     private float batCurX;
     private float batCurW;
     // auth chip column (K22 B): the right-most strip column, reserved
-    // only while the facade hands a label (the server answered
-    // enabled=true — web AuthChip semantics); the chip itself draws on
-    // the main thread over the baked strip (MonitorView.drawAuthChip),
-    // the panel owns only the reservation and the column geometry
+    // only while the facade shows the chip (the server answered
+    // enabled=true — web AuthChip semantics). K25 (user decision
+    // 2026-12-26: minimal): the chip is icon-only, so the column is
+    // the icon band alone — no label is measured. The chip itself
+    // draws on the main thread over the baked strip
+    // (MonitorView.drawAuthChip), the panel owns only the reservation
+    // and the column geometry
     private boolean authChipShown;
     private float authIconCx;
     private float authChipCy;
     private float authIconS;
-    private float authTextX;
-    private float authTextW;
     // the strip label, handed in with computeMetrics (string res read by
     // the facade once) and read by draw
     private String pCpuLabel;
@@ -96,18 +97,19 @@ public final class CpuPanel {
      * the freed space instead of leaving a hole. The facade re-runs the
      * layout when the source availability flips.
      *
-     * <p>The auth chip column (K22 B) follows the same conditional shape:
-     * {@code authChipLabel} null (server answered enabled=false or has
-     * not answered yet) reserves nothing; a label reserves the
-     * [icon][text] band at the very right and the load bar gives up that
-     * width. The chip itself is NOT drawn here — the baked body carries
-     * the strip only, MonitorView draws the chip over it on the main
-     * thread (the bake worker never sees the live auth state).
+     * <p>The auth chip column (K22 B, icon-only since K25) follows the
+     * same conditional shape: {@code authShown} false (server answered
+     * enabled=false or has not answered yet) reserves nothing; true
+     * reserves the [gap][icon] band at the very right and the load bar
+     * gives up that width. The chip itself is NOT drawn here — the
+     * baked body carries the strip only, MonitorView draws the chip
+     * over it on the main thread (the bake worker never sees the live
+     * auth state).
      */
     public void computeMetrics(PanelCtx ctx, float u, float fLabel,
                                float fTiny, float barH, float innerPad,
                                float cardR, float borderW, String lblCpu,
-                               boolean batCurrent, String authChipLabel) {
+                               boolean batCurrent, boolean authShown) {
         Paint pText = ctx.pText();
         this.fLabel = fLabel;
         this.fTiny = fTiny;
@@ -124,10 +126,9 @@ public final class CpuPanel {
         batValW = pText.measureText("100 %");
         pText.setTextSize(fTiny);
         batCurW = batCurrent ? pText.measureText("-2000 mA") : 0f;
-        // the auth chip label measures at the same tiny size as the
-        // current column (secondary info, not a stat value)
-        authChipShown = authChipLabel != null;
-        authTextW = authChipShown ? pText.measureText(authChipLabel) : 0f;
+        // the auth chip is icon-only (K25): nothing to measure at the
+        // tiny size — the reservation is the icon band alone
+        authChipShown = authShown;
         authIconS = Math.max(10f, 13f * u);
         float side = Math.max(6f, 10f * u);
         float mid = Math.max(10f, 16f * u);
@@ -140,13 +141,12 @@ public final class CpuPanel {
         cpuBarX = x;
         // the load bar flexes between the label and the fixed right groups;
         // the current column (gap + text) only counts while it is drawn
-        // and the auth chip column (gap + icon + gap + text) only while
-        // the facade has a label (K22 B)
+        // and the auth chip column (gap + icon) only while the chip shows
+        // (K22 B, icon-only since K25)
         float fixedRight = cpuValW + side + mid + tempBarW + side + tempValW
                 + mid + batBoltS + side + batBarW + side + batValW
                 + (batCurrent ? tight + batCurW : 0f)
-                + (authChipShown ? tight + authIconS + tight + authTextW
-                        : 0f);
+                + (authChipShown ? tight + authIconS : 0f);
         cpuBarW = Math.max(30f, (cpuX + cpuW - innerPad) - x - fixedRight);
         cpuValX = cpuBarX + cpuBarW + side;
         tempBarX = cpuValX + cpuValW + mid;
@@ -156,12 +156,12 @@ public final class CpuPanel {
         batValX = batBarX + batBarW + side;
         batCurX = batValX + batValW + tight;
         if (authChipShown) {
-            // icon first, label after — the web AuthChip reads
-            // [person][text]; the column ends at the card's inner edge
+            // icon-only chip (K25): the column is the gap + icon band
+            // at the very right — the icon centre rides the strip's
+            // centre line and the icon ends at the card's inner edge
             float iconX = batCurX + batCurW + tight;
             authIconCx = iconX + authIconS / 2f;
             authChipCy = cpuY + cpuH / 2f;
-            authTextX = iconX + authIconS + tight;
         }
     }
 
@@ -185,11 +185,6 @@ public final class CpuPanel {
     /** Chip icon size (the strip rhythm: max(10, 13u)). */
     public float authIconS() {
         return authIconS;
-    }
-
-    /** Chip label left edge (valid only while {@link #authChipShown()}). */
-    public float authTextX() {
-        return authTextX;
     }
 
     public void draw(Canvas canvas, PanelCtx ctx, Snapshot s, double load) {

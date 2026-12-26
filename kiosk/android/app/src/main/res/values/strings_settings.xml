@@ -45,11 +45,10 @@
 
     <!-- K22 auth surfaces (user requirement 2026-12-26): the settings
          «Режим» row mirrors the web AuthChip — the polled
-         GET /api/auth/status state in the kind's color (AuthModeModel) —
-         and the dashboard chip names the signed-in device. The two
-         dash_ keys live in this dictionary per the batch instruction
-         (R.string is app-wide); their keys keep the dash_ dashboard
-         prefix. settings_conn_changed is the transient hint a
+         GET /api/auth/status state in the kind's color (AuthModeModel).
+         The dashboard chip is icon-only (K25, user decision
+         2026-12-26: minimal, no text label), so it carries no string
+         here. settings_conn_changed is the transient hint a
          successful QR scan leaves for the next Settings visit, spent
          by the first Save (PendingConnChange). -->
     <string name="settings_conn_changed">Connection changed — press Save</string>
@@ -59,8 +58,6 @@
     <string name="settings_auth_mode_no_secret">secret not set — mutations require sign-in</string>
     <string name="settings_auth_mode_off">server without authorization</string>
     <string name="settings_auth_mode_unknown">authorization mode unknown</string>
-    <string name="dash_auth_signed_in">signed in as %1$s</string>
-    <string name="dash_auth_not_signed_in">not signed in</string>
 
     <!-- QR provisioning (K13b, user requirement 2026-12-26): the kiosk
          scans the «Доступ» card QR (<origin>/#prov=<code>) and exchanges

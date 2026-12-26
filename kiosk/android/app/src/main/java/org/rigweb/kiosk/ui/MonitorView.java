@@ -770,16 +770,14 @@ public class MonitorView extends View implements PanelCtx {
     // K22 B: the auth chip column of the ЦП strip — reserved only while
     // the server answers enabled=true (web AuthChip semantics: hidden
     // when disabled or unknown); the flip re-computes the layout like
-    // the battery column above. The cached label rebuilds only when the
-    // polled state or the language changes, never per frame; the chip
-    // itself draws on the main thread over the baked strip
-    // (drawAuthChip), the bake worker never sees the live auth state.
+    // the battery column above. K25 (user decision 2026-12-26:
+    // minimal): the chip is icon-only — the scalars drive the column
+    // reservation (authChipActive) and the icon color (authChipAuthed),
+    // no label is cached. The chip draws on the main thread over the
+    // baked strip (drawAuthChip), the bake worker never sees the live
+    // auth state.
     private boolean authChipActive;
     private boolean authChipAuthed;
-    private String authChipName;
-    private String authChipLabel;
-    private String authSignedInTpl;
-    private String strAuthNotSignedIn;
 
     // main area rows
     private float mainW;
@@ -1360,11 +1358,6 @@ public class MonitorView extends View implements PanelCtx {
         strBannerNoConn = context.getString(R.string.banner_no_connection);
         strBannerStale = context.getString(R.string.banner_stale);
         lblCpu = context.getString(R.string.dash_cpu);
-        // K22 B: the auth chip strings (the batch keeps every new string
-        // in strings_settings.xml; the keys keep the dash_ prefix)
-        authSignedInTpl = context.getString(R.string.dash_auth_signed_in);
-        strAuthNotSignedIn =
-                context.getString(R.string.dash_auth_not_signed_in);
         lblStrataSpeed = context.getString(R.string.dash_strata_speed);
         lblGpu = context.getString(R.string.lbl_gpu);
         lblRamNet = context.getString(R.string.dash_ram_net);
@@ -1641,12 +1634,9 @@ public class MonitorView extends View implements PanelCtx {
         badgeProcsShown = -1;
         badgeSwapVal = Double.NaN;
         badgeTotalGib = Double.NaN;
-        // the cached auth chip label was formatted in the old language:
-        // invalidate the change keys so refreshAuthChip rebuilds it in
-        // the new one (the computeLayout below picks the new width up)
-        authChipActive = false;
-        authChipName = null;
-        refreshAuthChip();
+        // no auth chip cache to invalidate: the chip is icon-only
+        // (K25), its column geometry carries no language-dependent
+        // text (the computeLayout at the end re-resolves everything)
         if (snapshot != null) {
             refreshStatus(snapshot);
             refreshSpeedBadge(snapshot);
@@ -2326,7 +2316,7 @@ public class MonitorView extends View implements PanelCtx {
         }
         cpuPanel.computeMetrics(this, u, fLabel, fTiny, barH, innerPad,
                 cardR, borderW, lblCpu, battery.hasCurrent(),
-                authChipActive ? authChipLabel : null);
+                authChipActive);
         speedPanel.compute(this, spdX, spdY, spdW, spdH, innerPad, fLabel,
                 fTiny, fLegend, u, chartLegPad, axisGutterW, cardR,
                 borderW);
@@ -2488,9 +2478,10 @@ public class MonitorView extends View implements PanelCtx {
             computeLayout(getWidth(), getHeight());
         }
         // K22 B: the auth chip column — the same flip pattern as the
-        // current column above; the label rebuilds only on a state or
-        // language change (refreshAuthChip keeps the per-frame cost at
-        // three volatile reads)
+        // current column above; the chip is icon-only (K25), so the
+        // flip only carries the reservation and the icon color
+        // (refreshAuthChip keeps the per-frame cost at one snapshot
+        // read plus a compare)
         if (refreshAuthChip()) {
             computeLayout(getWidth(), getHeight());
         }
@@ -2588,8 +2579,8 @@ public class MonitorView extends View implements PanelCtx {
         }
         // K22 B: the auth chip draws over the strip on the main thread
         // only — the baked body carries the reserved column, not the
-        // chip itself (one icon + one cached string per frame, zero
-        // allocations); both paths above leave the column empty
+        // chip itself (one icon per frame, zero allocations); both
+        // paths above leave the column empty
         if (cpuPanel.authChipShown()) {
             drawAuthChip(canvas);
         }
@@ -2616,61 +2607,38 @@ public class MonitorView extends View implements PanelCtx {
     }
 
     /**
-     * K22 B: rebuilds the cached auth chip label from the polled state
-     * (AuthStatus — one volatile read of an immutable snapshot). Runs
-     * from onDraw every frame, so the per-frame cost stays at the read
-     * plus at most one string compare; the label itself (and its
-     * String.format) rebuilds ONLY when the state or the language
-     * changed. Returns true when the strip reservation must flip — the
-     * caller re-runs computeLayout, exactly like the battery current
-     * column flip above.
+     * K22 B: reads the polled auth state (AuthStatus — one volatile
+     * read of an immutable snapshot) and keeps the two chip scalars in
+     * sync: the column reservation (enabled) and the icon color
+     * (authed). K25: the chip is icon-only, so no label or device
+     * name is cached — a name change alone flips nothing visible.
+     * Runs from onDraw every frame, so the per-frame cost stays at the
+     * read plus one compare. Returns true when the strip reservation
+     * must flip — the caller re-runs computeLayout, exactly like the
+     * battery current column flip above.
      */
     private boolean refreshAuthChip() {
         AuthStatus.State st = AuthStatus.get();
         boolean enabled = AuthModeModel.chipVisible(st.known, st.enabled);
-        String name = st.name;
-        if (enabled == authChipActive && st.authed == authChipAuthed
-                && (name == null ? authChipName == null
-                        : name.equals(authChipName))) {
+        if (enabled == authChipActive && st.authed == authChipAuthed) {
             return false;
         }
         authChipActive = enabled;
         authChipAuthed = st.authed;
-        authChipName = name;
-        authChipLabel = null;
-        if (enabled) {
-            authChipLabel = st.authed
-                    ? String.format(authSignedInTpl, chipName(name))
-                    : strAuthNotSignedIn;
-        }
         return true;
     }
 
-    /** Caps the device name in the chip label: the strip column is
-     *  bounded and a pathological name must not squeeze the load bar
-     *  away (the reservation measures the capped label). */
-    private static String chipName(String name) {
-        if (name == null) {
-            return "";
-        }
-        return name.length() <= 18 ? name : name.substring(0, 18) + "…";
-    }
-
-    /** K22 B: the person chip at the ЦП strip's right edge — icon +
-     *  cached label in the state color (accent while the session is
-     *  live, warn otherwise; web AuthChip semantics). The geometry
-     *  comes from the panel's reserved column
-     *  (CpuPanel.computeMetrics/accessors); the draw never re-measures. */
+    /** K22 B: the person chip at the ЦП strip's right edge — icon-only
+     *  (K25, user decision 2026-12-26: minimal, no text label) in the
+     *  state color (accent while the session is live, warn otherwise;
+     *  web AuthChip semantics). The geometry comes from the panel's
+     *  reserved column (CpuPanel.computeMetrics/accessors); the draw
+     *  never re-measures. */
     private void drawAuthChip(Canvas canvas) {
         int col = authChipAuthed ? theme.accent : theme.warn;
-        float cy = cpuPanel.authChipCy();
         pText.setColor(col);
-        pText.setTextSize(fTiny);
-        pText.setTypeface(ScreenFonts.regular());
-        Draw.iconPerson(canvas, pText, cpuPanel.authIconCx(), cy,
-                cpuPanel.authIconS());
-        Draw.text(canvas, pText, authChipLabel, cpuPanel.authTextX(),
-                Draw.baseline(pText, cy));
+        Draw.iconPerson(canvas, pText, cpuPanel.authIconCx(),
+                cpuPanel.authChipCy(), cpuPanel.authIconS());
     }
 
     /** The banner card (no connection / stale data). The decision comes
