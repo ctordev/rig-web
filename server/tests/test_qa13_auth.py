@@ -3,13 +3,15 @@
 
 Covers the frozen decisions of the plan: the deny-by-default middleware
 (every mutation route, the protected GET prefix and every WebSocket handshake
-need a session cookie, except the three named exemptions), the admin token
-bootstrap without auth.json, the one-time pair codes with their 60 s TTL,
-instant device revocation, the login/pair rate limit (the 11th failure in a
-minute IS the 429), the 0600 hashes-only store and the backward-compatible
-disabled state. Plus the route-guard test: it walks app.routes and pins that
-every mutation route is middleware-protected or in the named exempt list —
-a new dangerous route can never pass unnoticed.
+need a session cookie, except the named exemptions), the admin token
+bootstrap without auth.json, the one-time pair codes with their 60 s TTL, the
+kiosk provision codes with their 10 min TTL (2026-12-26 requirement: the
+access-card QR feeds the kiosk app, the code exchanges for the account
+secret once), instant device revocation, the login/pair rate limit (the 11th
+failure in a minute IS the 429), the 0600 hashes-only store and the
+backward-compatible disabled state. Plus the route-guard test: it walks
+app.routes and pins that every mutation route is middleware-protected or in
+the named exempt list — a new dangerous route can never pass unnoticed.
 
 Everything runs in-process against the real middleware stack (the qa12
 pattern); the store lives in the throwaway DATA_DIR of _bootstrap.
@@ -17,6 +19,7 @@ pattern); the store lives in the throwaway DATA_DIR of _bootstrap.
 import json
 import os
 import stat
+import time
 import unittest
 from unittest import mock
 
@@ -71,13 +74,15 @@ BODY_FOR = {
 
 class AuthCase(unittest.TestCase):
     """A clean authorization state per test: no store, empty in-memory pair
-    codes and failure counters, admin token unset unless the test sets it."""
+    and provision codes and failure counters, admin token unset unless the
+    test sets it."""
 
     def setUp(self):
         self.store = auth.auth_path()
         if self.store.exists():
             self.store.unlink()
         auth._PAIR_CODES.clear()
+        auth._PROVISION_CODES.clear()
         auth._FAILURES.clear()
 
     def tearDown(self):
@@ -173,6 +178,7 @@ class DisabledTests(AuthCase):
     def test_auth_routes_answer_404_when_disabled(self):
         for method, path in (("POST", "/api/auth/login"),
                              ("POST", "/api/auth/pair"),
+                             ("POST", "/api/auth/provision"),
                              ("POST", "/api/auth/logout"),
                              ("GET", "/api/auth/tokens"),
                              ("POST", "/api/auth/tokens"),
@@ -395,6 +401,136 @@ class PairCodeTests(AuthCase):
         self.assertEqual(status, 401)
 
 
+# ------------------------------------------------- provision codes (kiosk)
+class ProvisionCodeTests(AuthCase):
+    """Kiosk provisioning codes (requirement 2026-12-26): minted together
+    with the pair code at account creation, TTL 10 min, one-time exchange
+    for the account secret — the QR the kiosk app scans never carries the
+    secret itself."""
+
+    def test_code_minted_at_creation_with_the_ten_minute_ttl(self):
+        self.use_admin()
+        _s, headers, _b = self.login(ADMIN)
+        admin_cookie = self.cookie_of(headers)
+        status, _h, body = self.post("/api/auth/tokens", cookie=admin_cookie,
+                                     payload={"name": "kiosk"})
+        self.assertEqual(status, 200)
+        created = json.loads(body)
+        code = created["provision_code"]
+        self.assertIsInstance(code, str)
+        self.assertTrue(code)
+        # a distinct code from the pair one (both minted at creation)
+        self.assertNotEqual(code, created["pair_url"].split("#pair=", 1)[1])
+        entry = auth._PROVISION_CODES.get(code)
+        self.assertIsNotNone(entry)  # the in-memory store carries it ...
+        self.assertEqual(entry["account_id"], created["token"]["id"])
+        self.assertEqual(entry["secret"], created["secret"])
+        # ... with the 10-minute TTL: the user walks to the kiosk to scan,
+        # so a pair code's 60 s would be too tight
+        self.assertEqual(auth.PROVISION_TTL_SEC, 600.0)
+        self.assertAlmostEqual(entry["expires"] - time.monotonic(), 600.0,
+                               delta=5.0)
+        # the store file stays hashes-only: neither code nor secret in it
+        raw = self.store.read_text(encoding="utf-8")
+        self.assertNotIn(code, raw)
+        self.assertNotIn(created["secret"], raw)
+
+    def test_provision_flow_end_to_end(self):
+        self.use_admin()
+        _s, headers, _b = self.login(ADMIN)
+        admin_cookie = self.cookie_of(headers)
+        status, _h, body = self.post("/api/auth/tokens", cookie=admin_cookie,
+                                     payload={"name": "kiosk"})
+        self.assertEqual(status, 200)
+        created = json.loads(body)
+        # the exchange needs nothing but the code: no session cookie exists
+        # on the kiosk side (the route is a named exemption)
+        status, _h, body = self.post("/api/auth/provision",
+                                     payload={"code": created["provision_code"]})
+        self.assertEqual(status, 200, body)
+        # the answer carries the account secret exactly once — the same
+        # value the creation answer carried (the store keeps only its hash)
+        self.assertEqual(json.loads(body),
+                         {"secret": created["secret"], "name": "kiosk"})
+        # one-time: a second exchange with the same code fails
+        status, _h, body = self.post("/api/auth/provision",
+                                     payload={"code": created["provision_code"]})
+        self.assertEqual(status, 404, body)
+        self.assertEqual(json.loads(body),
+                         {"ok": False,
+                          "error": "invalid or expired provision code"})
+
+    def test_expired_and_unknown_codes_are_404(self):
+        self.use_admin()
+        account, secret = auth.create_account("kiosk")
+        expired = auth.issue_provision_code(account["id"], secret, ttl=-1.0)
+        status, _h, body = self.post("/api/auth/provision",
+                                     payload={"code": expired})
+        self.assertEqual(status, 404, body)
+        status, _h, body = self.post("/api/auth/provision",
+                                     payload={"code": "never-issued"})
+        self.assertEqual(status, 404, body)
+        status, _h, _body = self.post("/api/auth/provision", payload={})
+        self.assertEqual(status, 400)  # missing code: a 400, not a failure
+
+    def test_code_never_reaches_the_logs(self):
+        # acceptance: the provision code stays out of the server logs at
+        # BOTH ends — the create audit line and the exchange audit line
+        self.use_admin()
+        _s, headers, _body = self.login(ADMIN)
+        admin_cookie = self.cookie_of(headers)
+        with self.assertLogs("rig-web.app", level="INFO") as captured:
+            status, _h, body = self.post("/api/auth/tokens",
+                                         cookie=admin_cookie,
+                                         payload={"name": "kiosk"})
+            self.assertEqual(status, 200)
+            created = json.loads(body)
+            status, _h2, _body2 = self.post(
+                "/api/auth/provision",
+                payload={"code": created["provision_code"]})
+            self.assertEqual(status, 200)
+        text = "\n".join(captured.output)
+        self.assertNotIn(created["provision_code"], text)
+        self.assertNotIn(created["secret"], text)
+
+    def test_revoked_account_provision_codes_die_too(self):
+        self.use_admin()
+        account, secret = auth.create_account("kiosk")
+        code = auth.issue_provision_code(account["id"], secret)
+        auth.revoke_account(account["id"])
+        status, _h, _body = self.post("/api/auth/provision",
+                                      payload={"code": code})
+        self.assertEqual(status, 404)
+
+    def test_code_stays_out_of_every_other_response(self):
+        # the creation answer is the ONE place the code may appear; the
+        # exchange answer carries the secret instead, and no other response
+        # (the device list, the pair exchange, a login) repeats either
+        self.use_admin()
+        _s, headers, _b = self.login(ADMIN)
+        admin_cookie = self.cookie_of(headers)
+        status, _h, body = self.post("/api/auth/tokens", cookie=admin_cookie,
+                                     payload={"name": "kiosk"})
+        self.assertEqual(status, 200)
+        created = json.loads(body)
+        code = created["provision_code"]
+        self.assertIn(code, body.decode())  # the create answer: yes ...
+        status, _h, body = self.get("/api/auth/tokens", cookie=admin_cookie)
+        self.assertEqual(status, 200)
+        self.assertNotIn(code, body.decode())  # the device list: no
+        status, _h, body = self.post("/api/auth/provision",
+                                     payload={"code": code})
+        self.assertEqual(status, 200)
+        self.assertNotIn(code, body.decode())  # the exchange answer: no ...
+        self.assertIn(created["secret"], body.decode())  # ... the secret: yes
+        pair_code = created["pair_url"].split("#pair=", 1)[1]
+        status, _h, body = self.post("/api/auth/pair",
+                                     payload={"code": pair_code})
+        self.assertEqual(status, 200)
+        self.assertNotIn(code, body.decode())  # the pair exchange: no
+        self.assertNotIn(pair_code, body.decode())
+
+
 # ------------------------------------------------- device administration
 class DeviceAdminTests(AuthCase):
     """The token list, instant revocation and the store shape."""
@@ -513,6 +649,18 @@ class RateLimitTests(AuthCase):
                                      payload={"code": "bad"}, peer=self.IP)
         self.assertEqual(status, 429, body)
 
+    def test_provision_rate_limit(self):
+        # same protection as pair: the failures count per IP and the 11th
+        # answers 429 (an unknown code answers 404 on the provision endpoint)
+        self.use_admin()
+        for _ in range(10):
+            status, _h, _b = self.post("/api/auth/provision",
+                                       payload={"code": "bad"}, peer=self.IP)
+            self.assertEqual(status, 404)
+        status, _h, body = self.post("/api/auth/provision",
+                                     payload={"code": "bad"}, peer=self.IP)
+        self.assertEqual(status, 429, body)
+
     def test_success_clears_the_counter(self):
         self.use_admin()
         for _ in range(5):
@@ -532,9 +680,10 @@ class ExemptAndGuardTests(AuthCase):
     def test_exempt_list_is_pinned(self):
         self.assertEqual(
             middleware.AUTH_EXEMPT_PATHS,
-            frozenset({"/api/auth/login",   # the credential IS the body
-                       "/api/auth/pair",    # the pair code IS the credential
-                       "/ws/log"}))         # read-only engine log stream
+            frozenset({"/api/auth/login",     # the credential IS the body
+                       "/api/auth/pair",      # the pair code IS the credential
+                       "/api/auth/provision",  # the provision code IS the credential
+                       "/ws/log"}))           # read-only engine log stream
         self.assertEqual(middleware.AUTH_PROTECTED_GET_PREFIXES,
                          ("/api/auth/tokens",))
 
@@ -546,6 +695,7 @@ class ExemptAndGuardTests(AuthCase):
         self.assertTrue(f("/ws/term"))                    # WS: deny by default
         self.assertFalse(f("/api/auth/login", "POST"))
         self.assertFalse(f("/api/auth/pair", "POST"))
+        self.assertFalse(f("/api/auth/provision", "POST"))
         self.assertFalse(f("/ws/log"))
         self.assertFalse(f("/api/state", "GET"))
         self.assertFalse(f("/api/state", "HEAD"))
@@ -590,11 +740,12 @@ class ExemptAndGuardTests(AuthCase):
         self.assertIn(("POST", "/api/stats/reset"), protected)
         self.assertIn(("DELETE", "/api/auth/tokens/{token_id}"), protected)
         self.assertIn(("WS", "/ws/term"), protected)
-        # the exempt entries are exactly the three frozen ones, and each one
+        # the exempt entries are exactly the frozen ones, and each one
         # maps to a real route — nothing stale, nothing extra
         self.assertEqual(set(exempt), {
             ("POST", "/api/auth/login"),
             ("POST", "/api/auth/pair"),
+            ("POST", "/api/auth/provision"),
             ("WS", "/ws/log")})
 
 

@@ -1,14 +1,16 @@
 """Device-token authorization for the dangerous operations (plan 2026-12-25).
 
 Model (user decision, frozen): named device tokens (individually revocable),
-QR login through one-time pair codes (TTL 60 s) for phones, and one emergency
-admin token via ``RIG_WEB_AUTH_ADMIN_TOKEN``. The session cookie carries the
-account secret itself — a stateless check against the stored hash list — so a
-session survives restarts and deploys; revoking a device kills its cookie at
-once. Secrets are stored only as sha256 hashes in ``<DATA_DIR>/auth.json``
-(0600, rsync-excluded: the store survives every deploy). With neither an
-admin token in the environment nor an auth.json file, authorization is
-DISABLED and the app behaves exactly as before (backward compatibility).
+QR login through one-time pair codes (TTL 60 s) for phones, kiosk
+provisioning through one-time provision codes (TTL 10 min, exchanged for the
+account secret by the kiosk app), and one emergency admin token via
+``RIG_WEB_AUTH_ADMIN_TOKEN``. The session cookie carries the account secret
+itself — a stateless check against the stored hash list — so a session
+survives restarts and deploys; revoking a device kills its cookie at once.
+Secrets are stored only as sha256 hashes in ``<DATA_DIR>/auth.json`` (0600,
+rsync-excluded: the store survives every deploy). With neither an admin token
+in the environment nor an auth.json file, authorization is DISABLED and the
+app behaves exactly as before (backward compatibility).
 
 The deny-by-default enforcement lives in the RequireAuth middleware
 (server/middleware.py); this module is the storage and the credential
@@ -43,6 +45,13 @@ ADMIN_NAME = "admin"
 # login would.
 PAIR_TTL_SEC = 60.0
 
+# Provision codes (kiosk provisioning): one-time, in memory, TTL 10 MINUTES.
+# The kiosk app scans the access-card QR and exchanges the code for its
+# secret (POST /api/auth/provision); the QR itself never carries the secret.
+# The TTL is far longer than a pair code's 60 s on purpose: the user walks to
+# the kiosk to scan it, and 60 s is too tight for that walk.
+PROVISION_TTL_SEC = 600.0
+
 # Login/pair rate limit: more than this many failures per window per IP ->
 # 429 with a block of this many seconds.
 RATE_WINDOW_SEC = 60.0
@@ -52,6 +61,8 @@ RATE_BLOCK_SEC = 60.0
 _LOCK = threading.Lock()
 # {code: {"account_id": str, "secret": str, "expires": float}}
 _PAIR_CODES: dict[str, dict] = {}
+# same shape as _PAIR_CODES; the two stores never share entries
+_PROVISION_CODES: dict[str, dict] = {}
 # {ip: {"hits": [float], "blocked_until": float}}
 _FAILURES: dict[str, dict] = {}
 _corrupt_warned = False
@@ -172,10 +183,14 @@ def revoke_account(account_id: str) -> bool:
             return False
         del data["accounts"][account_id]
         _save_locked(data)
-        # pair codes issued for the revoked account must not exchange either
+        # pair/provision codes issued for the revoked account must not
+        # exchange either
         for code in [c for c, e in _PAIR_CODES.items()
                      if e.get("account_id") == account_id]:
             del _PAIR_CODES[code]
+        for code in [c for c, e in _PROVISION_CODES.items()
+                     if e.get("account_id") == account_id]:
+            del _PROVISION_CODES[code]
         return True
 
 
@@ -252,6 +267,38 @@ def consume_pair_code(code: str) -> dict | None:
 def _purge_pair_codes(now: float) -> None:
     for code in [c for c, e in _PAIR_CODES.items() if e["expires"] <= now]:
         del _PAIR_CODES[code]
+
+
+# --------------------------------------------------------- provision codes
+def issue_provision_code(account_id: str, secret: str,
+                         ttl: float = PROVISION_TTL_SEC) -> str:
+    """A one-time kiosk provision code for a freshly created account (TTL
+    10 min — the user walks to the kiosk to scan the QR). High-entropy
+    random; the code itself is never logged and never persisted."""
+    code = secrets.token_urlsafe(18)
+    with _LOCK:
+        _purge_provision_codes(time.monotonic())
+        _PROVISION_CODES[code] = {"account_id": account_id, "secret": secret,
+                                  "expires": time.monotonic() + ttl}
+    return code
+
+
+def consume_provision_code(code: str) -> dict | None:
+    """Pop a provision code: None when unknown or expired. One-time by
+    contract — a second exchange with the same code fails."""
+    if not code:
+        return None
+    with _LOCK:
+        _purge_provision_codes(time.monotonic())
+        entry = _PROVISION_CODES.pop(code, None)
+    if entry is None or entry["expires"] <= time.monotonic():
+        return None
+    return entry
+
+
+def _purge_provision_codes(now: float) -> None:
+    for code in [c for c, e in _PROVISION_CODES.items() if e["expires"] <= now]:
+        del _PROVISION_CODES[code]
 
 
 # ------------------------------------------------------------- rate limit

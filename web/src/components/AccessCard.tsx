@@ -1,14 +1,21 @@
 // «Доступ» card (Settings tab): the device-token registry behind the auth
-// plan — list with created / last-activity stamps, add-device (the secret
-// and the pair QR appear ONCE), two-click revoke. Row anatomy follows the
-// settings tab's single-column rows (Card + settings-rows + Badge).
-// Renders NOTHING while authorization is disabled: the card exists only
-// where the rig answers enabled:true.
+// plan — list with created / last-activity stamps, add-device (the secret,
+// the kiosk provisioning QR and the phone pair link appear ONCE), two-click
+// revoke. Row anatomy follows the settings tab's single-column rows (Card +
+// settings-rows + Badge). The QR encodes the provisioning URL (origin +
+// one-time provision code) for the kiosk app; the pair link stays a
+// copyable text row for phone web login. Renders NOTHING while authorization
+// is disabled: the card exists only where the rig answers enabled:true.
 
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { errorText, listTokens, usePoll, createToken, revokeToken } from "../api";
-import { formatDeviceTime, type AuthToken, type AuthTokenCreated } from "../api";
+import {
+  formatDeviceTime,
+  provisionUrl,
+  type AuthToken,
+  type AuthTokenCreated,
+} from "../api";
 import { authUiEnabled, useAuthStatus } from "../authStatus";
 import { t, tPlural, useLang } from "../i18n";
 import { Badge, Card, EmptyState } from "./ui";
@@ -58,7 +65,8 @@ function AccessPanel() {
   const [err, setErr] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const [adding, setAdding] = useState(false);
-  // the just-created token: the ONLY place its secret and pair URL exist
+  // the just-created token: the ONLY place its secret, provision code and
+  // pair URL exist
   const [created, setCreated] = useState<AuthTokenCreated | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [copied, setCopied] = useState<"secret" | "pair" | null>(null);
@@ -90,15 +98,20 @@ function AccessPanel() {
     immediate: false,
   });
 
-  // the pair QR renders once per created token; a failed render leaves the
-  // copy-link fallback (the hint next to it explains both)
+  // the provisioning QR renders once per created token: the rig base URL the
+  // user sees plus the one-time provision code (never the secret) — the
+  // kiosk app scans it and exchanges the code for its own secret; a failed
+  // render leaves the copy-link fallback (the hints next to it explain both)
   useEffect(() => {
     if (created === null) {
       setQr(null);
       return;
     }
     let disposed = false;
-    QRCode.toDataURL(created.pair_url, { margin: 1, width: 232, errorCorrectionLevel: "M" })
+    QRCode.toDataURL(
+      provisionUrl(window.location.origin, created.provision_code),
+      { margin: 1, width: 232, errorCorrectionLevel: "M" },
+    )
       .then((url) => {
         if (!disposed) setQr(url);
       })
@@ -198,7 +211,7 @@ function AccessPanel() {
         })}
       </div>
 
-      {/* the just-created token: secret + QR + pair link, shown ONCE */}
+      {/* the just-created token: secret + kiosk QR + phone pair link, shown ONCE */}
       {created !== null && (
         <div className="settings-row access-created">
           <div className="access-created-title">
@@ -231,6 +244,7 @@ function AccessPanel() {
             )}
             <div className="access-qr-side">
               <div className="hint">{t("access.qrHint")}</div>
+              {/* the pair link stays a text row: the phone web login opens it */}
               <div className="access-pair-row">
                 <code className="access-pair-url mono">{created.pair_url}</code>
                 <button
@@ -241,6 +255,7 @@ function AccessPanel() {
                   {copied === "pair" ? t("access.copied") : t("access.copyPair")}
                 </button>
               </div>
+              <div className="hint">{t("access.pairHint")}</div>
             </div>
           </div>
           <div>
@@ -251,7 +266,7 @@ function AccessPanel() {
         </div>
       )}
 
-      {/* add-device row: name in, secret + QR out */}
+      {/* add-device row: name in, secret + kiosk QR + pair link out */}
       <div className="settings-row access-add">
         <div className="access-add-form">
           <input

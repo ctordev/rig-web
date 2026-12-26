@@ -1032,13 +1032,14 @@ def api_vpn_action(req: VpnAction, request: Request = None):
 
 # --------------------------------------------------------------- authorization
 # Device-token authorization for the dangerous operations (plan 2026-12-25,
-# sections 2-3). The storage, the session model, the pair codes and the rate
-# limiting live in server/auth.py; these are the thin handlers. The actual
-# protection of the dangerous routes is the deny-by-default RequireAuth
-# middleware — NOT a Depends on every route. Login bodies are read by hand
-# like api_stats_reset: a pydantic body would answer 422 in its own shape,
-# breaking the {ok:false, error} convention. Secrets (tokens, device secrets,
-# pair codes) are never logged.
+# sections 2-3). The storage, the session model, the pair codes, the kiosk
+# provision codes and the rate limiting live in server/auth.py; these are the
+# thin handlers. The actual protection of the dangerous routes is the
+# deny-by-default RequireAuth middleware — NOT a Depends on every route.
+# Login bodies are read by hand like api_stats_reset: a pydantic body would
+# answer 422 in its own shape, breaking the {ok:false, error} convention.
+# Secrets (tokens, device secrets, pair codes, provision codes) are never
+# logged.
 _AUTH_MAX_NAME_LEN = 64
 
 
@@ -1192,6 +1193,53 @@ async def api_auth_pair(request: Request):
     return resp
 
 
+@api.post("/api/auth/provision")
+async def api_auth_provision(request: Request):
+    """Exchange a one-time kiosk provision code (TTL 10 min) for the new
+    device account's secret: the kiosk app scans the access-card QR (base URL
+    + code, never the secret) and configures itself without manual typing.
+    The secret is answered HERE exactly once — the same value the create
+    response carried, the store keeps only its hash. >10 failures per minute
+    per IP -> 429, like login/pair."""
+    if not auth.enabled():
+        return _auth_disabled()
+    ip = _client_ip(request)
+    if auth.rate_limited(ip):
+        return JSONResponse(
+            {"ok": False, "error": "too many failed attempts — try again later"},
+            status_code=429)
+    payload, err = await _auth_json_body(request)
+    if err is not None:
+        return err
+    code = payload.get("code")
+    if not isinstance(code, str) or not code:
+        return JSONResponse({"ok": False,
+                             "error": "code must be a non-empty string"},
+                            status_code=400)
+    entry = auth.consume_provision_code(code)
+    account = (auth.get_account(entry["account_id"])
+               if entry is not None else None)
+    if account is None:
+        # unknown, expired, consumed (one-time) or revoked between issue and
+        # exchange; the failure counts against the per-IP limit like the pair
+        # endpoint's, and the one that crosses it answers 429 itself
+        auth.record_failure(ip)
+        blocked = auth.rate_limited(ip)
+        _log.info("audit: provision failed from %s%s", ip,
+                  " (blocked)" if blocked else "")
+        if blocked:
+            return JSONResponse(
+                {"ok": False,
+                 "error": "too many failed attempts — try again later"},
+                status_code=429)
+        return JSONResponse({"ok": False,
+                             "error": "invalid or expired provision code"},
+                            status_code=404)
+    auth.clear_failures(ip)
+    _log.info("audit: provision name=%s from %s", account["name"], ip)
+    return {"secret": entry["secret"], "name": account["name"]}
+
+
 @api.post("/api/auth/logout")
 async def api_auth_logout(request: Request):
     """Kill the session cookie. Protected like every other mutation: without
@@ -1233,7 +1281,8 @@ def api_auth_tokens():
 @api.post("/api/auth/tokens")
 async def api_auth_token_create(request: Request):
     """Create a device account: the secret is returned ONCE, together with
-    the pair_url (QR target, one-time code, TTL 60 s)."""
+    the pair_url (QR target, one-time code, TTL 60 s) and the provision_code
+    (kiosk provisioning, one-time code, TTL 10 min)."""
     if not auth.enabled():
         return _auth_disabled()
     payload, err = await _auth_json_body(request)
@@ -1251,11 +1300,13 @@ async def api_auth_token_create(request: Request):
     account, secret = auth.create_account(name)
     code = auth.issue_pair_code(account["id"], secret)
     pair_url = f"{request.base_url}#pair={code}"
+    provision_code = auth.issue_provision_code(account["id"], secret)
     identity = _request_session(request)
     _log.info("audit: token create name=%s id=%s from %s",
               name, account["id"], _client_ip(request))
     return {"ok": True, "token": account, "secret": secret,
             "pair_url": pair_url,
+            "provision_code": provision_code,
             "created_by": identity["name"] if identity else "?"}
 
 

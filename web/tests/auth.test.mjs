@@ -1,7 +1,8 @@
 // Authorization UI tests in node:test: the #pair= hash parsing and cleanup,
-// the central 401 -> login gate -> single-retry machinery (client.ts against
-// a mock fetch), the device-list time formatter, the auth store (shallow
-// compare, gating predicate, login-request plumbing) and the pair bootstrap.
+// the kiosk provision URL builder, the central 401 -> login gate ->
+// single-retry machinery (client.ts against a mock fetch), the device-list
+// time formatter, the auth store (shallow compare, gating predicate,
+// login-request plumbing) and the pair bootstrap.
 // No DOM, no React renderer — esbuild bundles the real source through one
 // fixture entry (tests/auth-fixture.ts) so the modules share state.
 import test, { after } from "node:test";
@@ -114,6 +115,23 @@ test("clearPairHash replaces the URL without the fragment", () => {
   stubWindow({ hash: "#pair=secret", pathname: "/x", search: "?a=1" }, replaced);
   mod.clearPairHash();
   assert.deepEqual(replaced, ["/", "/x?a=1"]);
+});
+
+// ---------------------------------------------------------------------------
+// provisionUrl: the kiosk QR target (origin + one-time code, never the secret)
+// ---------------------------------------------------------------------------
+
+test("provisionUrl builds the kiosk QR target: origin + #prov=code", () => {
+  // the rig base URL the user sees is window.location.origin; the one-time
+  // provision code rides in the #prov fragment for the kiosk app to exchange
+  assert.equal(mod.provisionUrl("http://192.168.1.6:8090", "CODE42"),
+               "http://192.168.1.6:8090/#prov=CODE42");
+  // the token_urlsafe alphabet needs no escaping in a fragment
+  assert.equal(mod.provisionUrl("https://rig.local", "AbC-_123"),
+               "https://rig.local/#prov=AbC-_123");
+  // an empty code still produces the fragment shape (the server answers 400)
+  assert.equal(mod.provisionUrl("http://rig.local:8090", ""),
+               "http://rig.local:8090/#prov=");
 });
 
 // ---------------------------------------------------------------------------

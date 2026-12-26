@@ -327,6 +327,9 @@ AUTH_EXEMPT_PATHS = frozenset({
     "/api/auth/login",
     # QR pair exchange: same shape — the one-time pair code IS the credential
     "/api/auth/pair",
+    # kiosk provision exchange: same shape — the one-time provision code IS
+    # the credential, carried in the request body (the kiosk has no session)
+    "/api/auth/provision",
     # read-only engine log stream: reading stays open within the LAN (user
     # decision 2026-12-25: only dangerous operations require authorization)
     "/ws/log",

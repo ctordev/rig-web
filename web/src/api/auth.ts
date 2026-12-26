@@ -26,10 +26,16 @@ export interface AuthToken {
   last_used_at: number | string | null;
 }
 
-/** POST /api/auth/tokens — the secret and the pair URL appear ONCE, here */
+/** POST /api/auth/tokens — the secret, the pair URL and the provision code
+ *  appear ONCE, here. The pair URL feeds the phone pair link (a text row);
+ *  the provision code feeds the kiosk provisioning QR (see provisionUrl). */
 export interface AuthTokenCreated extends AuthToken {
   secret: string;
   pair_url: string;
+  /** one-time kiosk provisioning code (TTL 10 min): the QR encodes the
+   *  provision URL below, never the secret; POST /api/auth/provision
+   *  exchanges it for the account secret exactly once */
+  provision_code: string;
 }
 
 /** the login/pair answer: the session cookie travels with the response */
@@ -110,6 +116,15 @@ export function revokeToken(id: string, opts?: RequestOptions): Promise<{ ok: bo
     { method: "DELETE" },
     opts,
   );
+}
+
+/** The kiosk provisioning URL encoded in the «Доступ» QR: the rig base URL
+ *  the user sees (window.location.origin) plus the one-time provision code
+ *  in the #prov fragment. The kiosk app scans it, reads the fragment and
+ *  exchanges the code over the network (POST /api/auth/provision) for its
+ *  secret — the secret itself never travels in the QR. */
+export function provisionUrl(origin: string, code: string): string {
+  return `${origin}/#prov=${code}`;
 }
 
 /** Extract the one-time pairing code from a location hash (#pair=<code>):
