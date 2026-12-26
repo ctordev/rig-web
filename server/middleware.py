@@ -50,9 +50,12 @@ def _normalize_ip(addr):
 class LocalNetOnly:
     """ASGI middleware: reject peers outside the allowed LAN (plus loopback).
 
-    The rig-web UI carries no auth, so by default it stays open only to the
-    local network (RIG_WEB_ALLOWED_NET). Covers HTTP and WebSocket scopes;
-    a WebSocket closed before accept becomes an HTTP 403 on the handshake.
+    A separate restriction layer, not the auth itself: the chain also
+    carries RequireAuth (the deny-by-default session check on mutations),
+    while this bound keeps the app reachable only from the local network
+    (RIG_WEB_ALLOWED_NET) with or without authorization. Covers HTTP and
+    WebSocket scopes; a WebSocket closed before accept becomes an HTTP 403
+    on the handshake.
     """
 
     def __init__(self, app, nets):

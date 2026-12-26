@@ -199,12 +199,13 @@ public final class PageHeader {
      * changes (the palette and the scale bake at build time — the same
      * contract as the old baked headers).
      *
-     * @param padded whether the bar carries its own side padding (the
-     *               (12, 6, 6, 6) x uC recipe the Strata/Settings headers
-     *               had). Screens whose header sits inside an already
-     *               inset body container (Models' scrolling content)
-     *               pass false so the header aligns with the rows below
-     *               it instead of doubling the inset.
+     * @param padded whether the bar carries its own side padding: the
+     *               (12, 6, 6, 6) x uC recipe of the new header (the
+     *               legacy Strata/Settings headers used the same shape
+     *               at a fixed dp(12), un-scaled). Screens whose header
+     *               sits inside an already inset body container (Models'
+     *               scrolling content) pass false so the header aligns
+     *               with the rows below it instead of doubling the inset.
      * @param backLabel the localized back label («Назад» / «Back» — the
      *                  screen's R.string.back / settings_back value):
      *                  drawn inside the pill (K7) AND set as the view's

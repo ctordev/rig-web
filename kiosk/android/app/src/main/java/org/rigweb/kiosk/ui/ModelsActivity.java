@@ -404,6 +404,7 @@ public class ModelsActivity extends Activity {
         listTouching = false;
         settleActive = false;
         rebuildPending = false;
+        statusPending = false;
         resumed = true;
         // Rig feed (finding 23): added while the screen is visible (the
         // onPause removal mirrors it) — the callback fires on every poll,
