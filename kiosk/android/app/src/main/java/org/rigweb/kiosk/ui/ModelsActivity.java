@@ -1113,6 +1113,14 @@ public class ModelsActivity extends Activity {
                             getString(start ? R.string.models_toast_started
                                             : R.string.models_toast_stopped, id),
                             Toast.LENGTH_LONG).show();
+                } else if (httpCode == 401 || httpCode == 429) {
+                    // Auth + TLS: the rig refused the mutation under
+                    // server authorization — the same texts as the power
+                    // surface (the twin lives in
+                    // SettingsActivity.authFailureText).
+                    Toast.makeText(ModelsActivity.this,
+                            authFailureText(httpCode),
+                            Toast.LENGTH_LONG).show();
                 } else {
                     Toast.makeText(ModelsActivity.this,
                             R.string.models_toast_failed, Toast.LENGTH_LONG).show();
@@ -1127,6 +1135,23 @@ public class ModelsActivity extends Activity {
         } else {
             client.stopModel(id, listener);
         }
+    }
+
+    /**
+     * The localized refusal text for a mutation httpCode 401/429 (Auth +
+     * TLS milestone): 401 splits into «secret not configured» (Prefs
+     * empty — the UI reads Prefs directly, the documented RigClient
+     * contract) vs «rejected — revoked or wrong»; 429 is the login rate
+     * limit. Twin: SettingsActivity.authFailureText — both mutation
+     * surfaces must show the same texts (shared auth_* string keys).
+     */
+    private CharSequence authFailureText(int httpCode) {
+        if (httpCode == 429) {
+            return getString(R.string.auth_rate_limited);
+        }
+        return Prefs.authSecret(this).length() == 0
+                ? getString(R.string.auth_secret_missing)
+                : getString(R.string.auth_secret_rejected);
     }
 
     private static String itemId(ModelsSnapshot.Item item) {

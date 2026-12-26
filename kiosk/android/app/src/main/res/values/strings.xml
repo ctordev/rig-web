@@ -252,6 +252,14 @@
     <string name="models_slots">slots</string>
     <string name="models_mt">MT</string>
 
+    <!-- Mutation authorization (Auth + TLS milestone): the toasts BOTH
+         mutation surfaces (power + models) show when the rig refuses a
+         mutation under server authorization. Shared keys on purpose — no
+         per-screen duplicates. -->
+    <string name="auth_secret_missing">Enter the device secret in settings</string>
+    <string name="auth_secret_rejected">Access denied — the secret is revoked or incorrect</string>
+    <string name="auth_rate_limited">Too many login attempts — wait a minute</string>
+
     <!-- Strata S7-b / S8 / S9 (agent wave 2026-12-20): labels 1:1 with
          web/src/views/Strata.tsx; engine vocabulary stays English. -->
     <string name="strata_solo_badge">Solo: %1$s outside slots</string>

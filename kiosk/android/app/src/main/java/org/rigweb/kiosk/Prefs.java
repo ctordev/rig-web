@@ -30,6 +30,9 @@ public final class Prefs {
     public static final String KEY_ORIENTATION = "orientation";
     public static final String KEY_DRAW_RATE = "draw_rate";
     public static final String KEY_SERIES_MODE = "series_mode";
+    /** Device-account secret for rig mutations (Auth + TLS milestone);
+     *  see the device auth secret section below. */
+    public static final String KEY_AUTH_SECRET = "auth_secret";
     public static final String KEY_SAFE_MARGIN_DP = "safe_margin_dp";
     public static final String KEY_SAFE_SIDES = "safe_sides";
     /** Migration marker (K8, user bug report 2026-12-26): present once
@@ -217,6 +220,57 @@ public final class Prefs {
         String s = u.trim();
         while (s.length() > 0 && s.charAt(s.length() - 1) == '/') {
             s = s.substring(0, s.length() - 1);
+        }
+        return s;
+    }
+
+    // -------------------------------------------------- device auth secret
+
+    /**
+     * The device-account secret for rig mutations (Auth + TLS milestone):
+     * the value the rig-web UI hands out ONCE at device-account creation.
+     * The kiosk exchanges it for the rigweb_session cookie (net.AuthSession)
+     * and attaches that cookie to every mutation; absent/empty = not
+     * configured. A value carrying internal whitespace reads as not
+     * configured instead of poisoning every login (the settings save flow
+     * never stores one — {@link #normalizeSecret} rejects it).
+     */
+    public static String authSecret(Context ctx) {
+        String normalized = normalizeSecret(
+                get(ctx).getString(KEY_AUTH_SECRET, ""));
+        return normalized == null ? "" : normalized;
+    }
+
+    /**
+     * Persists the device-account secret; "" clears it. The settings save
+     * flow validates through {@link #normalizeSecret} before calling this,
+     * so a stored value is always a single trimmed token.
+     */
+    public static void setAuthSecret(Context ctx, String secret) {
+        get(ctx).edit().putString(KEY_AUTH_SECRET,
+                secret == null ? "" : secret.trim()).apply();
+    }
+
+    /**
+     * Pure normalization of an entered secret (android-free, so the JVM
+     * tests exercise it — the {@link #coercePollMs} pattern): trimmed at
+     * both ends; {@code null} when the value carries INTERNAL whitespace
+     * (a device secret is one token — the settings save flow rejects such
+     * an input with a toast instead of saving it); "" when null/empty (an
+     * empty value clears the secret).
+     */
+    public static String normalizeSecret(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String s = raw.trim();
+        if (s.length() == 0) {
+            return "";
+        }
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isWhitespace(s.charAt(i))) {
+                return null;
+            }
         }
         return s;
     }

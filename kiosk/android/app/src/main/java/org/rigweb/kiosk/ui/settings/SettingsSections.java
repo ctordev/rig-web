@@ -108,7 +108,12 @@ public final class SettingsSections {
     public static final int ID_SERIES_AUTO = 47;
     public static final int ID_SERIES_VECTOR = 48;
     public static final int ID_SERIES_BLIT = 49;
-    public static final int ID_COUNT = 50;
+    /** Device-account secret slot (Auth + TLS milestone): the connection
+     *  card's third input — a password field the user fills with the
+     *  secret the rig-web UI handed out once; never prefilled (hint
+     *  only), saved by the same Save pill as the URL. */
+    public static final int ID_AUTH_SECRET = 50;
+    public static final int ID_COUNT = 51;
 
     /** Checkmark prefix of an enabled side pill (the user asked for
      *  checkmarks); measured with the prefix so the pill widths stay
@@ -443,14 +448,22 @@ public final class SettingsSections {
         float y = margin;
 
         // ------------------------------------------------- connection card
+        // rows: URL + Save pill, device secret slot (Auth + TLS milestone:
+        // third input, full width — password field, never prefilled), poll
+        // slot, Wi-Fi status row, open-Wi-Fi pill
         float h = pad + titleH + inputH + rowGap + inputH + rowGap
-                + statusH + rowGap + pillH + pad;
+                + inputH + rowGap + statusH + rowGap + pillH + pad;
         cardTop[n] = y;
         cardH[n] = h;
         float ry = y + pad + titleH;
         float slotW = innerW - saveW - 8f * u;
         setRect(ID_URL, x0, ry, slotW, inputH);
         setRect(ID_SAVE, x0 + slotW + 8f * u, ry, saveW, inputH);
+        ry += inputH + rowGap;
+        // device secret: full-width slot under the URL row (the secret is
+        // entered once and stored; the field shows a hint instead of the
+        // value — see SettingsView)
+        setRect(ID_AUTH_SECRET, x0, ry, innerW, inputH);
         ry += inputH + rowGap;
         float pollSlotW = 110f * u;
         // the «мс» unit keeps its own gutter at the card edge so the slot

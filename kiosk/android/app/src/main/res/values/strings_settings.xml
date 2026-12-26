@@ -24,6 +24,15 @@
     <string name="settings_url_invalid">Enter the backend address as http://host:port or https://host:port</string>
     <string name="settings_url_saved">Address saved</string>
 
+    <!-- Device-account secret (Auth + TLS milestone): entered once from
+         the rig-web UI device-account creation screen (the UI shows the
+         secret once), stored in app-private storage and used for rig
+         mutations under server authorization. The field is never
+         prefilled — the hint says what the stored value is for. -->
+    <string name="settings_auth_secret_hint">Device secret (stored on this device, used for rig mutations)</string>
+    <string name="settings_auth_secret_invalid">The device secret cannot contain spaces</string>
+    <string name="settings_auth_secret_saved">Device secret saved</string>
+
     <!-- Connection section -->
     <string name="settings_sec_connection">Connection</string>
     <string name="settings_url_hint">http://host:port or https://host:port</string>

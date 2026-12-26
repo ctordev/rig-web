@@ -2,6 +2,7 @@ package org.rigweb.kiosk;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -280,5 +281,39 @@ public class PrefsTest {
     public void seriesModePillsForceTheChannel() {
         assertTrue(Prefs.resolveSeriesMode(Prefs.SERIES_MODE_VECTOR, 33));
         assertFalse(Prefs.resolveSeriesMode(Prefs.SERIES_MODE_BLIT, 19));
+    }
+
+    // -------------------------------------------------- device auth secret
+
+    @Test
+    public void authSecretKeyIsStable() {
+        // the storage key is part of the persisted shape: a rename would
+        // orphan every installed kiosk's secret
+        assertEquals("auth_secret", Prefs.KEY_AUTH_SECRET);
+    }
+
+    @Test
+    public void normalizeSecretTrimsBothEnds() {
+        assertEquals("s3cret", Prefs.normalizeSecret("s3cret"));
+        assertEquals("s3cret", Prefs.normalizeSecret("  s3cret  "));
+    }
+
+    @Test
+    public void normalizeSecretRejectsInternalWhitespace() {
+        // a device secret is one token: whitespace inside is a paste
+        // artifact — the settings save flow rejects such an input with a
+        // toast instead of saving it (Auth + TLS milestone)
+        assertNull(Prefs.normalizeSecret("two words"));
+        assertNull(Prefs.normalizeSecret("two\twords"));
+        assertNull(Prefs.normalizeSecret("two\nwords"));
+    }
+
+    @Test
+    public void normalizeSecretEmptyClears() {
+        // null/empty/whitespace-only all mean "not configured" ("" clears
+        // the stored secret)
+        assertEquals("", Prefs.normalizeSecret(null));
+        assertEquals("", Prefs.normalizeSecret(""));
+        assertEquals("", Prefs.normalizeSecret("   "));
     }
 }

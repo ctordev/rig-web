@@ -31,16 +31,17 @@ import org.rigweb.kiosk.ui.settings.SettingsSections;
  * the seek bar — the screen stayed in the dark scheme on every theme switch.
  * Drawing everything here removes that whole class of bug: the palette is
  * read at draw time, {@link #setThemeMode} swaps it instantly with no
- * recreate(), and the two text inputs stay real {@link EditText} children
+ * recreate(), and the three text inputs stay real {@link EditText} children
  * (keyboard, IME actions) placed over the drawn input slots.
  *
  * <p>Since the refactor-plan track S this view is the facade/orchestrator:
  * the section model and layout math live in {@link SettingsSections}, the
  * canvas primitives in {@link SettingsChrome} and the touch stream in
  * {@link SettingsInput} (all in {@code ui.settings}). What stays here:
- * the widget lifecycle (the two EditText children and their no-auto-IME
- * opt-in), the cached strings and paints, the public setters, the theme
- * swap and the draw order.
+ * the widget lifecycle (the three EditText children and their no-auto-IME
+ * opt-in — including the device-secret field, which is never prefilled with
+ * the stored secret), the cached strings and paints, the public setters, the
+ * theme swap and the draw order.
  *
  * <p>Rules honoured: zero allocations in onDraw (paints, rects and strings
  * are cached; layout math lives in {@link SettingsSections#computeLayout}),
@@ -195,6 +196,9 @@ public class SettingsView extends FrameLayout
 
     private final EditText urlEdit;
     private final EditText pollEdit;
+    /** Device-account secret (Auth + TLS milestone): password input, never
+     *  prefilled with the stored value — the hint says what it is for. */
+    private final EditText authEdit;
 
     public SettingsView(Context ctx) {
         super(ctx);
@@ -230,6 +234,24 @@ public class SettingsView extends FrameLayout
         pollEdit = newInput(ctx, InputType.TYPE_CLASS_NUMBER);
         pollEdit.setSingleLine(true);
         addView(pollEdit);
+        // Device-account secret (Auth + TLS milestone): password input so
+        // the secret is never readable on screen, and the same no-auto-IME
+        // lifecycle as the two fields above. The stored secret is NEVER
+        // prefilled into the field — the hint says what the stored value
+        // is for; the activity saves/clears the field through the Save
+        // pill (SettingsActivity.saveAuthSecret).
+        authEdit = newInput(ctx, InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        authEdit.setHint(ctx.getString(
+                R.string.settings_auth_secret_hint));
+        authEdit.setSingleLine(true);
+        // Platform rule: setSingleLine(true) resets the input type on
+        // Android, dropping any password variation applied earlier - the
+        // password variation must therefore be applied AFTER it,
+        // otherwise the field renders its text unmasked.
+        authEdit.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        addView(authEdit);
         // Focus sink for the screen: a pill press (or the activity on
         // resume) parks focus here so no field keeps the keyboard up.
         setFocusableInTouchMode(true);
@@ -381,6 +403,8 @@ public class SettingsView extends FrameLayout
     public void setUrls(String url, long pollMs) {
         urlEdit.setText(url);
         pollEdit.setText(String.valueOf(pollMs));
+        // authEdit stays empty by design: the stored secret is never
+        // prefilled into a visible field (Auth + TLS milestone).
     }
 
     public EditText urlEdit() {
@@ -391,12 +415,22 @@ public class SettingsView extends FrameLayout
         return pollEdit;
     }
 
+    public EditText authEdit() {
+        return authEdit;
+    }
+
     public String urlText() {
         return urlEdit.getText().toString();
     }
 
     public String pollText() {
         return pollEdit.getText().toString();
+    }
+
+    /** The typed device secret (empty until the user types one; the
+     *  stored secret is never read back into the field). */
+    public String authSecretText() {
+        return authEdit.getText().toString();
     }
 
     /** Swaps the palette at draw time; instant, no recreate (bug fix). */
@@ -567,6 +601,9 @@ public class SettingsView extends FrameLayout
         pollEdit.setTextColor(theme.text);
         pollEdit.setHintTextColor(theme.textFaint);
         pollEdit.setTextSize(TypedValue.COMPLEX_UNIT_PX, sections.fLabel);
+        authEdit.setTextColor(theme.text);
+        authEdit.setHintTextColor(theme.textFaint);
+        authEdit.setTextSize(TypedValue.COMPLEX_UNIT_PX, sections.fLabel);
     }
 
     // ------------------------------------------------------------- layout
@@ -590,6 +627,9 @@ public class SettingsView extends FrameLayout
         styleInputs();
         SettingsSections.Rect4 s = sections.rect(SettingsSections.ID_URL);
         layoutInput(urlEdit, s);
+        SettingsSections.Rect4 a = sections.rect(
+                SettingsSections.ID_AUTH_SECRET);
+        layoutInput(authEdit, a);
         SettingsSections.Rect4 p = sections.rect(SettingsSections.ID_POLL);
         layoutInput(pollEdit, p);
     }
@@ -633,6 +673,9 @@ public class SettingsView extends FrameLayout
         chrome.drawSlot(canvas, theme, SettingsSections.ID_URL);
         chrome.drawPill(canvas, theme, SettingsSections.ID_SAVE, in.sSave,
                 theme.accentTint, theme.accentText);
+        // device secret slot (Auth + TLS milestone): drawn like the URL
+        // slot; the EditText child carries its own hint text
+        chrome.drawSlot(canvas, theme, SettingsSections.ID_AUTH_SECRET);
         chrome.drawSlot(canvas, theme, SettingsSections.ID_POLL);
         pTx.setColor(theme.textDim);
         pTx.setTextSize(sections.fLabel);

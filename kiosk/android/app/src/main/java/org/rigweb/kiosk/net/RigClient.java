@@ -21,12 +21,20 @@ import java.io.UnsupportedEncodingException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * The single HTTP client of the kiosk app: polls GET /api/kiosk/state on a
  * background thread with exponential backoff, fetches the model list and the
  * chart history on demand, and fires the power/model start/stop actions.
+ *
+ * Mutations run under the in-memory auth session ({@link AuthSession}):
+ * the device secret from {@link Prefs} is exchanged once for the
+ * rigweb_session cookie and rides every mutation POST (a 401 answer
+ * triggers exactly one re-login + retry); GET requests stay cookie-free.
  *
  * Threading contract:
  * - every callback ({@link Callback}, {@link ActionListener},
@@ -71,6 +79,10 @@ public final class RigClient {
     private static final int HISTORY_WINDOW_S = 960;
     private static final String MODELS_PATH = "/api/models";
     private static final String POWER_PATH = "/api/power";
+    /** The credential exchange of the mutation auth session (Auth + TLS
+     *  milestone, API.md «Мутации под авторизацией»): the request body
+     *  carries the device secret and is never logged. */
+    private static final String LOGIN_PATH = "/api/auth/login";
 
     private static final String USER_AGENT = "rigweb-kiosk/0.1";
     private static final int CONNECT_TIMEOUT_MS = 3000;
@@ -192,6 +204,15 @@ public final class RigClient {
 
     private RigClient(Context appCtx) {
         this.ctx = appCtx;
+        // The mutation auth session reads the device secret from Prefs on
+        // every ensure, so a settings change applies to the next mutation
+        // without a restart (AuthSession.SecretSource contract).
+        this.auth = new AuthSession(new AuthSession.SecretSource() {
+            @Override
+            public String secret() {
+                return Prefs.authSecret(appCtx);
+            }
+        });
         // E-5 F4: hear the framework trim signals on the net layer itself
         // (the application context IS the Application instance; see
         // trimCallback for the delivery chain on API 19).
@@ -326,9 +347,47 @@ public final class RigClient {
          * Result of a mutating call (main thread). ok=true means HTTP 2xx and
          * no {@code ok:false} in the body; otherwise serverError carries the
          * body "error" text or a status fallback (httpCode=0 on network
-         * errors).
+         * errors). Under server authorization a login that stopped the run
+         * answers httpCode 401 with "secret rejected" or 429 with "login
+         * rate limited" — the UI maps those codes itself (API.md «Мутации
+         * под авторизацией»).
          */
         void onResult(boolean ok, int httpCode, String serverError);
+    }
+
+    // ------------------------------------------------------ mutation auth
+
+    /** The mutation auth session (Auth + TLS milestone): the in-memory
+     *  rigweb_session cookie plus the synchronized ensure/re-login path —
+     *  memory only, never persisted, never logged; see {@link AuthSession}.
+     *  GET requests stay cookie-free and unchanged. */
+    private final AuthSession auth;
+
+    /** The session's I/O: the same HttpURLConnection helpers as the rest
+     *  of the client. The login request body carries the secret and is
+     *  NEVER logged; neither is the cookie value the answer sets. */
+    private final AuthSession.Transport transport =
+            new AuthSession.Transport() {
+        @Override
+        public AuthSession.Answer login(String secret) throws IOException {
+            return httpLogin(baseUrl() + LOGIN_PATH, secret);
+        }
+
+        @Override
+        public AuthSession.Answer mutate(String url, String body,
+                                         String cookie) throws IOException {
+            HttpResult r = httpPost(url, body, MAX_BODY_CHARS_SMALL,
+                    cookie == null ? null
+                            : AuthSession.COOKIE_NAME + "=" + cookie);
+            return new AuthSession.Answer(r.code, r.body, r.message, null);
+        }
+    };
+
+    /** Discards the in-memory mutation session (the settings screen calls
+     *  it when the device secret changes): the next mutation logs in
+     *  again. */
+    public void clearAuthSession() {
+        auth.clear();
     }
 
     /** POST /api/power {"action": "reboot"|"shutdown"}. */
@@ -662,27 +721,19 @@ public final class RigClient {
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-                boolean ok = false;
-                int code = 0;
-                String serverError = null;
+                AuthSession.Outcome o;
                 try {
                     String url = baseUrl();
                     if (url.length() == 0) {
-                        serverError = "rig URL not configured";
-                    } else {
-                        try {
-                            HttpResult r = httpPost(url + path, body,
-                                    MAX_BODY_CHARS_SMALL);
-                            code = r.code;
-                            if (r.isOk() && bodyOk(r.body)) {
-                                ok = true;
-                            } else {
-                                serverError = failureText(r);
-                            }
-                        } catch (IOException e) {
-                            serverError = describe(e);
-                        }
+                        postResult(l, false, 0, "rig URL not configured");
+                        return;
                     }
+                    // The mutation runs under the auth session: the device
+                    // secret is exchanged for the rigweb_session cookie
+                    // once, the cookie rides every mutation POST, and a
+                    // 401 answer triggers exactly one re-login + retry
+                    // (AuthSession; GET paths stay cookie-free).
+                    o = auth.runMutation(url + path, body, transport);
                 } catch (Throwable err) {
                     // E-5 F3: an Error anywhere in the action path is
                     // reported as a failed action, never a dead process.
@@ -690,10 +741,42 @@ public final class RigClient {
                     postResult(l, false, 0, describe(err));
                     return;
                 }
-                postResult(l, ok, code, serverError);
+                postOutcome(l, o);
             }
         }, "rigclient-action");
         t.start();
+    }
+
+    /** Maps the auth-session outcome onto the ActionListener triple: a
+     *  mutation answer maps exactly as a plain POST always did; a login
+     *  answer that stopped the run carries the fixed kiosk texts (401
+     *  "secret rejected", 429 "login rate limited") or the answer's own
+     *  failure text; a socket failure reports httpCode 0 like any network
+     *  error. The UI maps the 401/429 codes itself (API.md «Мутации под
+     *  авторизацией»). */
+    private void postOutcome(final ActionListener l, AuthSession.Outcome o) {
+        if (o.network != null) {
+            postResult(l, false, 0, describe(o.network));
+            return;
+        }
+        if (o.login != null) {
+            HttpResult lr = new HttpResult(o.login.code, o.login.body,
+                    o.login.message);
+            String error;
+            if (o.login.code == 401) {
+                error = "secret rejected";
+            } else if (o.login.code == 429) {
+                error = "login rate limited";
+            } else {
+                error = failureText(lr);
+            }
+            postResult(l, false, lr.code, error);
+            return;
+        }
+        HttpResult r = new HttpResult(o.answer.code, o.answer.body,
+                o.answer.message);
+        postResult(l, r.isOk() && bodyOk(r.body), r.code,
+                r.isOk() ? null : failureText(r));
     }
 
     private static String modelActionPath(String id, String action) {
@@ -769,12 +852,23 @@ public final class RigClient {
 
     private static HttpResult httpPost(String url, String body, int maxChars)
             throws IOException {
+        return httpPost(url, body, maxChars, null);
+    }
+
+    /** The POST with an optional Cookie header (the mutation session
+     *  cookie, {@code rigweb_session=<value>}; null = no cookie — the
+     *  pre-authorization behaviour). GET paths never carry it. */
+    private static HttpResult httpPost(String url, String body, int maxChars,
+                                       String cookie) throws IOException {
         HttpURLConnection c = open(url);
         try {
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type",
                     "application/json; charset=utf-8");
+            if (cookie != null) {
+                c.setRequestProperty("Cookie", cookie);
+            }
             OutputStream os = c.getOutputStream();
             try {
                 os.write(body.getBytes("UTF-8"));
@@ -787,6 +881,65 @@ public final class RigClient {
                     ? c.getInputStream() : c.getErrorStream(),
                     c.getContentLength(), maxChars);
             return new HttpResult(code, resp, c.getResponseMessage());
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /**
+     * POST /api/auth/login {"token": secret} — the credential exchange of
+     * the mutation auth session. The request body carries the secret and
+     * is NEVER logged; neither is the cookie value the answer sets. The
+     * returned answer carries the raw Set-Cookie header values for
+     * {@link AuthSession#extractSessionCookie}; the body stays capped like
+     * every other endpoint (the login reply is tiny). API 19-safe:
+     * HttpURLConnection + getHeaderFields only.
+     */
+    private static AuthSession.Answer httpLogin(String url, String secret)
+            throws IOException {
+        HttpURLConnection c = open(url);
+        try {
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type",
+                    "application/json; charset=utf-8");
+            String payload = "{}";
+            try {
+                JSONObject json = new JSONObject();
+                json.put("token", secret);
+                payload = json.toString();
+            } catch (JSONException e) {
+                // put(String, String) cannot fail on org.json; defensive
+                // only (the server then answers 400 for the empty token)
+            }
+            OutputStream os = c.getOutputStream();
+            try {
+                os.write(payload.getBytes("UTF-8"));
+                os.flush();
+            } finally {
+                os.close();
+            }
+            int code = c.getResponseCode();
+            String body = readStream(code >= 200 && code < 300
+                    ? c.getInputStream() : c.getErrorStream(),
+                    c.getContentLength(), MAX_BODY_CHARS_SMALL);
+            // The header NAME is matched case-insensitively (the platform
+            // hands the raw name back); the cookie-name parsing itself
+            // lives in AuthSession.extractSessionCookie.
+            List<String> cookies = new ArrayList<String>();
+            Map<String, List<String>> headers = c.getHeaderFields();
+            if (headers != null) {
+                for (Map.Entry<String, List<String>> e
+                        : headers.entrySet()) {
+                    if (e.getKey() != null
+                            && "Set-Cookie".equalsIgnoreCase(e.getKey())
+                            && e.getValue() != null) {
+                        cookies.addAll(e.getValue());
+                    }
+                }
+            }
+            return new AuthSession.Answer(code, body,
+                    c.getResponseMessage(), cookies);
         } finally {
             c.disconnect();
         }

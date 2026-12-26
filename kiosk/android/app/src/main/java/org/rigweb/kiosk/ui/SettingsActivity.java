@@ -567,7 +567,37 @@ public class SettingsActivity extends Activity
         // The poll interval rides along when it holds a sane value; an
         // invalid one only produces its own toast, never blocks the URL.
         applyPollInterval();
+        // The device secret rides along with the same Save pill (Auth +
+        // TLS milestone); an invalid one only produces its own toast,
+        // never blocks the URL (the applyPollInterval pattern).
+        saveAuthSecret();
         Toast.makeText(this, R.string.settings_url_saved,
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /**
+     * Validates, persists and applies the device-account secret (Auth +
+     * TLS milestone): the value the rig-web UI hands out once at
+     * device-account creation. Empty clears it; internal whitespace is
+     * rejected (a device secret is one token — toast, no save). A changed
+     * value discards the in-memory session cookie, so the next mutation
+     * logs in with the new secret. The typed secret never stays on screen
+     * (the field is not prefilled on the next visit either).
+     */
+    private void saveAuthSecret() {
+        String secret = Prefs.normalizeSecret(view.authSecretText());
+        if (secret == null) {
+            Toast.makeText(this, R.string.settings_auth_secret_invalid,
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        boolean changed = !secret.equals(Prefs.authSecret(this));
+        Prefs.setAuthSecret(this, secret);
+        if (changed) {
+            RigClient.get(this).clearAuthSession();
+        }
+        view.authEdit().setText("");
+        Toast.makeText(this, R.string.settings_auth_secret_saved,
                 Toast.LENGTH_SHORT).show();
     }
 
@@ -925,6 +955,14 @@ public class SettingsActivity extends Activity
                     Toast.makeText(SettingsActivity.this,
                             R.string.settings_power_sent,
                             Toast.LENGTH_LONG).show();
+                } else if (httpCode == 401 || httpCode == 429) {
+                    // Auth + TLS: the rig refused the mutation under
+                    // server authorization — map the status to the
+                    // actionable text (the twin lives in
+                    // ModelsActivity.authFailureText).
+                    Toast.makeText(SettingsActivity.this,
+                            authFailureText(httpCode),
+                            Toast.LENGTH_LONG).show();
                 } else {
                     Toast.makeText(SettingsActivity.this,
                             serverError != null
@@ -937,6 +975,23 @@ public class SettingsActivity extends Activity
                 }
             }
         });
+    }
+
+    /**
+     * The localized refusal text for a mutation httpCode 401/429 (Auth +
+     * TLS milestone): 401 splits into «secret not configured» (Prefs
+     * empty — the UI reads Prefs directly, the documented RigClient
+     * contract) vs «rejected — revoked or wrong»; 429 is the login rate
+     * limit. Twin: ModelsActivity.authFailureText — both mutation surfaces
+     * must show the same texts (shared auth_* string keys).
+     */
+    private CharSequence authFailureText(int httpCode) {
+        if (httpCode == 429) {
+            return getString(R.string.auth_rate_limited);
+        }
+        return Prefs.authSecret(this).length() == 0
+                ? getString(R.string.auth_secret_missing)
+                : getString(R.string.auth_secret_rejected);
     }
 
     /**

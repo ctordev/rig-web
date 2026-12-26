@@ -79,6 +79,7 @@ public final class SettingsInput {
                 // IME on tap only (user report 2026-12-20).
                 view.urlEdit().clearFocus();
                 view.pollEdit().clearFocus();
+                view.authEdit().clearFocus();
                 view.requestFocus();
                 fire(fired);
             }
@@ -117,6 +118,7 @@ public final class SettingsInput {
         for (int i = 0; i < SettingsSections.ID_COUNT; i++) {
             if (i == SettingsSections.ID_URL
                     || i == SettingsSections.ID_POLL
+                    || i == SettingsSections.ID_AUTH_SECRET
                     || i == SettingsSections.ID_SLIDER) {
                 continue;   // real EditText children take their own taps
             }

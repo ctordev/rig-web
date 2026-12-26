@@ -231,8 +231,12 @@ public class SettingsSectionsTest {
      * touch floors inactive (density 1.0 freezes the reference design;
      * its inputH is 34 px, below any physical 40 dp floor). The card
      * heights follow the old fixed formulas (display: 11 x (rowGap +
-     * pillH) pairs); contentH = the old accumulation 12 + (192+10) +
-     * (494+10) + (108+10) + (76+10) + (140+10) - 10 + 12 = 1074.
+     * pillH) pairs); the ONE deliberate exception is the connection card
+     * (Auth + TLS milestone, batch V1): its third input row — the
+     * device-secret slot — adds inputH + rowGap = 42, so cardH(0) is
+     * 234 and everything below shifts by 42. contentH = the accumulation
+     * 12 + (234+10) + (494+10) + (108+10) + (76+10) + (140+10) - 10 + 12
+     * = 1116.
      */
     @Test
     public void tabletReferenceGridIdentity() {
@@ -269,27 +273,28 @@ public class SettingsSectionsTest {
         assertEquals(8f, s.sliderHitH, EPS);
         assertEquals(12f, s.sliderHitV, EPS);
 
-        // cards: tops, heights, count, content height
+        // cards: tops, heights, count, content height (the connection
+        // card carries the device-secret row since batch V1: +42)
         assertEquals(5, s.sectionCount);
         assertEquals(12f, s.cardTop(0), EPS);
-        assertEquals(214f, s.cardTop(1), EPS);
-        assertEquals(718f, s.cardTop(2), EPS);
-        assertEquals(836f, s.cardTop(3), EPS);
-        assertEquals(922f, s.cardTop(4), EPS);
-        assertEquals(192f, s.cardH(0), EPS);
+        assertEquals(256f, s.cardTop(1), EPS);
+        assertEquals(760f, s.cardTop(2), EPS);
+        assertEquals(878f, s.cardTop(3), EPS);
+        assertEquals(964f, s.cardTop(4), EPS);
+        assertEquals(234f, s.cardH(0), EPS);
         assertEquals(494f, s.cardH(1), EPS);
         assertEquals(108f, s.cardH(2), EPS);
         assertEquals(76f, s.cardH(3), EPS);
         assertEquals(140f, s.cardH(4), EPS);
-        assertEquals(1074, s.contentH);
+        assertEquals(1116, s.contentH);
 
         // row anchors and the slider span
-        assertEquals(130f, s.wifiRowY, EPS);
-        assertEquals(752f, s.kioskRowY, EPS);
-        assertEquals(956f, s.buildRowY, EPS);
-        assertEquals(988f, s.verRowY, EPS);
-        assertEquals(1020f, s.updRowY, EPS);
-        assertEquals(263f, s.sliderCy, EPS);
+        assertEquals(172f, s.wifiRowY, EPS);
+        assertEquals(794f, s.kioskRowY, EPS);
+        assertEquals(998f, s.buildRowY, EPS);
+        assertEquals(1030f, s.verRowY, EPS);
+        assertEquals(1062f, s.updRowY, EPS);
+        assertEquals(305f, s.sliderCy, EPS);
         // stub widths: «Яркость» 3.5 em, «87 %» 2.04 em, «Сохранить»
         // 4.5 em, «Тёмная»/«Светлая» 3/3.5 em, «1 мин» 2.42 em
         assertEquals(81.5f, s.sliderX, EPS);
@@ -304,23 +309,32 @@ public class SettingsSectionsTest {
         SettingsSections.Rect4 save = s.rect(SettingsSections.ID_SAVE);
         assertEquals(919.5f, save.x, EPS);  // x0 + slotW + 8
         assertEquals(80.5f, save.w, EPS);
+        // device secret slot (Auth + TLS milestone, batch V1): the
+        // full-width row under the URL row (y = 46 + 34 + 8)
+        SettingsSections.Rect4 auth =
+                s.rect(SettingsSections.ID_AUTH_SECRET);
+        assertEquals(24f, auth.x, EPS);
+        assertEquals(88f, auth.y, EPS);
+        assertEquals(976f, auth.w, EPS);    // the full inner width
+        assertEquals(34f, auth.h, EPS);
 
         // display card rows at their old single-line positions
-        // (theme 286, lang 324, win 362, soff 400, idle 438, idim 476,
-        // orient 514, draw 552, series 590, sides 628, safe 666)
+        // (theme 328, lang 366, win 404, soff 442, idle 480, idim 518,
+        // orient 556, draw 594, series 632, sides 670, safe 708 — all
+        // shifted +42 by the connection card's secret row)
         SettingsSections.Rect4 dark =
                 s.rect(SettingsSections.ID_THEME_DARK);
         assertEquals(857f, dark.x, EPS);    // 1000 - 2*67.5 - 8
-        assertEquals(286f, dark.y, EPS);
+        assertEquals(328f, dark.y, EPS);
         assertEquals(67.5f, dark.w, EPS);
         assertEquals(30f, dark.h, EPS);
         assertEquals(932.5f,
                 s.rect(SettingsSections.ID_THEME_LIGHT).x, EPS);
-        assertEquals(400f,
+        assertEquals(442f,
                 s.rect(SettingsSections.ID_SOFF_0).y, EPS);
         assertEquals(700.7f,
                 s.rect(SettingsSections.ID_SOFF_0).x, EPS); // 1000-5*53.46-32
-        assertEquals(666f, s.rect(SettingsSections.ID_SAFE_0).y, EPS);
+        assertEquals(708f, s.rect(SettingsSections.ID_SAFE_0).y, EPS);
 
         // every labelled row stays single-line at the reference grid:
         // the resolved label centre equals what the old draw code
