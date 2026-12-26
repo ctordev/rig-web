@@ -64,10 +64,10 @@
     <string name="scan_permission_needed">Для сканирования QR-кода нужен доступ к камере</string>
     <string name="scan_camera_unavailable">Камера недоступна на этом устройстве</string>
     <string name="scan_error_scheme">QR-код должен использовать https: секрет не передаётся по открытому соединению</string>
-    <string name="scan_error_payload">Этот QR-код не является кодом подключения к ригу</string>
+    <string name="scan_error_payload">Этот QR-код — не код подключения к ригу</string>
     <string name="scan_error_code_rejected">Код недействителен, истёк или уже использован — создайте новый QR-код в карточке «Доступ»</string>
     <string name="scan_error_rate_limited">Слишком много попыток — подождите минуту и повторите</string>
-    <string name="scan_error_failed">Не удалось выполнить подключение: %1$s</string>
+    <string name="scan_error_failed">Не удалось подключиться: %1$s</string>
 
     <!-- Connection section -->
     <string name="settings_sec_connection">Подключение</string>
@@ -75,7 +75,7 @@
     <string name="settings_poll_interval">Интервал опроса</string>
     <string name="settings_ms_unit">мс</string>
     <string name="settings_poll_invalid">Интервал опроса должен быть от 500 до 60000 мс.</string>
-    <string name="settings_wifi_checking">Проверка соединения...</string>
+    <string name="settings_wifi_checking">Проверка соединения…</string>
     <string name="settings_wifi_connected">Wi-Fi подключён</string>
     <string name="settings_wifi_disconnected">Wi-Fi не подключён</string>
     <string name="settings_wifi_ssid_format">SSID: %1$s</string>
@@ -126,10 +126,10 @@
     <string name="settings_sec_kiosk">Киоск-режим</string>
     <string name="settings_kiosk_status_active">Киоск-режим: активен</string>
     <string name="settings_kiosk_status_inactive">Киоск-режим: неактивен (обычный режим приложения)</string>
-    <string name="settings_kiosk_enable">Включить режим киоска</string>
-    <string name="settings_kiosk_exit">Выйти из режима киоска</string>
+    <string name="settings_kiosk_enable">Включить киоск-режим</string>
+    <string name="settings_kiosk_exit">Выйти из киоск-режима</string>
     <string name="settings_kiosk_confirm_enable_title">Включить киоск-режим?</string>
-    <string name="settings_kiosk_confirm_enable_message">Приложение включит киоск-поведение: затемнение экрана при потере связи с риг-сервером и автообновление с рига. С правами root (через su) приложение развернёт системные скрипты киоска в /system/etc/init.d и запустит их демон. Отметка хранится на устройстве.</string>
+    <string name="settings_kiosk_confirm_enable_message">Приложение включит киоск-режим: затемнение экрана при обрыве связи и автообновление с рига. С правами root (через su) приложение развернёт системные скрипты киоска в /system/etc/init.d и запустит их демон. Отметка хранится на устройстве.</string>
     <string name="settings_kiosk_confirm_enable_ok">Включить</string>
     <string name="settings_kiosk_enabled">Киоск-режим включён</string>
     <string name="settings_kiosk_scripts_ok">Системные скрипты киоска установлены</string>
@@ -137,7 +137,7 @@
     <string name="settings_kiosk_scripts_updated">Системные скрипты киоска обновлены</string>
     <string name="settings_kiosk_scripts_ensure_failed">Системные скрипты киоска не обновлены: нужен root или доступ su запрещён</string>
     <string name="settings_kiosk_confirm_exit_title">Выйти из киоск-режима?</string>
-    <string name="settings_kiosk_confirm_exit_message">Приложение прекратит киоск-поведение: затемнение и автообновление будут отключены.\n\nНа системном уровне приложение запишет одноразовый файл-запрос /sdcard/kiosk-dekiosk: root-демон планшета вернёт системный лаунчер на место (включит его и снова назначит HOME) и удалит файл.</string>
+    <string name="settings_kiosk_confirm_exit_message">Приложение выключит киоск-режим: затемнение и автообновление работать не будут.\n\nНа системном уровне приложение запишет одноразовый файл-запрос /sdcard/kiosk-dekiosk: root-демон планшета вернёт системный лаунчер на место (включит его и снова назначит HOME) и удалит файл.</string>
     <string name="settings_kiosk_confirm_exit_ok">Выйти</string>
     <string name="settings_kiosk_exit_manual">На этом устройстве демона нет — оно не переведено в киоск-режим. Отметка выключится, но системный лаунчер верните вручную: на компьютере выполните\n\nadb shell su -c "pm enable %1$s"\n\nзатем нажмите Home и выберите системный лаунчер по умолчанию.</string>
     <string name="settings_kiosk_exit_manual_generic">На этом устройстве демона нет — оно не переведено в киоск-режим. Отметка выключится, но системный лаунчер верните вручную: включите его через adb (pm enable) и снова назначьте HOME.</string>
@@ -152,7 +152,7 @@
     <string name="settings_power_confirm_reboot_message">Риг перезагрузится сейчас. Все запущенные сессии будут сброшены.</string>
     <string name="settings_power_confirm_shutdown_title">Выключить риг?</string>
     <string name="settings_power_confirm_shutdown_message">Риг выключится сейчас и останется выключенным, пока его не включат вручную.</string>
-    <string name="settings_power_sent">Команда питания принята риг-сервером.</string>
+    <string name="settings_power_sent">Риг принял команду питания.</string>
     <string name="settings_power_failed">Команда питания не удалась: %1$s</string>
     <string name="settings_power_failed_generic">Команда питания не удалась.</string>
 

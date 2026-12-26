@@ -160,13 +160,13 @@ const en: Record<DictKeys, DictEntry> = {
   "dashboard.titleSpeed": "Strata · speed",
   // speed-card badge texts: the engine's own vocabulary, English in both
   // dictionaries (kiosk values-ru keeps them English too)
-  "dashboard.bdConnecting": "connecting…",
-  "dashboard.bdUnknown": "engine unknown",
-  "dashboard.bdStopped": "engine stopped",
-  "dashboard.bdMonitor": "monitor unavailable",
-  "dashboard.bdIdle": "engine idle",
-  "dashboard.bdAnswer": "answer: {rate} tok/s",
-  "dashboard.bdPrefill": "prefill: {rate} tok/s",
+  "dashboard.bdConnecting": "Connecting…",
+  "dashboard.bdUnknown": "Engine unknown",
+  "dashboard.bdStopped": "Engine stopped",
+  "dashboard.bdMonitor": "Monitor unavailable",
+  "dashboard.bdIdle": "Engine idle",
+  "dashboard.bdAnswer": "Answer: {rate} tok/s",
+  "dashboard.bdPrefill": "Prefill: {rate} tok/s",
   "dashboard.bdInflight": "{n} in flight",
   // engine IO ledger
   "dashboard.tokOutput": "Output total",
@@ -522,8 +522,8 @@ const en: Record<DictKeys, DictEntry> = {
   "server.reconnect": "reconnect",
   "server.sending": "sending the command…",
   "server.inDelay": "in ~{n} s",
-  "server.rebootMsg": "command sent: the server will reboot {delay}",
-  "server.shutdownMsg": "command sent: the server will shut down {delay}",
+  "server.rebootMsg": "command sent: the rig will reboot {delay}",
+  "server.shutdownMsg": "command sent: the rig will shut down {delay}",
   "server.errPrefix": "error: {error}",
   "server.noAnswer": "the server did not answer: {error}",
   "server.confirmAgain": "sure? again",
@@ -551,7 +551,7 @@ const en: Record<DictKeys, DictEntry> = {
   "auth.signOutTip": "end the current session",
   "auth.cert": "Certificate",
   "auth.certTip": "the rig's CA certificate: install it on a device so the browser trusts https",
-  "auth.pairFailed": "the QR pair code failed: {error}",
+  "auth.pairFailed": "QR sign-in failed: {error}",
 
   // -- access card (Server tab, /api/auth/tokens) ----------------------------
   "access.title": "Access",
@@ -589,7 +589,7 @@ const en: Record<DictKeys, DictEntry> = {
   "access.revealTitle": "Device secret «{name}»",
   "access.revealClose": "Close",
   "access.revealHint": "The secret is shown again on every open — copy it if you need it.",
-  "access.revealLegacy": "This device's secret cannot be recovered: the account was created before encrypted secret storage. Revoke the device and create it again — the new secret appears at creation.",
+  "access.revealLegacy": "This device's secret cannot be recovered: the device was created before encrypted secret storage. Revoke it and create it again — the new secret appears at creation.",
 
   // -- settings tab (RIG_WEB_* section editor, GET/PUT /api/settings) -------
   // the server's own texts (locked_reason, the 400 error bodies) are English
@@ -686,11 +686,11 @@ const en: Record<DictKeys, DictEntry> = {
   "settings.help.RIG_WEB_GPU_BACKEND": "GPU polling backend: auto probes NVIDIA and AMD, nvidia/amd polls a single vendor, off collects no GPU metrics; auto by default.",
   "settings.help.RIG_WEB_VPN_IFACE": "Name of the WireGuard interface the header VPN toggle drives (wg-quick up/down); wg0 by default; locked because the WireGuard target is deployment-level.",
   "settings.help.RIG_WEB_VPN_CONF_DIR": "Directory of the wg-quick configs: the presence of <dir>/<iface>.conf decides whether the VPN button appears; /etc/wireguard by default; locked — deployment-level.",
-  "settings.help.RIG_WEB_POWER_ENABLED": "Whether the power tab lives: 1 keeps reboot/shutdown enabled, 0 makes the server answer 403; 1 by default; locked because privilege switches may only be enabled from the environment.",
+  "settings.help.RIG_WEB_POWER_ENABLED": "Whether power commands are allowed: 1 keeps reboot/shutdown enabled, 0 makes the server answer 403; 1 by default; locked because privilege switches may only be enabled from the environment.",
   "settings.help.RIG_WEB_TERM_ENABLED": "Whether the web terminal lives: 1 hands a shell to anyone reachable from the allowed network (the service user holds NOPASSWD sudo — effectively root), 0 closes it; 1 by default; locked because it is a privilege switch.",
   "settings.help.RIG_WEB_HOST": "Address the app binds to: 0.0.0.0 means every interface; 0.0.0.0 by default; locked because the bind address belongs to the service unit (edit /etc/rig-web.env).",
   "settings.help.RIG_WEB_PORT": "TCP port the UI itself listens on: 8090 by default (the Strata production engine takes 8080 — keep them apart); locked because the bind port belongs to the service unit.",
-  "settings.help.RIG_WEB_ALLOWED_NET": "Comma-separated CIDR networks allowed to reach the UI (loopback always allowed): until authorization is configured (admin token or auth.json file), access stays limited to these networks — LAN-only, 192.168.1.0/24 by default; with authorization configured the CIDR list still gates network access, while reads stay open within the allowed nets; locked because a bad list can lock everyone out.",
+  "settings.help.RIG_WEB_ALLOWED_NET": "Comma-separated CIDR networks allowed to reach the UI (loopback always allowed); LAN-only, 192.168.1.0/24 by default. When authorization is enabled (device secret or admin token), dangerous operations additionally require a session; with authorization disabled the app behaves as before; locked because a bad list can lock everyone out.",
   "settings.help.RIG_WEB_ALLOWED_HOSTS": "Extra comma-separated Host names passing the DNS-rebinding guard (the machine's hostname, its interface addresses and loopback always pass); empty by default; locked like the network list — a mistake can lock you out.",
   "settings.help.RIG_WEB_FAKE": "Development flag: exactly 1 switches to synthetic metrics with no real start/stop and a separate journal directory; any other value keeps it off; empty by default; locked because the flag is captured throughout the code.",
   "settings.help.RIG_WEB_BUILD": "Build identity the UI shows via /api/state and the snapshots: the deploy renders the short git sha, a plain source checkout answers 'dev'; locked because deploy.sh renders it.",

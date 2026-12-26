@@ -258,7 +258,7 @@
          mutation under server authorization. Shared keys on purpose — no
          per-screen duplicates. -->
     <string name="auth_secret_missing">Введите секрет устройства в настройках</string>
-    <string name="auth_secret_rejected">Доступ отклонён — секрет отозван или неверен</string>
+    <string name="auth_secret_rejected">Доступ запрещён — секрет отозван или неверен</string>
     <string name="auth_rate_limited">Слишком много попыток входа — подождите минуту</string>
 
     <!-- Strata S7-b / S8 / S9 (agent wave 2026-12-20): labels 1:1 with
