@@ -4,8 +4,11 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.Configuration;
 import android.net.ConnectivityManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.view.KeyEvent;
 import android.view.WindowManager;
@@ -57,6 +60,44 @@ public class KioskActivity extends Activity {
      *  mismatch the view re-reads its strings in place (no recreate —
      *  the charts must stay continuous). */
     private String appliedLang;
+
+    /** K9 round 2: cadence of the rotation settle watch (rotationTick). */
+    private static final long ROTATION_CHECK_MS = 250L;
+    /** Display rotation the safe edges were last applied at (-1: none). */
+    private int lastRotation = -1;
+    private final Handler rotationChecker = new Handler(Looper.getMainLooper());
+    /**
+     * K9 round 2: rotation settle watch. A rotation INSIDE the same
+     * orientation category (swapping between 0 and 180, or between 90
+     * and 270) produces no configuration change at all —
+     * Configuration.orientation stays
+     * PORTRAIT (or LANDSCAPE) — so {@link #onConfigurationChanged} never
+     * fires for it; and on a resume the window manager restores the
+     * activity's PREVIOUS requested orientation before onResume
+     * re-applies the new one, so the rotation read in onResume can
+     * predate the settle (K9 round-1 repro: the band kept the old
+     * logical edge). This tick compares the display rotation while the
+     * screen is visible and re-applies the safe edges whenever it moves;
+     * the read happens after the rotation settled, so Prefs.safeSides
+     * converts the physical storage (K8) at the new rotation. Started in
+     * onResume, removed in onPause — no stacking, no leak. */
+    private final Runnable rotationTick = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing()) {
+                return;
+            }
+            int rotation = getWindowManager().getDefaultDisplay()
+                    .getRotation();
+            if (rotation != lastRotation) {
+                lastRotation = rotation;
+                UiCompat.applySafeEdges(KioskActivity.this, root,
+                        Prefs.safeMarginDp(KioskActivity.this),
+                        Prefs.safeSides(KioskActivity.this));
+            }
+            rotationChecker.postDelayed(this, ROTATION_CHECK_MS);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -241,14 +282,44 @@ public class KioskActivity extends Activity {
         UiCompat.applyOrientation(this, Prefs.orientation(this));
         UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
                 Prefs.safeSides(this));
+        // K9: the rotation the read above saw can still be the old one
+        // (the window settles the requested orientation asynchronously);
+        // the settle watch below re-applies whenever the rotation moves.
+        lastRotation = getWindowManager().getDefaultDisplay().getRotation();
+        rotationChecker.removeCallbacks(rotationTick);
+        rotationChecker.postDelayed(rotationTick, ROTATION_CHECK_MS);
         screenPolicy.setVisible(true);
         updater.start();
         registerWifiMonitor();
     }
 
+    /**
+     * Rotation without recreate (the manifest declares configChanges):
+     * the activity survives a rotation, so the band wrapper never sees a
+     * recreate and nothing else re-applies the safe edges. Re-apply them
+     * here, where the display rotation has settled: Prefs.safeSides
+     * converts the physical storage (K8 frame) to the logical mask of
+     * the NEW rotation, so the band stays on the reserved physical edge
+     * instead of keeping the pre-rotation logical one (K9 — user re-test
+     * 2026-12-26 on the Redmi: after an orientation change in Settings
+     *  the band moved to the wrong physical edge; round-1 emulator repro
+     *  measured LEFT=0/RIGHT=136/BOTTOM=32 at rot270 instead of LEFT=33).
+     * NOTE: this fires only when the configuration category flips
+     * (portrait to landscape); rotations inside one category (0 and 180,
+     * 90 and 270) raise no configuration change — the rotation settle
+     * watch ({@link #rotationTick}) covers those.
+     */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
+                Prefs.safeSides(this));
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
+        rotationChecker.removeCallbacks(rotationTick);
         screenPolicy.setVisible(false);
         updater.stop();
         unregisterWifiMonitor();

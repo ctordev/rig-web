@@ -3,6 +3,8 @@ package org.rigweb.kiosk.ui;
 import android.app.Activity;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
@@ -50,6 +52,42 @@ public class StrataActivity extends Activity {
      *  the view strings bake at create time, so a mismatch recreates —
      *  the same contract as the theme above. */
     private String appliedLang;
+
+    /** K9 round 2: cadence of the rotation settle watch (rotationTick). */
+    private static final long ROTATION_CHECK_MS = 250L;
+    /** Display rotation the safe edges were last applied at (-1: none). */
+    private int lastRotation = -1;
+    private final Handler rotationChecker = new Handler(Looper.getMainLooper());
+    /**
+     * K9 round 2: rotation settle watch. A rotation INSIDE the same
+     * orientation category (swapping between 0 and 180, or between 90
+     * and 270) produces no configuration change at all, so
+     * {@link #onConfigurationChanged} never fires for it; and on a resume
+     * the window manager restores the activity's PREVIOUS requested
+     * orientation before onResume re-applies the new one, so the rotation
+     * read in onResume can predate the settle (K9 round-1 repro). This
+     * tick compares the display rotation while the screen is visible and
+     * re-applies the safe edges whenever it moves; the read happens after
+     * the rotation settled, so Prefs.safeSides converts the physical
+     * storage (K8) at the new rotation. Started in onResume, removed in
+     * onPause — no stacking, no leak. */
+    private final Runnable rotationTick = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing()) {
+                return;
+            }
+            int rotation = getWindowManager().getDefaultDisplay()
+                    .getRotation();
+            if (rotation != lastRotation) {
+                lastRotation = rotation;
+                UiCompat.applySafeEdges(StrataActivity.this, band,
+                        Prefs.safeMarginDp(StrataActivity.this),
+                        Prefs.safeSides(StrataActivity.this));
+            }
+            rotationChecker.postDelayed(this, ROTATION_CHECK_MS);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -162,6 +200,12 @@ public class StrataActivity extends Activity {
         UiCompat.applyOrientation(this, Prefs.orientation(this));
         UiCompat.applySafeEdges(this, band, Prefs.safeMarginDp(this),
                 Prefs.safeSides(this));
+        // K9: the rotation the read above saw can still be the old one
+        // (the window settles the requested orientation asynchronously);
+        // the settle watch below re-applies whenever the rotation moves.
+        lastRotation = getWindowManager().getDefaultDisplay().getRotation();
+        rotationChecker.removeCallbacks(rotationTick);
+        rotationChecker.postDelayed(rotationTick, ROTATION_CHECK_MS);
         // Snapshot feed (finding 23): the callback is added here — after
         // the recreate() early return above, so a dying instance never
         // registers itself — and removed in onPause: it fires on every
@@ -180,6 +224,7 @@ public class StrataActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        rotationChecker.removeCallbacks(rotationTick);
         // Mirror of the onResume registration (finding 23): stop feeding
         // a screen the user cannot see.
         RigClient.get(this).removeCallback(rigCallback);
@@ -213,5 +258,14 @@ public class StrataActivity extends Activity {
         inner.addView(header, 0, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
+        // K9: re-apply the safe edges at the settled rotation — the band
+        // wrapper must follow the new logical mask (Prefs.safeSides
+        // converts the physical storage per rotation), otherwise the
+        // band keeps the pre-rotation edge (K9 round-1 repro). This
+        // fires only when the configuration category flips (portrait to
+        // landscape); rotations inside one category raise no
+        // configuration change — the rotation settle watch covers those.
+        UiCompat.applySafeEdges(this, band, Prefs.safeMarginDp(this),
+                Prefs.safeSides(this));
     }
 }

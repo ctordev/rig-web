@@ -199,6 +199,42 @@ public class ModelsActivity extends Activity {
         }
     };
 
+    /** K9 round 2: cadence of the rotation settle watch (rotationTick). */
+    private static final long ROTATION_CHECK_MS = 250L;
+    /** Display rotation the safe edges were last applied at (-1: none). */
+    private int lastRotation = -1;
+    private final Handler rotationChecker = new Handler(Looper.getMainLooper());
+    /**
+     * K9 round 2: rotation settle watch. A rotation INSIDE the same
+     * orientation category (swapping between 0 and 180, or between 90
+     * and 270) produces no configuration change at all, so
+     * {@link #onConfigurationChanged} never fires for it; and on a resume
+     * the window manager restores the activity's PREVIOUS requested
+     * orientation before onResume re-applies the new one, so the rotation
+     * read in onResume can predate the settle (K9 round-1 repro). This
+     * tick compares the display rotation while the screen is visible and
+     * re-applies the safe edges whenever it moves; the read happens after
+     * the rotation settled, so Prefs.safeSides converts the physical
+     * storage (K8) at the new rotation. Started in onResume, removed in
+     * onPause — no stacking, no leak. */
+    private final Runnable rotationTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed || isFinishing()) {
+                return;
+            }
+            int rotation = getWindowManager().getDefaultDisplay()
+                    .getRotation();
+            if (rotation != lastRotation) {
+                lastRotation = rotation;
+                UiCompat.applySafeEdges(ModelsActivity.this, root,
+                        Prefs.safeMarginDp(ModelsActivity.this),
+                        Prefs.safeSides(ModelsActivity.this));
+            }
+            rotationChecker.postDelayed(this, ROTATION_CHECK_MS);
+        }
+    };
+
     private final StringBuilder sb = new StringBuilder(96);
 
     // cached strings
@@ -355,6 +391,12 @@ public class ModelsActivity extends Activity {
         UiCompat.applyOrientation(this, Prefs.orientation(this));
         UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
                 Prefs.safeSides(this));
+        // K9: the rotation the read above saw can still be the old one
+        // (the window settles the requested orientation asynchronously);
+        // the settle watch below re-applies whenever the rotation moves.
+        lastRotation = getWindowManager().getDefaultDisplay().getRotation();
+        rotationChecker.removeCallbacks(rotationTick);
+        rotationChecker.postDelayed(rotationTick, ROTATION_CHECK_MS);
         // A gesture interrupted by the pause leaves the settle watch dead
         // (its tick was removed in onPause) with the deferral flags still
         // set: drop them so the fetch below rebuilds now instead of
@@ -382,6 +424,7 @@ public class ModelsActivity extends Activity {
         resumed = false;
         staleChecker.removeCallbacks(staleTick);
         settleChecker.removeCallbacks(settleTick);
+        rotationChecker.removeCallbacks(rotationTick);
         // The rig feed stops with the screen (finding 23).
         RigClient.get(this).removeCallback(engineCallback);
     }
@@ -435,6 +478,15 @@ public class ModelsActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT));
         engineStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * uRow);
         rebuildList();
+        // K9: re-apply the safe edges at the settled rotation — the band
+        // wrapper must follow the new logical mask (Prefs.safeSides
+        // converts the physical storage per rotation), otherwise the
+        // band keeps the pre-rotation edge (K9 round-1 repro). This
+        // fires only when the configuration category flips (portrait to
+        // landscape); rotations inside one category raise no
+        // configuration change — the rotation settle watch covers those.
+        UiCompat.applySafeEdges(this, root, Prefs.safeMarginDp(this),
+                Prefs.safeSides(this));
     }
 
     /** The resolution unit for programmatic sizing (REQUIREMENTS 1.5),
@@ -479,6 +531,7 @@ public class ModelsActivity extends Activity {
     protected void onDestroy() {
         staleChecker.removeCallbacks(staleTick);
         settleChecker.removeCallbacks(settleTick);
+        rotationChecker.removeCallbacks(rotationTick);
         if (activeDialog != null) {
             activeDialog.dismiss();   // window leak on recreate()
             activeDialog = null;
