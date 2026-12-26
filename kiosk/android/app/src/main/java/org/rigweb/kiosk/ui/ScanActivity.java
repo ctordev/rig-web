@@ -1172,6 +1172,10 @@ public class ScanActivity extends Activity {
         client.clearAuthSession();               // new secret -> re-login
         client.setBaseUrl(exchangeBase);         // persists + wakes the poll
         client.pollNow();
+        // K22 A: the connection changed — mark the transient hint so
+        // the settings screen (behind this one) points at its Save
+        // pill on the next resume; a failed run never reaches here
+        PendingConnChange.mark();
         exchangeBase = null;
         setState(ST_SUCCESS, name != null && name.length() > 0
                 ? getString(R.string.scan_success_named, name)

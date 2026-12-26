@@ -20,7 +20,11 @@ import java.util.List;
  *     answer without a usable Set-Cookie header falls back to the secret
  *     itself.</li>
  * <li>The secret and the cookie are memory-only — never persisted by this
- *     class, never logged, never attached to GET requests.</li>
+ *     class, never logged. The cookie is attached to the mutation POSTs
+ *     and to exactly ONE GET — the K22 auth-status probe, whose whole
+ *     purpose is reading this session's server-side truth
+ *     (GET /api/auth/status answers {@code authed} from the cookie);
+ *     every other GET stays cookie-free.</li>
  * <li>Login outcomes: 2xx ready; 401 rejected (fail, never retried inside
  *     the login); 429 rate limited (fail); 404 authorization disabled
  *     server-side (proceed WITHOUT a cookie — a stale secret must not
@@ -145,6 +149,18 @@ final class AuthSession {
      *  device secret changes): the next mutation logs in again. */
     synchronized void clear() {
         cookie = null;
+    }
+
+    /**
+     * The current session cookie value, or null when no session is held.
+     * K22: the auth-status probe (RigClient.pollLoop) attaches it — the
+     * probe exists precisely to read this session's server-side truth
+     * (GET /api/auth/status answers {@code authed} from the cookie), so
+     * it is the ONE GET carrying it. Memory-only like every other access:
+     * never logged, never persisted.
+     */
+    synchronized String sessionCookie() {
+        return cookie;
     }
 
     /**

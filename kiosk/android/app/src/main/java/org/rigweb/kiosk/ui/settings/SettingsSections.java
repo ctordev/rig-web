@@ -225,6 +225,11 @@ public final class SettingsSections {
         public CharSequence sKioskExit;
         public boolean kioskActive;
         public boolean powerVisible;
+        /** K22 A: the transient «connection changed» marker (a
+         *  successful QR scan waits for the first Save) — the
+         *  connection card grows by one status band while it is
+         *  pending; the facade pushes the flag and requestLayouts. */
+        public boolean connChanged;
     }
 
     private final Rect4[] rects = new Rect4[ID_COUNT];
@@ -249,6 +254,13 @@ public final class SettingsSections {
     public float sliderW;
     public float sliderCy;
     public float wifiRowY;
+    /** K22 A: the transient «connection changed» hint band (between
+     *  the URL row and the secret slot); drawn only while the marker
+     *  is pending (In.connChanged). */
+    public float connMarkerRowY;
+    /** K22 B: the «Режим» row (the polled auth state, always visible;
+     *  the value text and its color come from AuthModeModel). */
+    public float authModeRowY;
     public float kioskRowY;
     public float buildRowY;
     public float verRowY;
@@ -459,11 +471,16 @@ public final class SettingsSections {
         float y = margin;
 
         // ------------------------------------------------- connection card
-        // rows: URL + Save pill, device secret slot (Auth + TLS milestone:
-        // third input, full width — password field, never prefilled), QR
-        // provisioning pill (K13b: the scan-screen entry next to the
-        // manual fields), poll slot, Wi-Fi status row, open-Wi-Fi pill
-        float h = pad + titleH + inputH + rowGap + inputH + rowGap
+        // rows: URL + Save pill, the transient «connection changed»
+        // marker (K22 A, only while pending), device secret slot (Auth +
+        // TLS milestone: third input, full width — password field, never
+        // prefilled), the «Режим» row (K22 B: the polled auth state,
+        // always visible), QR provisioning pill (K13b: the scan-screen
+        // entry next to the manual fields), poll slot, Wi-Fi status row,
+        // open-Wi-Fi pill
+        float h = pad + titleH + inputH + rowGap
+                + (in.connChanged ? statusH + rowGap : 0f)
+                + inputH + rowGap + statusH + rowGap
                 + pillH + rowGap
                 + inputH + rowGap + statusH + rowGap + pillH + pad;
         cardTop[n] = y;
@@ -473,11 +490,23 @@ public final class SettingsSections {
         setRect(ID_URL, x0, ry, slotW, inputH);
         setRect(ID_SAVE, x0 + slotW + 8f * u, ry, saveW, inputH);
         ry += inputH + rowGap;
+        // K22 A: the marker band between the URL row and the secret
+        // slot — reserved only while the scan flag is pending (the
+        // anchor stays valid for the draw guard either way)
+        connMarkerRowY = ry;
+        if (in.connChanged) {
+            ry += statusH + rowGap;
+        }
         // device secret: full-width slot under the URL row (the secret is
         // entered once and stored; the field shows a hint instead of the
         // value — see SettingsView)
         setRect(ID_AUTH_SECRET, x0, ry, innerW, inputH);
         ry += inputH + rowGap;
+        // K22 B: the «Режим» row — always visible, one status band;
+        // the activity pushes the localized value, the view draws it in
+        // the AuthModeModel color of the resolved kind
+        authModeRowY = ry;
+        ry += statusH + rowGap;
         // QR provisioning pill (K13b): right-aligned under the secret
         // slot, the same rhythm as the open-Wi-Fi pill below
         setRect(ID_SCAN_QR, x0 + innerW - scanQrW, ry, scanQrW, pillH);

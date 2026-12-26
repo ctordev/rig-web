@@ -47,6 +47,27 @@
     <string name="settings_auth_secret_invalid">Секрет устройства не может содержать пробелы</string>
     <string name="settings_auth_secret_saved">Секрет устройства сохранён</string>
 
+    <!-- K22: поверхности авторизации (требование пользователя
+         2026-12-26): строка «Режим» в настройках повторяет веб-чип
+         AuthChip — состояние, которое приходит с GET
+         /api/auth/status, в цвете своего состояния (AuthModeModel);
+         чип на дашборде называет вошедшее устройство. Два ключа
+         dash_ лежат в этом словаре по указанию батча (R.string
+         глобален), ключи сохраняют дашбордный префикс dash_.
+         settings_conn_changed — переходная подсказка, которую
+         успешное сканирование QR оставляет для следующего визита в
+         настройки; гасится первым нажатием «Сохранить»
+         (PendingConnChange). -->
+    <string name="settings_conn_changed">Подключение изменилось — нажмите «Сохранить»</string>
+    <string name="settings_auth_mode_label">Режим</string>
+    <string name="settings_auth_mode_signed_in">под токеном устройства: %1$s</string>
+    <string name="settings_auth_mode_no_session">токен задан, сессия не активна</string>
+    <string name="settings_auth_mode_no_secret">секрет не задан — мутации требуют входа</string>
+    <string name="settings_auth_mode_off">сервер без авторизации</string>
+    <string name="settings_auth_mode_unknown">режим авторизации неизвестен</string>
+    <string name="dash_auth_signed_in">вошли как %1$s</string>
+    <string name="dash_auth_not_signed_in">вход не выполнен</string>
+
     <!-- QR provisioning (K13b, user requirement 2026-12-26): киоск
          сканирует QR-код карточки «Доступ» (<origin>/#prov=<код>) и
          меняет одноразовый код на секрет устройства

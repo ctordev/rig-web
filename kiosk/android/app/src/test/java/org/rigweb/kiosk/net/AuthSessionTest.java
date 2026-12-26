@@ -389,6 +389,28 @@ public class AuthSessionTest {
         assertEquals("def", t.mutateCookies.get(1));
     }
 
+    /**
+     * K22: the auth-status probe reads the session through
+     * sessionCookie() — the ONE GET carrying it. The accessor follows
+     * the session monitor like every other cookie access: null before
+     * the first login, the live value while the session runs, null
+     * again after clear() (the probe then reports the anonymous truth,
+     * which is exactly what the settings «Режим» row must show).
+     */
+    @Test
+    public void sessionCookieFollowsTheSession() {
+        FakeTransport t = new FakeTransport();
+        t.scriptLogins(login(200, "rigweb_session=abc; Path=/"));
+        t.scriptMutates(mutation(200));
+        AuthSession s = new AuthSession(secrets("s3cret"));
+        assertNull("no session before the first login", s.sessionCookie());
+        s.runMutation(URL, BODY, t);
+        assertEquals("abc", s.sessionCookie());
+        s.clear();
+        assertNull("clear() discards the probe's cookie too",
+                s.sessionCookie());
+    }
+
     @Test
     public void loginIoFailureFailsLikeANetworkError() {
         FakeTransport t = new FakeTransport();

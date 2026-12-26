@@ -169,6 +169,19 @@ public class SettingsView extends FrameLayout
     private CharSequence sVersion;
     /** Update row status line (activity pushes the localized state). */
     private CharSequence sUpdateStatus;
+    /** K22 A: the transient «connection changed» hint line (a
+     *  successful QR scan waits for the first Save) + the flag driving
+     *  the card band and the Save-pill ring (activity pushes it on
+     *  every resume from PendingConnChange). */
+    private CharSequence sConnChanged;
+    private boolean connChanged;
+    /** K22 B: the «Режим» row — dim label + the polled auth state in
+     *  its kind color (the activity pushes the localized value and the
+     *  resolved kind; the default keeps the honest unknown text until
+     *  the first push). */
+    private CharSequence sAuthModeLabel;
+    private CharSequence sAuthModeValue;
+    private AuthModeModel.Kind authModeKind = AuthModeModel.Kind.UNKNOWN;
 
     // strings the layout measures against (single source: the model reads
     // the same holders the draw path reads)
@@ -348,6 +361,13 @@ public class SettingsView extends FrameLayout
         sVersion = ctx.getString(R.string.settings_version_format, "?");
         in.sUpdateCheck = ctx.getString(R.string.settings_update_check);
         sUpdateStatus = ctx.getString(R.string.settings_update_idle);
+        // K22 A/B: the connection-changed hint and the «Режим» row
+        // (the value default keeps the honest unknown state until the
+        // activity pushes the polled one — onResume does it right away)
+        sConnChanged = ctx.getString(R.string.settings_conn_changed);
+        sAuthModeLabel = ctx.getString(R.string.settings_auth_mode_label);
+        sAuthModeValue =
+                ctx.getString(R.string.settings_auth_mode_unknown);
         // the activity always pushes the live state right after a
         // reload (relanguage), so the defaults above never stick
         lang = Prefs.language(ctx);
@@ -577,6 +597,29 @@ public class SettingsView extends FrameLayout
         invalidate();
     }
 
+    /** K22 A: the transient «connection changed» marker — the
+     *  connection card grows by the hint band and the Save pill wears
+     *  the accent ring while it is pending (the activity pushes the
+     *  PendingConnChange flag on every resume; Save spends it). */
+    public void setConnChanged(boolean changed) {
+        if (changed == connChanged) {
+            return;
+        }
+        connChanged = changed;
+        in.connChanged = changed;
+        requestLayout();   // the card height follows the marker band
+        invalidate();
+    }
+
+    /** K22 B: the «Режим» row — the kind drives the color
+     *  (AuthModeModel.color), the activity pushes the localized value
+     *  text built from the polled auth state. */
+    public void setAuthMode(AuthModeModel.Kind kind, CharSequence value) {
+        authModeKind = kind;
+        sAuthModeValue = value;
+        invalidate();
+    }
+
     // ------------------------------------------- SettingsInput.Host surface
 
     @Override
@@ -679,9 +722,53 @@ public class SettingsView extends FrameLayout
         chrome.drawSlot(canvas, theme, SettingsSections.ID_URL);
         chrome.drawPill(canvas, theme, SettingsSections.ID_SAVE, in.sSave,
                 theme.accentTint, theme.accentText);
+        // K22 A: while the connection-changed marker is pending the
+        // Save pill wears an accent ring on top of its accent fill —
+        // the hint line names it, the ring points at it
+        if (connChanged) {
+            SettingsSections.Rect4 sr =
+                    sections.rect(SettingsSections.ID_SAVE);
+            float grow = Math.max(1.5f, 2f * sections.u);
+            Paint.Style prevStyle = pBorder.getStyle();
+            float prevW = pBorder.getStrokeWidth();
+            pBorder.setColor(theme.accent);
+            pBorder.setStyle(Paint.Style.STROKE);
+            pBorder.setStrokeWidth(Math.max(sections.borderW, 1f));
+            Draw.roundRect(canvas, pBorder, sr.x - grow, sr.y - grow,
+                    sr.x + sr.w + grow, sr.y + sr.h + grow,
+                    Draw.chipRadius(sr.h, sections.u) + grow,
+                    Draw.chipRadius(sr.h, sections.u) + grow);
+            pBorder.setStyle(prevStyle);
+            pBorder.setStrokeWidth(prevW);
+            // the transient hint: a successful QR scan changed the
+            // connection and Save was not pressed yet (the flag
+            // survives re-entering the screen, Save alone spends it)
+            pTx.setColor(theme.accent);
+            pTx.setTextSize(sections.fLabel);
+            pTx.setTypeface(ScreenFonts.regular());
+            Draw.text(canvas, pTx, sConnChanged, sections.x0,
+                    Draw.baseline(pTx, sections.connMarkerRowY
+                            + sections.statusH / 2f));
+        }
         // device secret slot (Auth + TLS milestone): drawn like the URL
         // slot; the EditText child carries its own hint text
         chrome.drawSlot(canvas, theme, SettingsSections.ID_AUTH_SECRET);
+        // K22 B: the «Режим» row — dim label, the polled auth state in
+        // its kind color (AuthModeModel.color); the activity pushes the
+        // localized value text
+        float authCy = Draw.baseline(pTx, sections.authModeRowY
+                + sections.statusH / 2f);
+        pTx.setColor(theme.textDim);
+        pTx.setTextSize(sections.fLabel);
+        pTx.setTypeface(ScreenFonts.regular());
+        Draw.text(canvas, pTx, sAuthModeLabel, sections.x0, authCy);
+        pTx.setColor(AuthModeModel.color(authModeKind, theme));
+        Draw.text(canvas, pTx, sAuthModeValue,
+                sections.x0
+                        + pTx.measureText(sAuthModeLabel, 0,
+                                sAuthModeLabel.length())
+                        + sections.statusTextGap,
+                authCy);
         // QR provisioning pill (K13b): neutral tone like the open-Wi-Fi
         // pill — it opens a screen, it saves nothing by itself
         chrome.drawPill(canvas, theme, SettingsSections.ID_SCAN_QR,

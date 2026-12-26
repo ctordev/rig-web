@@ -244,6 +244,7 @@ public final class Draw {
     private static final Path sMoonIcon = new Path();
     private static final Path sBulbIcon = new Path();
     private static final Path sGearIcon = new Path();
+    private static final Path sPersonIcon = new Path();
     /** Scratch oval for {@link Path#arcTo(RectF, float, float)} during
      *  the static path construction (the crescent and the bulb glass);
      *  kept off the draw path like {@link #sRound}. */
@@ -343,6 +344,16 @@ public final class Draw {
             sGearIcon.moveTo(8f + cx * 5f, 8f + cy * 5f);
             sGearIcon.lineTo(8f + cx * 7.2f, 8f + cy * 7.2f);
         }
+        // Person icon (K22 auth chip, web AuthChip.tsx person svg):
+        // the 24x24 viewBox geometry scaled into the 16x16 unit grid
+        // (factor 2/3) — head circle centre (8, 5.33) r 2.67, shoulder
+        // arc M(2.67, 14) C(2.67, 11.33)(5.07, 9.67)(8, 9.67)
+        // C(10.93, 9.67)(13.33, 11.33)(13.33, 14), stroked with round
+        // caps like the web (stroke 1.8/24 -> 1.2 unit).
+        sPersonIcon.addCircle(8f, 5.33f, 2.67f, Path.Direction.CW);
+        sPersonIcon.moveTo(2.67f, 14f);
+        sPersonIcon.cubicTo(2.67f, 11.33f, 5.07f, 9.67f, 8f, 9.67f);
+        sPersonIcon.cubicTo(10.93f, 9.67f, 13.33f, 11.33f, 13.33f, 14f);
     }
 
     /** Chip icon (memory bar): stroked square with pin ticks, unit 16x16.
@@ -444,6 +455,29 @@ public final class Draw {
         c.restore();
         p.setStyle(prevStyle);
         p.setStrokeWidth(prevW);
+    }
+
+    /** Person icon (K22 auth chip): stroked head circle + shoulder
+     *  arc, unit 16x16 — the web AuthChip.tsx person svg scaled into
+     *  the unit grid. Round caps like the web svg; the paint's style,
+     *  stroke width and cap are restored afterwards (as iconSun). */
+    public static void iconPerson(Canvas c, Paint p, float cx, float cy,
+                                  float size) {
+        float s = size / 16f;
+        Paint.Style prevStyle = p.getStyle();
+        float prevW = p.getStrokeWidth();
+        Paint.Cap prevCap = p.getStrokeCap();
+        c.save();
+        c.translate(cx - size / 2f, cy - size / 2f);
+        c.scale(s, s);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.2f / s);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        c.drawPath(sPersonIcon, p);
+        c.restore();
+        p.setStyle(prevStyle);
+        p.setStrokeWidth(prevW);
+        p.setStrokeCap(prevCap);
     }
 
     // ---------------------------------------------------------------- chips

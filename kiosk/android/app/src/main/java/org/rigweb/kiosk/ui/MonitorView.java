@@ -17,6 +17,7 @@ import android.view.ViewConfiguration;
 
 import org.rigweb.kiosk.Prefs;
 import org.rigweb.kiosk.R;
+import org.rigweb.kiosk.net.AuthStatus;
 import org.rigweb.kiosk.net.HistoryPoint;
 import org.rigweb.kiosk.net.RigClient;
 import org.rigweb.kiosk.net.Snapshot;
@@ -766,6 +767,20 @@ public class MonitorView extends View implements PanelCtx {
     // freed space (or gives it back) — user request 2026-12-23
     private boolean lastBatCurrent;
 
+    // K22 B: the auth chip column of the ЦП strip — reserved only while
+    // the server answers enabled=true (web AuthChip semantics: hidden
+    // when disabled or unknown); the flip re-computes the layout like
+    // the battery column above. The cached label rebuilds only when the
+    // polled state or the language changes, never per frame; the chip
+    // itself draws on the main thread over the baked strip
+    // (drawAuthChip), the bake worker never sees the live auth state.
+    private boolean authChipActive;
+    private boolean authChipAuthed;
+    private String authChipName;
+    private String authChipLabel;
+    private String authSignedInTpl;
+    private String strAuthNotSignedIn;
+
     // main area rows
     private float mainW;
     private float row1Y;
@@ -1345,6 +1360,11 @@ public class MonitorView extends View implements PanelCtx {
         strBannerNoConn = context.getString(R.string.banner_no_connection);
         strBannerStale = context.getString(R.string.banner_stale);
         lblCpu = context.getString(R.string.dash_cpu);
+        // K22 B: the auth chip strings (the batch keeps every new string
+        // in strings_settings.xml; the keys keep the dash_ prefix)
+        authSignedInTpl = context.getString(R.string.dash_auth_signed_in);
+        strAuthNotSignedIn =
+                context.getString(R.string.dash_auth_not_signed_in);
         lblStrataSpeed = context.getString(R.string.dash_strata_speed);
         lblGpu = context.getString(R.string.lbl_gpu);
         lblRamNet = context.getString(R.string.dash_ram_net);
@@ -1621,6 +1641,12 @@ public class MonitorView extends View implements PanelCtx {
         badgeProcsShown = -1;
         badgeSwapVal = Double.NaN;
         badgeTotalGib = Double.NaN;
+        // the cached auth chip label was formatted in the old language:
+        // invalidate the change keys so refreshAuthChip rebuilds it in
+        // the new one (the computeLayout below picks the new width up)
+        authChipActive = false;
+        authChipName = null;
+        refreshAuthChip();
         if (snapshot != null) {
             refreshStatus(snapshot);
             refreshSpeedBadge(snapshot);
@@ -2299,7 +2325,8 @@ public class MonitorView extends View implements PanelCtx {
                     fLegend, u, cardR, borderW, dash.windowSec);
         }
         cpuPanel.computeMetrics(this, u, fLabel, fTiny, barH, innerPad,
-                cardR, borderW, lblCpu, battery.hasCurrent());
+                cardR, borderW, lblCpu, battery.hasCurrent(),
+                authChipActive ? authChipLabel : null);
         speedPanel.compute(this, spdX, spdY, spdW, spdH, innerPad, fLabel,
                 fTiny, fLegend, u, chartLegPad, axisGutterW, cardR,
                 borderW);
@@ -2460,6 +2487,13 @@ public class MonitorView extends View implements PanelCtx {
             lastBatCurrent = battery.hasCurrent();
             computeLayout(getWidth(), getHeight());
         }
+        // K22 B: the auth chip column — the same flip pattern as the
+        // current column above; the label rebuilds only on a state or
+        // language change (refreshAuthChip keeps the per-frame cost at
+        // three volatile reads)
+        if (refreshAuthChip()) {
+            computeLayout(getWidth(), getHeight());
+        }
         // Chart data pipeline (kiosk-perf iteration 3): the path rebuild
         // and the series bakes run on the bake worker; onDraw adopts the
         // published packet and blits it. histDirty means "a bake was
@@ -2552,6 +2586,13 @@ public class MonitorView extends View implements PanelCtx {
             }
             drawFooter(canvas, this, s);
         }
+        // K22 B: the auth chip draws over the strip on the main thread
+        // only — the baked body carries the reserved column, not the
+        // chip itself (one icon + one cached string per frame, zero
+        // allocations); both paths above leave the column empty
+        if (cpuPanel.authChipShown()) {
+            drawAuthChip(canvas);
+        }
         canvas.restore();
         if (navPanelVisible) {
             drawNavPanel(canvas);
@@ -2572,6 +2613,64 @@ public class MonitorView extends View implements PanelCtx {
             PerfProbe.frameEnd(perfT0, System.nanoTime());
         }
         ackFrame();
+    }
+
+    /**
+     * K22 B: rebuilds the cached auth chip label from the polled state
+     * (AuthStatus — one volatile read of an immutable snapshot). Runs
+     * from onDraw every frame, so the per-frame cost stays at the read
+     * plus at most one string compare; the label itself (and its
+     * String.format) rebuilds ONLY when the state or the language
+     * changed. Returns true when the strip reservation must flip — the
+     * caller re-runs computeLayout, exactly like the battery current
+     * column flip above.
+     */
+    private boolean refreshAuthChip() {
+        AuthStatus.State st = AuthStatus.get();
+        boolean enabled = AuthModeModel.chipVisible(st.known, st.enabled);
+        String name = st.name;
+        if (enabled == authChipActive && st.authed == authChipAuthed
+                && (name == null ? authChipName == null
+                        : name.equals(authChipName))) {
+            return false;
+        }
+        authChipActive = enabled;
+        authChipAuthed = st.authed;
+        authChipName = name;
+        authChipLabel = null;
+        if (enabled) {
+            authChipLabel = st.authed
+                    ? String.format(authSignedInTpl, chipName(name))
+                    : strAuthNotSignedIn;
+        }
+        return true;
+    }
+
+    /** Caps the device name in the chip label: the strip column is
+     *  bounded and a pathological name must not squeeze the load bar
+     *  away (the reservation measures the capped label). */
+    private static String chipName(String name) {
+        if (name == null) {
+            return "";
+        }
+        return name.length() <= 18 ? name : name.substring(0, 18) + "…";
+    }
+
+    /** K22 B: the person chip at the ЦП strip's right edge — icon +
+     *  cached label in the state color (accent while the session is
+     *  live, warn otherwise; web AuthChip semantics). The geometry
+     *  comes from the panel's reserved column
+     *  (CpuPanel.computeMetrics/accessors); the draw never re-measures. */
+    private void drawAuthChip(Canvas canvas) {
+        int col = authChipAuthed ? theme.accent : theme.warn;
+        float cy = cpuPanel.authChipCy();
+        pText.setColor(col);
+        pText.setTextSize(fTiny);
+        pText.setTypeface(ScreenFonts.regular());
+        Draw.iconPerson(canvas, pText, cpuPanel.authIconCx(), cy,
+                cpuPanel.authIconS());
+        Draw.text(canvas, pText, authChipLabel, cpuPanel.authTextX(),
+                Draw.baseline(pText, cy));
     }
 
     /** The banner card (no connection / stale data). The decision comes

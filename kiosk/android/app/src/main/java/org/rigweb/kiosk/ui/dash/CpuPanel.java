@@ -50,6 +50,17 @@ public final class CpuPanel {
     private float batValW;
     private float batCurX;
     private float batCurW;
+    // auth chip column (K22 B): the right-most strip column, reserved
+    // only while the facade hands a label (the server answered
+    // enabled=true — web AuthChip semantics); the chip itself draws on
+    // the main thread over the baked strip (MonitorView.drawAuthChip),
+    // the panel owns only the reservation and the column geometry
+    private boolean authChipShown;
+    private float authIconCx;
+    private float authChipCy;
+    private float authIconS;
+    private float authTextX;
+    private float authTextW;
     // the strip label, handed in with computeMetrics (string res read by
     // the facade once) and read by draw
     private String pCpuLabel;
@@ -84,11 +95,19 @@ public final class CpuPanel {
      * (plus the gap before it) is not reserved, so the load bar grows into
      * the freed space instead of leaving a hole. The facade re-runs the
      * layout when the source availability flips.
+     *
+     * <p>The auth chip column (K22 B) follows the same conditional shape:
+     * {@code authChipLabel} null (server answered enabled=false or has
+     * not answered yet) reserves nothing; a label reserves the
+     * [icon][text] band at the very right and the load bar gives up that
+     * width. The chip itself is NOT drawn here — the baked body carries
+     * the strip only, MonitorView draws the chip over it on the main
+     * thread (the bake worker never sees the live auth state).
      */
     public void computeMetrics(PanelCtx ctx, float u, float fLabel,
                                float fTiny, float barH, float innerPad,
                                float cardR, float borderW, String lblCpu,
-                               boolean batCurrent) {
+                               boolean batCurrent, String authChipLabel) {
         Paint pText = ctx.pText();
         this.fLabel = fLabel;
         this.fTiny = fTiny;
@@ -105,6 +124,11 @@ public final class CpuPanel {
         batValW = pText.measureText("100 %");
         pText.setTextSize(fTiny);
         batCurW = batCurrent ? pText.measureText("-2000 mA") : 0f;
+        // the auth chip label measures at the same tiny size as the
+        // current column (secondary info, not a stat value)
+        authChipShown = authChipLabel != null;
+        authTextW = authChipShown ? pText.measureText(authChipLabel) : 0f;
+        authIconS = Math.max(10f, 13f * u);
         float side = Math.max(6f, 10f * u);
         float mid = Math.max(10f, 16f * u);
         float tight = Math.max(5f, 8f * u);
@@ -116,9 +140,13 @@ public final class CpuPanel {
         cpuBarX = x;
         // the load bar flexes between the label and the fixed right groups;
         // the current column (gap + text) only counts while it is drawn
+        // and the auth chip column (gap + icon + gap + text) only while
+        // the facade has a label (K22 B)
         float fixedRight = cpuValW + side + mid + tempBarW + side + tempValW
                 + mid + batBoltS + side + batBarW + side + batValW
-                + (batCurrent ? tight + batCurW : 0f);
+                + (batCurrent ? tight + batCurW : 0f)
+                + (authChipShown ? tight + authIconS + tight + authTextW
+                        : 0f);
         cpuBarW = Math.max(30f, (cpuX + cpuW - innerPad) - x - fixedRight);
         cpuValX = cpuBarX + cpuBarW + side;
         tempBarX = cpuValX + cpuValW + mid;
@@ -127,6 +155,41 @@ public final class CpuPanel {
         batBarX = batBoltX + batBoltS + side;
         batValX = batBarX + batBarW + side;
         batCurX = batValX + batValW + tight;
+        if (authChipShown) {
+            // icon first, label after — the web AuthChip reads
+            // [person][text]; the column ends at the card's inner edge
+            float iconX = batCurX + batCurW + tight;
+            authIconCx = iconX + authIconS / 2f;
+            authChipCy = cpuY + cpuH / 2f;
+            authTextX = iconX + authIconS + tight;
+        }
+    }
+
+    // ------------------------------------------- auth chip accessors (K22 B)
+
+    /** Whether the last computeMetrics reserved the auth chip column. */
+    public boolean authChipShown() {
+        return authChipShown;
+    }
+
+    /** Chip icon centre x (valid only while {@link #authChipShown()}). */
+    public float authIconCx() {
+        return authIconCx;
+    }
+
+    /** Chip icon centre y = the strip centre line. */
+    public float authChipCy() {
+        return authChipCy;
+    }
+
+    /** Chip icon size (the strip rhythm: max(10, 13u)). */
+    public float authIconS() {
+        return authIconS;
+    }
+
+    /** Chip label left edge (valid only while {@link #authChipShown()}). */
+    public float authTextX() {
+        return authTextX;
     }
 
     public void draw(Canvas canvas, PanelCtx ctx, Snapshot s, double load) {

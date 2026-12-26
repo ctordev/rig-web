@@ -67,6 +67,12 @@ public final class RigClient {
     private static final String TAG = "RigClient";
 
     private static final String STATE_PATH = "/api/kiosk/state";
+    /** K22 (user requirement 2026-12-26): the authorization state the
+     *  dashboard chip and the settings «Режим» row mirror from the web
+     *  (web/src/authStatus.ts). The poll loop piggybacks ONE GET per
+     *  tick; the session cookie rides it (the server answers
+     *  {@code authed} from the cookie — AuthSession.sessionCookie). */
+    private static final String AUTH_STATUS_PATH = "/api/auth/status";
     /** Kiosk projection of the history ring (offload wave 2026-12-20,
      *  API.md «GET /api/kiosk/history»): no cores_pct, per-point
      *  strata.monitor.rates carries answer_mean_30s / pcie_mean_30s. */
@@ -742,6 +748,23 @@ public final class RigClient {
                     } catch (IOException e) {
                         error = describe(e);
                     }
+                    // K22: the auth status piggybacks the same tick — one
+                    // extra GET on the same worker thread, no new loop.
+                    // The session cookie rides it (the server answers
+                    // {@code authed} from the cookie). A failure keeps the
+                    // last known state (web authStatus.ts degrades
+                    // silently) and never touches the snapshot result:
+                    // the auth surfaces are auxiliary, the poll contract
+                    // stays intact.
+                    try {
+                        HttpResult ar = httpGet(url + AUTH_STATUS_PATH,
+                                MAX_BODY_CHARS_SMALL, auth.sessionCookie());
+                        if (ar.isOk()) {
+                            AuthStatus.update(ar.body);
+                        }
+                    } catch (Exception authIgnored) {
+                        // silent by design: the last known state stays
+                    }
                 }
             } catch (Throwable t) {
                 // E-5 F3: any Error (OOM et al.) inside the request or the
@@ -984,10 +1007,22 @@ public final class RigClient {
 
     private static HttpResult httpGet(String url, int maxChars)
             throws IOException {
+        return httpGet(url, maxChars, null);
+    }
+
+    /** The GET with an optional session cookie (K22: the auth-status
+     *  probe reads the session's server-side truth — the ONE GET that
+     *  carries it; every other GET passes null and stays cookie-free). */
+    private static HttpResult httpGet(String url, int maxChars,
+                                      String cookie) throws IOException {
         HttpURLConnection c = open(url);
         try {
             c.setRequestMethod("GET");
             c.setUseCaches(false);
+            if (cookie != null) {
+                c.setRequestProperty("Cookie",
+                        AuthSession.COOKIE_NAME + "=" + cookie);
+            }
             int code = c.getResponseCode();
             String message = c.getResponseMessage();
             String body = readStream(
