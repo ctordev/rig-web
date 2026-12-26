@@ -647,7 +647,10 @@ public final class RigClient {
      * body chunk-by-chunk into the ring — no full-body String, no
      * full-body DOM. Exactly one terminal callback per selection:
      * onHistory on success, onHistoryError on a bad payload, a stream
-     * failure or the cap abort. The connection is always disconnected.
+     * failure or the cap abort. Unlike the pooled poll GETs (K23), this
+     * one-shot seed still disconnects: it runs rarely outside the poll
+     * hot path, and a body aborted at the cap could not be reused
+     * anyway — the disconnect frees the socket right away.
      */
     private void fetchHistoryStream(final HistoryListener l) {
         HttpURLConnection c = null;
@@ -955,7 +958,10 @@ public final class RigClient {
 
     // -------------------------------------------------------------- HTTP core
 
-    private static final class HttpResult {
+    /** One HTTP answer: status, body and reason phrase. Package-private
+     *  together with the {@link #httpGet(String, int)} seam so the K23
+     *  keep-alive pins can read the fields off-device. */
+    static final class HttpResult {
         final int code;
         final String body;
         final String message;
@@ -1005,34 +1011,69 @@ public final class RigClient {
         return HISTORY_PATH + "?window_s=" + HISTORY_WINDOW_S;
     }
 
-    private static HttpResult httpGet(String url, int maxChars)
+    /** Package-private seam for the JVM keep-alive pins (K23,
+     *  RigClientKeepAliveTest — the {@link #historyPath()} pattern):
+     *  drives the real HttpURLConnection pooling/retry path against a
+     *  local socket server. */
+    static HttpResult httpGet(String url, int maxChars)
             throws IOException {
         return httpGet(url, maxChars, null);
     }
 
     /** The GET with an optional session cookie (K22: the auth-status
      *  probe reads the session's server-side truth — the ONE GET that
-     *  carries it; every other GET passes null and stays cookie-free). */
+     *  carries it; every other GET passes null and stays cookie-free).
+     *
+     *  K23 (user requests 2026-12-26: keep-alive + reconnect on drop)
+     *  gives every GET two contracts:
+     *  KEEP-ALIVE — the connection is never disconnected: the body is
+     *  read fully and the stream closed, which hands the TLS connection
+     *  back to the platform pool and lets the next poll tick reuse it
+     *  instead of paying a fresh TCP+TLS handshake every interval. A
+     *  body aborted at the cap leaves the stream unconsumed, so the
+     *  platform discards that connection — correctness preserved, only
+     *  the reuse lost.
+     *  RECONNECT — the first attempt failing with IOException triggers
+     *  EXACTLY ONE retry inside this request on a fresh connection
+     *  (GET is idempotent, the replay is safe; the failed attempt's
+     *  dead socket is already discarded by the platform). A second
+     *  failure propagates like today: the poll loop shows the
+     *  connection-error state and the next tick tries again.
+     *  Mutations get no such retry — see {@link #httpPost}. */
     private static HttpResult httpGet(String url, int maxChars,
                                       String cookie) throws IOException {
-        HttpURLConnection c = open(url);
         try {
-            c.setRequestMethod("GET");
-            c.setUseCaches(false);
-            if (cookie != null) {
-                c.setRequestProperty("Cookie",
-                        AuthSession.COOKIE_NAME + "=" + cookie);
-            }
-            int code = c.getResponseCode();
-            String message = c.getResponseMessage();
-            String body = readStream(
-                    code >= 200 && code < 300
-                            ? c.getInputStream() : c.getErrorStream(),
-                    c.getContentLength(), maxChars);
-            return new HttpResult(code, body, message);
-        } finally {
-            c.disconnect();
+            return httpGetOnce(url, maxChars, cookie);
+        } catch (IOException first) {
+            Log.w(TAG, "GET failed, reconnecting once: " + describe(first),
+                    first);
+            return httpGetOnce(url, maxChars, cookie);
         }
+    }
+
+    /** ONE GET attempt on its own connection — the unit the K23
+     *  keep-alive/retry pair in {@link #httpGet(String, int, String)}
+     *  drives. The response is read fully and the stream closed, but
+     *  the connection is NOT disconnected: a fully consumed response
+     *  lets the platform pool it for the next request to the same
+     *  host. A failure anywhere leaves the half-open connection to the
+     *  platform's discard path — nothing to clean up here. */
+    private static HttpResult httpGetOnce(String url, int maxChars,
+                                          String cookie) throws IOException {
+        HttpURLConnection c = open(url);
+        c.setRequestMethod("GET");
+        c.setUseCaches(false);
+        if (cookie != null) {
+            c.setRequestProperty("Cookie",
+                    AuthSession.COOKIE_NAME + "=" + cookie);
+        }
+        int code = c.getResponseCode();
+        String message = c.getResponseMessage();
+        String body = readStream(
+                code >= 200 && code < 300
+                        ? c.getInputStream() : c.getErrorStream(),
+                c.getContentLength(), maxChars);
+        return new HttpResult(code, body, message);
     }
 
     private static HttpResult httpPost(String url, String body, int maxChars)
@@ -1042,7 +1083,15 @@ public final class RigClient {
 
     /** The POST with an optional Cookie header (the mutation session
      *  cookie, {@code rigweb_session=<value>}; null = no cookie — the
-     *  pre-authorization behaviour). GET paths never carry it. */
+     *  pre-authorization behaviour). GET paths never carry it.
+     *
+     *  K23: unlike the GETs, a POST is NEVER replayed automatically and
+     *  keeps its disconnect(): when the answer is lost after the request
+     *  reached the rig, the outcome is ambiguous — replaying could apply
+     *  the mutation twice (a reboot sent twice, a model started and
+     *  stopped...). The caller (the auth session, the UI) owns every
+     *  retry decision; the disconnect also keeps mutations off the
+     *  connections the pooled GETs reuse. */
     private static HttpResult httpPost(String url, String body, int maxChars,
                                        String cookie) throws IOException {
         HttpURLConnection c = open(url);
@@ -1079,6 +1128,11 @@ public final class RigClient {
      * {@link AuthSession#extractSessionCookie}; the body stays capped like
      * every other endpoint (the login reply is tiny). API 19-safe:
      * HttpURLConnection + getHeaderFields only.
+     *
+     *  K23: like every mutation POST this keeps disconnect() and gets no
+     *  automatic retry — an ambiguous login outcome must never be
+     *  replayed silently; every retry decision belongs to
+     *  {@link AuthSession}.
      */
     private static AuthSession.Answer httpLogin(String url, String secret)
             throws IOException {
@@ -1154,7 +1208,10 @@ public final class RigClient {
      * 24 MB transient — old char[2^22] + new char[2^23] — on a ~128 MiB
      *  heap). A lying or oversized Content-Length never triggers the big
      *  allocation: the pre-size is skipped and the incremental char
-     *  counter refuses the body instead.
+     *  counter refuses the body instead. A refused body also leaves the
+     *  stream unconsumed: the platform discards that connection instead
+     *  of pooling it (the K23 keep-alive reuses only fully consumed
+     *  responses) — correctness preserved, reuse lost.
      */
     private static String readStream(InputStream in, int contentLength,
                                      int maxChars) throws IOException {
