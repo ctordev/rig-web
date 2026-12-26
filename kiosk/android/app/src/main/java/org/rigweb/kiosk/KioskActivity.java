@@ -346,6 +346,38 @@ public class KioskActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
+    /**
+     * K14 #64: BACK on the dashboard asks before exiting (user decision
+     * 2026-12-26 — the binding pair with the settings affordances). The
+     * confirmation carries the honest way back: kiosk settings stay on
+     * the device, the kiosk returns by relaunching the app. The exit
+     * itself is a plain {@code finish()}: the finished shell tears the
+     * poll worker down with it (onDestroy, finding 24), and no other
+     * screen intercepts BACK. Dismissed in onDestroy like the URL
+     * dialog (window-leak guard).
+     */
+    @Override
+    public void onBackPressed() {
+        exitDialog = ThemedDialogs.confirm(this,
+                Theme.get(Prefs.theme(this)), ThemedDialogs.unit(this),
+                getString(R.string.settings_exit_app_title),
+                getString(R.string.settings_exit_app_message),
+                getString(R.string.settings_cancel),
+                getString(R.string.settings_exit_app_ok),
+                Pill.TONE_ERR,
+                new ThemedDialogs.OnConfirm() {
+                    @Override
+                    public void run() {
+                        exitDialog = null;
+                        finish();
+                    }
+                });
+    }
+
+    /** The BACK exit confirmation; dismissed in onDestroy (window-leak
+      *  guard, the urlDialog contract). */
+    private Dialog exitDialog;
+
     @Override
     protected void onDestroy() {
         RigClient.get(this).removeCallback(rigCallback);
@@ -361,6 +393,10 @@ public class KioskActivity extends Activity {
         if (urlDialog != null) {
             urlDialog.dismiss();   // window leak: the dialog holds the activity
             urlDialog = null;
+        }
+        if (exitDialog != null) {
+            exitDialog.dismiss();  // window leak: the dialog holds the activity
+            exitDialog = null;
         }
         super.onDestroy();
     }

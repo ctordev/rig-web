@@ -147,9 +147,26 @@ public final class ScreenPolicy {
         }
         undoIfKioskOff();
         if (!Prefs.kioskActive(activity)) {
+            // K14 #58: kiosk mode off still re-syncs the daemon control
+            // file — once per resume, idempotent. undoIfKioskOff only
+            // writes "on" when the policy state is not LIT, and after a
+            // process restart the state IS LIT, so a stale "off" file
+            // would otherwise keep the root daemon holding the
+            // backlight at 0 while the app runs.
+            writeControl("on");
             return;
         }
         anchorIdleClockIfFresh();
+        // K14 #57: boot/restart desync repair — when the resolved
+        // state is LIT, re-apply the window brightness unconditionally:
+        // the 0 -> user-value attribute rewrite is what reliably
+        // refreshes the WMS backlight, and applyState's transition
+        // check would early-return exactly in the desync case (daemon
+        // holds the backlight at 0 while the app believes LIT, so
+        // neither userWake nor onSuccess ever repaints).
+        if (currentTarget() == STATE_LIT) {
+            UiCompat.applyBrightness(activity, Prefs.brightness(activity));
+        }
         applyState();
         // Re-sync the daemon file on every resume (idempotent: "off"
         // turns the backlight off, "on" leaves it to the window

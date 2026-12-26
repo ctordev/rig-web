@@ -243,6 +243,7 @@ public final class Draw {
     private static final Path sSunIcon = new Path();
     private static final Path sMoonIcon = new Path();
     private static final Path sBulbIcon = new Path();
+    private static final Path sGearIcon = new Path();
     /** Scratch oval for {@link Path#arcTo(RectF, float, float)} during
      *  the static path construction (the crescent and the bulb glass);
      *  kept off the draw path like {@link #sRound}. */
@@ -329,6 +330,19 @@ public final class Draw {
         sBulbIcon.lineTo(9.4f, 11.5f);
         sBulbIcon.moveTo(7.2f, 13.1f);
         sBulbIcon.lineTo(8.8f, 13.1f);
+        // Gear icon (the dashboard settings chip, K14 #56b): toothed
+        // rim + hub hole — distinct from the sun (gapped rays) by the
+        // teeth touching the rim and the centre hole. Unit 16x16,
+        // stroked like the sun.
+        sGearIcon.addCircle(8f, 8f, 5f, Path.Direction.CW);
+        sGearIcon.addCircle(8f, 8f, 1.8f, Path.Direction.CW);
+        for (int k = 0; k < 8; k++) {
+            double a = Math.PI / 4.0 * k;
+            float cx = (float) Math.cos(a);
+            float cy = (float) Math.sin(a);
+            sGearIcon.moveTo(8f + cx * 5f, 8f + cy * 5f);
+            sGearIcon.lineTo(8f + cx * 7.2f, 8f + cy * 7.2f);
+        }
     }
 
     /** Chip icon (memory bar): stroked square with pin ticks, unit 16x16.
@@ -413,6 +427,23 @@ public final class Draw {
         c.drawPath(sMoonIcon, p);
         c.restore();
         p.setStyle(prevStyle);
+    }
+
+    /** Gear icon (the dashboard settings chip, K14 #56b): toothed rim +
+      *  hub hole, unit 16x16 (paint restored, as iconSun). */
+    public static void iconGear(Canvas c, Paint p, float cx, float cy, float size) {
+        float s = size / 16f;
+        Paint.Style prevStyle = p.getStyle();
+        float prevW = p.getStrokeWidth();
+        c.save();
+        c.translate(cx - size / 2f, cy - size / 2f);
+        c.scale(s, s);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.3f / s);
+        c.drawPath(sGearIcon, p);
+        c.restore();
+        p.setStyle(prevStyle);
+        p.setStrokeWidth(prevW);
     }
 
     // ---------------------------------------------------------------- chips

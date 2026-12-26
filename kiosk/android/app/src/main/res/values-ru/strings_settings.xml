@@ -29,6 +29,15 @@
     <string name="settings_url_invalid">Введите адрес бэкенда в формате http://host:port или https://host:port</string>
     <string name="settings_url_saved">Адрес сохранён</string>
 
+    <!-- Dashboard BACK exit (K14 #64, user decision 2026-12-26): BACK on
+         the dashboard asks before closing; the confirm pill finishes the
+         shell. The message carries the honest way back — the kiosk mode
+         stays configured on the device, the app returns by relaunching.
+         The cancel pill reuses settings_cancel. -->
+    <string name="settings_exit_app_title">Выйти из приложения?</string>
+    <string name="settings_exit_app_message">Приложение закроется сейчас. Настройки киоска останутся на устройстве — киоск вернётся при повторном запуске приложения: через иконку в лаунчере или через настройки устройства.</string>
+    <string name="settings_exit_app_ok">Выйти</string>
+
     <!-- Device-account secret (Auth + TLS milestone): entered once from
          the rig-web UI device-account creation screen (the UI shows the
          secret once), stored in app-private storage and used for rig

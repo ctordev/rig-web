@@ -38,6 +38,7 @@ import org.rigweb.kiosk.ui.dash.Row3Panel;
 import org.rigweb.kiosk.ui.dash.Ring;
 import org.rigweb.kiosk.ui.dash.Smooth;
 import org.rigweb.kiosk.ui.settings.SettingsInput;
+import org.rigweb.kiosk.ui.settings.SettingsSections;
 
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -717,6 +718,15 @@ public class MonitorView extends View implements PanelCtx {
      *  the drag); the draw path only ever reads this field. */
     private int quickBrightPct = -1;
 
+    // K14 #56b: the persistent settings gear chip (user decision
+    // 2026-12-26): resolved in computeLayout into the cached fields
+    // below (zero allocations in the draw path); BOTH onDraw branches
+    // draw it and the ACTION_DOWN hit-test reads the same numbers.
+    private float gearX;
+    private float gearY;
+    private float gearSize;
+    private final float[] gearRect = new float[3];
+
     // ---- clamp scroll (acceptance P2-1): on small viewports the card stack
     // is content taller than the viewport, so a vertical drag scrolls it while
     // the horizontal swipe still reveals the nav panel (dominant-axis
@@ -917,6 +927,41 @@ public class MonitorView extends View implements PanelCtx {
             }
         }
     };
+
+    /** K14 #56a: the NO CONNECTION plate hold (user decision
+      *  2026-12-26 — the second settings affordance next to the gear
+      *  chip). Armed while a stationary press rests on the banner
+      *  plate rect; the lift, a movement past the gesture gate or a
+      *  second finger disarm it, so the double tap stays a
+      *  two-stationary-taps gesture. */
+    private boolean bannerHoldPressing;
+    private final Runnable bannerHold = new Runnable() {
+        @Override
+        public void run() {
+            // re-check the plate at fire time: a recovery during the
+            // press hides it and the hold must not fire on stale
+            // geometry
+            if (bannerHoldPressing && connectionErrors >= 2
+                    && navListener != null) {
+                bannerHoldPressing = false;
+                // the fired hold owns this press: swipeTracking false
+                // takes the lift out of the tap candidate, so it never
+                // pairs into a quick-panel double tap
+                swipeTracking = false;
+                navListener.onOpenSettings();
+            }
+        }
+    };
+
+    /** K14 #8: the hold movement-gate anchors — the position every
+      *  pointer had when it went down, captured BEFORE any ACTION_DOWN
+      *  branch (the quick/nav panel early returns would leave the
+      *  shared downX/downY stale). A three-finger grip on the glass
+      *  opens Settings only while the fingers stay put: any pointer
+      *  moving past the gesture arbitration threshold disarms the
+      *  holds. Ten slots cover every pointer count these devices see. */
+    private final float[] holdAnchorX = new float[10];
+    private final float[] holdAnchorY = new float[10];
 
     // -------------------------------------------------------------- tickers
 
@@ -1408,6 +1453,7 @@ public class MonitorView extends View implements PanelCtx {
         ui.removeCallbacks(chartTick);
         Choreographer.getInstance().removeFrameCallback(glideFrame);
         ui.removeCallbacks(settingsHold);
+        ui.removeCallbacks(bannerHold);
         ui.removeCallbacks(navHide);
         ui.removeCallbacks(quickHide);
         chartRunning = false;
@@ -2311,6 +2357,18 @@ public class MonitorView extends View implements PanelCtx {
         navBtnPadX = popupPanels.navBtnPadX;
         navTextSize = popupPanels.navTextSize;
 
+        // K14 #56b: the gear chip geometry — resolved here so the draw
+        // path and the tap hit-test read the same cached numbers. The
+        // content top (mainY) sits below the banner strip whenever the
+        // banner is active, so the chip never overlaps the plate; its
+        // right edge keeps the card margin, which is always clear of
+        // the scroll-indicator column (the pure helper pins the rest).
+        gearChipRect(gearRect, w,
+                getResources().getDisplayMetrics().density, pad, mainY);
+        gearX = gearRect[0];
+        gearY = gearRect[1];
+        gearSize = gearRect[2];
+
         // every cached chart number moved: layers rebake on the next draw
         invalidateChartLayers(true);
         // P2-1: the content bottom (and with it the scroll clamp) moved too
@@ -2433,12 +2491,19 @@ public class MonitorView extends View implements PanelCtx {
             pText.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(msgWaiting, getWidth() / 2f, getHeight() / 2f, pText);
             pText.setTextAlign(Paint.Align.LEFT);
-            // the quick panel is a control surface: it stays drawn even
-            // while the dashboard waits for its first snapshot (the nav
-            // panel does not — it is a transient gesture result)
+            // BOTH control surfaces stay drawn while the dashboard
+            // waits for its first snapshot (K14 #63): onTouchEvent
+            // hit-tests the nav panel buttons and the gear chip in
+            // every state, so an invisible-but-active panel would eat
+            // gestures with no visual feedback — the quick panel
+            // already kept this contract.
+            if (navPanelVisible) {
+                drawNavPanel(canvas);
+            }
             if (quickPanelVisible) {
                 drawQuickPanel(canvas);
             }
+            drawGearChip(canvas);
             if (perf) {
                 PerfProbe.frameEnd(perfT0, System.nanoTime());
             }
@@ -2471,6 +2536,9 @@ public class MonitorView extends View implements PanelCtx {
             drawQuickPanel(canvas);
         }
         drawScrollIndicator(canvas);
+        // K14 #56b: the persistent settings chip — drawn in every
+        // dashboard state (the waiting branch above draws it too)
+        drawGearChip(canvas);
         // every layer had its chance to bake this frame; the waiting-screen
         // early return above skips this, so a geometry change taken while
         // waiting rebakes on the first real frame
@@ -4307,6 +4375,36 @@ public class MonitorView extends View implements PanelCtx {
         }
     }
 
+    /**
+     * K14 #56b: the persistent settings chip (user decision
+     * 2026-12-26) — a small gear button in the top corner of the
+     * dashboard, drawn in EVERY state (waiting included). The quick
+     * panel theme button's grammar (chip card + glyph at 0.62 of the
+     * chip), themed from the active palette; the geometry arrives
+     * pre-resolved from computeLayout (gearChipRect), zero allocations
+     * in the draw path. The icon carries no string: the canvas glyph
+     * controls of this app (the quick panel theme button, the slider)
+     * keep the same pattern — the universal gear metaphor carries the
+     * meaning.
+     */
+    private void drawGearChip(Canvas canvas) {
+        if (gearSize <= 0f) {
+            return;   // pre-layout frame: nothing resolved yet
+        }
+        pCard.setColor(theme.card2);
+        pBorder.setColor(theme.border);
+        pBorder.setStrokeWidth(borderW);
+        Draw.card(canvas, pCard, pBorder, gearX, gearY, gearSize,
+                gearSize, chipRadius(gearSize), borderW);
+        // leave the paint clean for the cards (user bug 2026-12-22:
+        // the quick panel button's contract — pCard's only other
+        // writer is applyTheme)
+        pCard.setColor(theme.panel);
+        pText.setColor(theme.text);
+        Draw.iconGear(canvas, pText, gearX + gearSize / 2f,
+                gearY + gearSize / 2f, gearSize * 0.62f);
+    }
+
     /** Double-tap opened the quick panel (user feature 2026-12-21):
      *  the nav panel steps aside — one bottom panel at a time — and the
      *  slider starts from the persisted brightness. */
@@ -4367,6 +4465,100 @@ public class MonitorView extends View implements PanelCtx {
 
     // --------------------------------------------------------------- touch
 
+    /**
+     * K14 #56b: the gear chip geometry — a PURE function of the layout
+     * numbers computeLayout has resolved (the view width, the display
+     * density, the card margin {@code pad} and the content top below
+     * the banner strip), resolved into {@code out[0..2] = {x, y, size}}
+     * px. Unit-testable off-device (MonitorViewGeometryTest, the
+     * PopupPanelsTest style); the draw path reads the cached fields.
+     *
+     * <p>Placement contract — the chip is persistent in every state,
+     * so it must never overlap:
+     * <ul>
+     * <li>the banner plate: it sits AT the content top, which the
+     *     caller passes banner-aware (mainY: below the banner strip
+     *     whenever the banner is active);</li>
+     * <li>the bottom popup panels (quick panel / nav pills): top
+     *     corner, far above the footer slot;</li>
+     * <li>the scroll indicator: the right edge keeps the card margin
+     *     {@code pad}, and {@code pad = max(5, 9u)} is always
+     *     {@code >= max(2, 3u) + 2} (the indicator column), so the
+     *     chip stays left of it on every u;</li>
+     * <li>the safe edges: the root view carries the inset padding
+     *     (UiCompat.applySafeEdges), so the view bounds are already
+     *     inside them.</li>
+     * </ul>
+     *
+     * <p>Size: the quick panel theme button's physical floors
+     * ({@code max(30 dp, 36 dp x uC) x density}, batch K4) — the chip
+     * is a touch control, so it keeps the popup panels' dp floor
+     * (&gt;= {@link SettingsSections#TOUCH_MIN_DP}) instead of a px
+     * ratio that collapses on phones.
+     */
+    static void gearChipRect(float[] out, float w, float density,
+                             float pad, float contentTop) {
+        float uC = Math.min(Math.max(w / density / 1024f,
+                SettingsSections.CONTROL_FLOOR), 1f);
+        float size = Math.max(30f, 36f * uC) * density;
+        out[0] = w - pad - size;
+        out[1] = contentTop;
+        out[2] = size;
+    }
+
+    /** Pure rect hit-test shared by the plate hold (K14 #56a) and the
+      *  gear tap (K14 #56b): inclusive edges. The banner hit region
+      *  uses the cached banner geometry drawBanner draws from — one
+      *  source, no duplicated magic numbers. */
+    static boolean inRect(float x, float y, float left, float top,
+                          float right, float bottom) {
+        return x >= left && x <= right && y >= top && y <= bottom;
+    }
+
+    /**
+     * Pure hold-gate predicate (K14 #8): true when the displacement
+     * from the pointer's down anchor is beyond the threshold (squared
+     * compare, no sqrt — the gesture path stays allocation- and
+     * trig-free).
+     */
+    static boolean beyondMoveGate(float dx, float dy, float threshold) {
+        return dx * dx + dy * dy > threshold * threshold;
+    }
+
+    /** The gesture arbitration threshold in px: the dominant-axis
+      *  swipe / scroll arbitration and the hold movement gates (K14
+      *  #8 / #56a) share the one number. */
+    private float gestureThreshold() {
+        return Math.max(36f, 48f * u);
+    }
+
+    /** K14 #8: true when any active pointer moved beyond its down
+      *  anchor past the gesture arbitration threshold — the holds
+      *  disarm, whatever panel state the MOVE early returns would idle
+      *  in (a three-finger grip on the glass must never open Settings
+      *  by itself). */
+    private boolean holdsMovedBeyondGate(MotionEvent e) {
+        float threshold = gestureThreshold();
+        int count = e.getPointerCount();
+        for (int i = 0; i < count && i < holdAnchorX.length; i++) {
+            if (beyondMoveGate(e.getX(i) - holdAnchorX[i],
+                    e.getY(i) - holdAnchorY[i], threshold)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Disarms the NO CONNECTION plate hold (K14 #56a): movement past
+      *  the gesture gate, a second finger or the lift all end it — the
+      *  hold fires only a stationary SETTINGS_HOLD_MS press. */
+    private void disarmBannerHold() {
+        if (bannerHoldPressing) {
+            bannerHoldPressing = false;
+            ui.removeCallbacks(bannerHold);
+        }
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         int action = e.getActionMasked();
@@ -4382,12 +4574,32 @@ public class MonitorView extends View implements PanelCtx {
             idleDim.touch();
             float x = e.getX();
             float y = e.getY();
+            // K14 #8: the hold-gate anchor — the first contact of the
+            // press, captured before ANY branch below (the quick/nav
+            // panel early returns would leave the shared downX/downY
+            // stale for the movement gate).
+            holdAnchorX[0] = x;
+            holdAnchorY[0] = y;
+            // K14 #56b: the persistent gear chip opens Settings on tap
+            // (user decision 2026-12-26) — before the panel branches
+            // (the chip is drawn in every state, waiting included) and
+            // outside the double-tap detector: a gear tap never pairs
+            // into a quick-panel double tap and never tracks as a
+            // swipe/scroll candidate.
+            if (gearSize > 0f && inRect(x, y, gearX, gearY,
+                    gearX + gearSize, gearY + gearSize)) {
+                if (navListener != null) {
+                    navListener.onOpenSettings();
+                }
+                return true;
+            }
             if (quickPanelVisible) {
                 // quick panel wins while it is up: the theme button
                 // fires on down, the slider zone starts a drag (a tap
                 // on the track jumps the thumb, like Settings), any
-                // other touch closes the panel — dashboard gestures
-                // stay idle while it is up, the nav panel's contract.
+                // other touch closes the panel — the closing touch
+                // keeps going into the shared down initialisation
+                // below (K14 #60), the nav panel's contract.
                 if (x >= quickBtnX && x <= quickBtnX + quickBtnSize
                         && y >= quickBtnY && y <= quickBtnY + quickBtnSize) {
                     if (quickListener != null) {
@@ -4409,8 +4621,14 @@ public class MonitorView extends View implements PanelCtx {
                     applyQuickSlider(x);
                     return true;
                 }
+                // K14 #60: the touch that closes the quick panel is
+                // not spent — it continues into the shared down
+                // initialisation below, so a three-finger hold started
+                // while the panel is up reaches the settings gesture
+                // (the panel contract otherwise: the theme button
+                // fires on down, the slider zone drags, auto-hide
+                // unchanged).
                 hideQuickPanel();
-                return true;
             }
             if (navPanelVisible) {
                 // panel buttons win while the panel is up
@@ -4432,6 +4650,22 @@ public class MonitorView extends View implements PanelCtx {
                     }
                 }
             }
+            // K14 #56a: a long-press on the NO CONNECTION plate opens
+            // Settings (user decision 2026-12-26). The hit region is
+            // the banner plate rect — the same cached geometry
+            // drawBanner draws from, no duplicated magic numbers. The
+            // hold shares the three-finger hold's threshold
+            // (SETTINGS_HOLD_MS) and its movement gate; a fast tap
+            // lifts before the hold fires, so the double-tap quick
+            // panel keeps working on the plate too. Only active while
+            // the offline plate is up (connectionErrors >= 2).
+            if (bannerH > 0f && connectionErrors >= 2
+                    && inRect(x, y, bannerX, bannerY,
+                            bannerX + bannerW, bannerY + bannerH)) {
+                bannerHoldPressing = true;
+                ui.removeCallbacks(bannerHold);
+                ui.postDelayed(bannerHold, SETTINGS_HOLD_MS);
+            }
             downX = x;
             downY = y;
             lastTouchY = y;
@@ -4443,6 +4677,21 @@ public class MonitorView extends View implements PanelCtx {
             return true;
         }
         if (action == MotionEvent.ACTION_MOVE) {
+            // K14 #8 + #56a: the holds own their movement gate — a
+            // pointer traveling past the gesture arbitration threshold
+            // disarms them, whatever panel state the early returns
+            // below would idle in (a three-finger grip on the glass
+            // must never open Settings by itself; a stationary hold
+            // keeps firing exactly as before).
+            if (settingsPressing || bannerHoldPressing) {
+                if (holdsMovedBeyondGate(e)) {
+                    if (settingsPressing) {
+                        settingsPressing = false;
+                        ui.removeCallbacks(settingsHold);
+                    }
+                    disarmBannerHold();
+                }
+            }
             if (quickPanelVisible) {
                 if (quickSliderDrag) {
                     applyQuickSlider(e.getX());
@@ -4458,7 +4707,7 @@ public class MonitorView extends View implements PanelCtx {
             // swipe reveals the nav panel (user decision 2026-12-20), a
             // vertical drag scrolls the content; until one axis wins the
             // gesture belongs to neither, so both gestures coexist.
-            float threshold = Math.max(36f, 48f * u);
+            float threshold = gestureThreshold();
             if (swipeTracking) {
                 float dx = e.getX() - downX;
                 float dy = e.getY() - downY;
@@ -4491,6 +4740,17 @@ public class MonitorView extends View implements PanelCtx {
             return true;
         }
         if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            // K14 #8: the new pointer's movement-gate anchor — captured
+            // here because downX/downY only track the first contact.
+            int idx = e.getActionIndex();
+            if (idx >= 0 && idx < holdAnchorX.length) {
+                holdAnchorX[idx] = e.getX(idx);
+                holdAnchorY[idx] = e.getY(idx);
+            }
+            // the multi-finger press owns the gesture: a banner hold in
+            // flight steps aside (the three-finger settings hold owns
+            // multi-finger presses, never both at once)
+            disarmBannerHold();
             // the three-finger settings hold owns multi-finger presses:
             // they never count towards a double tap
             multiTouchGesture = true;
@@ -4543,6 +4803,9 @@ public class MonitorView extends View implements PanelCtx {
                 settingsPressing = false;
                 ui.removeCallbacks(settingsHold);
             }
+            // K14 #56a: the lift ends the plate hold — a fast tap (the
+            // double-tap candidate) never reaches the hold threshold
+            disarmBannerHold();
             if (doubleTapNow) {
                 showQuickPanel();
             }
