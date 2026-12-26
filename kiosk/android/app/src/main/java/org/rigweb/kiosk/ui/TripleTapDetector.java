@@ -1,14 +1,17 @@
 package org.rigweb.kiosk.ui;
 
 /**
- * Triple-tap detection for opening Settings (batch K16, user decision
- * 2026-12-26): three stationary taps — every consecutive pair within
- * the window AND within the inter-tap radius — open Settings. The
- * user requires the triple NOT to conflict with the double tap: the
- * quick panel stays instant (the pair fires on the second tap,
- * unchanged), and the triple only watches the same qualifying-tap
- * stream from the side — it never consumes, delays or reorders a
- * pair.
+ * Triple-tap detection for raising the nav panel (batch K16, user
+ * decision 2026-12-26; revised in K17 after the live test): three
+ * stationary taps — every consecutive pair within the window AND
+ * within the inter-tap radius — raise the nav panel the same way the
+ * horizontal swipe does: the view hides the quick panel and calls
+ * showNavPanel(), the swipe's own action; Settings remain reachable
+ * through the panel's own settings button. The user requires the
+ * triple NOT to conflict with the double tap: the quick panel stays
+ * instant (the pair fires on the second tap, unchanged), and the
+ * triple only watches the same qualifying-tap stream from the side —
+ * it never consumes, delays or reorders a pair.
  *
  * <p>Chain semantics: every qualifying tap extends the chain when
  * BOTH gaps to the chain's last tap hold (inclusive boundaries), and
@@ -22,10 +25,10 @@ package org.rigweb.kiosk.ui;
  * <p>Trade-off (agreed with the user): the tap that closes the quick
  * panel is itself a qualifying tap (the K14 #60 closing touch), so a
  * closing tap inside the window AND radius IS the third tap and
- * opens Settings — the gate cannot tell the two apart. The window +
- * radius pair is what keeps the gestures apart in practice: a
- * closing tap that comes later or farther does not fire, it breaks
- * the chain instead.
+ * raises the nav panel like any third tap does — the gate cannot
+ * tell the two apart. The window + radius pair is what keeps the
+ * gestures apart in practice: a closing tap that comes later or
+ * farther does not fire, it breaks the chain instead.
  *
  * <p>Pure logic, no Android imports (the clock is the caller's
  * monotonic one, so the gaps never go negative); API ≤ 19; no

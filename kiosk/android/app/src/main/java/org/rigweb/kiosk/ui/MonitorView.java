@@ -692,9 +692,12 @@ public class MonitorView extends View implements PanelCtx {
      *  three-finger settings hold owns those gestures). */
     private boolean multiTouchGesture;
     private final DoubleTapDetector doubleTap;
-    /** K16: the triple tap opens Settings (user decision 2026-12-26).
-     *  It watches the same qualifying-tap stream as the double tap
-     *  from the side — the double tap keeps its exact behaviour. */
+    /** K16/K17: the triple tap raises the nav panel — the exact
+     *  action the horizontal swipe uses (user decision 2026-12-26,
+     *  revised after the live test: Settings stays reachable through
+     *  the panel's own settings button). It watches the same
+     *  qualifying-tap stream as the double tap from the side — the
+     *  double tap keeps its exact behaviour. */
     private final TripleTapDetector tripleTap;
     private float quickPanelX;
     private float quickPanelY;
@@ -722,10 +725,12 @@ public class MonitorView extends View implements PanelCtx {
      *  the drag); the draw path only ever reads this field. */
     private int quickBrightPct = -1;
 
-    // K14 #56b: the persistent settings gear chip (user decision
-    // 2026-12-26): resolved in computeLayout into the cached fields
-    // below (zero allocations in the draw path); BOTH onDraw branches
-    // draw it and the ACTION_DOWN hit-test reads the same numbers.
+    // K14 #56b / K17: the settings gear chip (user decision
+    // 2026-12-26, revised after the live test): resolved in
+    // computeLayout into the cached fields below (zero allocations in
+    // the draw path); drawn AND hit-testable in the WAITING branch
+    // only — gearChipActive is the single shared gate both the draw
+    // site and the ACTION_DOWN hit-test read.
     private float gearX;
     private float gearY;
     private float gearSize;
@@ -1297,9 +1302,10 @@ public class MonitorView extends View implements PanelCtx {
         ViewConfiguration vc = ViewConfiguration.get(context);
         doubleTap = new DoubleTapDetector(DOUBLE_TAP_TIMEOUT_MS,
                 vc.getScaledTouchSlop(), vc.getScaledTouchSlop() * 2f);
-        // Triple-tap detection (K16, user decision 2026-12-26): the
-        // third stationary tap opens Settings; the inter-tap radius is
-        // resolved once from the display density, like the touch slop.
+        // Triple-tap detection (K16/K17, user decision 2026-12-26):
+        // the third stationary tap raises the nav panel (the swipe's
+        // action); the inter-tap radius is resolved once from the
+        // display density, like the touch slop.
         tripleTap = new TripleTapDetector(TripleTapDetector.TRIPLE_WINDOW_MS,
                 TripleTapDetector.radiusPx(
                         context.getResources().getDisplayMetrics().density));
@@ -2368,11 +2374,13 @@ public class MonitorView extends View implements PanelCtx {
         navTextSize = popupPanels.navTextSize;
 
         // K14 #56b: the gear chip geometry — resolved here so the draw
-        // path and the tap hit-test read the same cached numbers. The
-        // content top (mainY) sits below the banner strip whenever the
-        // banner is active, so the chip never overlaps the plate; its
-        // right edge keeps the card margin, which is always clear of
-        // the scroll-indicator column (the pure helper pins the rest).
+        // path and the tap hit-test read the same cached numbers (the
+        // shared gearChipActive gate exposes them in the WAITING
+        // branch only, K17). The content top (mainY) sits below the
+        // banner strip whenever the banner is active, so the chip never
+        // overlaps the plate; its right edge keeps the card margin,
+        // which is always clear of the scroll-indicator column (the
+        // pure helper pins the rest).
         gearChipRect(gearRect, w,
                 getResources().getDisplayMetrics().density, pad, mainY);
         gearX = gearRect[0];
@@ -2501,19 +2509,25 @@ public class MonitorView extends View implements PanelCtx {
             pText.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(msgWaiting, getWidth() / 2f, getHeight() / 2f, pText);
             pText.setTextAlign(Paint.Align.LEFT);
-            // BOTH control surfaces stay drawn while the dashboard
-            // waits for its first snapshot (K14 #63): onTouchEvent
-            // hit-tests the nav panel buttons and the gear chip in
-            // every state, so an invisible-but-active panel would eat
-            // gestures with no visual feedback — the quick panel
-            // already kept this contract.
+            // The nav panel and the quick panel stay drawn while the
+            // dashboard waits for its first snapshot (K14 #63):
+            // onTouchEvent hit-tests their buttons in every state, so
+            // an invisible-but-active panel would eat gestures with no
+            // visual feedback — the quick panel already kept this
+            // contract.
             if (navPanelVisible) {
                 drawNavPanel(canvas);
             }
             if (quickPanelVisible) {
                 drawQuickPanel(canvas);
             }
-            drawGearChip(canvas);
+            // K17: the gear chip is a waiting-screen affordance — the
+            // shared gate gearChipActive() also guards its ACTION_DOWN
+            // hit-test, so draw and hit-test cannot drift (the working
+            // dashboard below draws no gear).
+            if (gearChipActive()) {
+                drawGearChip(canvas);
+            }
             if (perf) {
                 PerfProbe.frameEnd(perfT0, System.nanoTime());
             }
@@ -2546,9 +2560,10 @@ public class MonitorView extends View implements PanelCtx {
             drawQuickPanel(canvas);
         }
         drawScrollIndicator(canvas);
-        // K14 #56b: the persistent settings chip — drawn in every
-        // dashboard state (the waiting branch above draws it too)
-        drawGearChip(canvas);
+        // K17: no gear chip on the working dashboard — the waiting
+        // branch above draws it through the shared gearChipActive
+        // gate; a tap where the gear used to be falls through to the
+        // normal tap/panel logic.
         // every layer had its chance to bake this frame; the waiting-screen
         // early return above skips this, so a geometry change taken while
         // waiting rebakes on the first real frame
@@ -4386,9 +4401,11 @@ public class MonitorView extends View implements PanelCtx {
     }
 
     /**
-     * K14 #56b: the persistent settings chip (user decision
-     * 2026-12-26) — a small gear button in the top corner of the
-     * dashboard, drawn in EVERY state (waiting included). The quick
+     * K14 #56b / K17: the settings chip (user decision 2026-12-26,
+     * revised after the live test) — a small gear button in the top
+     * corner of the dashboard, drawn in the WAITING branch ONLY
+     * (gearChipActive gates both this draw site and the ACTION_DOWN
+     * hit-test; the working dashboard shows no gear). The quick
      * panel theme button's grammar (chip card + glyph at 0.62 of the
      * chip), themed from the active palette; the geometry arrives
      * pre-resolved from computeLayout (gearChipRect), zero allocations
@@ -4483,8 +4500,8 @@ public class MonitorView extends View implements PanelCtx {
      * px. Unit-testable off-device (MonitorViewGeometryTest, the
      * PopupPanelsTest style); the draw path reads the cached fields.
      *
-     * <p>Placement contract — the chip is persistent in every state,
-     * so it must never overlap:
+     * <p>Placement contract — the chip lives on the waiting screen
+     * only (K17), so whenever it is drawn it must never overlap:
      * <ul>
      * <li>the banner plate: it sits AT the content top, which the
      *     caller passes banner-aware (mainY: below the banner strip
@@ -4514,6 +4531,27 @@ public class MonitorView extends View implements PanelCtx {
         out[0] = w - pad - size;
         out[1] = contentTop;
         out[2] = size;
+    }
+
+    /**
+     * K17 (user bug 2026-12-26, after the live test): the gear chip is
+     * a WAITING-SCREEN affordance only. This is the single shared
+     * condition both consumers read — the onDraw waiting branch draws
+     * the chip through it and the ACTION_DOWN hit-test gates on it —
+     * so draw and hit-test cannot drift: while a snapshot is present
+     * (the working dashboard) the gear rect swallows no tap and the
+     * finger falls through to the normal tap/panel logic. The pure
+     * form keeps the predicate unit-testable off-device, like
+     * {@link #gearChipRect}.
+     */
+    static boolean gearChipActive(float gearSize, boolean hasSnapshot) {
+        return gearSize > 0f && !hasSnapshot;
+    }
+
+    /** The instance form of {@link #gearChipActive(float, boolean)}:
+     *  the cached gear size and the live snapshot field. */
+    private boolean gearChipActive() {
+        return gearChipActive(gearSize, snapshot == null);
     }
 
     /** Pure rect hit-test shared by the plate hold (K14 #56a) and the
@@ -4590,13 +4628,18 @@ public class MonitorView extends View implements PanelCtx {
             // stale for the movement gate).
             holdAnchorX[0] = x;
             holdAnchorY[0] = y;
-            // K14 #56b: the persistent gear chip opens Settings on tap
-            // (user decision 2026-12-26) — before the panel branches
-            // (the chip is drawn in every state, waiting included) and
-            // outside the double-tap detector: a gear tap never pairs
-            // into a quick-panel double tap and never tracks as a
-            // swipe/scroll candidate.
-            if (gearSize > 0f && inRect(x, y, gearX, gearY,
+            // K14 #56b / K17: the gear chip opens Settings on tap —
+            // but ONLY while the dashboard waits for its first
+            // snapshot (user decision 2026-12-26, revised after the
+            // live test: the working dashboard shows no gear, so this
+            // gate reads the same gearChipActive condition the draw
+            // site uses). Waiting-state gear taps stay outside the
+            // double-tap detector: they never pair into a quick-panel
+            // double tap and never track as a swipe/scroll candidate.
+            // In the connected branch the rect swallows nothing — the
+            // tap falls through to the panel branches and the tap
+            // logic below.
+            if (gearChipActive() && inRect(x, y, gearX, gearY,
                     gearX + gearSize, gearY + gearSize)) {
                 if (navListener != null) {
                     navListener.onOpenSettings();
@@ -4806,24 +4849,30 @@ public class MonitorView extends View implements PanelCtx {
                 long nowMs = SystemClock.uptimeMillis();
                 float tapX = e.getX();
                 float tapY = e.getY();
-                // K16: the triple tap opens Settings (user decision
-                // 2026-12-26: the triple must not conflict with the
-                // double). The third qualifying tap within the window
-                // and radius closes the quick panel the double tap
-                // just raised and opens Settings; the fired triple
-                // consumes the detector (reset), so the next double
-                // tap pairs from scratch and stays instant. Trade-off:
-                // the tap that closes the quick panel is itself a tap
-                // candidate (K14 #60), so a closing tap inside the
-                // window + radius IS the third tap — the gate cannot
-                // tell the two apart; the window + radius pair is what
-                // keeps them apart: a closing tap that comes later or
-                // farther does not fire, it breaks the chain instead.
+                // K16/K17: the triple tap raises the nav panel (user
+                // decision 2026-12-26, revised after the live test:
+                // the triple must not conflict with the double, and
+                // the working dashboard keeps its gear hidden). The
+                // third qualifying tap within the window and radius
+                // closes the quick panel the double tap just raised
+                // and opens the nav panel through showNavPanel() —
+                // the EXACT call the horizontal swipe uses (the
+                // ACTION_MOVE arbitration branch above), same
+                // semantics: the panel opens and its 5 s auto-hide
+                // starts. Settings stays reachable through the
+                // panel's own settings button. The fired triple
+                // consumes the detector (tap() resets the chain), so
+                // the next double tap pairs from scratch and stays
+                // instant. Trade-off: the tap that closes the quick
+                // panel is itself a tap candidate (K14 #60), so a
+                // closing tap inside the window + radius IS the third
+                // tap — the gate cannot tell the two apart; the
+                // window + radius pair is what keeps them apart: a
+                // closing tap that comes later or farther does not
+                // fire, it breaks the chain instead.
                 if (tripleTap.tap(nowMs, tapX, tapY)) {
                     hideQuickPanel();
-                    if (navListener != null) {
-                        navListener.onOpenSettings();
-                    }
+                    showNavPanel();
                     doubleTap.reset();
                 } else {
                     doubleTapNow = doubleTap.up(nowMs, tapX, tapY);

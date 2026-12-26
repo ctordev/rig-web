@@ -25,8 +25,9 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * (batch K14, user decisions 2026-12-26):
  *
  * <ul>
- * <li>GEAR CHIP (#56b) — the persistent settings chip geometry is a
- *     pure function of the resolved layout numbers
+ * <li>GEAR CHIP (#56b / K17) — the settings chip is a WAITING-SCREEN
+ *     affordance only (user bug 2026-12-26, after the live test): its
+ *     geometry is a pure function of the resolved layout numbers
  *     (MonitorView.gearChipRect): the tablet reference grid reduces to
  *     the reference values, the phone grids keep the popup panels'
  *     physical touch floors (batch K4), and the placement contract
@@ -34,7 +35,10 @@ import javax.xml.parsers.DocumentBuilderFactory;
  *     (it sits at/below the banner-aware content top), never reaches
  *     the bottom popup panels, never enters the scroll-indicator
  *     column (the card margin is always clear of it) and stays inside
- *     the view (the root view carries the safe-edge padding).</li>
+ *     the view (the root view carries the safe-edge padding). The
+ *     shared draw/hit-test gate (MonitorView.gearChipActive) exposes
+ *     it exactly while no snapshot is present — the working dashboard
+ *     neither draws it nor lets its rect swallow a tap.</li>
  * <li>PLATE HOLD + GEAR TAP HIT-TESTS (#56a/#56b) — MonitorView.inRect
  *     is the shared inclusive rect predicate; the banner hit region
  *     feeds it the cached banner geometry drawBanner draws from.</li>
@@ -264,6 +268,27 @@ public class MonitorViewGeometryTest {
     }
 
     // ------------------------------------------------------ inRect
+
+    /**
+     * K17 (user bug 2026-12-26, after the live test): the gear chip is
+     * a waiting-screen affordance only. The shared draw/hit-test gate
+     * (MonitorView.gearChipActive) is true exactly when the chip
+     * geometry is resolved AND no snapshot is present; on the working
+     * dashboard (snapshot present) the predicate is false, so the
+     * connected branch neither draws the chip nor lets its rect
+     * swallow a tap. Pure predicate — pinned without a View, like
+     * gearChipRect.
+     */
+    @Test
+    public void gearChipActiveIsWaitingOnly() {
+        // waiting screen, geometry resolved: drawn + hit-testable
+        assertTrue(MonitorView.gearChipActive(36f, false));
+        // pre-layout frame: nothing resolved yet -> never exposed
+        assertFalse(MonitorView.gearChipActive(0f, false));
+        // working dashboard: the snapshot is present -> no gear, no hit
+        assertFalse(MonitorView.gearChipActive(36f, true));
+        assertFalse(MonitorView.gearChipActive(0f, true));
+    }
 
     /**
      * The shared hit-test predicate (the plate hold and the gear tap
