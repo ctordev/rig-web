@@ -15,16 +15,14 @@
 // the client-side content-width presets — the global default plus optional
 // per-tab overrides (widthPrefs.ts), applied immediately — not part of the
 // server section.
-// Every block of the tab — the «Интерфейс» card and each category card — is a
-// collapsible spoiler (SettingsBlock below, sectionPrefs.ts): default
+// Every block of the tab — «Интерфейс», «Доступ» and each category card — is
+// a collapsible spoiler (SettingsBlock below, sectionPrefs.ts): default
 // collapsed, the open/closed choice persists in localStorage. A collapsed
 // header keeps the changes visible: a category carries its unsaved-edits
 // counter, «Интерфейс» the active global width preset; an open header is
-// exactly the plain card head of before.
-// The «Доступ» card (AccessCard) is the one standalone section: it closes
-// the tab after the category blocks and renders nothing while authorization
-// is disabled (its own gate inside the card), so the tab layout is intact
-// in both states.
+// exactly the plain card head of before. «Доступ» (AccessCard) sits right
+// after «Интерфейс»: the whole block — header included — renders only where
+// authorization is enabled, the same gate the card carries internally.
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -35,6 +33,7 @@ import {
   type SettingsSaveResponse,
   type SettingsSource,
 } from "../api";
+import { authUiEnabled, useAuthStatus } from "../authStatus";
 import { AccessCard } from "../components/AccessCard";
 import { Badge } from "../components/ui";
 import { useGuardedFetch } from "../components/useGuardedFetch";
@@ -47,6 +46,7 @@ import {
   type SettingError,
 } from "./settingsLogic";
 import {
+  ACCESS_SECTION_ID,
   IFACE_SECTION_ID,
   isSectionOpen,
   loadSections,
@@ -346,6 +346,13 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
   // localStorage (sectionPrefs.ts); a missing entry reads as collapsed, so a
   // never-seen block — including a new server category — starts closed
   const [sections, setSections] = useState<SectionState>(() => loadSections());
+  // the «Доступ» block follows «Интерфейс» and renders only where
+  // authorization is enabled. The gate reads the same shared status store
+  // AccessCard itself watches (authStatus.ts), so both see one answer; the
+  // block-level gate exists so the collapsed header hides too, not just the
+  // card body (the internal gate in AccessCard keeps the component safe for
+  // standalone use)
+  const accessEnabled = authUiEnabled(useAuthStatus());
 
   /** one write path for every block toggle: persist the choice, then render
    *  from the stored state (the merge-write pattern of widthPrefs) */
@@ -514,6 +521,20 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
           <div className="settings-help">{t("settings.widthHint")}</div>
         </div>
       </SettingsBlock>
+      {/* «Доступ»: right after «Интерфейс», the same spoiler mechanics and the
+          same persisted collapse state (id "access" in sectionPrefs). The
+          whole block — header included — stays hidden while authorization is
+          disabled, so a rig without auth never flashes an empty header */}
+      {accessEnabled && (
+        <SettingsBlock
+          id={ACCESS_SECTION_ID}
+          title={t("access.title")}
+          open={isSectionOpen(sections, ACCESS_SECTION_ID)}
+          onToggle={(open) => toggleSection(ACCESS_SECTION_ID, open)}
+        >
+          <AccessCard />
+        </SettingsBlock>
+      )}
       {loadErr !== null && (
         <div className="alert alert-err settings-loaderr">
           <span>{t("settings.loadFailed", { error: loadErr })}</span>
@@ -600,9 +621,6 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
           )}
         </>
       )}
-      {/* the «Доступ» card closes the tab as its own section after the
-          category stack; it renders nothing while authorization is disabled */}
-      <AccessCard />
     </div>
   );
 }

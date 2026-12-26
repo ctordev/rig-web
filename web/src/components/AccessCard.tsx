@@ -1,11 +1,13 @@
-// «Доступ» card (Settings tab): the device-token registry behind the auth
+// «Доступ» block (Settings tab): the device-token registry behind the auth
 // plan — list with created / last-activity stamps, add-device (the secret,
 // the kiosk provisioning QR and the phone pair link appear ONCE), two-click
-// revoke. Row anatomy follows the settings tab's single-column rows (Card +
-// settings-rows + Badge). The QR encodes the provisioning URL (origin +
-// one-time provision code) for the kiosk app; the pair link stays a
-// copyable text row for phone web login. Renders NOTHING while authorization
-// is disabled: the card exists only where the rig answers enabled:true.
+// revoke. The Settings tab renders it inside a SettingsBlock spoiler whose
+// head owns the title and caret, so this component contributes only the body
+// content: settings rows + Badge, no card head of its own. The QR encodes
+// the provisioning URL (origin + one-time provision code) for the kiosk app;
+// the pair link stays a copyable text row for phone web login. Renders
+// NOTHING while authorization is disabled: the block exists only where the
+// rig answers enabled:true.
 
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
@@ -17,8 +19,8 @@ import {
   type AuthTokenCreated,
 } from "../api";
 import { authUiEnabled, useAuthStatus } from "../authStatus";
-import { t, tPlural, useLang } from "../i18n";
-import { Badge, Card, EmptyState } from "./ui";
+import { t, useLang } from "../i18n";
+import { Badge, EmptyState } from "./ui";
 import { useArmConfirm } from "./useArmConfirm";
 import { useGuardedFetch } from "./useGuardedFetch";
 
@@ -50,6 +52,10 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+/** the gated wrapper: nothing at all while authorization is disabled. The
+ *  Settings tab gates its whole SettingsBlock on the same predicate (so the
+ *  block header hides too); this internal gate keeps the contract for any
+ *  other consumer of the component. */
 export function AccessCard() {
   const status = useAuthStatus();
   if (!authUiEnabled(status)) return null;
@@ -166,18 +172,10 @@ function AccessPanel() {
     }
   };
 
-  const count = tokens?.length ?? 0;
-  const badge =
-    tokens === null && err === null ? (
-      <Badge tone="info">{t("common.loading")}</Badge>
-    ) : (
-      <Badge tone={err !== null ? "err" : "ok"}>
-        {tPlural("access.devices", count, { n: count })}
-      </Badge>
-    );
-
+  // the spoiler head owns the title and its note slot stays empty (no
+  // dirty-edits counter for this block), so no head badge rides along
   return (
-    <Card title={t("access.title")} badge={badge} className="card-access">
+    <>
       {err && <div className="alert alert-err">{err}</div>}
 
       <div className="settings-rows">
@@ -296,6 +294,6 @@ function AccessPanel() {
         </div>
         <div className="hint">{t("access.addHint")}</div>
       </div>
-    </Card>
+    </>
   );
 }
