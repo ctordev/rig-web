@@ -2205,6 +2205,13 @@ a.btn {
   box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
 }
 
+/* the «Показать» dialog carries the large provisioning QR: the wider panel
+   lets the ~1200 px code fit on wide screens. The modifier rides on that
+   dialog only (AccessCard.tsx); every other dialog keeps the default */
+.modal-wide {
+  width: min(1240px, 100%);
+}
+
 .modal-head {
   display: flex;
   align-items: flex-start;
@@ -2853,18 +2860,31 @@ a.btn {
   overflow-wrap: anywhere;
 }
 
+/* the QR block is one centered vertical column (user request 2026-12-26):
+   the large code on top, its hint centered below, then the pair link */
 .access-qr-row {
   display: flex;
-  align-items: flex-start;
+  flex-direction: column;
+  align-items: center;
   gap: 14px;
-  flex-wrap: wrap;
+}
+
+/* the hints under the code are centered; the row gap already spaces them,
+   so the shared .hint top margin is reset here */
+.access-qr-row .hint {
+  margin-top: 0;
+  text-align: center;
 }
 
 /* the QR stays light-on-dark regardless of the theme: a scanner reads a
-   real code, and the white card is what phones expect */
+   real code, and the white card is what phones expect. Display size is
+   ~1200 px (user request 2026-12-26 «пробуем 1200px»), capped at the
+   container width; the square ratio holds while the width shrinks */
 .access-qr {
-  width: 116px;
-  height: 116px;
+  width: 1200px;
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
   flex: none;
   border-radius: 8px;
   background: #ffffff;
@@ -2879,14 +2899,6 @@ a.btn {
   font-size: 11px;
   color: var(--text-faint);
   background: var(--bg-soft);
-}
-
-.access-qr-side {
-  min-width: 0;
-  flex: 1 1 260px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
 }
 
 .access-pair-row {

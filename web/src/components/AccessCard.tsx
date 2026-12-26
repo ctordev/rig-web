@@ -34,6 +34,12 @@ import { Badge, EmptyState, useDialog } from "./ui";
 import { useArmConfirm } from "./useArmConfirm";
 import { useGuardedFetch } from "./useGuardedFetch";
 
+// the provisioning QR pixel size shared by BOTH QRs (creation panel +
+// reveal dialog): the user asked for a much larger code on 2026-12-26 —
+// «пробуем 1200px»; styles.css caps the display size at the container
+// width, so narrow screens never overflow
+const QR_PX = 1200;
+
 // clipboard write with the legacy fallback: the async clipboard API needs a
 // secure context (https or localhost), and the rig serves plain http on the
 // LAN before TLS is switched on
@@ -141,7 +147,7 @@ function AccessPanel() {
     let disposed = false;
     QRCode.toDataURL(
       provisionUrl(window.location.origin, created.provision_code),
-      { margin: 1, width: 232, errorCorrectionLevel: "M" },
+      { margin: 1, width: QR_PX, errorCorrectionLevel: "M" },
     )
       .then((url) => {
         if (!disposed) setQr(url);
@@ -166,7 +172,7 @@ function AccessPanel() {
     let disposed = false;
     QRCode.toDataURL(
       provisionUrl(window.location.origin, code),
-      { margin: 1, width: 232, errorCorrectionLevel: "M" },
+      { margin: 1, width: QR_PX, errorCorrectionLevel: "M" },
     )
       .then((url) => {
         if (!disposed) setRevealQr(url);
@@ -324,27 +330,27 @@ function AccessPanel() {
                 className="access-qr"
                 src={qr}
                 alt={t("access.qrAlt")}
-                width={116}
-                height={116}
+                width={QR_PX}
+                height={QR_PX}
               />
             ) : (
               <div className="access-qr access-qr-empty">{t("common.loading")}</div>
             )}
-            <div className="access-qr-side">
-              <div className="hint">{t("access.qrHint")}</div>
-              {/* the pair link stays a text row: the phone web login opens it */}
-              <div className="access-pair-row">
-                <code className="access-pair-url mono">{created.pair_url}</code>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void copy("pair", created.pair_url)}
-                >
-                  {copied === "pair" ? t("access.copied") : t("access.copyPair")}
-                </button>
-              </div>
-              <div className="hint">{t("access.pairHint")}</div>
+            {/* the hint sits centered UNDER the code (user request
+                2026-12-26): the whole block is one centered column */}
+            <div className="hint">{t("access.qrHint")}</div>
+            {/* the pair link stays a text row: the phone web login opens it */}
+            <div className="access-pair-row">
+              <code className="access-pair-url mono">{created.pair_url}</code>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void copy("pair", created.pair_url)}
+              >
+                {copied === "pair" ? t("access.copied") : t("access.copyPair")}
+              </button>
             </div>
+            <div className="hint">{t("access.pairHint")}</div>
           </div>
           <div>
             <button type="button" className="btn btn-sm" onClick={() => setCreated(null)}>
@@ -404,9 +410,10 @@ function AccessPanel() {
  *  (mono, copyable), the rig base URL the device sees, the created /
  *  last-used stamps and a FRESH provisioning QR (one-time code, 10-minute
  *  window — the hint says so). Minimal accessible dialog on the house
- *  pattern: the shared .modal-backdrop/.modal skin + useDialog (Esc closes,
- *  Tab cycles inside, focus moves in and back to the opener); the backdrop
- *  click closes too. */
+ *  pattern: the shared .modal-backdrop/.modal skin (+ the .modal-wide
+ *  modifier so the large QR fits) + useDialog (Esc closes, Tab cycles
+ *  inside, focus moves in and back to the opener); the backdrop click
+ *  closes too. */
 function RevealDialog({
   state,
   qr,
@@ -432,7 +439,7 @@ function RevealDialog({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
-        className="modal"
+        className="modal modal-wide"
         ref={dlgRef}
         role="dialog"
         aria-modal="true"
@@ -481,15 +488,13 @@ function RevealDialog({
                   className="access-qr"
                   src={qr}
                   alt={t("access.qrAlt")}
-                  width={116}
-                  height={116}
+                  width={QR_PX}
+                  height={QR_PX}
                 />
               ) : (
                 <div className="access-qr access-qr-empty">{t("common.loading")}</div>
               )}
-              <div className="access-qr-side">
-                <div className="hint">{t("access.qrHint")}</div>
-              </div>
+              <div className="hint">{t("access.qrHint")}</div>
             </div>
           </div>
         )}
