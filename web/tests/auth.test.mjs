@@ -135,6 +135,45 @@ test("provisionUrl builds the kiosk QR target: origin + #prov=code", () => {
 });
 
 // ---------------------------------------------------------------------------
+// revealToken: the «Показать» answer (recovered secret + fresh provision code)
+// ---------------------------------------------------------------------------
+
+test("revealToken posts to the reveal route and returns the answer", async () => {
+  resetAuth();
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, method: init?.method });
+    return resJson({ secret: "SEC", name: "phone", provision_code: "CODE42" });
+  };
+  const answer = await mod.revealToken("abc 123");
+  // the id is URI-encoded, the method is POST, the answer passes through as
+  // is (the dialog reads secret + provision_code straight from it)
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/api/auth/tokens/abc%20123/reveal");
+  assert.equal(calls[0].method, "POST");
+  assert.deepEqual(answer,
+                   { secret: "SEC", name: "phone", provision_code: "CODE42" });
+  resetAuth();
+});
+
+test("revealToken legacy 409 rejects with the server's reason", async () => {
+  resetAuth();
+  globalThis.fetch = async () =>
+    resJson({ ok: false,
+              error: "secret is not recoverable for this account" }, 409);
+  // the dialog wraps the 409 into its localized line; the helper itself
+  // carries the status and the server's English reason untouched
+  await assert.rejects(
+    mod.revealToken("deadbeef"),
+    (e) =>
+      e instanceof mod.ApiError &&
+      e.status === 409 &&
+      e.message === "secret is not recoverable for this account",
+  );
+  resetAuth();
+});
+
+// ---------------------------------------------------------------------------
 // consumePairHash: the startup bootstrap (main.tsx calls it once)
 // ---------------------------------------------------------------------------
 

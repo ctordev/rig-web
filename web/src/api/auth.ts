@@ -118,6 +118,29 @@ export function revokeToken(id: string, opts?: RequestOptions): Promise<{ ok: bo
   );
 }
 
+/** POST /api/auth/tokens/<id>/reveal — the answer carries the recovered
+ *  secret (encrypted storage, user decision 2026-12-26: the SAME secret the
+ *  creation answer showed) and a FRESH one-time provision code (TTL 10 min)
+ *  so the dialog QR is scannable immediately. A legacy account (created
+ *  before encrypted storage) answers 409: its secret is not recoverable. */
+export interface AuthTokenRevealed {
+  secret: string;
+  name: string;
+  /** fresh one-time kiosk provisioning code: the dialog QR encodes the
+   *  provision URL below, never the secret; a new code on every open */
+  provision_code: string;
+}
+
+/** recover a device secret and mint its fresh provisioning code; requires a
+ *  session (the middleware protects the mutation route) */
+export function revealToken(id: string, opts?: RequestOptions): Promise<AuthTokenRevealed> {
+  return apiRequest<AuthTokenRevealed>(
+    `/api/auth/tokens/${encodeURIComponent(id)}/reveal`,
+    { method: "POST" },
+    opts,
+  );
+}
+
 /** The kiosk provisioning URL encoded in the «Доступ» QR: the rig base URL
  *  the user sees (window.location.origin) plus the one-time provision code
  *  in the #prov fragment. The kiosk app scans it, reads the fragment and

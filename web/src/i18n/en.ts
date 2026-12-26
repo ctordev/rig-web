@@ -583,6 +583,13 @@ const en: Record<DictKeys, DictEntry> = {
   "access.revokeTip": "revoke the device token: access stops immediately (two clicks)",
   "access.revokeAria": "revoke device {name}",
   "access.done": "Done",
+  "access.reveal": "Show",
+  "access.revealTip": "show the device secret: it is recovered from the encrypted store",
+  "access.revealAria": "show the secret of device {name}",
+  "access.revealTitle": "Device secret «{name}»",
+  "access.revealClose": "Close",
+  "access.revealHint": "The secret is shown again on every open — copy it if you need it.",
+  "access.revealLegacy": "This device's secret cannot be recovered: the account was created before encrypted secret storage. Revoke the device and create it again — the new secret appears at creation.",
 
   // -- settings tab (RIG_WEB_* section editor, GET/PUT /api/settings) -------
   // the server's own texts (locked_reason, the 400 error bodies) are English

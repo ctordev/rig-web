@@ -615,6 +615,13 @@ const ru = {
   "access.revokeTip": "отозвать токен устройства: доступ немедленно прекратится (два нажатия)",
   "access.revokeAria": "отозвать устройство {name}",
   "access.done": "Готово",
+  "access.reveal": "Показать",
+  "access.revealTip": "показать секрет устройства: он восстановится из зашифрованного хранилища",
+  "access.revealAria": "показать секрет устройства {name}",
+  "access.revealTitle": "Секрет устройства «{name}»",
+  "access.revealClose": "Закрыть",
+  "access.revealHint": "Секрет показывается заново при каждом открытии — скопируйте его, если нужно.",
+  "access.revealLegacy": "Секрет этого устройства восстановить нельзя: учётка создана до включения шифрованного хранилища. Отзовите устройство и создайте заново — новый секрет появится при создании.",
 
   // -- settings tab (RIG_WEB_* section editor, GET/PUT /api/settings) -------
   // the server's own texts (locked_reason, the 400 error bodies) are English

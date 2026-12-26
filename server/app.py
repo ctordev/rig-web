@@ -1195,12 +1195,12 @@ async def api_auth_pair(request: Request):
 
 @api.post("/api/auth/provision")
 async def api_auth_provision(request: Request):
-    """Exchange a one-time kiosk provision code (TTL 10 min) for the new
-    device account's secret: the kiosk app scans the access-card QR (base URL
-    + code, never the secret) and configures itself without manual typing.
-    The secret is answered HERE exactly once — the same value the create
-    response carried, the store keeps only its hash. >10 failures per minute
-    per IP -> 429, like login/pair."""
+    """Exchange a one-time kiosk provision code (TTL 10 min) for the device
+    account's secret: the kiosk app scans an access-card QR (base URL + code,
+    never the secret) and configures itself without manual typing. The code
+    rides the create answer and every reveal answer (the entry carries the
+    secret meanwhile); the exchange answers that same secret the creation
+    answer carried. >10 failures per minute per IP -> 429, like login/pair."""
     if not auth.enabled():
         return _auth_disabled()
     ip = _client_ip(request)
@@ -1280,9 +1280,11 @@ def api_auth_tokens():
 
 @api.post("/api/auth/tokens")
 async def api_auth_token_create(request: Request):
-    """Create a device account: the secret is returned ONCE, together with
-    the pair_url (QR target, one-time code, TTL 60 s) and the provision_code
-    (kiosk provisioning, one-time code, TTL 10 min)."""
+    """Create a device account: the secret is returned ONCE in the answer,
+    together with the pair_url (QR target, one-time code, TTL 60 s) and the
+    provision_code (kiosk provisioning, one-time code, TTL 10 min). The store
+    keeps the secret as a sha256 hash AND an AES-256-GCM-encrypted copy — the
+    reveal endpoint below recovers the same value later."""
     if not auth.enabled():
         return _auth_disabled()
     payload, err = await _auth_json_body(request)
@@ -1308,6 +1310,46 @@ async def api_auth_token_create(request: Request):
             "pair_url": pair_url,
             "provision_code": provision_code,
             "created_by": identity["name"] if identity else "?"}
+
+
+@api.post("/api/auth/tokens/{token_id}/reveal")
+async def api_auth_token_reveal(token_id: str, request: Request):
+    """Recover the secret of an EXISTING device (user decision 2026-12-26:
+    encrypted storage instead of rotation) and mint a FRESH one-time
+    provision code (TTL 10 min) so the dialog QR is scannable immediately.
+    Requires a session — the middleware protects this mutation by default and
+    the exempt list stays unchanged. A legacy account (hash only, no
+    secret_enc) answers 409: its secret cannot be recovered; a lost/corrupt
+    key or a tampered store answers 500 with a clean error — never a wrong
+    secret. The secret and the fresh code never reach the log."""
+    if not auth.enabled():
+        return _auth_disabled()
+    account = auth.get_account(token_id)
+    if account is None:
+        # revoked or never existed: like the other token endpoints
+        return JSONResponse({"ok": False, "error": "token not found"},
+                            status_code=404)
+    try:
+        secret = auth.account_secret(account)
+    except auth.LegacySecretError:
+        # created before encrypted storage: only the hash exists, login keeps
+        # working through it, the secret itself is gone for good
+        return JSONResponse(
+            {"ok": False,
+             "error": "secret is not recoverable for this account "
+                      "(created before encrypted secret storage)"},
+            status_code=409)
+    except auth.SecretDecryptError as exc:
+        # the message is generic and log-safe by construction (server/auth.py)
+        _log.warning("token reveal failed id=%s: %s", token_id, exc)
+        return JSONResponse({"ok": False,
+                             "error": "secret could not be decrypted"},
+                            status_code=500)
+    provision_code = auth.issue_provision_code(account["id"], secret)
+    _log.info("audit: token reveal name=%s id=%s from %s",
+              account["name"], token_id, _client_ip(request))
+    return {"secret": secret, "name": account["name"],
+            "provision_code": provision_code}
 
 
 @api.delete("/api/auth/tokens/{token_id}")

@@ -6,3 +6,6 @@ fastapi==0.165.2
 uvicorn==0.55.0
 psutil==7.2.2
 websockets==17.4
+# encrypted secret copies in auth.json (AES-256-GCM, server/auth.py): the
+# reveal endpoint recovers the SAME secret instead of rotating accounts
+cryptography==51.0.1

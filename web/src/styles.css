@@ -2796,8 +2796,14 @@ a.btn {
   overflow-wrap: anywhere;
 }
 
-.access-revoke {
+/* the two row buttons sit right of the badges: the show button takes the
+   auto margin, revoke stays glued to it */
+.access-show {
   margin-left: auto;
+  flex: none;
+}
+
+.access-revoke {
   flex: none;
 }
 

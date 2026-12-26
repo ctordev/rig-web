@@ -1,26 +1,36 @@
 // «Доступ» block (Settings tab): the device-token registry behind the auth
 // plan — list with created / last-activity stamps, add-device (the secret,
-// the kiosk provisioning QR and the phone pair link appear ONCE), two-click
-// revoke. The Settings tab renders it inside a SettingsBlock spoiler whose
-// head owns the title and caret, so this component contributes only the body
-// content: settings rows + Badge, no card head of its own. The QR encodes
-// the provisioning URL (origin + one-time provision code) for the kiosk app;
-// the pair link stays a copyable text row for phone web login. Renders
-// NOTHING while authorization is disabled: the block exists only where the
-// rig answers enabled:true.
+// the kiosk provisioning QR and the phone pair link appear ONCE), «Показать»
+// on every row (the dialog recovers the stored secret and mints a fresh
+// provisioning QR), two-click revoke. The Settings tab renders it inside a
+// SettingsBlock spoiler whose head owns the title and caret, so this
+// component contributes only the body content: settings rows + Badge, no
+// card head of its own. The QR encodes the provisioning URL (origin +
+// one-time provision code) for the kiosk app; the pair link stays a
+// copyable text row for phone web login. Renders NOTHING while authorization
+// is disabled: the block exists only where the rig answers enabled:true.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { errorText, listTokens, usePoll, createToken, revokeToken } from "../api";
+import {
+  ApiError,
+  errorText,
+  listTokens,
+  usePoll,
+  createToken,
+  revokeToken,
+  revealToken,
+} from "../api";
 import {
   formatDeviceTime,
   provisionUrl,
   type AuthToken,
   type AuthTokenCreated,
+  type AuthTokenRevealed,
 } from "../api";
 import { authUiEnabled, useAuthStatus } from "../authStatus";
 import { t, useLang } from "../i18n";
-import { Badge, EmptyState } from "./ui";
+import { Badge, EmptyState, useDialog } from "./ui";
 import { useArmConfirm } from "./useArmConfirm";
 import { useGuardedFetch } from "./useGuardedFetch";
 
@@ -52,6 +62,15 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+/** the reveal dialog's state: loading -> ok (the answer + its QR) or error
+ *  (the human message — a 409 legacy account gets the localized line,
+ *  everything else errorText) */
+interface RevealDialogState {
+  token: AuthToken;
+  answer: AuthTokenRevealed | null;
+  error: string | null;
+}
+
 /** the gated wrapper: nothing at all while authorization is disabled. The
  *  Settings tab gates its whole SettingsBlock on the same predicate (so the
  *  block header hides too); this internal gate keeps the contract for any
@@ -71,11 +90,17 @@ function AccessPanel() {
   const [err, setErr] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const [adding, setAdding] = useState(false);
-  // the just-created token: the ONLY place its secret, provision code and
-  // pair URL exist
+  // the just-created token: the pair URL exists nowhere else; the secret and
+  // the provision code are recoverable again through «Показать» (reveal)
   const [created, setCreated] = useState<AuthTokenCreated | null>(null);
   const [qr, setQr] = useState<string | null>(null);
-  const [copied, setCopied] = useState<"secret" | "pair" | null>(null);
+  const [copied, setCopied] = useState<"secret" | "pair" | "reveal" | null>(null);
+  // the «Показать» dialog: one at a time, null when closed
+  const [reveal, setReveal] = useState<RevealDialogState | null>(null);
+  const [revealQr, setRevealQr] = useState<string | null>(null);
+  // a close bumps the counter: a reveal answer landing after the close must
+  // not reopen the dialog
+  const revealSeq = useRef(0);
   // second-click confirmation for the revoke buttons, like the power ones
   const arm = useArmConfirm<string>();
 
@@ -129,7 +154,32 @@ function AccessPanel() {
     };
   }, [created]);
 
-  const copy = async (what: "secret" | "pair", text: string) => {
+  // the dialog QR renders once per reveal answer: the FRESH one-time code
+  // (the server mints a new one on every reveal) through the same provisionUrl
+  // helper as the created-token QR — never the secret
+  useEffect(() => {
+    const code = reveal?.answer?.provision_code;
+    if (code === undefined) {
+      setRevealQr(null);
+      return;
+    }
+    let disposed = false;
+    QRCode.toDataURL(
+      provisionUrl(window.location.origin, code),
+      { margin: 1, width: 232, errorCorrectionLevel: "M" },
+    )
+      .then((url) => {
+        if (!disposed) setRevealQr(url);
+      })
+      .catch(() => {
+        if (!disposed) setRevealQr(null);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [reveal]);
+
+  const copy = async (what: "secret" | "pair" | "reveal", text: string) => {
     const ok = await copyText(text);
     if (!ok) {
       setErr(t("access.copyFailed"));
@@ -172,6 +222,37 @@ function AccessPanel() {
     }
   };
 
+  // «Показать»: recover the stored secret and mint its fresh provisioning
+  // code (user decision 2026-12-26). The dialog opens immediately in the
+  // loading state; a 409 legacy account shows the localized «not
+  // recoverable» line instead of the server's raw English body.
+  const revealDevice = async (tk: AuthToken) => {
+    const seq = ++revealSeq.current;
+    setReveal({ token: tk, answer: null, error: null });
+    setRevealQr(null);
+    try {
+      const answer = await revealToken(tk.id);
+      if (revealSeq.current !== seq) return; // closed while in flight
+      setReveal({ token: tk, answer, error: null });
+    } catch (e) {
+      if (revealSeq.current !== seq) return;
+      setReveal({
+        token: tk,
+        answer: null,
+        error:
+          e instanceof ApiError && e.status === 409
+            ? t("access.revealLegacy")
+            : errorText(e),
+      });
+    }
+  };
+
+  const closeReveal = () => {
+    // bump the sequence: an in-flight answer must not reopen the dialog
+    revealSeq.current += 1;
+    setReveal(null);
+  };
+
   // the spoiler head owns the title and its note slot stays empty (no
   // dirty-edits counter for this block), so no head badge rides along
   return (
@@ -194,6 +275,15 @@ function AccessPanel() {
                 <b className="access-device-name">{tk.name}</b>
                 <Badge tone="dim">{t("access.created", { when: createdText })}</Badge>
                 <Badge tone="dim">{t("access.lastUsed", { when: lastText })}</Badge>
+                <button
+                  type="button"
+                  className="btn btn-sm access-show"
+                  data-tip={t("access.revealTip")}
+                  aria-label={t("access.revealAria", { name: tk.name })}
+                  onClick={() => void revealDevice(tk)}
+                >
+                  {t("access.reveal")}
+                </button>
                 <button
                   type="button"
                   className={`btn btn-sm access-revoke${armed ? " btn-danger" : ""}`}
@@ -294,6 +384,116 @@ function AccessPanel() {
         </div>
         <div className="hint">{t("access.addHint")}</div>
       </div>
+
+      {/* the «Показать» dialog: recovered secret + fresh provisioning QR */}
+      {reveal !== null && (
+        <RevealDialog
+          state={reveal}
+          qr={revealQr}
+          copied={copied === "reveal"}
+          locale={locale}
+          onCopy={(text) => void copy("reveal", text)}
+          onClose={closeReveal}
+        />
+      )}
     </>
+  );
+}
+
+/** The «Показать» dialog (user decision 2026-12-26): the recovered secret
+ *  (mono, copyable), the rig base URL the device sees, the created /
+ *  last-used stamps and a FRESH provisioning QR (one-time code, 10-minute
+ *  window — the hint says so). Minimal accessible dialog on the house
+ *  pattern: the shared .modal-backdrop/.modal skin + useDialog (Esc closes,
+ *  Tab cycles inside, focus moves in and back to the opener); the backdrop
+ *  click closes too. */
+function RevealDialog({
+  state,
+  qr,
+  copied,
+  locale,
+  onCopy,
+  onClose,
+}: {
+  state: RevealDialogState;
+  qr: string | null;
+  copied: boolean;
+  locale: string;
+  onCopy: (text: string) => void;
+  onClose: () => void;
+}) {
+  // Escape / focus trap / focus restore on the dialog panel
+  const dlgRef = useDialog(onClose);
+  const { token, answer, error } = state;
+  const createdText =
+    formatDeviceTime(token.created_at, locale) ?? t("access.never");
+  const lastText =
+    formatDeviceTime(token.last_used_at, locale) ?? t("access.never");
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal"
+        ref={dlgRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("access.revealTitle", { name: token.name })}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-head">
+          <div className="modal-head-text">
+            <div className="modal-title">
+              {t("access.revealTitle", { name: token.name })}
+            </div>
+            {/* the rig base URL the user sees — public information */}
+            <div className="modal-sub mono">{window.location.origin}</div>
+          </div>
+          <button type="button" className="btn btn-sm" onClick={onClose}>
+            {t("access.revealClose")}
+          </button>
+        </div>
+
+        {error !== null ? (
+          <div className="alert alert-err">{error}</div>
+        ) : answer === null ? (
+          <div className="muted">{t("common.loading")}</div>
+        ) : (
+          <div className="settings-form">
+            <div className="settings-keyrow">
+              <Badge tone="dim">{t("access.created", { when: createdText })}</Badge>
+              <Badge tone="dim">{t("access.lastUsed", { when: lastText })}</Badge>
+            </div>
+            <div className="hint">{t("access.revealHint")}</div>
+            <div className="access-secret-row">
+              <code className="access-secret mono" aria-label={t("access.secretAria")}>
+                {answer.secret}
+              </code>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onCopy(answer.secret)}
+              >
+                {copied ? t("access.copied") : t("access.copy")}
+              </button>
+            </div>
+            <div className="access-qr-row">
+              {qr !== null ? (
+                <img
+                  className="access-qr"
+                  src={qr}
+                  alt={t("access.qrAlt")}
+                  width={116}
+                  height={116}
+                />
+              ) : (
+                <div className="access-qr access-qr-empty">{t("common.loading")}</div>
+              )}
+              <div className="access-qr-side">
+                <div className="hint">{t("access.qrHint")}</div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

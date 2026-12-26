@@ -7,10 +7,17 @@ account secret by the kiosk app), and one emergency admin token via
 ``RIG_WEB_AUTH_ADMIN_TOKEN``. The session cookie carries the account secret
 itself — a stateless check against the stored hash list — so a session
 survives restarts and deploys; revoking a device kills its cookie at once.
-Secrets are stored only as sha256 hashes in ``<DATA_DIR>/auth.json`` (0600,
-rsync-excluded: the store survives every deploy). With neither an admin token
-in the environment nor an auth.json file, authorization is DISABLED and the
-app behaves exactly as before (backward compatibility).
+Secrets live in ``<DATA_DIR>/auth.json`` (0600, rsync-excluded: the store
+survives every deploy) as sha256 hashes AND AES-256-GCM-encrypted copies
+(user decision 2026-12-26: encrypted storage instead of rotation — the
+reveal endpoint recovers the SAME secret for the access-card dialog). The
+encryption key lives in a separate 0600 file ``<DATA_DIR>/auth.key``,
+generated once on first use and never rotated automatically: losing it makes
+the stored secrets unrecoverable (logins keep working through the hashes,
+reveal answers a clean error). Plaintext secrets never touch disk. With
+neither an admin token in the environment nor an auth.json file,
+authorization is DISABLED and the app behaves exactly as before (backward
+compatibility).
 
 The deny-by-default enforcement lives in the RequireAuth middleware
 (server/middleware.py); this module is the storage and the credential
@@ -19,6 +26,7 @@ with hmac.compare_digest, device secrets against sha256 hashes.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -30,6 +38,8 @@ import time
 from pathlib import Path
 
 import config
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 _log = logging.getLogger("rig-web.auth")
 
@@ -40,9 +50,8 @@ COOKIE_NAME = "rigweb_session"
 ADMIN_NAME = "admin"
 
 # Pair codes (QR login for phones): one-time, in memory, TTL 60 s. The entry
-# carries the account secret for the ≤60 s until the exchange — the stored
-# hash cannot recover it, and the cookie must carry the same secret a normal
-# login would.
+# carries the account secret for the ≤60 s until the exchange — the cookie
+# must carry the same secret a normal login would.
 PAIR_TTL_SEC = 60.0
 
 # Provision codes (kiosk provisioning): one-time, in memory, TTL 10 MINUTES.
@@ -57,6 +66,20 @@ PROVISION_TTL_SEC = 600.0
 RATE_WINDOW_SEC = 60.0
 RATE_MAX_FAILURES = 10
 RATE_BLOCK_SEC = 60.0
+
+# The two failures of the secret recovery path (the reveal endpoint in
+# server/app.py turns them into its answers). LegacySecretError is a state of
+# the account — it predates encrypted storage, so only its hash exists;
+# SecretDecryptError is a failure of the machine — lost/corrupt key or a
+# tampered store. Both messages stay generic and log-safe: they never carry
+# the secret, the blob or the key.
+class LegacySecretError(Exception):
+    """The account has no encrypted secret copy: nothing to recover."""
+
+
+class SecretDecryptError(Exception):
+    """The stored blob cannot be decrypted or fails its integrity check."""
+
 
 _LOCK = threading.Lock()
 # {code: {"account_id": str, "secret": str, "expires": float}}
@@ -134,9 +157,129 @@ def new_secret() -> str:
     return secrets.token_urlsafe(32)
 
 
+# ------------------------------------------------- the encryption key
+# AES-256-GCM key for the encrypted secret copies in auth.json (user decision
+# 2026-12-26: encrypted storage instead of rotation — reveal recovers the
+# SAME secret). The key lives in its own 0600 file inside DATA_DIR (rsync-
+# excluded like the store), generated ONCE on first use and never rotated
+# automatically: losing it makes the stored secrets unrecoverable — logins
+# keep working through the hashes, reveal answers a clean error. The key bytes
+# never reach a log, an API payload or the encrypted blob itself.
+KEY_FILE = "auth.key"
+KEY_BYTES = 32
+# AESGCM standard nonce size: random per encryption, stored in the clear next
+# to the ciphertext (the GCM tag binds it)
+NONCE_BYTES = 12
+
+
+def auth_key_path() -> Path:
+    """The encryption key file in DATA_DIR (0600, rsync-excluded)."""
+    return config.DATA_DIR / KEY_FILE
+
+
+def _write_key_locked(raw: bytes) -> None:
+    """Atomic 0600 write of the key file — the same discipline as the store
+    (temp file, os.replace, explicit chmod). Callers hold _LOCK."""
+    path = auth_key_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    os.chmod(path, 0o600)
+
+
+def _load_key_locked(create: bool) -> bytes:
+    """The key bytes; ``create`` generates the file once on first use. A
+    missing file without ``create``, an unreadable file or a wrong-length one
+    is a SecretDecryptError: the encrypted copies in the store cannot be
+    opened safely then. Callers hold _LOCK (the whole read-or-generate is one
+    critical section: two concurrent creates must not mint two keys)."""
+    path = auth_key_path()
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        if not create:
+            raise SecretDecryptError(
+                "encryption key file is missing") from None
+        raw = secrets.token_bytes(KEY_BYTES)
+        _write_key_locked(raw)
+        return raw
+    except OSError as exc:
+        # the message may name the path in the server log (the operator needs
+        # it), but it never carries key material — there is none to leak here
+        raise SecretDecryptError(
+            f"encryption key is unreadable ({exc})") from None
+    if len(raw) != KEY_BYTES:
+        raise SecretDecryptError("encryption key file has the wrong length")
+    return raw
+
+
+def _encrypt_locked(secret: str) -> str:
+    """AES-256-GCM envelope of one secret: base64(nonce || ciphertext+tag),
+    a random nonce per encryption. Callers hold _LOCK (create_account)."""
+    key = _load_key_locked(create=True)
+    nonce = secrets.token_bytes(NONCE_BYTES)
+    blob = AESGCM(key).encrypt(nonce, secret.encode("utf-8"), None)
+    return base64.b64encode(nonce + blob).decode("ascii")
+
+
+def account_secret(account: dict) -> str:
+    """The recoverable plaintext secret of one stored account entry.
+
+    LegacySecretError when the entry predates encrypted storage (no
+    ``secret_enc`` field: only its hash exists). SecretDecryptError when the
+    key is gone/unreadable or the blob does not open AND verify — the
+    decrypted text must match the stored sha256 (the integrity check), so a
+    wrong secret is never returned."""
+    blob = account.get("secret_enc")
+    if not isinstance(blob, str) or blob == "":
+        raise LegacySecretError(
+            "account was created before encrypted secret storage")
+    with _LOCK:
+        key = _load_key_locked(create=False)
+    try:
+        raw = base64.b64decode(blob, validate=True)
+    except (ValueError, TypeError):
+        raise SecretDecryptError(
+            "encrypted secret is not valid base64") from None
+    if len(raw) <= NONCE_BYTES:
+        raise SecretDecryptError("encrypted secret is truncated")
+    try:
+        plain = AESGCM(key).decrypt(raw[:NONCE_BYTES], raw[NONCE_BYTES:],
+                                    None)
+        secret = plain.decode("utf-8")
+    except InvalidTag:
+        raise SecretDecryptError("encrypted secret failed authentication "
+                                 "(wrong key or tampered store)") from None
+    except ValueError:
+        # UnicodeDecodeError (a subclass) lands here: the blob opened under
+        # the right key yet carries no UTF-8 secret — corrupt either way,
+        # the same clean failure
+        raise SecretDecryptError(
+            "decrypted secret is not valid UTF-8") from None
+    stored = str(account.get("secret_sha256") or "")
+    if not stored or not hmac.compare_digest(secret_sha256(secret), stored):
+        raise SecretDecryptError(
+            "decrypted secret does not match its stored hash")
+    return secret
+
+
 def create_account(name: str) -> tuple[dict, str]:
     """Create a device account; returns (public account view, secret). The
-    secret is shown ONCE — the store keeps only its sha256 hash."""
+    secret appears in the creation answer once; the store keeps its sha256
+    hash AND an AES-256-GCM-encrypted copy (user decision 2026-12-26), so
+    reveal can recover the SAME secret later. Plaintext never touches disk:
+    the encrypted copy is written by _save_locked like the rest of the entry,
+    and revoke removes the whole entry (both fields at once)."""
     secret = new_secret()
     with _LOCK:
         data = _load_locked()
@@ -144,6 +287,7 @@ def create_account(name: str) -> tuple[dict, str]:
             "id": secrets.token_hex(8),
             "name": name,
             "secret_sha256": secret_sha256(secret),
+            "secret_enc": _encrypt_locked(secret),
             "created_at": time.time(),
             "last_used_at": None,
         }
@@ -272,9 +416,10 @@ def _purge_pair_codes(now: float) -> None:
 # --------------------------------------------------------- provision codes
 def issue_provision_code(account_id: str, secret: str,
                          ttl: float = PROVISION_TTL_SEC) -> str:
-    """A one-time kiosk provision code for a freshly created account (TTL
-    10 min — the user walks to the kiosk to scan the QR). High-entropy
-    random; the code itself is never logged and never persisted."""
+    """A one-time kiosk provision code for a device account (TTL 10 min — the
+    user walks to the kiosk to scan the QR). Minted at account creation and
+    again by every reveal, so the dialog QR is scannable immediately. High-
+    entropy random; the code itself is never logged and never persisted."""
     code = secrets.token_urlsafe(18)
     with _LOCK:
         _purge_provision_codes(time.monotonic())

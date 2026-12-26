@@ -8,14 +8,17 @@ bootstrap without auth.json, the one-time pair codes with their 60 s TTL, the
 kiosk provision codes with their 10 min TTL (2026-12-26 requirement: the
 access-card QR feeds the kiosk app, the code exchanges for the account
 secret once), instant device revocation, the login/pair rate limit (the 11th
-failure in a minute IS the 429), the 0600 hashes-only store and the
-backward-compatible disabled state. Plus the route-guard test: it walks
+failure in a minute IS the 429), the 0600 store (sha256 hashes AND
+AES-256-GCM-encrypted secret copies — user decision 2026-12-26 — with the
+reveal endpoint recovering the SAME secret), and the backward-compatible
+disabled state. Plus the route-guard test: it walks
 app.routes and pins that every mutation route is middleware-protected or in
 the named exempt list — a new dangerous route can never pass unnoticed.
 
 Everything runs in-process against the real middleware stack (the qa12
 pattern); the store lives in the throwaway DATA_DIR of _bootstrap.
 """
+import base64
 import json
 import os
 import stat
@@ -58,6 +61,7 @@ DANGEROUS = [
     # the account administration itself
     ("POST", "/api/auth/logout"),
     ("POST", "/api/auth/tokens"),
+    ("POST", "/api/auth/tokens/deadbeef/reveal"),
     ("DELETE", "/api/auth/tokens/deadbeef"),
 ]
 
@@ -73,21 +77,26 @@ BODY_FOR = {
 
 
 class AuthCase(unittest.TestCase):
-    """A clean authorization state per test: no store, empty in-memory pair
-    and provision codes and failure counters, admin token unset unless the
-    test sets it."""
+    """A clean authorization state per test: no store, no encryption key,
+    empty in-memory pair and provision codes and failure counters, admin
+    token unset unless the test sets it."""
 
     def setUp(self):
         self.store = auth.auth_path()
-        if self.store.exists():
-            self.store.unlink()
+        self.key = auth.auth_key_path()
+        for path in (self.store, self.key,
+                     self.store.with_name(self.store.name + ".tmp"),
+                     self.key.with_name(self.key.name + ".tmp")):
+            if path.exists():
+                path.unlink()
         auth._PAIR_CODES.clear()
         auth._PROVISION_CODES.clear()
         auth._FAILURES.clear()
 
     def tearDown(self):
-        if self.store.exists():
-            self.store.unlink()
+        for path in (self.store, self.key):
+            if path.exists():
+                path.unlink()
 
     # -- state helpers ------------------------------------------------------
 
@@ -182,6 +191,7 @@ class DisabledTests(AuthCase):
                              ("POST", "/api/auth/logout"),
                              ("GET", "/api/auth/tokens"),
                              ("POST", "/api/auth/tokens"),
+                             ("POST", "/api/auth/tokens/x/reveal"),
                              ("DELETE", "/api/auth/tokens/x")):
             with self.subTest(method=method, path=path):
                 status, _headers, body = self.request(
@@ -430,7 +440,8 @@ class ProvisionCodeTests(AuthCase):
         self.assertEqual(auth.PROVISION_TTL_SEC, 600.0)
         self.assertAlmostEqual(entry["expires"] - time.monotonic(), 600.0,
                                delta=5.0)
-        # the store file stays hashes-only: neither code nor secret in it
+        # the store file never carries the plaintext secret nor the codes
+        # (the encrypted copy of the secret lives there, not the secret)
         raw = self.store.read_text(encoding="utf-8")
         self.assertNotIn(code, raw)
         self.assertNotIn(created["secret"], raw)
@@ -593,7 +604,7 @@ class DeviceAdminTests(AuthCase):
         status, _h, body = self.post("/api/auth/logout")
         self.assertEqual(status, 401, body)
 
-    def test_store_is_0600_hashes_only(self):
+    def test_store_is_0600_and_never_carries_plaintext(self):
         self.use_admin()
         account, secret = auth.create_account("phone")
         mode = stat.S_IMODE(self.store.stat().st_mode)
@@ -604,6 +615,7 @@ class DeviceAdminTests(AuthCase):
         stored = data["accounts"][account["id"]]
         self.assertEqual(stored["secret_sha256"], auth.secret_sha256(secret))
         self.assertNotIn("secret", stored)
+        self.assertTrue(stored["secret_enc"])  # the encrypted copy is there
         self.assertEqual(stored["name"], "phone")
 
     def test_create_requires_a_name(self):
@@ -616,6 +628,192 @@ class DeviceAdminTests(AuthCase):
                 status, _h, body = self.post("/api/auth/tokens", cookie=cookie,
                                              payload=bad)
                 self.assertEqual(status, 400, body)
+
+
+# ------------------------------------------------- secret recovery (reveal)
+class SecretRevealTests(AuthCase):
+    """The show-secret flow (user decision 2026-12-26): encrypted storage
+    instead of rotation — reveal recovers the SAME secret and mints a fresh
+    one-time provision code; legacy accounts answer 409, a lost/corrupt key
+    answers a clean 500, and the plaintext never touches the store."""
+
+    def reveal(self, token_id: str, cookie: str):
+        return self.post(f"/api/auth/tokens/{token_id}/reveal", cookie=cookie)
+
+    def test_reveal_returns_the_same_secret_and_a_fresh_code(self):
+        account_id, secret, admin_cookie = self.create_device("phone")
+        status, _h, body = self.reveal(account_id, admin_cookie)
+        self.assertEqual(status, 200, body)
+        payload = json.loads(body)
+        self.assertEqual(payload["secret"], secret)  # the SAME secret ...
+        self.assertEqual(payload["name"], "phone")
+        code = payload["provision_code"]
+        self.assertIsInstance(code, str)
+        self.assertTrue(code)
+        # ... with a fresh one-time provision code on the 10-minute TTL ...
+        entry = auth._PROVISION_CODES.get(code)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry["account_id"], account_id)
+        self.assertAlmostEqual(entry["expires"] - time.monotonic(),
+                               auth.PROVISION_TTL_SEC, delta=5.0)
+        # ... and that code exchanges for the same secret exactly once
+        status, _h, body = self.post("/api/auth/provision",
+                                     payload={"code": code})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body),
+                         {"secret": secret, "name": "phone"})
+        status, _h, body = self.post("/api/auth/provision",
+                                     payload={"code": code})
+        self.assertEqual(status, 404, body)  # one-time: consumed
+
+    def test_reveal_twice_gives_the_same_secret_and_distinct_codes(self):
+        account_id, _secret, admin_cookie = self.create_device("phone")
+        status, _h, body = self.reveal(account_id, admin_cookie)
+        self.assertEqual(status, 200, body)
+        first = json.loads(body)
+        status, _h, body = self.reveal(account_id, admin_cookie)
+        self.assertEqual(status, 200, body)
+        second = json.loads(body)
+        # the live secret repeats on every open; the QR code never does
+        self.assertEqual(first["secret"], second["secret"])
+        self.assertNotEqual(first["provision_code"],
+                            second["provision_code"])
+
+    def test_key_file_is_0600_generated_once_and_never_leaves(self):
+        self.use_admin()
+        auth.create_account("one")
+        key = auth.auth_key_path().read_bytes()
+        self.assertEqual(len(key), auth.KEY_BYTES)
+        self.assertEqual(stat.S_IMODE(self.key.stat().st_mode), 0o600)
+        auth.create_account("two")
+        # generated ONCE: a second create must not rotate or rewrite it
+        self.assertEqual(auth.auth_key_path().read_bytes(), key)
+        _s, headers, _b = self.login(ADMIN)
+        cookie = self.cookie_of(headers)
+        status, _h, body = self.post("/api/auth/tokens", cookie=cookie,
+                                     payload={"name": "phone"})
+        self.assertEqual(status, 200)
+        account_id = json.loads(body)["token"]["id"]
+        status, _h, body = self.reveal(account_id, cookie)
+        self.assertEqual(status, 200)
+        # the key never reaches any answer, in any encoding
+        list_body = self.get("/api/auth/tokens", cookie=cookie)[2].decode()
+        for text in (body.decode(), list_body):
+            self.assertNotIn(base64.b64encode(key).decode("ascii"), text)
+            self.assertNotIn(base64.urlsafe_b64encode(key).decode("ascii"),
+                             text)
+            self.assertNotIn(key.hex(), text)
+
+    def test_store_never_carries_the_plaintext_secret(self):
+        account_id, secret, admin_cookie = self.create_device("phone")
+        self.reveal(account_id, admin_cookie)  # the answer carries it ...
+        raw = self.store.read_text(encoding="utf-8")
+        self.assertNotIn(secret, raw)          # ... the store never does
+        data = json.loads(raw)
+        self.assertNotIn("secret", data["accounts"][account_id])
+        self.assertTrue(data["accounts"][account_id]["secret_enc"])
+
+    def test_wrong_key_is_a_clean_error_without_a_leak(self):
+        account_id, secret, admin_cookie = self.create_device("phone")
+        self.key.write_bytes(b"k" * auth.KEY_BYTES)  # a key that fits nothing
+        status, _h, body = self.reveal(account_id, admin_cookie)
+        self.assertEqual(status, 500, body)
+        self.assertEqual(json.loads(body),
+                         {"ok": False,
+                          "error": "secret could not be decrypted"})
+        self.assertNotIn(secret, body.decode())
+        # login keeps working through the hash — reveal is the only victim
+        status, _h, body = self.post("/api/auth/login",
+                                     payload={"token": secret})
+        self.assertEqual(status, 200, body)
+
+    def test_lost_key_file_is_a_clean_error(self):
+        account_id, secret, admin_cookie = self.create_device("phone")
+        self.key.unlink()
+        status, _h, body = self.reveal(account_id, admin_cookie)
+        self.assertEqual(status, 500, body)
+        self.assertEqual(json.loads(body),
+                         {"ok": False,
+                          "error": "secret could not be decrypted"})
+        self.assertNotIn(secret, body.decode())
+
+    def test_tampered_blob_fails_the_integrity_check(self):
+        account_id, secret, admin_cookie = self.create_device("phone")
+        data = json.loads(self.store.read_text(encoding="utf-8"))
+        blob = data["accounts"][account_id]["secret_enc"]
+        raw = bytearray(base64.b64decode(blob))
+        raw[-1] ^= 0xFF  # flip the last ciphertext/tag byte
+        data["accounts"][account_id]["secret_enc"] = \
+            base64.b64encode(bytes(raw)).decode("ascii")
+        self.store.write_text(json.dumps(data), encoding="utf-8")
+        status, _h, body = self.reveal(account_id, admin_cookie)
+        self.assertEqual(status, 500, body)
+        self.assertNotIn(secret, body.decode())
+
+    def test_swapped_blob_fails_the_hash_check(self):
+        # same key, both blobs valid GCM: moving B's encrypted copy into A
+        # decrypts to B's secret — A's stored sha256 must catch the swap,
+        # so a wrong secret is never returned
+        self.use_admin()
+        account_a, secret_a = auth.create_account("a")
+        account_b, secret_b = auth.create_account("b")
+        data = json.loads(self.store.read_text(encoding="utf-8"))
+        data["accounts"][account_a["id"]]["secret_enc"] = \
+            data["accounts"][account_b["id"]]["secret_enc"]
+        self.store.write_text(json.dumps(data), encoding="utf-8")
+        _s, headers, _b = self.login(ADMIN)
+        cookie = self.cookie_of(headers)
+        status, _h, body = self.reveal(account_a["id"], cookie)
+        self.assertEqual(status, 500, body)
+        self.assertNotIn(secret_a, body.decode())
+        self.assertNotIn(secret_b, body.decode())
+
+    def test_legacy_account_answers_409_and_still_logs_in(self):
+        # a store entry from before encrypted storage: hash only, no secret_enc
+        self.use_admin()
+        account, secret = auth.create_account("old")
+        data = json.loads(self.store.read_text(encoding="utf-8"))
+        del data["accounts"][account["id"]]["secret_enc"]
+        self.store.write_text(json.dumps(data), encoding="utf-8")
+        _s, headers, _b = self.login(ADMIN)
+        cookie = self.cookie_of(headers)
+        status, _h, body = self.reveal(account["id"], cookie)
+        self.assertEqual(status, 409, body)
+        payload = json.loads(body)
+        self.assertFalse(payload["ok"])
+        self.assertIn("not recoverable", payload["error"])
+        self.assertNotIn(secret, body.decode())
+        # the legacy account still logs in through its hash
+        status, _h, body = self.post("/api/auth/login",
+                                     payload={"token": secret})
+        self.assertEqual(status, 200, body)
+
+    def test_unknown_id_is_404(self):
+        self.use_admin()
+        _s, headers, _b = self.login(ADMIN)
+        status, _h, body = self.reveal("deadbeef", self.cookie_of(headers))
+        self.assertEqual(status, 404)
+        self.assertIn("not found", json.loads(body)["error"])
+
+    def test_revoked_account_is_404_and_takes_its_secret_enc(self):
+        account_id, _secret, admin_cookie = self.create_device("phone")
+        blob = json.loads(self.store.read_text(encoding="utf-8")) \
+            ["accounts"][account_id]["secret_enc"]
+        status, _h, body = self.delete(f"/api/auth/tokens/{account_id}",
+                                       cookie=admin_cookie)
+        self.assertEqual(status, 200, body)
+        raw = self.store.read_text(encoding="utf-8")
+        self.assertNotIn(account_id, raw)  # the whole entry is gone ...
+        self.assertNotIn(blob, raw)        # ... including the encrypted copy
+        status, _h, body = self.reveal(account_id, admin_cookie)
+        self.assertEqual(status, 404)
+
+    def test_reveal_requires_a_session(self):
+        self.use_admin()
+        status, _h, body = self.post("/api/auth/tokens/whatever/reveal")
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body),
+                         {"ok": False, "error": "authentication required"})
 
 
 # ------------------------------------------------- rate limiting
@@ -739,6 +937,9 @@ class ExemptAndGuardTests(AuthCase):
         self.assertIn(("PUT", "/api/settings"), protected)
         self.assertIn(("POST", "/api/stats/reset"), protected)
         self.assertIn(("DELETE", "/api/auth/tokens/{token_id}"), protected)
+        # the reveal mutation is protected too: the exempt list stays frozen
+        self.assertIn(("POST", "/api/auth/tokens/{token_id}/reveal"),
+                      protected)
         self.assertIn(("WS", "/ws/term"), protected)
         # the exempt entries are exactly the frozen ones, and each one
         # maps to a real route — nothing stale, nothing extra

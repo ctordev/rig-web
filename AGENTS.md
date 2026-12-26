@@ -51,10 +51,16 @@ Source lives here; the rig only receives deploys.
 - Cookie-session rule: the `rigweb_session` cookie carries the account secret
   itself (stateless, survives restarts) — never log it, never render it in any
   API payload (the admin token value is masked in `GET /api/settings`), never
-  store plaintext device secrets (`auth.json` keeps sha256 hashes only, mode
-  0600, in `DATA_DIR` which rsync excludes). Auth code reads configuration at
-  call time (`config.AUTH_ADMIN_TOKEN`), not at import — tests enable auth by
-  patching the config attribute.
+  store plaintext device secrets. `auth.json` (mode 0600, in `DATA_DIR` which
+  rsync excludes) keeps the sha256 hash AND an AES-256-GCM-encrypted copy of
+  each secret (user decision 2026-12-26: encrypted storage instead of
+  rotation — the reveal endpoint recovers the same secret); the encryption key
+  lives in a separate `<DATA_DIR>/auth.key` file (0600, generated once on
+  first use, never rotated automatically, never served by any endpoint).
+  Losing the key makes the stored secrets unrecoverable — logins keep working
+  through the hashes, so rotate the accounts (revoke + recreate). Auth code
+  reads configuration at call time (`config.AUTH_ADMIN_TOKEN`), not at import
+  — tests enable auth by patching the config attribute.
 - No `git push` to remotes; deploys go over ssh/rsync (see `deploy/README.md`).
 - The backend must degrade gracefully when the engine is down:
   `strata.engine.up=false`, UI shows "engine stopped", never a 500.
