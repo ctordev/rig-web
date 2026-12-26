@@ -24,6 +24,9 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
+
 /**
  * Self-update over the web rig (user decision 2026-12-20): the rig serves
  * GET /api/kiosk/version and GET /api/kiosk/apk from its release directory;
@@ -549,6 +552,23 @@ public final class UpdateClient {
 
     private HttpURLConnection open(String url) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        if (c instanceof HttpsURLConnection) {
+            // K12 follow-up (2026-12-26): the same explicit TLS protocol
+            // selection as RigClient.open(). The rig serves https through
+            // OpenSSL 3.5 (TLS 1.2+ only); the API 19 platform defaults to
+            // the old protocols and the rig closes the handshake — this
+            // very path logged "Connection closed by peer" on the tablet.
+            // The factory enables the intersection of the platform-
+            // supported protocols with {TLSv1.3, TLSv1.2} on every socket
+            // it creates: forced TLS 1.2 on API 19, byte-identical default
+            // on modern devices (TlsSocketFactory — trust untouched). A
+            // null result (broken platform stack) keeps the previous
+            // platform-default behaviour.
+            SSLSocketFactory tls = TlsSocketFactory.get();
+            if (tls != null) {
+                ((HttpsURLConnection) c).setSSLSocketFactory(tls);
+            }
+        }
         c.setConnectTimeout(CONNECT_TIMEOUT_MS);
         c.setReadTimeout(READ_TIMEOUT_MS);
         c.setRequestProperty("User-Agent", "rigweb-kiosk/"

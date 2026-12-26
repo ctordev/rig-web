@@ -26,6 +26,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
+
 /**
  * The single HTTP client of the kiosk app: polls GET /api/kiosk/state on a
  * background thread with exponential backoff, fetches the model list and the
@@ -815,6 +818,21 @@ public final class RigClient {
 
     private static HttpURLConnection open(String url) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        if (c instanceof HttpsURLConnection) {
+            // K12 (2026-12-26): the rig serves https through OpenSSL 3.5
+            // (TLS 1.2+ only); the API 19 platform defaults to the old
+            // protocols and the rig closes the handshake. The factory
+            // enables the intersection of the platform-supported
+            // protocols with {TLSv1.3, TLSv1.2} on every socket it
+            // creates: forced TLS 1.2 on API 19, byte-identical default
+            // on modern devices (TlsSocketFactory — trust untouched).
+            // A null result (broken platform stack) keeps the previous
+            // platform-default behaviour.
+            SSLSocketFactory tls = TlsSocketFactory.get();
+            if (tls != null) {
+                ((HttpsURLConnection) c).setSSLSocketFactory(tls);
+            }
+        }
         c.setConnectTimeout(CONNECT_TIMEOUT_MS);
         c.setReadTimeout(READ_TIMEOUT_MS);
         c.setRequestProperty("User-Agent", USER_AGENT);
