@@ -670,6 +670,13 @@ public class StrataMonitorView extends View implements Chrome {
         scrolling = false;
         ui.removeCallbacks(tick);
         ui.postDelayed(tick, 1000L);
+        // The ticker comment below promises broadcasts between the rare
+        // sysfs reads — but without register() none ever arrived: the
+        // hint (status/plugged) stayed 0 and on phone-class devices with
+        // sealed sysfs the eco verdict never saw a discharge (backlog
+        // #50). Same lifecycle as MonitorView: register on attach,
+        // unregister on detach, sticky broadcast fills the first state.
+        battery.register(getContext());
     }
 
     @Override
@@ -680,6 +687,7 @@ public class StrataMonitorView extends View implements Chrome {
         // (E-1a remark §3.4)
         scrolling = false;
         ui.removeCallbacks(tick);
+        battery.unregister(getContext());
         super.onDetachedFromWindow();
     }
 
@@ -689,6 +697,12 @@ public class StrataMonitorView extends View implements Chrome {
         // Idle-dim: re-anchor the 60 s clock on every show (the policy
         // re-checks the idle streak, like the hold-back exit does).
         idleDim.setVisible(visibility == VISIBLE);
+        if (visibility == VISIBLE) {
+            // Wake gap (user bug 2026-12-26 / backlog #49), same rule as
+            // MonitorView: re-read the gauge on wake instead of waiting
+            // for the next 200 ms tick.
+            battery.refreshAsync();
+        }
     }
 
     // ---------------------------------------------------------- public API

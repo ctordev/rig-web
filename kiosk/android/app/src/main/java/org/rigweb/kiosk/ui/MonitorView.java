@@ -1424,6 +1424,12 @@ public class MonitorView extends View implements PanelCtx {
         idleDim.setVisible(visibility == VISIBLE);
         if (visibility == VISIBLE) {
             startChartTick();
+            // Wake gap (user bug 2026-12-26 / backlog #49): the full-mode
+            // tick rides vsync, which the display stops while it is off,
+            // so the battery values can age across a screen-off; re-read
+            // on wake instead of waiting for the first tick + the 1 s bake
+            // floor. Coalesced by the battery workers, main never blocks.
+            battery.refreshAsync();
             hideNavPanel();
             hideQuickPanel();
             // The rig callback kept feeding the rings while the window

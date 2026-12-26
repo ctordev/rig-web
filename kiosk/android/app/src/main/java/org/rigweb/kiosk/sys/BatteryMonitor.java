@@ -47,11 +47,21 @@ import java.io.IOException;
  * 98 -> 97 within 30 s). {@link #refreshAsync()} re-reads the sysfs
  * current AND the sysfs capacity node on every MonitorView tick
  * (10 Hz full / 5 Hz eco); the receiver keeps owning the status hint.
- * The re-read runs on a single daemon worker (kiosk-perf iteration 2),
- * so the main thread never blocks on the gauge: the reads cost <0.1 ms
- * on the SM-T210 but a fuel-gauge node can stall for tens of ms on
- * other boards. Results publish through the volatile fields below, at
- * most one tick stale.
+ * The re-read runs on two daemon workers (kiosk-perf iteration 2), one
+ * per half, so the main thread never blocks on the gauge: the reads cost
+ * <0.1 ms on the SM-T210 but a fuel-gauge node can stall for tens of ms
+ * on other boards. The split is deliberate (user bug 2026-12-26 /
+ * backlog #49): with one worker a stalled capacity read froze the whole
+ * strip at the last broadcast value until a lifecycle event recreated
+ * the view (the level sat on 100 while the gauge drained, and a screen
+ * rotation revived the counter); with two independent workers a stalled
+ * node freezes only its own half, and a worker whose thread died is
+ * revived by the isAlive() check in {@link #refreshAsync()}. When no
+ * current source ever answers (sealed sysfs + unsupported
+ * BATTERY_PROPERTY_CURRENT_NOW — the phone class), the direction follows
+ * the broadcast hint so the indicator survives the documented
+ * status/level degradation (backlog #50). Results publish through the
+ * volatile fields below, at most one tick stale.
  */
 public final class BatteryMonitor extends BroadcastReceiver {
 
@@ -99,9 +109,11 @@ public final class BatteryMonitor extends BroadcastReceiver {
      *  Volatile: written by the receiver and the refresh worker. */
     private volatile int currentPathIdx = -1;
     /** Direction hint from the last broadcast (status/plugged); refresh()
-     *  falls back to it when the gauge reads exactly zero, mirroring the
-     *  update() rule. 0 until the first broadcast arrives.
-     *  Volatile: written by the receiver, read by the refresh worker. */
+     *  falls back to it when the gauge reads exactly zero or when no
+     *  current source ever answered (the documented status/level
+     *  degradation, bug 2026-12-26 / backlog #50), mirroring the update()
+     *  rule. 0 until the first broadcast arrives.
+     *  Volatile: written by the receiver, read by the refresh workers. */
     private volatile int hintDir;
     /** The node table refresh() reads: the sysfs table in production,
      *  swappable for unit tests via {@link #setCurrentPaths}. */
@@ -113,15 +125,23 @@ public final class BatteryMonitor extends BroadcastReceiver {
      *  {@link #setLevelPath}; the default is the sysfs capacity node. */
     private String levelPath = LEVEL_PATH;
 
-    /** The single daemon worker behind {@link #refreshAsync()}: created
-     *  lazily on the first async request and reused afterwards; null
-     *  while uncreated or after a failed creation. */
-    private Thread refreshWorker;
-    /** Guard for refreshWorker / refreshPending. */
+    /** The daemon worker behind the CURRENT half of {@link #refreshAsync()}:
+     *  created lazily on the first async request and reused afterwards;
+     *  null while uncreated or after a failed creation. Independent of the
+     *  level worker (user bug 2026-12-26 / backlog #49): a gauge node that
+     *  stalls in the kernel freezes only its own half, never the level. */
+    private Thread currentWorker;
+    /** The daemon worker behind the LEVEL half of {@link #refreshAsync()};
+     *  same lifecycle as {@link #currentWorker}. */
+    private Thread levelWorker;
+    /** Guard for currentWorker / levelWorker / the pending flags. */
     private final Object refreshLock = new Object();
-    /** True while a re-read is queued or in flight; the worker parks on
-     *  refreshLock while false. Guarded by refreshLock. */
-    private boolean refreshPending;
+    /** True while a current re-read is queued or in flight; the current
+     *  worker parks on refreshLock while false. Guarded by refreshLock. */
+    private boolean currentPending;
+    /** True while a level re-read is queued or in flight; the level worker
+     *  parks on refreshLock while false. Guarded by refreshLock. */
+    private boolean levelPending;
 
     /** Current charge percent (0..100), or -1 when unknown. */
     public int levelPct() {
@@ -260,7 +280,7 @@ public final class BatteryMonitor extends BroadcastReceiver {
         // fallback used to run here, synchronously on the caller's thread
         // — the receiver runs on main, so a stalled fuel-gauge node would
         // block the UI. Broadcasts are rare; hand the reads to the
-        // battery-refresh worker exactly like the tick path does
+        // battery workers exactly like the tick path does
         // (refreshAsync coalesces them). currentMa/dir follow within one
         // worker cycle; level/status/hintDir are already fresh from the
         // intent extras.
@@ -268,66 +288,137 @@ public final class BatteryMonitor extends BroadcastReceiver {
     }
 
     /**
-     * Ticker entry point (kiosk-perf iteration 2): runs {@link #refresh()}
-     * on a single daemon worker instead of the caller's thread, so the
-     * 10 Hz chart tick does no file I/O on the main thread. The worker is
-     * created lazily on the first call and reused afterwards; requests
-     * arriving while one re-read is in flight coalesce into a single
-     * pending re-read. If the worker cannot be started (thread creation
-     * failure), this degrades to a synchronous {@link #refresh()} on the
-     * caller's thread so the values still update.
+     * Ticker entry point (kiosk-perf iteration 2): runs the two halves of
+     * {@link #refresh()} on two daemon workers instead of the caller's
+     * thread, so the 10 Hz chart tick does no file I/O on the main thread.
+     * The current and the level read are independent workers (user bug
+     * 2026-12-26 / backlog #49): a fuel-gauge node that stalls in the
+     * kernel freezes only its own half — the other value keeps publishing
+     * — instead of freezing the whole strip until a lifecycle event
+     * recreates the view. Each worker is created lazily on the first call
+     * and reused afterwards; a worker whose thread left (dead, e.g. after
+     * an uncaught Throwable) is revived here — the field alone would
+     * otherwise swallow every later request. Requests arriving while one
+     * re-read is in flight coalesce into a single pending re-read. If a
+     * worker cannot be started (thread creation failure), that half
+     * degrades to a synchronous read on the caller's thread so the values
+     * still update.
      *
      * Published results land in the volatile fields; the main thread may
      * observe them up to one tick stale — invisible at 10 Hz.
      */
     public void refreshAsync() {
-        Thread worker;
+        boolean curSync = false;
+        boolean levelSync = false;
         synchronized (refreshLock) {
-            worker = refreshWorker;
-            if (worker == null) {
-                try {
-                    worker = new Thread(new Runnable() {
-                        @Override
-                        public void run() {
-                            refreshWorkerLoop();
-                        }
-                    }, "battery-refresh");
-                    worker.setDaemon(true);
-                    worker.start();
-                    refreshWorker = worker;
-                } catch (Throwable t) {
-                    // creation failed (typically OutOfMemoryError): fall
-                    // back below instead of losing the re-read
-                    worker = null;
+            Thread cur = currentWorker;
+            if (cur == null || !cur.isAlive()) {
+                // revive: a dead thread keeps the field non-null, so the
+                // check must be isAlive(), not null
+                cur = createWorker(true);
+                if (cur == null) {
+                    curSync = true;
+                } else {
+                    currentWorker = cur;
                 }
             }
-            if (worker != null) {
-                refreshPending = true;
+            if (cur != null) {
+                currentPending = true;
+                refreshLock.notifyAll();
+            }
+            Thread lvl = levelWorker;
+            if (lvl == null || !lvl.isAlive()) {
+                lvl = createWorker(false);
+                if (lvl == null) {
+                    levelSync = true;
+                } else {
+                    levelWorker = lvl;
+                }
+            }
+            if (lvl != null) {
+                levelPending = true;
                 refreshLock.notifyAll();
             }
         }
-        if (worker == null) {
-            refresh();
+        // creation failed (typically OutOfMemoryError): run the read on
+        // the caller's thread instead of losing the re-read
+        if (curSync) {
+            readCurrentIntoState();
+        }
+        if (levelSync) {
+            readLevelIntoState();
         }
     }
 
-    /** The refresh worker body: parks on refreshLock until a request is
-     *  queued, then runs one synchronous {@link #refresh()} per request.
-     *  Daemon thread: it never outlives the process. */
-    private void refreshWorkerLoop() {
+    /** Creates and starts one daemon worker (current or level half);
+     *  null when the thread cannot be created — the callers degrade to a
+     *  synchronous read on the caller's thread. */
+    private Thread createWorker(final boolean current) {
+        try {
+            Thread worker = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    if (current) {
+                        currentWorkerLoop();
+                    } else {
+                        levelWorkerLoop();
+                    }
+                }
+            }, current ? "battery-current" : "battery-level");
+            worker.setDaemon(true);
+            worker.start();
+            return worker;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** The current worker body: parks on refreshLock until a request is
+     *  queued, then runs one {@link #readCurrentIntoState()} per request.
+     *  A stray Throwable must never kill the loop: the field would stay
+     *  non-null and every later request would target a dead thread (the
+     *  revival in {@link #refreshAsync()} is the second net). Daemon
+     *  thread: it never outlives the process. */
+    private void currentWorkerLoop() {
         while (true) {
             synchronized (refreshLock) {
-                while (!refreshPending) {
+                while (!currentPending) {
                     try {
                         refreshLock.wait();
                     } catch (InterruptedException e) {
                         return;   // nothing interrupts it in practice
                     }
                 }
-                refreshPending = false;
+                currentPending = false;
             }
-            // the sysfs reads happen here, off the main thread
-            refresh();
+            // the sysfs read happens here, off the main thread
+            try {
+                readCurrentIntoState();
+            } catch (Throwable ignored) {
+                // swallowed on purpose: the next request retries
+            }
+        }
+    }
+
+    /** The level worker body, same lifecycle as {@link #currentWorkerLoop()}
+     *  but for the capacity node only. */
+    private void levelWorkerLoop() {
+        while (true) {
+            synchronized (refreshLock) {
+                while (!levelPending) {
+                    try {
+                        refreshLock.wait();
+                    } catch (InterruptedException e) {
+                        return;   // nothing interrupts it in practice
+                    }
+                }
+                levelPending = false;
+            }
+            try {
+                readLevelIntoState();
+            } catch (Throwable ignored) {
+                // swallowed on purpose: the next request retries
+            }
         }
     }
 
@@ -340,7 +431,7 @@ public final class BatteryMonitor extends BroadcastReceiver {
      * -583..-671 — and the level percent at 100 while the gauge drained
      * to 97-98). The MonitorView glide ticker calls
      * {@link #refreshAsync()} once per tick (10 Hz full / 5 Hz eco),
-     * which runs this method on the battery-refresh daemon worker: two
+     * which runs the two halves on the battery daemon workers: two
      * small file reads per call, off the main thread, with the allocation
      * kept out of onDraw.
      *
@@ -349,13 +440,22 @@ public final class BatteryMonitor extends BroadcastReceiver {
      * node keeps the last known value (no dash flicker, no level jump)
      * until the next successful read or broadcast corrects it. The two
      * reads are independent: a dead current node must not block the level
-     * update. The status hint stays broadcast-owned. This method stays
+     * update (and the workers run them in parallel threads, so a node
+     * that stalls in the kernel cannot freeze the other value either).
+     * The status hint stays broadcast-owned. This method stays
      * synchronous and public: production goes through
      * {@link #refreshAsync()}, while the JVM unit tests call it directly
      * with swapped-in temp paths; the result fields are volatile, so a
      * write from the worker or the receiver is visible to the reader.
      */
     public void refresh() {
+        readCurrentIntoState();
+        readLevelIntoState();
+    }
+
+    /** The current half of {@link #refresh()}, run by the battery-current
+     *  worker (or synchronously when thread creation failed). */
+    private void readCurrentIntoState() {
         int raw = readSysfsCurrentMa();
         if (raw == NO_CURRENT) {
             raw = readManagerCurrentMa();
@@ -364,10 +464,54 @@ public final class BatteryMonitor extends BroadcastReceiver {
             hasCurrent = true;
             currentMa = raw;
             dir = raw != 0 ? dirOfRaw(raw) : hintDir;
+        } else if (!hasCurrent) {
+            // user bug 2026-12-26 / backlog #50: on platforms where the
+            // sysfs nodes are SELinux-sealed AND BATTERY_PROPERTY_CURRENT_NOW
+            // is unsupported, no current source ever answers. The documented
+            // degradation is "status/level, no current figure", so the
+            // broadcast hint must own dir here — otherwise dir stays 0 and
+            // toneOf(0, …) is grey: the charging indicator disappears while
+            // the percent keeps moving via broadcasts. Once a current
+            // reading has landed, the last known values keep (no flicker).
+            dir = hintDir;
         }
+    }
+
+    /** The level half of {@link #refresh()}, run by the battery-level
+     *  worker (or synchronously when thread creation failed). */
+    private void readLevelIntoState() {
         int level = readIntFile(levelPath);
         if (level != NO_CURRENT) {
             levelPct = level;   // the node already reports percent
+        }
+    }
+
+    /**
+     * Test seam (package-private): drives the broadcast direction hint
+     * without an Intent (the JVM mockable jar returns defaults for
+     * Intent.getIntExtra), so the hint-fallback rule of
+     * {@link #readCurrentIntoState()} is unit-testable off-device.
+     * Production code never calls this; the receiver owns hintDir.
+     */
+    void setHintDir(int dir) {
+        hintDir = dir;
+    }
+
+    /**
+     * Test seam (package-private): interrupts the running workers so a JVM
+     * unit test can simulate a dead refresh worker — the bug 2026-12-26 /
+     * backlog #49 shape, where a thread that left the pool kept the field
+     * non-null and froze every later request. The next {@link #refreshAsync()}
+     * must revive it (isAlive() check). Production code never calls this.
+     */
+    void interruptWorkersForTest() {
+        synchronized (refreshLock) {
+            if (currentWorker != null) {
+                currentWorker.interrupt();
+            }
+            if (levelWorker != null) {
+                levelWorker.interrupt();
+            }
         }
     }
 

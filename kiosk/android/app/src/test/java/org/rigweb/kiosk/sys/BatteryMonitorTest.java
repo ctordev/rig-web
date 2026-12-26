@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Test;
 
 import java.io.File;
@@ -292,5 +293,165 @@ public class BatteryMonitorTest {
         m.refresh();
         assertEquals(0, m.levelPct());
         assertEquals(3, BatteryMonitor.toneOf(-1, m.levelPct()));
+    }
+
+    // ------------------------------------------------- workers + hint
+    // (user bugs 2026-12-26, backlog #49/#50)
+    //
+    // #49: the single battery worker was a single point of failure — a
+    // stalled capacity read (witnessed on the SM-T210 node probe) or a
+    // dead thread froze EVERY value at the last broadcast until a
+    // lifecycle event recreated the view. The reads now run on two
+    // independent workers and a dead one is revived.
+    // #50: on phone-class devices (sealed sysfs + unsupported
+    // BATTERY_PROPERTY_CURRENT_NOW) no current source ever answers; the
+    // direction must follow the broadcast hint so the indicator survives
+    // the documented status/level degradation.
+
+    /** Polls levelPct until it equals the expected value (async path). */
+    private boolean waitUntilLevel(BatteryMonitor m, int expected)
+            throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 3000L;
+        while (System.currentTimeMillis() < deadline
+                && m.levelPct() != expected) {
+            Thread.sleep(25L);
+        }
+        return m.levelPct() == expected;
+    }
+
+    /** Creates a FIFO (named pipe): open() blocks until a writer shows
+     *  up — the deterministic stand-in for a fuel-gauge node that stalls
+     *  in the kernel. Null when the platform lacks mkfifo (the tests
+     *  then skip instead of faking coverage). */
+    private String makeFifo(String name) throws IOException,
+            InterruptedException {
+        if (tmpDir == null) {
+            tmpDir = new File(System.getProperty("java.io.tmpdir"),
+                    "battery-monitor-test");
+            //noinspection ResultOfMethodCallIgnored
+            tmpDir.mkdirs();
+        }
+        File f = new File(tmpDir, name);
+        Process p = new ProcessBuilder("mkfifo", f.getAbsolutePath())
+                .start();
+        return p.waitFor() == 0 ? f.getAbsolutePath() : null;
+    }
+
+    @Test
+    public void refreshAsyncPublishesThroughTheWorkers() throws Exception {
+        BatteryMonitor m = new BatteryMonitor();
+        m.setCurrentPaths(new String[]{writeNode("current_now", "-583\n")});
+        m.setLevelPath(writeNode("capacity", "97\n"));
+        m.refreshAsync();
+        long deadline = System.currentTimeMillis() + 3000L;
+        while (System.currentTimeMillis() < deadline && !m.hasCurrent()) {
+            Thread.sleep(25L);
+        }
+        assertTrue(m.hasCurrent());
+        assertEquals(-583, m.currentMa());
+        assertEquals(97, m.levelPct());
+    }
+
+    @Test
+    public void refreshAsyncRevivesADeadWorkerAndKeepsReading()
+            throws Exception {
+        // the bug #49 shape: a worker thread left the pool while the
+        // field stayed non-null, so every later request went to a dead
+        // thread and the level froze at the last broadcast value
+        BatteryMonitor m = new BatteryMonitor();
+        m.setLevelPath(writeNode("capacity", "55\n"));
+        m.setCurrentPaths(new String[]{new File(tmpDir, "no-such-current")
+                .getAbsolutePath()});
+        m.refreshAsync();
+        assertTrue("first async read publishes", waitUntilLevel(m, 55));
+        // kill both workers; the interrupt ends their loops
+        m.interruptWorkersForTest();
+        writeNode("capacity", "54\n");
+        // the revived worker must publish the new value; the dying
+        // thread may swallow one request, so retry within the floor
+        long deadline = System.currentTimeMillis() + 3000L;
+        while (System.currentTimeMillis() < deadline && m.levelPct() != 54) {
+            m.refreshAsync();
+            Thread.sleep(25L);
+        }
+        assertEquals(54, m.levelPct());
+    }
+
+    @Test
+    public void stalledCurrentReadDoesNotFreezeTheLevel() throws Exception {
+        // a node that blocks in open() (the kernel stall witnessed on
+        // the SM-T210 capacity probe) must not freeze the other half
+        String stall = makeFifo("stall-current");
+        Assume.assumeTrue("mkfifo unavailable", stall != null);
+        BatteryMonitor m = new BatteryMonitor();
+        m.setCurrentPaths(new String[]{stall});
+        m.setLevelPath(writeNode("capacity", "42\n"));
+        m.refreshAsync();   // the current worker blocks inside the FIFO
+        long deadline = System.currentTimeMillis() + 3000L;
+        while (System.currentTimeMillis() < deadline && m.levelPct() != 42) {
+            Thread.sleep(25L);
+        }
+        assertEquals(42, m.levelPct());
+    }
+
+    @Test
+    public void stalledLevelReadDoesNotFreezeTheCurrent() throws Exception {
+        // mirror of the previous test: the level node stalls, the current
+        // half keeps publishing
+        String stall = makeFifo("stall-level");
+        Assume.assumeTrue("mkfifo unavailable", stall != null);
+        BatteryMonitor m = new BatteryMonitor();
+        m.setCurrentPaths(new String[]{writeNode("current_now", "-606\n")});
+        m.setLevelPath(stall);
+        m.refreshAsync();   // the level worker blocks inside the FIFO
+        long deadline = System.currentTimeMillis() + 3000L;
+        while (System.currentTimeMillis() < deadline && !m.hasCurrent()) {
+            Thread.sleep(25L);
+        }
+        assertTrue(m.hasCurrent());
+        assertEquals(-606, m.currentMa());
+    }
+
+    @Test
+    public void hintFallbackKeepsTheIndicatorWhenNoCurrentSourceAnswers() {
+        // the phone class: sysfs sealed + property unsupported -> every
+        // read is NO_CURRENT; the broadcast hint must own dir
+        BatteryMonitor m = new BatteryMonitor();
+        m.setCurrentPaths(new String[]{new File(tmpDir, "no-such-current")
+                .getAbsolutePath()});
+        // no broadcast yet: hint unknown -> grey, as before
+        m.refresh();
+        assertEquals(0, m.stateDir());
+        assertFalse(m.hasCurrent());
+        // charging broadcast: the hint paints the ink, hasCurrent stays
+        // false (no mA figure — the documented degradation)
+        m.setHintDir(1);
+        m.refresh();
+        assertEquals(1, m.stateDir());
+        assertFalse(m.hasCurrent());
+        assertEquals(1, BatteryMonitor.toneOf(m.stateDir(), m.levelPct()));
+        // discharge broadcast follows
+        m.setHintDir(-1);
+        m.refresh();
+        assertEquals(-1, m.stateDir());
+    }
+
+    @Test
+    public void hintFallbackDoesNotOverwriteAKnownCurrent() throws IOException {
+        // once a current reading has landed, the last known values keep
+        // (no dash flicker): a later hint must not repaint them
+        BatteryMonitor m = new BatteryMonitor();
+        String node = writeNode("current_now", "-500\n");
+        m.setCurrentPaths(new String[]{node});
+        m.refresh();
+        assertEquals(-1, m.stateDir());
+        assertTrue(m.hasCurrent());
+        //noinspection ResultOfMethodCallIgnored
+        new File(node).delete();
+        m.setHintDir(1);
+        m.refresh();
+        assertEquals(-1, m.stateDir());
+        assertTrue(m.hasCurrent());
+        assertEquals(-500, m.currentMa());
     }
 }
