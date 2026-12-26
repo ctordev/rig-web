@@ -54,8 +54,8 @@ public final class CpuPanel {
     // only while the facade shows the chip (the server answered
     // enabled=true — web AuthChip semantics). K25 (user decision
     // 2026-12-26: minimal): the chip is icon-only, so the column is
-    // the icon band alone — no label is measured. The chip itself
-    // draws on the main thread over the baked strip
+    // the icon band plus its gaps — no label is measured. The chip
+    // itself draws on the main thread over the baked strip
     // (MonitorView.drawAuthChip), the panel owns only the reservation
     // and the column geometry
     private boolean authChipShown;
@@ -100,11 +100,11 @@ public final class CpuPanel {
      * <p>The auth chip column (K22 B, icon-only since K25) follows the
      * same conditional shape: {@code authShown} false (server answered
      * enabled=false or has not answered yet) reserves nothing; true
-     * reserves the [gap][icon] band at the very right and the load bar
-     * gives up that width. The chip itself is NOT drawn here — the
-     * baked body carries the strip only, MonitorView draws the chip
-     * over it on the main thread (the bake worker never sees the live
-     * auth state).
+     * reserves the [gap][icon][trailing gap] band anchored at the right
+     * inner edge and the load bar gives up that width. The chip itself
+     * is NOT drawn here — the baked body carries the strip only,
+     * MonitorView draws the chip over it on the main thread (the bake
+     * worker never sees the live auth state).
      */
     public void computeMetrics(PanelCtx ctx, float u, float fLabel,
                                float fTiny, float barH, float innerPad,
@@ -127,7 +127,9 @@ public final class CpuPanel {
         pText.setTextSize(fTiny);
         batCurW = batCurrent ? pText.measureText("-2000 mA") : 0f;
         // the auth chip is icon-only (K25): nothing to measure at the
-        // tiny size — the reservation is the icon band alone
+        // tiny size — the reservation is the [gap][icon][trailing gap]
+        // band (user bug 2026-12-27: the icon used to end flush with
+        // the inner edge and read as glued to the card border)
         authChipShown = authShown;
         authIconS = Math.max(10f, 13f * u);
         float side = Math.max(6f, 10f * u);
@@ -141,12 +143,12 @@ public final class CpuPanel {
         cpuBarX = x;
         // the load bar flexes between the label and the fixed right groups;
         // the current column (gap + text) only counts while it is drawn
-        // and the auth chip column (gap + icon) only while the chip shows
-        // (K22 B, icon-only since K25)
+        // and the auth chip column (gap + icon + trailing gap) only while
+        // the chip shows (K22 B, icon-only since K25)
         float fixedRight = cpuValW + side + mid + tempBarW + side + tempValW
                 + mid + batBoltS + side + batBarW + side + batValW
                 + (batCurrent ? tight + batCurW : 0f)
-                + (authChipShown ? tight + authIconS : 0f);
+                + (authChipShown ? tight + authIconS + tight : 0f);
         cpuBarW = Math.max(30f, (cpuX + cpuW - innerPad) - x - fixedRight);
         cpuValX = cpuBarX + cpuBarW + side;
         tempBarX = cpuValX + cpuValW + mid;
@@ -156,10 +158,16 @@ public final class CpuPanel {
         batValX = batBarX + batBarW + side;
         batCurX = batValX + batValW + tight;
         if (authChipShown) {
-            // icon-only chip (K25): the column is the gap + icon band
-            // at the very right — the icon centre rides the strip's
-            // centre line and the icon ends at the card's inner edge
-            float iconX = batCurX + batCurW + tight;
+            // icon-only chip (K25), right-anchored with a trailing gap
+            // (user bug 2026-12-27: the icon ended exactly at the card's
+            // inner edge — glued to the border). Resolved from the right
+            // instead of chained off the battery column, so the 30f
+            // load-bar clamp can never push the icon outside the card
+            // (when it clamps, the battery-current text may crowd the
+            // icon — the pre-existing clamp trade-off); the icon's right
+            // edge sits `tight` inside the inner edge, the centre rides
+            // the strip's centre line.
+            float iconX = (cpuX + cpuW - innerPad) - tight - authIconS;
             authIconCx = iconX + authIconS / 2f;
             authChipCy = cpuY + cpuH / 2f;
         }
