@@ -174,6 +174,48 @@ test("revealToken legacy 409 rejects with the server's reason", async () => {
 });
 
 // ---------------------------------------------------------------------------
+// issuePairUrl: the reveal dialog's «URL для браузера» (fresh one-time pair URL)
+// ---------------------------------------------------------------------------
+
+test("issuePairUrl posts to the pair-url route and returns the answer", async () => {
+  resetAuth();
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, method: init?.method });
+    return resJson({ ok: true,
+                     pair_url: "http://rig.local:8090/#pair=CODE42" });
+  };
+  const answer = await mod.issuePairUrl("abc 123");
+  // the id is URI-encoded, the method is POST; the answer passes through
+  // untouched — the dialog renders the pair_url EXACTLY as the endpoint
+  // answered it (the server builds the origin, the client never rewrites it)
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/api/auth/tokens/abc%20123/pair-url");
+  assert.equal(calls[0].method, "POST");
+  assert.deepEqual(answer,
+                   { ok: true,
+                     pair_url: "http://rig.local:8090/#pair=CODE42" });
+  resetAuth();
+});
+
+test("issuePairUrl legacy 409 rejects with the server's reason", async () => {
+  resetAuth();
+  globalThis.fetch = async () =>
+    resJson({ ok: false,
+              error: "secret is not recoverable for this account" }, 409);
+  // same contract as revealToken: the dialog wraps the 409 into its
+  // localized line; the helper carries the status and reason untouched
+  await assert.rejects(
+    mod.issuePairUrl("deadbeef"),
+    (e) =>
+      e instanceof mod.ApiError &&
+      e.status === 409 &&
+      e.message === "secret is not recoverable for this account",
+  );
+  resetAuth();
+});
+
+// ---------------------------------------------------------------------------
 // consumePairHash: the startup bootstrap (main.tsx calls it once)
 // ---------------------------------------------------------------------------
 

@@ -10,7 +10,8 @@ access-card QR feeds the kiosk app, the code exchanges for the account
 secret once), instant device revocation, the login/pair rate limit (the 11th
 failure in a minute IS the 429), the 0600 store (sha256 hashes AND
 AES-256-GCM-encrypted secret copies — user decision 2026-12-26 — with the
-reveal endpoint recovering the SAME secret), and the backward-compatible
+reveal endpoint recovering the SAME secret and the pair-url endpoint minting
+a fresh browser sign-in URL on demand), and the backward-compatible
 disabled state. Plus the route-guard test: it walks
 app.routes and pins that every mutation route is middleware-protected or in
 the named exempt list — a new dangerous route can never pass unnoticed.
@@ -62,6 +63,7 @@ DANGEROUS = [
     ("POST", "/api/auth/logout"),
     ("POST", "/api/auth/tokens"),
     ("POST", "/api/auth/tokens/deadbeef/reveal"),
+    ("POST", "/api/auth/tokens/deadbeef/pair-url"),
     ("DELETE", "/api/auth/tokens/deadbeef"),
 ]
 
@@ -192,6 +194,7 @@ class DisabledTests(AuthCase):
                              ("GET", "/api/auth/tokens"),
                              ("POST", "/api/auth/tokens"),
                              ("POST", "/api/auth/tokens/x/reveal"),
+                             ("POST", "/api/auth/tokens/x/pair-url"),
                              ("DELETE", "/api/auth/tokens/x")):
             with self.subTest(method=method, path=path):
                 status, _headers, body = self.request(
@@ -816,6 +819,114 @@ class SecretRevealTests(AuthCase):
                          {"ok": False, "error": "authentication required"})
 
 
+# --------------------------------------------- browser pair URL (reveal dialog)
+class TokenPairUrlTests(AuthCase):
+    """The «URL для браузера» row of the reveal dialog (user request
+    2026-12-26): the endpoint recovers the stored secret through the same
+    path reveal uses and mints a FRESH one-time pair URL — a browser that
+    opens it signs in as the device through the ordinary pair flow."""
+
+    def pair_url(self, token_id: str, cookie: str):
+        return self.post(f"/api/auth/tokens/{token_id}/pair-url", cookie=cookie)
+
+    def test_pair_url_logs_a_browser_in_and_is_one_time(self):
+        account_id, secret, admin_cookie = self.create_device("phone")
+        status, _h, body = self.pair_url(account_id, admin_cookie)
+        self.assertEqual(status, 200, body)
+        payload = json.loads(body)
+        self.assertTrue(payload["ok"])
+        pair_url = payload["pair_url"]
+        self.assertIn("#pair=", pair_url)
+        code = pair_url.split("#pair=", 1)[1]
+        self.assertTrue(code)
+        # a fresh one-time pair entry on the 60 s TTL ...
+        entry = auth._PAIR_CODES.get(code)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry["account_id"], account_id)
+        self.assertEqual(entry["secret"], secret)
+        self.assertAlmostEqual(entry["expires"] - time.monotonic(),
+                               auth.PAIR_TTL_SEC, delta=5.0)
+        # ... which actually logs a browser in: the exchange sets the same
+        # cookie a login would, carrying the device secret
+        status, headers, body = self.post("/api/auth/pair",
+                                          payload={"code": code})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body), {"ok": True, "name": "phone"})
+        self.assertEqual(self.cookie_of(headers), secret)
+        # one-time: a second exchange with the same code fails
+        status, _h, body = self.post("/api/auth/pair", payload={"code": code})
+        self.assertEqual(status, 401, body)
+
+    def test_every_press_mints_a_distinct_url(self):
+        account_id, _secret, admin_cookie = self.create_device("phone")
+        _s, _h, body = self.pair_url(account_id, admin_cookie)
+        first = json.loads(body)["pair_url"]
+        _s, _h, body = self.pair_url(account_id, admin_cookie)
+        second = json.loads(body)["pair_url"]
+        self.assertNotEqual(first, second)  # fresh code, fresh URL
+
+    def test_unknown_id_is_404(self):
+        self.use_admin()
+        _s, headers, _b = self.login(ADMIN)
+        status, _h, body = self.pair_url("deadbeef", self.cookie_of(headers))
+        self.assertEqual(status, 404)
+        self.assertIn("not found", json.loads(body)["error"])
+
+    def test_revoked_account_is_404(self):
+        account_id, _secret, admin_cookie = self.create_device("phone")
+        status, _h, _b = self.delete(f"/api/auth/tokens/{account_id}",
+                                     cookie=admin_cookie)
+        self.assertEqual(status, 200)
+        status, _h, _b = self.pair_url(account_id, admin_cookie)
+        self.assertEqual(status, 404)
+
+    def test_legacy_account_answers_409_like_reveal(self):
+        # a store entry from before encrypted storage: hash only, no
+        # secret_enc — the same checks and texts as the reveal endpoint
+        self.use_admin()
+        account, secret = auth.create_account("old")
+        data = json.loads(self.store.read_text(encoding="utf-8"))
+        del data["accounts"][account["id"]]["secret_enc"]
+        self.store.write_text(json.dumps(data), encoding="utf-8")
+        _s, headers, _b = self.login(ADMIN)
+        status, _h, body = self.pair_url(account["id"],
+                                         self.cookie_of(headers))
+        self.assertEqual(status, 409, body)
+        payload = json.loads(body)
+        self.assertFalse(payload["ok"])
+        self.assertIn("not recoverable", payload["error"])
+        self.assertNotIn(secret, body.decode())
+
+    def test_broken_store_is_a_clean_500_without_a_leak(self):
+        account_id, secret, admin_cookie = self.create_device("phone")
+        self.key.write_bytes(b"k" * auth.KEY_BYTES)  # a key that fits nothing
+        status, _h, body = self.pair_url(account_id, admin_cookie)
+        self.assertEqual(status, 500, body)
+        self.assertEqual(json.loads(body),
+                         {"ok": False,
+                          "error": "secret could not be decrypted"})
+        self.assertNotIn(secret, body.decode())
+
+    def test_pair_url_requires_a_session(self):
+        self.use_admin()
+        status, _h, body = self.post("/api/auth/tokens/whatever/pair-url")
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body),
+                         {"ok": False, "error": "authentication required"})
+
+    def test_code_and_secret_never_reach_the_logs(self):
+        # acceptance: the audit line carries name/id/IP only — the fresh
+        # pair code and the recovered secret stay out of the server logs
+        account_id, secret, admin_cookie = self.create_device("phone")
+        with self.assertLogs("rig-web.app", level="INFO") as captured:
+            status, _h, body = self.pair_url(account_id, admin_cookie)
+            self.assertEqual(status, 200)
+            pair_url = json.loads(body)["pair_url"]
+        text = "\n".join(captured.output)
+        self.assertNotIn(pair_url.split("#pair=", 1)[1], text)
+        self.assertNotIn(secret, text)
+
+
 # ------------------------------------------------- rate limiting
 class RateLimitTests(AuthCase):
     """>10 failures per minute per IP: the 11th failure IS the 429, and the
@@ -937,8 +1048,11 @@ class ExemptAndGuardTests(AuthCase):
         self.assertIn(("PUT", "/api/settings"), protected)
         self.assertIn(("POST", "/api/stats/reset"), protected)
         self.assertIn(("DELETE", "/api/auth/tokens/{token_id}"), protected)
-        # the reveal mutation is protected too: the exempt list stays frozen
+        # the reveal and the browser pair-url mutations are protected too:
+        # the exempt list stays frozen
         self.assertIn(("POST", "/api/auth/tokens/{token_id}/reveal"),
+                      protected)
+        self.assertIn(("POST", "/api/auth/tokens/{token_id}/pair-url"),
                       protected)
         self.assertIn(("WS", "/ws/term"), protected)
         # the exempt entries are exactly the frozen ones, and each one

@@ -590,6 +590,9 @@ const en: Record<DictKeys, DictEntry> = {
   "access.revealClose": "Close",
   "access.revealHint": "The secret is shown again on every open — copy it if you need it.",
   "access.revealLegacy": "This device's secret cannot be recovered: the device was created before encrypted secret storage. Revoke it and create it again — the new secret appears at creation.",
+  "access.browserUrlShow": "Show browser URL",
+  "access.browserUrlOpen": "Open",
+  "access.browserUrlHint": "One-time link — it lives for 60 seconds: open it in another browser to add that browser as a device of this account.",
 
   // -- settings tab (RIG_WEB_* section editor, GET/PUT /api/settings) -------
   // the server's own texts (locked_reason, the 400 error bodies) are English
