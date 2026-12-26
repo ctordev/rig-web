@@ -692,6 +692,10 @@ public class MonitorView extends View implements PanelCtx {
      *  three-finger settings hold owns those gestures). */
     private boolean multiTouchGesture;
     private final DoubleTapDetector doubleTap;
+    /** K16: the triple tap opens Settings (user decision 2026-12-26).
+     *  It watches the same qualifying-tap stream as the double tap
+     *  from the side — the double tap keeps its exact behaviour. */
+    private final TripleTapDetector tripleTap;
     private float quickPanelX;
     private float quickPanelY;
     private float quickPanelW;
@@ -1293,6 +1297,12 @@ public class MonitorView extends View implements PanelCtx {
         ViewConfiguration vc = ViewConfiguration.get(context);
         doubleTap = new DoubleTapDetector(DOUBLE_TAP_TIMEOUT_MS,
                 vc.getScaledTouchSlop(), vc.getScaledTouchSlop() * 2f);
+        // Triple-tap detection (K16, user decision 2026-12-26): the
+        // third stationary tap opens Settings; the inter-tap radius is
+        // resolved once from the display density, like the touch slop.
+        tripleTap = new TripleTapDetector(TripleTapDetector.TRIPLE_WINDOW_MS,
+                TripleTapDetector.radiusPx(
+                        context.getResources().getDisplayMetrics().density));
 
         readStrings();
 
@@ -4752,9 +4762,11 @@ public class MonitorView extends View implements PanelCtx {
             // multi-finger presses, never both at once)
             disarmBannerHold();
             // the three-finger settings hold owns multi-finger presses:
-            // they never count towards a double tap
+            // they never count towards a double tap, and they break the
+            // triple-tap chain (K16) as well
             multiTouchGesture = true;
             doubleTap.reset();
+            tripleTap.reset();
             settingsFingers++;
             if (settingsFingers >= 3) {
                 // alternative settings gesture: three-finger hold (ARCHITECTURE)
@@ -4791,10 +4803,34 @@ public class MonitorView extends View implements PanelCtx {
                     && swipeTracking && !scrollTracking && !multiTouchGesture;
             boolean doubleTapNow = false;
             if (tapCandidate && !doubleTap.moved()) {
-                doubleTapNow = doubleTap.up(SystemClock.uptimeMillis(),
-                        e.getX(), e.getY());
+                long nowMs = SystemClock.uptimeMillis();
+                float tapX = e.getX();
+                float tapY = e.getY();
+                // K16: the triple tap opens Settings (user decision
+                // 2026-12-26: the triple must not conflict with the
+                // double). The third qualifying tap within the window
+                // and radius closes the quick panel the double tap
+                // just raised and opens Settings; the fired triple
+                // consumes the detector (reset), so the next double
+                // tap pairs from scratch and stays instant. Trade-off:
+                // the tap that closes the quick panel is itself a tap
+                // candidate (K14 #60), so a closing tap inside the
+                // window + radius IS the third tap — the gate cannot
+                // tell the two apart; the window + radius pair is what
+                // keeps them apart: a closing tap that comes later or
+                // farther does not fire, it breaks the chain instead.
+                if (tripleTap.tap(nowMs, tapX, tapY)) {
+                    hideQuickPanel();
+                    if (navListener != null) {
+                        navListener.onOpenSettings();
+                    }
+                    doubleTap.reset();
+                } else {
+                    doubleTapNow = doubleTap.up(nowMs, tapX, tapY);
+                }
             } else {
                 doubleTap.reset();
+                tripleTap.reset();
             }
             swipeTracking = false;
             scrollTracking = false;
