@@ -18,6 +18,7 @@ import { heatGradient, tempColor } from "../components/heat";
 import { t, tPlural, useLang } from "../i18n";
 import { Badge, Card, Disclosure, Stats } from "../components/ui";
 import { C, FILL } from "../palette";
+import { cacheTokensOf } from "./strataUtils";
 
 // the window presets are value-keyed (sec); only the labels go through t()
 const WINDOWS: { sec: number; labelKey: string }[] = [
@@ -300,15 +301,9 @@ export function Dashboard({
   // on NVIDIA, RSMI on AMD); a host without one hides them
   const pcieOk = gpus.some((g) => g.pcie_counters === true);
 
-  // engine IO ledger for the speed-card hint: cache is summed only when every
-  // slot reports it — a partial sum must not read as the whole
-  const tokSlots = latest?.strata?.monitor?.work?.slots ?? [];
-  const tokHeld = tokSlots
-    .map((c) => c.held_tokens)
-    .filter((v): v is number => v != null);
-  const tokCache = tokSlots.length > 0 && tokHeld.length === tokSlots.length
-    ? tokHeld.reduce((s, v) => s + v, 0)
-    : null;
+  // engine IO ledger for the speed-card hint: the all-slots-reported sum
+  // rule lives in cacheTokensOf — a partial sum must not read as the whole
+  const tokCache = cacheTokensOf(latest?.strata?.monitor?.work?.slots ?? []);
   const tokTotals = latest?.strata?.monitor?.totals ?? {};
 
   // Processes block: the backend publishes the CPU and memory top lists

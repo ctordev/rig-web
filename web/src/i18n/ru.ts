@@ -128,8 +128,7 @@ const ru = {
   "chart.noData": "нет данных",
   // series labels shared by the dashboard/strata/comfy charts: resolved at
   // render time through the spec builders in components/engineActivity.ts,
-  // so a language switch repaints the legends (the old module-level
-  // constants went stale on a switch)
+  // so a language switch repaints the legends
   "chart.answer": "Answer, tok/s",
   "chart.meanTok": "Среднее, tok/s",
   "chart.prefill": "Prefill, tok/s",
@@ -392,7 +391,6 @@ const ru = {
   "stats.tipSlotsPath": "путь слотов: суммарно · окно — последние {n} использований",
   "stats.reset": "Сброс",
   "stats.sure": "точно?",
-  "stats.modelKeyMissing": "сервер не отдал ключ модели — обновите страницу",
   "stats.cardPrices": "Цены и тариф",
   "stats.preset": "пресет",
   "stats.manual": "ручную",

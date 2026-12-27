@@ -2718,7 +2718,8 @@ a.btn {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-/* ---- models table: family group rows ---- */.group-title {
+/* ---- models table: family group rows ---- */
+.group-title {
   font-weight: 600;
   font-size: 14px;
   color: var(--text);

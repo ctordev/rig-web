@@ -364,7 +364,6 @@ const en: Record<DictKeys, DictEntry> = {
   "stats.tipSlotsPath": "slots path: combined · window — the last {n} uses",
   "stats.reset": "Reset",
   "stats.sure": "sure?",
-  "stats.modelKeyMissing": "the server did not return the model key — refresh the page",
   "stats.cardPrices": "Prices and rates",
   "stats.preset": "preset",
   "stats.manual": "manual",

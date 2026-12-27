@@ -4,7 +4,7 @@ import { loadTs } from "./helpers.mjs";
 
 const { mod, cleanup } = await loadTs("../src/views/strataUtils.ts");
 after(cleanup);
-const { MAX_SLOT_INDEX, slotColumn } = mod;
+const { MAX_SLOT_INDEX, slotColumn, cacheTokensOf } = mod;
 
 test("valid slot numbers pass through", () => {
   assert.equal(slotColumn(0, 5), 0);
@@ -23,4 +23,17 @@ test("huge/invalid slot numbers are rejected instead of sizing the grid", () => 
   assert.equal(slotColumn(-1, 0), null);
   assert.equal(slotColumn(1.5, 0), null);
   assert.equal(slotColumn("3", 0), null);
+});
+
+test("cacheTokensOf sums the held tokens only when every slot reports", () => {
+  assert.equal(cacheTokensOf([{ held_tokens: 100 }, { held_tokens: 250 }]), 350);
+  assert.equal(cacheTokensOf([{ held_tokens: 0 }, { held_tokens: 7 }]), 7);
+});
+
+test("cacheTokensOf returns null on a partial or empty slot list", () => {
+  // one slot did not report: a partial sum must not read as the whole
+  assert.equal(cacheTokensOf([{ held_tokens: 100 }, { held_tokens: null }]), null);
+  assert.equal(cacheTokensOf([{ held_tokens: 100 }, {}]), null);
+  // no slots at all: the total is unknown, not zero
+  assert.equal(cacheTokensOf([]), null);
 });

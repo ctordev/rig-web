@@ -390,17 +390,14 @@ export const Stats = memo(function Stats() {
   };
 
   // per-model reset: only that model's requests; energy is whole-rig and stays.
-  // key by model_raw (the display name is "—" for unnamed rows)
+  // key by model_raw (the display name is "—" for unnamed rows); the
+  // non-string guard lives in the API layer (resetStats, api/client.ts)
   const [confirmRow, setConfirmRow] = useState<string | null>(null);
   // the armed row belongs to the period/data it was armed on
   useEffect(() => {
     setConfirmRow(null);
   }, [win, range]);
   const onResetModel = async (modelRaw: string, label: string) => {
-    if (typeof modelRaw !== "string") {
-      showMsg(t("errors.modelKeyMissing"), 10_000);
-      return;
-    }
     try {
       await resetStats(modelRaw);
       setConfirmRow(null);
@@ -720,7 +717,7 @@ export const Stats = memo(function Stats() {
                           className={`btn btn-sm${raw !== null && confirmRow === raw ? " btn-danger" : ""}`}
                           disabled={raw === null}
                           data-tip={raw === null
-                            ? t("stats.modelKeyMissing")
+                            ? t("errors.modelKeyMissing")
                             : undefined}
                           onClick={() => {
                             if (raw === null) return;

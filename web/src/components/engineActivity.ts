@@ -18,7 +18,7 @@ import {
 import { t } from "../i18n";
 import { C, FILL } from "../palette";
 import { useThinkHold } from "./TaskChips";
-import { pickThinkingRequest } from "./thinking";
+import { newestAdmitted, pickThinkingRequest } from "./thinking";
 import type { SeriesSpec } from "./Chart";
 
 // The shared chart series specs are builder FUNCTIONS, not module-level
@@ -106,10 +106,9 @@ export function useEngineActivity(snapshot: StateSnapshot | null): EngineActivit
   const reqs = work.requests ?? [];
   const liveOp = monitor?.live ?? null;
   const opActive = liveActive(liveOp);
-  const newest =
-    reqs.length > 0
-      ? reqs.reduce((best, r) => ((r.admitted_at ?? 0) > (best.admitted_at ?? -1) ? r : best))
-      : null;
+  // newestAdmitted's contract is a non-empty input (reduce without a seed
+  // throws on an empty list), so the empty case stays explicit
+  const newest = reqs.length > 0 ? newestAdmitted(reqs) : null;
   const trackedId = newest?.id ?? null;
   const trackedSlot = newest?.slot ?? null;
   const eff = (r: MonitorRequest): string => effRequestState(r, trackedId, liveOp);

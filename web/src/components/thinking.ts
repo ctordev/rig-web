@@ -2,14 +2,16 @@
 // Pure logic so the engine-activity hook and the views cannot disagree about
 // who is thinking.
 
+// liveActive comes from the shared derivation module (api/derive.ts, type-only
+// imports — the module stays pure); a private copy here could drift from the
+// definition the engine-activity hook uses.
+import { liveActive } from "../api/derive";
 import type { MonitorLive, MonitorRequest } from "../api/types";
 
-function liveActive(live: MonitorLive | null | undefined): boolean {
-  const s = live?.state;
-  return !!s && s !== "idle" && s !== "unloaded";
-}
-
-function newestAdmitted(reqs: MonitorRequest[]): MonitorRequest {
+/** The request with the largest admitted_at — the one the /metrics `live`
+ *  block tracks. Contract: NON-EMPTY input only (reduce without a seed
+ *  throws on an empty list). */
+export function newestAdmitted(reqs: MonitorRequest[]): MonitorRequest {
   return reqs.reduce((best, r) =>
     (r.admitted_at ?? 0) > (best.admitted_at ?? -1) ? r : best);
 }

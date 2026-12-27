@@ -13,6 +13,7 @@ import {
   monitorUrl,
   speedHist,
   type HistoryPoint,
+  type MonitorRequest,
   type MonitorSlot,
   type MonitorWork,
   type StateSnapshot,
@@ -29,7 +30,7 @@ import { TaskChips } from "../components/TaskChips";
 import { Badge, Card, Disclosure, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { t, useLang } from "../i18n";
 import { C, FILL } from "../palette";
-import { MAX_SLOT_INDEX, slotColumn } from "./strataUtils";
+import { cacheTokensOf, MAX_SLOT_INDEX, slotColumn } from "./strataUtils";
 
 
 // the answer/prefill/PCIe series specs are shared with the Dashboard tab
@@ -51,6 +52,15 @@ function elapsedSince(stamp: number | null | undefined, now: number): number | n
   if (stamp == null || !Number.isFinite(stamp)) return null;
   const s = now - stamp;
   return s >= 0 && s < 86400 ? s : null;
+}
+
+/**
+ * The tok/s the telemetry slot row reports for one request: the slot matched
+ * by request id + slot number, null when no such row carries a rate. Shared
+ * by the live-request rows and the recent-request table.
+ */
+function tokFor(r: MonitorRequest, slots: MonitorSlot[]): number | null {
+  return slots.find((s) => s.request_id === r.id && s.slot === r.slot)?.tok_s ?? null;
 }
 
 // finish reason → badge label/tone, matching the engine web app's Monitor tab
@@ -304,14 +314,9 @@ export function Strata({
   const thinkingShown = act.thinkingShown;
   const thinkingId = act.thinkingId;
   const uptime = fmtUptime(inst.boot_time ?? null, snapshot.ts);
-  const heldKnown = slots
-    .map((c) => c.held_tokens)
-    .filter((v): v is number => v != null);
-  // A slot that did not report its cache makes the total unknown; summing
-  // only the known ones would present a partial number as the whole.
-  const cacheTokens = slots.length > 0 && heldKnown.length === slots.length
-    ? heldKnown.reduce((s, v) => s + v, 0)
-    : null;
+  // a slot that did not report its cache makes the total unknown: the
+  // all-or-nothing sum rule lives in cacheTokensOf
+  const cacheTokens = cacheTokensOf(slots);
 
   // rows across: items fit while k*natural + (k-1)*gap <= width, gap 18 px,
   // natural = max(330 px floor, 25% - 13.5 px) — the same numbers as the CSS
@@ -539,9 +544,7 @@ export function Strata({
                 const gen = r.generated ?? lv?.generated ?? null;
                 const max = lv?.max_tokens ?? null;
                 const rate =
-                  r.slot != null
-                    ? slots.find((s) => s.request_id === r.id && s.slot === r.slot)?.tok_s ?? null
-                    : lv?.tok_s ?? null;
+                  r.slot != null ? tokFor(r, slots) : lv?.tok_s ?? null;
                 // unknown counters stay unknown: no 0/0 and no invented 0 %
                 const readPct = total != null && total > 0 && read != null
                   ? Math.min(100, Math.round((read / total) * 100))
@@ -738,9 +741,7 @@ export function Strata({
                   // only, never other slot-less rows nor a queued one
                   const lv = trackedId != null && r.id === trackedId && r.slot == null && r.state !== "queued" ? liveOp : null;
                   const rate =
-                    r.slot != null
-                      ? slots.find((s) => s.request_id === r.id && s.slot === r.slot)?.tok_s ?? null
-                      : lv?.tok_s ?? null;
+                    r.slot != null ? tokFor(r, slots) : lv?.tok_s ?? null;
                   const out = r.generated ?? lv?.generated ?? null;
                   // the badge text and tone both come from the same effective
                   // state, not from two different sources; the concrete

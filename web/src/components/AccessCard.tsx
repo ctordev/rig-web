@@ -75,6 +75,39 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+/**
+ * One QR data URL per target: the shared QRCode.toDataURL options, a
+ * disposed-guard so a slow render cannot land after a newer target took
+ * over, and a failed render resets the URL to null (the hints next to each
+ * QR explain the fallback). A null/undefined target resets without
+ * rendering.
+ */
+function useQrDataUrl(
+  target: string | null | undefined,
+  setUrl: (url: string | null) => void,
+): void {
+  useEffect(() => {
+    if (target == null) {
+      setUrl(null);
+      return;
+    }
+    let disposed = false;
+    QRCode.toDataURL(
+      target,
+      { margin: 1, width: QR_PX, errorCorrectionLevel: "M" },
+    )
+      .then((url) => {
+        if (!disposed) setUrl(url);
+      })
+      .catch(() => {
+        if (!disposed) setUrl(null);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [target, setUrl]);
+}
+
 /** the reveal dialog's state: loading -> ok (the answer + its QR) or error
  *  (the human message — a 409 legacy account gets the localized line,
  *  everything else errorText) */
@@ -166,51 +199,16 @@ function AccessPanel() {
   // user sees plus the one-time provision code (never the secret) — the
   // kiosk app scans it and exchanges the code for its own secret; a failed
   // render leaves the copy-link fallback (the hints next to it explain both)
-  useEffect(() => {
-    if (created === null) {
-      setQr(null);
-      return;
-    }
-    let disposed = false;
-    QRCode.toDataURL(
-      provisionUrl(window.location.origin, created.provision_code),
-      { margin: 1, width: QR_PX, errorCorrectionLevel: "M" },
-    )
-      .then((url) => {
-        if (!disposed) setQr(url);
-      })
-      .catch(() => {
-        if (!disposed) setQr(null);
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [created]);
+  const createdQrTarget =
+    created === null
+      ? null
+      : provisionUrl(window.location.origin, created.provision_code);
+  useQrDataUrl(createdQrTarget, setQr);
 
   // the dialog QR renders once per reveal answer: the FRESH one-time code
   // (the server mints a new one on every reveal) through the same provisionUrl
   // helper as the created-token QR — never the secret
-  useEffect(() => {
-    const code = reveal?.answer?.provision_code;
-    if (code === undefined) {
-      setRevealQr(null);
-      return;
-    }
-    let disposed = false;
-    QRCode.toDataURL(
-      provisionUrl(window.location.origin, code),
-      { margin: 1, width: QR_PX, errorCorrectionLevel: "M" },
-    )
-      .then((url) => {
-        if (!disposed) setRevealQr(url);
-      })
-      .catch(() => {
-        if (!disposed) setRevealQr(null);
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [reveal]);
+  useQrDataUrl(reveal?.answer?.provision_code, setRevealQr);
 
   // the hub QR targets: the hub's public origin + the SAME one-time code as
   // the LAN QR (relayQrTargets answers [] while the relay is off, the origin
@@ -224,49 +222,21 @@ function AccessPanel() {
   // the created-token panel's hub QR: same provisionUrl machinery and the
   // same pixel size as the LAN QR; a failed render leaves the loading
   // placeholder (the hints next to it explain both QRs)
-  useEffect(() => {
-    if (hubQrTarget === null) {
-      setHubQr(null);
-      return;
-    }
-    let disposed = false;
-    QRCode.toDataURL(
-      hubQrTarget,
-      { margin: 1, width: QR_PX, errorCorrectionLevel: "M" },
-    )
-      .then((url) => {
-        if (!disposed) setHubQr(url);
-      })
-      .catch(() => {
-        if (!disposed) setHubQr(null);
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [hubQrTarget]);
+  useQrDataUrl(hubQrTarget, setHubQr);
 
   // the dialog's hub QR: the FRESH one-time code from the reveal answer
   // through the same helper; resets to null when the dialog closes
-  useEffect(() => {
-    if (revealHubQrTarget === null) {
-      setRevealHubQr(null);
-      return;
-    }
-    let disposed = false;
-    QRCode.toDataURL(
-      revealHubQrTarget,
-      { margin: 1, width: QR_PX, errorCorrectionLevel: "M" },
-    )
-      .then((url) => {
-        if (!disposed) setRevealHubQr(url);
-      })
-      .catch(() => {
-        if (!disposed) setRevealHubQr(null);
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [revealHubQrTarget]);
+  useQrDataUrl(revealHubQrTarget, setRevealHubQr);
+
+  // the copied badge clears itself after 2 s; the ref + cleanup keep a pending
+  // timer from firing after the card unmounted
+  const copiedTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+    },
+    [],
+  );
 
   const copy = async (what: "secret" | "pair" | "reveal", text: string) => {
     const ok = await copyText(text);
@@ -275,7 +245,12 @@ function AccessPanel() {
       return;
     }
     setCopied(what);
-    window.setTimeout(() => setCopied((c) => (c === what ? null : c)), 2000);
+    // one timer at a time: a second copy restarts the countdown
+    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(
+      () => setCopied((c) => (c === what ? null : c)),
+      2000,
+    );
   };
 
   const add = async () => {

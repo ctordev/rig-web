@@ -244,14 +244,13 @@ export function Chart({
     });
   }, [windowSec]);
 
-  const legend = useMemo(() => {
-    if (compact || !showLegend) return null;
-    return <ChartLegend specs={specs} values={values} fmt={fmt} />;
-  }, [specs, values, fmt, showLegend, compact]);
-
   return (
     <div className={compact ? "chart chart-compact" : fill ? "chart chart-fill" : "chart"}>
-      {legend}
+      {/* no useMemo around the legend: the callers hand fresh arrays and
+          builders on every 2 Hz tick, so a memo gate would always miss */}
+      {!compact && showLegend && (
+        <ChartLegend specs={specs} values={values} fmt={fmt} />
+      )}
       <div
         className="chart-canvas-wrap"
         ref={wrapRef}

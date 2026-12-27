@@ -147,10 +147,11 @@ function TermPane({
       /* onclose follows and sets the state */
     };
     ws.onclose = (ev: CloseEvent) => {
+      if (disposed) return;
       // Try Again Later (the limit refusals close with 1013): show the
       // refusal even if the error frame never arrived
       if (ev.code === 1013) setRejected(true);
-      if (!disposed) setConn((c) => (c === "exit" ? c : "closed"));
+      setConn((c) => (c === "exit" ? c : "closed"));
     };
 
     const onData = term.onData((d) => {
