@@ -271,19 +271,6 @@ export default function App() {
     project: projectHistoryPoint,
   });
   const latest = sse.latest;
-  const engine = latest?.strata?.engine;
-  const engineUp = engine?.up ?? false;
-  // the pill ellipsises the model name on narrow screens — the same text goes
-  // into the title attribute. up=false with known=false means the engine is
-  // not responding.
-  const enginePillText =
-    latest == null
-      ? t("status.connecting")
-      : engine?.known === false
-        ? t("status.engineNoResponse")
-        : engineUp
-          ? t("status.engineModel", { model: engine?.model_id ?? "—" })
-          : t("status.engineStopped");
 
   return (
     <div className="app">
@@ -330,15 +317,6 @@ export default function App() {
             {!sse.connected && (
               <span className="conn-text">{sse.lastError ?? t("status.connecting")}</span>
             )}
-          </span>
-          {/* while no live frame has arrived yet the pill must stay neutral
-              instead of flashing the red "stopped" state on every load */}
-          <span
-            className={`engine-pill${latest == null ? "" : engineUp ? " engine-on" : " engine-off"}`}
-            data-tip={enginePillText}
-          >
-            <span className="dot" />
-            {enginePillText}
           </span>
           {newVer && (
             <button

@@ -580,6 +580,15 @@ html[data-width="3840"] .view { max-width: 3840px; }
   margin-right: 2px;
 }
 
+/* the engine status moved from the topbar into this row: margin-left:auto
+   pushes it to the right edge of the row — and to the right of its own line
+   when the toolbar wraps on narrow screens — so it never reads as one of the
+   time-window chips on the left. The .engine-pill look (dot, tone classes,
+   ellipsis) stays untouched. */
+.dash-engine {
+  margin-left: auto;
+}
+
 .chip {
   padding: 4px 12px;
   border-radius: 999px;
