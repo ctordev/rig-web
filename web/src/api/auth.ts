@@ -26,16 +26,21 @@ export interface AuthToken {
   last_used_at: number | string | null;
 }
 
-/** POST /api/auth/tokens — the secret, the pair URL and the provision code
- *  appear ONCE, here. The pair URL feeds the phone pair link (a text row);
- *  the provision code feeds the kiosk provisioning QR (see provisionUrl). */
-export interface AuthTokenCreated extends AuthToken {
+/** POST /api/auth/tokens — the answer nests the new account under `token`
+ *  (the same shape as the list rows); the secret, the pair URL, the
+ *  provision code and the creator appear ONCE, here, next to it. The pair
+ *  URL feeds the phone pair link (a text row); the provision code feeds
+ *  the kiosk provisioning QR (see provisionUrl). */
+export interface AuthTokenCreated {
+  ok: boolean;
+  token: AuthToken;
   secret: string;
   pair_url: string;
   /** one-time kiosk provisioning code (TTL 10 min): the QR encodes the
    *  provision URL below, never the secret; POST /api/auth/provision
    *  exchanges it for the account secret exactly once */
   provision_code: string;
+  created_by: string;
 }
 
 /** the login/pair answer: the session cookie travels with the response */

@@ -44,10 +44,8 @@ import { useArmConfirm } from "./useArmConfirm";
 import { useGuardedFetch } from "./useGuardedFetch";
 
 // the provisioning QR pixel size shared by ALL the QRs (creation panel +
-// reveal dialog × LAN + hub): the user asked to shrink it on 2026-12-26 —
-// «1200 пикселей сократи до 800» (fd67b75 tried 1200 first); styles.css
-// caps the display size at the container width, so narrow screens never
-// overflow
+// reveal dialog × LAN + hub); styles.css caps the display size at the
+// container width, so narrow screens never overflow
 const QR_PX = 800;
 
 // clipboard write with the legacy fallback: the async clipboard API needs a
@@ -394,7 +392,7 @@ function AccessPanel() {
       {created !== null && (
         <div className="settings-row access-created">
           <div className="access-created-title">
-            {t("access.createdTitle", { name: created.name })}
+            {t("access.createdTitle", { name: created.token.name })}
           </div>
           <div className="hint">{t("access.secretOnce")}</div>
           <div className="access-secret-row">

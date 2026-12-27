@@ -216,6 +216,44 @@ test("issuePairUrl legacy 409 rejects with the server's reason", async () => {
 });
 
 // ---------------------------------------------------------------------------
+// createToken: the creation answer nests the account under `token`
+// ---------------------------------------------------------------------------
+
+test("createToken posts the name and returns the nested creation answer as is", async () => {
+  resetAuth();
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, method: init?.method,
+                 body: typeof init?.body === "string" ? init.body : "" });
+    return resJson({ ok: true,
+                     token: { id: "tok-1", name: "phone",
+                              created_at: 1718452800, last_used_at: null },
+                     secret: "SEC",
+                     pair_url: "http://rig.local:8090/#pair=CODE42",
+                     provision_code: "PROV42",
+                     created_by: "admin" });
+  };
+  const answer = await mod.createToken("phone");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/api/auth/tokens");
+  assert.equal(calls[0].method, "POST");
+  assert.equal(JSON.parse(calls[0].body).name, "phone");
+  // the server contract nests the new account under `token`: the creation
+  // panel reads the device name as answer.token.name; the answer passes
+  // through untouched (the secret/pair_url/provision_code reads stay flat)
+  assert.equal(answer.token.name, "phone");
+  assert.deepEqual(answer,
+                   { ok: true,
+                     token: { id: "tok-1", name: "phone",
+                              created_at: 1718452800, last_used_at: null },
+                     secret: "SEC",
+                     pair_url: "http://rig.local:8090/#pair=CODE42",
+                     provision_code: "PROV42",
+                     created_by: "admin" });
+  resetAuth();
+});
+
+// ---------------------------------------------------------------------------
 // consumePairHash: the startup bootstrap (main.tsx calls it once)
 // ---------------------------------------------------------------------------
 

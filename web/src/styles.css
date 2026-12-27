@@ -2887,9 +2887,9 @@ a.btn {
 }
 
 /* the QR stays light-on-dark regardless of the theme: a scanner reads a
-   real code, and the white card is what phones expect. Display size is
-   800 px (user request 2026-12-26 «1200 пикселей сократи до 800»), capped
-   at the container width; the square ratio holds while the width shrinks */
+   real code, and the white card is what phones expect. The display size
+   is capped at the container width (QR_PX is the shared source size);
+   the square ratio holds while the width shrinks */
 .access-qr {
   width: 800px;
   max-width: 100%;
