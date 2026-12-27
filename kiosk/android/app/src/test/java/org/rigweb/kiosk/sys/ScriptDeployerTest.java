@@ -127,19 +127,14 @@ public class ScriptDeployerTest {
                         + " (the test working dir must be the app module)",
                 script.isFile());
         BufferedReader r = new BufferedReader(new FileReader(script));
-        boolean topBeat = false;
-        boolean altBeat = false;
+        boolean privateBeat = false;
         boolean beatsWritten = false;
         try {
             String line;
             while ((line = r.readLine()) != null) {
                 if (line.startsWith("BEAT=")
                         && line.endsWith("/" + ScriptDeployer.HEARTBEAT_FILE)) {
-                    topBeat = true;
-                }
-                if (line.startsWith("BEAT_ALT=")
-                        && line.endsWith("/" + ScriptDeployer.HEARTBEAT_FILE)) {
-                    altBeat = true;
+                    privateBeat = true;
                 }
                 if (line.contains("date '+%s' > \"$BEAT\"")) {
                     beatsWritten = true;
@@ -148,8 +143,8 @@ public class ScriptDeployerTest {
         } finally {
             r.close();
         }
-        assertTrue("the script must declare the top-level beat path", topBeat);
-        assertTrue("the script must declare the app-dir beat path", altBeat);
+        assertTrue("the script must declare the private-dir beat path",
+                privateBeat);
         assertTrue("the watcher loop must refresh the beat every poll",
                 beatsWritten);
     }

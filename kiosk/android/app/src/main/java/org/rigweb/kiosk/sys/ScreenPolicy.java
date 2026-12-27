@@ -1,7 +1,6 @@
 package org.rigweb.kiosk.sys;
 
 import android.app.Activity;
-import android.os.Environment;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -321,49 +320,29 @@ public final class ScreenPolicy {
     // ---------------------------------------------------------- control file
 
     /**
-     * Writes the action into the daemon's control file. Two locations
-     * are tried, first success wins: the top-level /sdcard path (the
-     * documented protocol, visible to adb) and the app-specific external
-     * directory (the only shared path a targetSdk 29+ app may write on
-     * scoped storage; the daemon watches both). Total failure is logged
-     * and stage 1 dim remains the only effect — the graceful fallback
-     * for devices without the root daemon.
+     * Writes the action into the daemon's control file. The file lives
+     * in the app's private files dir — the daemon protocol location
+     * (assets/kiosk/99rigweb-kiosk): only the app writes it and the
+     * root daemon reads it, shared storage is not trusted. A failed
+     * write is logged and stage 1 dim remains the only effect — the
+     * graceful fallback for devices without the root daemon.
      */
     private void writeControl(String action) {
-        File ext = null;
+        File f = new File(activity.getFilesDir(), CONTROL_FILE);
+        FileOutputStream out = null;
         try {
-            ext = Environment.getExternalStorageDirectory();
-        } catch (Exception missing) {
-            // no external storage reference at all; fall through
-        }
-        File appDir = null;
-        try {
-            appDir = activity.getExternalFilesDir(null);
-        } catch (Exception missing) {
-            // same
-        }
-        File[] dirs = {ext, appDir};
-        for (int i = 0; i < dirs.length; i++) {
-            if (dirs[i] == null) {
-                continue;
-            }
-            File f = new File(dirs[i], CONTROL_FILE);
-            FileOutputStream out = null;
-            try {
-                out = new FileOutputStream(f);
-                out.write(action.getBytes("UTF-8"));
-                out.flush();
-                Log.i(TAG, "control file: \"" + action + "\" -> " + f);
-                return;
-            } catch (Exception failure) {
-                Log.w(TAG, "control file: " + f + " failed: " + failure);
-            } finally {
-                if (out != null) {
-                    try {
-                        out.close();
-                    } catch (Exception ignored) {
-                        // close after a failed write: nothing to salvage
-                    }
+            out = new FileOutputStream(f);
+            out.write(action.getBytes("UTF-8"));
+            out.flush();
+            Log.i(TAG, "control file: \"" + action + "\" -> " + f);
+        } catch (Exception failure) {
+            Log.w(TAG, "control file: " + f + " failed: " + failure);
+        } finally {
+            if (out != null) {
+                try {
+                    out.close();
+                } catch (Exception ignored) {
+                    // close after a failed write: nothing to salvage
                 }
             }
         }

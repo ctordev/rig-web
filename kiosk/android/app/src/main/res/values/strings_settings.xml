@@ -158,7 +158,7 @@
     <string name="settings_kiosk_scripts_updated">Kiosk system scripts updated</string>
     <string name="settings_kiosk_scripts_ensure_failed">Kiosk system scripts not updated: root is required or su access is denied</string>
     <string name="settings_kiosk_confirm_exit_title">Exit kiosk mode?</string>
-    <string name="settings_kiosk_confirm_exit_message">The app will turn off kiosk mode: dimming and auto-update will be disabled.\n\nAt the system level the app writes a one-shot request file /sdcard/kiosk-dekiosk: the tablet root daemon restores the system launcher (enables it and sets it HOME again) and deletes the file.</string>
+    <string name="settings_kiosk_confirm_exit_message">The app will turn off kiosk mode: dimming and auto-update will be disabled.\n\nAt the system level the app writes a one-shot request file into its private directory: the tablet root daemon restores the system launcher (enables it and sets it HOME again) and deletes the file.</string>
     <string name="settings_kiosk_confirm_exit_ok">Exit</string>
     <string name="settings_kiosk_exit_manual">This device has no daemon — it was never turned into kiosk mode. The flag will turn off, but you will need to restore the system launcher manually: on a computer run\n\nadb shell su -c "pm enable %1$s"\n\nthen press Home and pick the system launcher as the default.</string>
     <string name="settings_kiosk_exit_manual_generic">This device has no daemon — it was never turned into kiosk mode. The flag will turn off, but you will need to restore the system launcher manually: enable it via adb (pm enable) and set it HOME again.</string>

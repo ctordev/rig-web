@@ -3,7 +3,6 @@ package org.rigweb.kiosk.net;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -31,17 +30,20 @@ import javax.net.ssl.SSLSocketFactory;
  * Self-update over the web rig (user decision 2026-12-20): the rig serves
  * GET /api/kiosk/version and GET /api/kiosk/apk from its release directory;
  * when the rig's versionCode is newer than ours, the APK is downloaded and
- * staged on external storage as {@link #STAGED_APK_NAME}, where the root
- * boot script (init.d updater daemon) installs it silently and brings the
- * app back. The install privilege lives in the boot script, not here.
+ * staged in the app-private files dir as {@link #STAGED_APK_NAME} — the
+ * daemon control protocol lives in private storage (C3-SEC1: only the app
+ * writes it, the root daemon reads it; shared storage is not trusted),
+ * where the root boot script (init.d updater daemon) installs it silently
+ * and brings the app back. The install privilege lives in the boot script,
+ * not here.
  *
- * User mode (user request 2026-12-23, POCO C51): devices without the root
- * daemon (and with scoped storage blocking the /sdcard hand-off) keep the
- * downloaded APK in the app-private cache instead and hand it to the
- * system package installer through {@link UpdateApkProvider} — one user
- * tap on the installer screen instead of a silent install. API 26+ gates
- * that behind the one-time "install unknown apps" grant, which the app
- * requests via the settings screen when missing.
+ * User mode (user request 2026-12-23, POCO C51): when the private-dir
+ * hand-off is unavailable, the downloaded APK stays in the app-private
+ * cache and is handed to the system package installer through {@link
+ * UpdateApkProvider} — one user tap on the installer screen instead of a
+ * silent install. API 26+ gates that behind the one-time "install unknown
+ * apps" grant, which the app requests via the settings screen when
+ * missing.
  *
  * The check runs only while the tablet is a kiosk (dev/emulator instances
  * stay silent so they never pull APK traffic against a production rig),
@@ -88,7 +90,8 @@ public final class UpdateClient {
      *  RigClient per-endpoint caps). */
     private static final int MAX_MANIFEST_CHARS = 1024 * 1024;
 
-    /** File name the boot script's updater daemon picks up on external storage. */
+    /** File name the boot script's updater daemon picks up in the
+     *  app-private files dir (the daemon protocol location). */
     public static final String STAGED_APK_NAME = "kiosk-update.apk";
     /** Sidecar beside the staged APK carrying the versionCode and the rig
      *  base URL it was downloaded for (audit S8): while the root daemon
@@ -267,18 +270,17 @@ public final class UpdateClient {
                 + (already ? " already staged" : " staged"));
         notifyState(STATE_AVAILABLE, release.name);
         // The installer decision follows WHERE the staged copy lives,
-        // not whether /sdcard happens to be writable right now (finding
-        // 31): an already-staged APK is never re-staged, so a cache copy
-        // must reach the user-mode installer even when /sdcard turned
-        // writable since, and an /sdcard copy must never open it. Fresh
-        // staging decides by the path stageApk returned; its sidecar is
-        // written last, so stagedIn(ext, ...) agrees on the next tick.
+        // not whether a storage location happens to be writable right
+        // now (finding 31, restated for the app-private protocol): an
+        // already-staged APK is never re-staged, so a cache copy must
+        // reach the user-mode installer and a files-dir copy must never
+        // open it. Fresh staging decides by the path stageApk returned;
+        // its sidecar is written last, so stagedIn(...) agrees on the
+        // next tick.
         boolean rootPath = already
-                ? stagedIn(Environment.getExternalStorageDirectory(),
-                        release.code, base)
+                ? stagedIn(ctx.getFilesDir(), release.code, base)
                 : staged.getAbsolutePath().startsWith(
-                        Environment.getExternalStorageDirectory()
-                                .getAbsolutePath());
+                        ctx.getFilesDir().getAbsolutePath());
         if (!rootPath && (startup || manual)) {
             offerUserModeInstaller();
         }
@@ -358,10 +360,10 @@ public final class UpdateClient {
     /**
      * Streams the release APK into cache and hands it off. Returns the
      * staged file, or null when the download failed. Two hand-offs:
-     * the root daemon path (external storage, the boot script installs
-     * silently) when writable, else the user-mode path (cache + system
-     * installer, user request 2026-12-23). On success the version
-     * sidecar is written last (audit S8).
+     * the root daemon path (the app-private files dir, the boot script
+     * installs silently) when the dir is usable, else the user-mode
+     * path (cache + system installer, user request 2026-12-23). On
+     * success the version sidecar is written last (audit S8).
      */
     private File stageApk(String url, int versionCode, String baseUrl)
             throws Exception {
@@ -375,35 +377,46 @@ public final class UpdateClient {
             tmp = new File(cacheDir(), STAGED_APK_NAME + ".part");
             copy(c.getInputStream(), new FileOutputStream(tmp));
 
-            File ext = Environment.getExternalStorageDirectory();
-            if (ext != null && ext.canWrite()) {
-                // Root hand-off: temporary name first, rename into
-                // place, sidecar last — the daemon only ever sees a
-                // complete APK.
-                File tmpOnSd = new File(ext, STAGED_APK_NAME + ".tmp");
-                if (!tmp.renameTo(tmpOnSd)) {
+            // Root hand-off: stage into the app-private files dir —
+            // only the app writes it and the root daemon reads it, so
+            // the hand-off no longer depends on shared storage (any
+            // app could forge a request there on API 19, and scoped
+            // storage blocks it on modern platforms). The dir is the
+            // app's own storage, so the hand-off is unconditional in
+            // practice; the guard keeps the user-mode fallback below
+            // reachable for the pathological case of an unusable dir.
+            // Temporary name first, rename into place, sidecar last —
+            // the daemon only ever sees a complete APK.
+            File dir = ctx.getFilesDir();
+            if (dir != null && dir.canWrite()) {
+                File tmpInDir = new File(dir, STAGED_APK_NAME + ".tmp");
+                if (!tmp.renameTo(tmpInDir)) {
                     // cross-device rename: copy then delete the cache copy
                     copy(new java.io.FileInputStream(tmp),
-                            new FileOutputStream(tmpOnSd));
+                            new FileOutputStream(tmpInDir));
                 }
                 tmp.delete();
-                File finalOnSd = new File(ext, STAGED_APK_NAME);
-                if (finalOnSd.exists()) {
-                    finalOnSd.delete();
+                File finalApk = new File(dir, STAGED_APK_NAME);
+                if (finalApk.exists()) {
+                    finalApk.delete();
                 }
-                if (!tmpOnSd.renameTo(finalOnSd)) {
-                    tmpOnSd.delete();
+                if (!tmpInDir.renameTo(finalApk)) {
+                    tmpInDir.delete();
                     return null;
                 }
-                writeStagedVersion(ext, versionCode, baseUrl);
-                return finalOnSd;
+                // Root reads the staged APK through the su process;
+                // other apps cannot traverse the private dir anyway
+                // (0700), so world-readable does not leak it.
+                finalApk.setReadable(true, false);
+                writeStagedVersion(dir, versionCode, baseUrl);
+                return finalApk;
             }
-            // User mode: no writable external storage (scoped storage on
-            // modern platforms, no root daemon). Keep the APK in the
-            // app-private cache — the system installer reads it through
-            // UpdateApkProvider. Opening the installer screen is not
-            // done here: checkAndStage decides (startup or manual only),
-            // so a cancelled install never pops on a periodic tick.
+            // User mode: the private-dir hand-off is unavailable. Keep
+            // the APK in the app-private cache — the system installer
+            // reads it through UpdateApkProvider. Opening the installer
+            // screen is not done here: checkAndStage decides (startup
+            // or manual only), so a cancelled install never pops on a
+            // periodic tick.
             File cached = new File(cacheDir(), STAGED_APK_NAME);
             if (cached.exists()) {
                 cached.delete();
@@ -424,17 +437,17 @@ public final class UpdateClient {
     }
 
     /**
-     * True when external storage already holds the hand-off APK for
-     * exactly this versionCode and rig (audit S8), or the user-mode
-     * cache copy does: the staged file plus its version sidecar. The
-     * daemon deletes the APK on a successful install (or moves it to
-     * .bad on failure), and the sidecar records the rig URL too — so a
-     * missing APK, a version change or a rig switch always falls through
-     * to a fresh download.
+     * True when the hand-off APK for exactly this versionCode and rig
+     * (audit S8) is already staged — in the app-private files dir (the
+     * root hand-off) or in the user-mode cache copy — as the staged
+     * file plus its version sidecar. The daemon deletes the APK on a
+     * successful install (or moves it to .bad on failure), and the
+     * sidecar records the rig URL too — so a missing APK, a version
+     * change or a rig switch always falls through to a fresh download.
      */
     private boolean alreadyStaged(int versionCode, String baseUrl) {
-        File ext = Environment.getExternalStorageDirectory();
-        if (ext != null && stagedIn(ext, versionCode, baseUrl)) {
+        File dir = ctx.getFilesDir();
+        if (dir != null && stagedIn(dir, versionCode, baseUrl)) {
             return true;
         }
         return stagedIn(cacheDir(), versionCode, baseUrl);

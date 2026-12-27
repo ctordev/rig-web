@@ -140,10 +140,10 @@ public final class ScreenOffMechanism {
 
     /**
      * True when the root watcher daemon looks alive: the heartbeat file
-     * it refreshes every 3 s is fresh in one of the two shared-storage
-     * locations (sys/ScriptDeployer). Log input only — the control file
-     * keeps being written regardless, because a stale heartbeat must
-     * never hide a daemon that is merely slow to beat.
+     * it refreshes every 3 s is fresh in the app-private files dir (the
+     * daemon protocol location, sys/ScriptDeployer). Log input only —
+     * the control file keeps being written regardless, because a stale
+     * heartbeat must never hide a daemon that is merely slow to beat.
      */
     static boolean rootDaemonAlive(Context ctx) {
         try {

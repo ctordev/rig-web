@@ -12,7 +12,6 @@ import android.graphics.drawable.ColorDrawable;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.os.Bundle;
-import android.os.Environment;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -62,8 +61,9 @@ import java.io.FileReader;
  * 2026-12-21): the boot/daemon script lands in /system/etc/init.d and its
  * watcher loop restarts, so the tablet switches over without a manual adb
  * push. Exit flips the device-side flag and stages the one-shot
- * /sdcard/kiosk-dekiosk request for that daemon — the privileged launcher
- * work stays in the installed script. Confirmation dialogs are themed
+ * kiosk-dekiosk request for that daemon (the app-private files dir —
+ * the daemon protocol location) — the privileged launcher work stays in
+ * the installed script. Confirmation dialogs are themed
  * {@link ThemedDialogs} panel cards with the bundled Noto Sans faces like
  * every other screen (user decision: one type set everywhere, the
  * dashboard is the reference; user rule 2026-12-20: no Holo chrome).
@@ -77,7 +77,10 @@ public class SettingsActivity extends Activity
 
     /** One-shot kiosk-exit request for the root daemon; the protocol is
      *  "file present = command" — the daemon restores the stock launcher
-     *  and removes the file (boot-script watcher, assets/kiosk/99rigweb-kiosk). */
+     *  and removes the file. The request lives in the app-private files
+     *  dir (the daemon protocol location, boot-script watcher,
+     *  assets/kiosk/99rigweb-kiosk): only the app writes it and root
+     *  reads it — shared storage is not trusted. */
     private static final String DEKIOSK_REQUEST_NAME = "kiosk-dekiosk";
     /** The provisioning boot script that carries the dekiosk watcher. */
     private static final String BOOT_SCRIPT_PATH =
@@ -937,44 +940,24 @@ public class SettingsActivity extends Activity
     /**
      * Writes the one-shot exit request for the tablet's root daemon: the
      * protocol is "file present = command" — the daemon puts the stock
-     * launcher back and removes the file. The daemon watches both
-     * shared-storage locations (the boot script's DEKIOSK_REQ top-level
-     * and DEKIOSK_REQ_ALT under the app's external directory), so the
-     * app tries the same order and the first success wins (acceptance
-     * finding C-8: on targetSdk 29+ devices the top-level path is not
-     * writable and the request used to be lost). Best effort: when
-     * external storage is unavailable entirely the flag is still turned
-     * off and the dialog's adb text is the way back.
+     * launcher back and removes the file. The request lives in the
+     * app-private files dir (the daemon protocol location, the boot
+     * script's DEKIOSK_REQ): only the app writes it and the root daemon
+     * reads it — shared storage is not trusted. Best effort: when the
+     * request cannot be written the flag is still turned off and the
+     * dialog's adb text is the way back.
      */
     private boolean writeDekioskRequest() {
-        File ext = null;
+        File req = new File(getFilesDir(), DEKIOSK_REQUEST_NAME);
         try {
-            ext = Environment.getExternalStorageDirectory();
-        } catch (Exception missing) {
-            // no external storage reference at all; fall through
-        }
-        File appDir = null;
-        try {
-            appDir = getExternalFilesDir(null);
-        } catch (Exception missing) {
-            // same
-        }
-        File[] dirs = {ext, appDir};
-        for (int i = 0; i < dirs.length; i++) {
-            if (dirs[i] == null) {
-                continue;
+            if (req.exists()) {
+                return true;   // a request is already pending
             }
-            File req = new File(dirs[i], DEKIOSK_REQUEST_NAME);
-            try {
-                if (req.exists()) {
-                    return true;   // a request is already pending
-                }
-                if (req.createNewFile()) {
-                    return true;
-                }
-            } catch (Exception failure) {
-                Log.w(TAG, "dekiosk request: " + req + " failed: " + failure);
+            if (req.createNewFile()) {
+                return true;
             }
+        } catch (Exception failure) {
+            Log.w(TAG, "dekiosk request: " + req + " failed: " + failure);
         }
         return false;
     }

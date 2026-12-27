@@ -829,12 +829,12 @@ adb shell su -c 'ls -l /data/adb/rigweb-kiosk/ /data/adb/service.d/'
 # после перезагрузки лаунчер стартует сам (Magisk, late_start) — ворчер
 # жив без открытия приложения:
 adb shell su -c 'ps -A | grep rigweb'           # /system/bin/sh .../99rigweb-kiosk watchers
-adb shell su -c 'cat /sdcard/kiosk-daemon.beat' # эпохные секунды, обновляется раз в 3 с
+adb shell su -c 'cat /data/data/org.rigweb.kiosk/files/kiosk-daemon.beat' # эпохные секунды, обновляется раз в 3 с
 # круг замыкания: "off" -> подсветка 0, экран гаснет за ~3 с:
-adb shell su -c 'echo off > /sdcard/kiosk-screen-ctl'
-adb shell su -c 'tail -5 /sdcard/kiosk-daemon.log'  # "screen off: backlight 0 (...)"
+adb shell su -c 'echo off > /data/data/org.rigweb.kiosk/files/kiosk-screen-ctl'
+adb shell su -c 'tail -5 /data/data/org.rigweb.kiosk/files/kiosk-daemon.log'  # "screen off: backlight 0 (...)"
 # возврат: приложение само пишет "on" при ответе рига; вручную:
-adb shell su -c 'echo on > /sdcard/kiosk-screen-ctl'
+adb shell su -c 'echo on > /data/data/org.rigweb.kiosk/files/kiosk-screen-ctl'
 # вердикт установщика и механизм этапа-2 в logcat:
 adb logcat -s ScriptDeployer ScreenPolicy
 # ScriptDeployer: "install target: magisk service.d", "deploy: ok=true ...";

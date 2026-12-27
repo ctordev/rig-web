@@ -2,7 +2,6 @@ package org.rigweb.kiosk.sys;
 
 import android.content.Context;
 import android.content.res.AssetManager;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -37,11 +36,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * filtered to [A-Za-z0-9._-] before they reach the shell.
  *
  * Liveness: the watcher loop refreshes a heartbeat file every 3 s poll
- * (both shared-storage locations, mirroring the control-file protocol).
- * An "ensure" pass treats a stale or missing heartbeat as a dead watcher
- * and restarts it through su even when the installed bytes match, so a
- * watcher that died at runtime is healed on the next app launch
- * (acceptance finding C-3).
+ * (in the app-private files dir — the daemon protocol location, not in
+ * shared storage). An "ensure" pass treats a stale or missing heartbeat
+ * as a dead watcher and restarts it through su even when the installed
+ * bytes match, so a watcher that died at runtime is healed on the next
+ * app launch (acceptance finding C-3).
  *
  * Install targets (K30, the rooted-phone follow-up to K27): the same
  * daemon script reaches the same true-off behaviour through two
@@ -505,33 +504,23 @@ public final class ScriptDeployer {
 
     /**
      * True when the watcher loop is alive: the heartbeat file exists in
-     * one of the two shared-storage locations and was refreshed within
-     * HEARTBEAT_MAX_AGE_MS. The watcher (root) writes the beat on every
-     * 3 s poll; the app only stats it, so a root-only file mode does not
-     * matter. A missing or stale beat answers false and makes the ensure
-     * path restart the watcher through su even when the bytes match.
+     * the app-private files dir (the daemon protocol location) and was
+     * refreshed within HEARTBEAT_MAX_AGE_MS. The watcher (root) writes
+     * the beat on every 3 s poll; the app only stats it, so a root-only
+     * file mode does not matter. A missing or stale beat answers false
+     * and makes the ensure path restart the watcher through su even
+     * when the bytes match.
      */
     static boolean heartbeatFresh(Context app) {
         File[] beats = beatFiles(app);
         return heartbeatFresh(System.currentTimeMillis(), beats);
     }
 
-    /** The two heartbeat locations the daemon refreshes, in protocol order. */
+    /** The heartbeat location the daemon refreshes: the app-private
+     *  files dir — the daemon protocol location (only the app writes
+     *  it, root reads it; shared storage is not trusted, C3-SEC1). */
     static File[] beatFiles(Context app) {
-        File[] out = new File[2];
-        try {
-            out[0] = new File(
-                    Environment.getExternalStorageDirectory(), HEARTBEAT_FILE);
-        } catch (Exception missing) {
-            out[0] = null;
-        }
-        try {
-            File dir = app.getExternalFilesDir(null);
-            out[1] = dir == null ? null : new File(dir, HEARTBEAT_FILE);
-        } catch (Exception missing) {
-            out[1] = null;
-        }
-        return out;
+        return new File[]{new File(app.getFilesDir(), HEARTBEAT_FILE)};
     }
 
     /**
