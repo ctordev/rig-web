@@ -623,6 +623,17 @@ const ru = {
   "access.revealHint": "Секрет показывается заново при каждом открытии — скопируйте его, если нужно.",
   "access.revealLegacy": "Секрет этого устройства восстановить нельзя: устройство создано до включения шифрованного хранилища. Отзовите устройство и создайте заново — новый секрет появится при создании.",
 
+  // relay (GET /api/relay/status): the status chip on the «Доступ» card and
+  // the second provisioning QR — the hub leg of the relay-over-hub feature.
+  // Both QRs encode the SAME one-time provision code: the LAN one through
+  // the rig base URL, the hub one through the hub's public origin
+  "access.relayOn": "Релей: подключено",
+  "access.relayDown": "Релей: не подключено",
+  "access.relayOff": "Релей: выключен",
+  "access.hubQrTitle": "Через хаб (интернет)",
+  "access.hubQrAlt": "QR-код для подключения киоска через хаб",
+  "access.hubQrHint": "Второй способ настройки: адрес хаба — киоск заработает из любой сети. Оба QR кодируют один и тот же одноразовый код (10 минут): использовать можно один из двух — после первого сканирования код сгорает",
+
   // -- settings tab (RIG_WEB_* section editor, GET/PUT /api/settings) -------
   // the server's own texts (locked_reason, the 400 error bodies) are English
   // and pass through untouched — they are documentation of the deployment

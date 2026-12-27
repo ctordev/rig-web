@@ -9,6 +9,10 @@
 // one-time provision code) for the kiosk app; the pair link stays a
 // copyable text row for phone web login. Renders NOTHING while authorization
 // is disabled: the block exists only where the rig answers enabled:true.
+// The relay status (GET /api/relay/status) rides the same refresh cycle: the
+// chip at the top reports the hub tunnel, and while the relay is up through a
+// public hub a SECOND provisioning QR («Через хаб») appears next to the LAN
+// one — the same one-time code, the hub's https origin instead of the rig URL.
 
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
@@ -20,6 +24,8 @@ import {
   createToken,
   revokeToken,
   revealToken,
+  fetchRelayStatus,
+  relayQrTargets,
 } from "../api";
 import {
   formatDeviceTime,
@@ -27,17 +33,18 @@ import {
   type AuthToken,
   type AuthTokenCreated,
   type AuthTokenRevealed,
+  type RelayStatus,
 } from "../api";
 import { authUiEnabled, useAuthStatus } from "../authStatus";
 import { t, useLang } from "../i18n";
-import { Badge, EmptyState, useDialog } from "./ui";
+import { Badge, EmptyState, useDialog, type BadgeTone } from "./ui";
 import { useArmConfirm } from "./useArmConfirm";
 import { useGuardedFetch } from "./useGuardedFetch";
 
-// the provisioning QR pixel size shared by BOTH QRs (creation panel +
-// reveal dialog): the user asked for a much larger code on 2026-12-26 —
-// «пробуем 1200px»; styles.css caps the display size at the container
-// width, so narrow screens never overflow
+// the provisioning QR pixel size shared by ALL the QRs (creation panel +
+// reveal dialog × LAN + hub): the user asked for a much larger code on
+// 2026-12-26 — «пробуем 1200px»; styles.css caps the display size at the
+// container width, so narrow screens never overflow
 const QR_PX = 1200;
 
 // clipboard write with the legacy fallback: the async clipboard API needs a
@@ -104,6 +111,14 @@ function AccessPanel() {
   // the «Показать» dialog: one at a time, null when closed
   const [reveal, setReveal] = useState<RevealDialogState | null>(null);
   const [revealQr, setRevealQr] = useState<string | null>(null);
+  // the relay status (GET /api/relay/status): the chip + the hub QRs; null =
+  // never answered (the chip hides, like the auth chip does). It rides the
+  // token-list refresh cycle below so the chip never drifts from the card
+  const [relay, setRelay] = useState<RelayStatus | null>(null);
+  // the hub QRs: the created-token panel and the reveal dialog each render
+  // one (the same one-time code, the hub's public origin instead of the rig URL)
+  const [hubQr, setHubQr] = useState<string | null>(null);
+  const [revealHubQr, setRevealHubQr] = useState<string | null>(null);
   // a close bumps the counter: a reveal answer landing after the close must
   // not reopen the dialog
   const revealSeq = useRef(0);
@@ -114,6 +129,17 @@ function AccessPanel() {
   // overlapping an in-flight one is dropped (the shared guard's skipIfBusy)
   const { load: refresh } = useGuardedFetch(
     async (signal, isCurrent) => {
+      // the relay status rides the same refresh cycle as the token list: the
+      // chip and the hub QR must not drift from the card data. A relay
+      // failure keeps the last known status (the degradation the auth status
+      // and the VPN toggle use) and never blanks the registry
+      const relayTask = fetchRelayStatus({ signal })
+        .then((s) => {
+          if (isCurrent()) setRelay(s);
+        })
+        .catch(() => {
+          /* keep the last known relay status */
+        });
       try {
         const list = await listTokens({ signal });
         if (!isCurrent()) return;
@@ -123,6 +149,7 @@ function AccessPanel() {
         if (!isCurrent()) return;
         setErr(errorText(e));
       }
+      await relayTask;
     },
     { skipIfBusy: true },
   );
@@ -184,6 +211,62 @@ function AccessPanel() {
       disposed = true;
     };
   }, [reveal]);
+
+  // the hub QR targets: the hub's public origin + the SAME one-time code as
+  // the LAN QR (relayQrTargets answers [] while the relay is off, the origin
+  // is unknown — a dev ws:// relay — or no code exists: the blocks hide).
+  // Keyed on the target string: the poll answers a new status object every
+  // tick, but the URL only changes when the code or the origin does
+  const hubQrTarget = relayQrTargets(relay, created?.provision_code)[0] ?? null;
+  const revealHubQrTarget =
+    relayQrTargets(relay, reveal?.answer?.provision_code)[0] ?? null;
+
+  // the created-token panel's hub QR: same provisionUrl machinery and the
+  // same pixel size as the LAN QR; a failed render leaves the loading
+  // placeholder (the hints next to it explain both QRs)
+  useEffect(() => {
+    if (hubQrTarget === null) {
+      setHubQr(null);
+      return;
+    }
+    let disposed = false;
+    QRCode.toDataURL(
+      hubQrTarget,
+      { margin: 1, width: QR_PX, errorCorrectionLevel: "M" },
+    )
+      .then((url) => {
+        if (!disposed) setHubQr(url);
+      })
+      .catch(() => {
+        if (!disposed) setHubQr(null);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [hubQrTarget]);
+
+  // the dialog's hub QR: the FRESH one-time code from the reveal answer
+  // through the same helper; resets to null when the dialog closes
+  useEffect(() => {
+    if (revealHubQrTarget === null) {
+      setRevealHubQr(null);
+      return;
+    }
+    let disposed = false;
+    QRCode.toDataURL(
+      revealHubQrTarget,
+      { margin: 1, width: QR_PX, errorCorrectionLevel: "M" },
+    )
+      .then((url) => {
+        if (!disposed) setRevealHubQr(url);
+      })
+      .catch(() => {
+        if (!disposed) setRevealHubQr(null);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [revealHubQrTarget]);
 
   const copy = async (what: "secret" | "pair" | "reveal", text: string) => {
     const ok = await copyText(text);
@@ -259,11 +342,31 @@ function AccessPanel() {
     setReveal(null);
   };
 
+  // the relay chip: three states, colour by connection — green while the
+  // tunnel is up, grey while it is down, muted while the relay is off; null
+  // (never answered) hides the chip entirely (the auth chip's rule)
+  const relayChip: { tone: BadgeTone; label: string } | null =
+    relay === null
+      ? null
+      : !relay.enabled
+        ? { tone: "dim", label: t("access.relayOff") }
+        : relay.connected
+          ? { tone: "ok", label: t("access.relayOn") }
+          : { tone: "dim", label: t("access.relayDown") };
+
   // the spoiler head owns the title and its note slot stays empty (no
   // dirty-edits counter for this block), so no head badge rides along
   return (
     <>
       {err && <div className="alert alert-err">{err}</div>}
+
+      {/* the relay status chip: the hub tunnel the second QR depends on;
+          hidden until the first answer arrives */}
+      {relayChip !== null && (
+        <div className="settings-row access-relay-row">
+          <Badge tone={relayChip.tone}>{relayChip.label}</Badge>
+        </div>
+      )}
 
       <div className="settings-rows">
         {tokens !== null && tokens.length === 0 && (
@@ -352,6 +455,26 @@ function AccessPanel() {
             </div>
             <div className="hint">{t("access.pairHint")}</div>
           </div>
+          {/* the second QR: the hub's public origin + the SAME one-time code
+              — hidden entirely while the relay is off or the origin is
+              unknown (relayQrTargets answers []) */}
+          {hubQrTarget !== null && (
+            <div className="access-qr-row">
+              <div className="access-created-title">{t("access.hubQrTitle")}</div>
+              {hubQr !== null ? (
+                <img
+                  className="access-qr"
+                  src={hubQr}
+                  alt={t("access.hubQrAlt")}
+                  width={QR_PX}
+                  height={QR_PX}
+                />
+              ) : (
+                <div className="access-qr access-qr-empty">{t("common.loading")}</div>
+              )}
+              <div className="hint">{t("access.hubQrHint")}</div>
+            </div>
+          )}
           <div>
             <button type="button" className="btn btn-sm" onClick={() => setCreated(null)}>
               {t("access.done")}
@@ -396,6 +519,8 @@ function AccessPanel() {
         <RevealDialog
           state={reveal}
           qr={revealQr}
+          hubQrTarget={revealHubQrTarget}
+          hubQr={revealHubQr}
           copied={copied === "reveal"}
           locale={locale}
           onCopy={(text) => void copy("reveal", text)}
@@ -409,14 +534,17 @@ function AccessPanel() {
 /** The «Показать» dialog (user decision 2026-12-26): the recovered secret
  *  (mono, copyable), the rig base URL the device sees, the created /
  *  last-used stamps and a FRESH provisioning QR (one-time code, 10-minute
- *  window — the hint says so). Minimal accessible dialog on the house
- *  pattern: the shared .modal-backdrop/.modal skin (+ the .modal-wide
- *  modifier so the large QR fits) + useDialog (Esc closes, Tab cycles
- *  inside, focus moves in and back to the opener); the backdrop click
+ *  window — the hint says so); the hub QR (same fresh code, the hub's public
+ *  origin) rides along while the relay is up. Minimal accessible dialog on
+ *  the house pattern: the shared .modal-backdrop/.modal skin (+ the
+ *  .modal-wide modifier so the large QR fits) + useDialog (Esc closes, Tab
+ *  cycles inside, focus moves in and back to the opener); the backdrop click
  *  closes too. */
 function RevealDialog({
   state,
   qr,
+  hubQrTarget,
+  hubQr,
   copied,
   locale,
   onCopy,
@@ -424,6 +552,10 @@ function RevealDialog({
 }: {
   state: RevealDialogState;
   qr: string | null;
+  /** the hub QR target: null hides the whole hub block (relay off, origin
+   *  unknown — the []-rule of relayQrTargets) */
+  hubQrTarget: string | null;
+  hubQr: string | null;
   copied: boolean;
   locale: string;
   onCopy: (text: string) => void;
@@ -496,6 +628,26 @@ function RevealDialog({
               )}
               <div className="hint">{t("access.qrHint")}</div>
             </div>
+            {/* the second QR: the same fresh one-time code through the hub's
+                public origin — hidden entirely while the relay is off or the
+                origin is unknown (hubQrTarget === null) */}
+            {hubQrTarget !== null && (
+              <div className="access-qr-row">
+                <div className="access-created-title">{t("access.hubQrTitle")}</div>
+                {hubQr !== null ? (
+                  <img
+                    className="access-qr"
+                    src={hubQr}
+                    alt={t("access.hubQrAlt")}
+                    width={QR_PX}
+                    height={QR_PX}
+                  />
+                ) : (
+                  <div className="access-qr access-qr-empty">{t("common.loading")}</div>
+                )}
+                <div className="hint">{t("access.hubQrHint")}</div>
+              </div>
+            )}
           </div>
         )}
       </div>

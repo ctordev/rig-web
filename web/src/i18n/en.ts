@@ -591,6 +591,17 @@ const en: Record<DictKeys, DictEntry> = {
   "access.revealHint": "The secret is shown again on every open — copy it if you need it.",
   "access.revealLegacy": "This device's secret cannot be recovered: the device was created before encrypted secret storage. Revoke it and create it again — the new secret appears at creation.",
 
+  // relay (GET /api/relay/status): the status chip on the «Доступ» card and
+  // the second provisioning QR — the hub leg of the relay-over-hub feature.
+  // Both QRs encode the SAME one-time provision code: the LAN one through
+  // the rig base URL, the hub one through the hub's public origin
+  "access.relayOn": "Relay: connected",
+  "access.relayDown": "Relay: not connected",
+  "access.relayOff": "Relay: off",
+  "access.hubQrTitle": "Via the hub (internet)",
+  "access.hubQrAlt": "QR code for kiosk provisioning via the hub",
+  "access.hubQrHint": "A second way to set up: the hub address — the kiosk works from any network. Both QR codes encode the same one-time code (10 minutes): use one of the two — after the first scan the code is used up",
+
   // -- settings tab (RIG_WEB_* section editor, GET/PUT /api/settings) -------
   // the server's own texts (locked_reason, the 400 error bodies) are English
   // and pass through untouched — they are documentation of the deployment
