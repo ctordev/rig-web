@@ -5,8 +5,11 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 import org.rigweb.kiosk.Prefs;
 import org.rigweb.kiosk.R;
@@ -40,7 +43,17 @@ import org.rigweb.kiosk.ui.strata.SpeedPanel;
  * The content may exceed the screen: the view computes its content height
  * (on size change and when the data SHAPE changes — slot/request/device
  * counts, at poll rate at most) and a touch drag adjusts scrollY clamped to
- * [0, contentH - viewH]. No Scroller, no ScrollView, no nested views.
+ * the zoom band [0, contentH - viewH / zoom]. No Scroller, no ScrollView,
+ * no nested views.
+ *
+ * Pinch zoom (user feature 2026-12-27: «увеличить масштаб, чтобы
+ * прочитать текст»): a two-finger spread/pinch scales the whole drawn
+ * content around the gesture focal point via a canvas transform in
+ * onDraw — the panels keep their cached layout coordinates and every
+ * text scales with the canvas. The zoom clamps to [1x, 4x]; a double
+ * tap resets to 1x. While zoomed the single-finger drag pans both axes
+ * (at 1x the pan range collapses, so the fitted view keeps the exact
+ * pre-zoom behaviour).
  */
 public class StrataMonitorView extends View implements Chrome {
 
@@ -345,10 +358,38 @@ public class StrataMonitorView extends View implements Chrome {
     // scroll state
     private float scrollY;
     private float lastTouchY;
+    private float lastTouchX;
     // drag flag (wave E E-1 R4): while a finger is down the ticker skips
     // the sysfs battery reads — a second-granular value aging by the
     // gesture length is harmless, the reads on the main thread are not.
     private boolean scrolling;
+
+    // pinch zoom state (user feature 2026-12-27): zoom is the canvas
+    // scale applied to the whole drawn content in onDraw; panX and
+    // scrollY are the content-space offsets of the viewport top-left,
+    // both clamped by clampPan for the current zoom. At 1x the panX
+    // range collapses to [0, 0] (the content width equals the viewport
+    // width), so the fitted view behaves exactly like before.
+    private float zoom = 1f;
+    private float panX;
+    /** A multi-finger episode owns the gesture (pinch scaling): the
+     *  single-finger pan stays suspended until every finger lifts, so a
+     *  stale drag anchor can never jump the content when a pinch ends. */
+    private boolean pinching;
+    /** Two stationary presses reset the zoom to 1x (the same detector
+     *  and tolerances as the dashboard quick panel: a drag or a scroll
+     *  never pairs — the movement cancels the press). */
+    private final DoubleTapDetector doubleTap;
+    private final ScaleGestureDetector scaleDetector;
+
+    /** Pinch-zoom bounds (user feature 2026-12-27): 1x is the fitted
+     *  layout (no transform), 4x the ceiling where the smallest face
+     *  stays comfortably readable. Pinned by StrataMonitorViewZoomTest. */
+    static final float ZOOM_MIN = 1f;
+    static final float ZOOM_MAX = 4f;
+    /** Double-tap window of the zoom reset: the same constant as the
+     *  dashboard quick panel (MonitorView), ViewConfiguration-style. */
+    private static final long DOUBLE_TAP_TIMEOUT_MS = 300L;
 
     // Chart glide ticker (web ticker.ts: the viewport edge rides WALL CLOCK,
     // not the data arrival). The kiosk polls at 1 s (2 s eco floor), so
@@ -444,6 +485,33 @@ public class StrataMonitorView extends View implements Chrome {
         pStroke.setAntiAlias(true);
         pArea.setAntiAlias(true);
         pText.setTextAlign(Paint.Align.LEFT);
+
+        // pinch zoom (user feature 2026-12-27): the scale detector rides
+        // every touch event (onTouchEvent feeds it first); the tap
+        // detector keeps the dashboard quick panel's contract — the
+        // device-calibrated touch slop is the tap tolerance, the second
+        // tap of the pair may land twice as far from the first, and a
+        // multi-finger press never counts (the view resets it on
+        // POINTER_DOWN, the same caller-side exclusion the dashboard's
+        // holds use).
+        ViewConfiguration vc = ViewConfiguration.get(context);
+        doubleTap = new DoubleTapDetector(DOUBLE_TAP_TIMEOUT_MS,
+                vc.getScaledTouchSlop(), vc.getScaledTouchSlop() * 2f);
+        scaleDetector = new ScaleGestureDetector(context,
+                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    @Override
+                    public boolean onScale(ScaleGestureDetector d) {
+                        applyPinch(d.getScaleFactor(),
+                                d.getFocusX(), d.getFocusY());
+                        // handled: the detector refreshes its span
+                        // baseline, so every callback carries an
+                        // INCREMENTAL factor. A clamped step must not
+                        // take the false path — the detector would keep
+                        // accumulating against the stale baseline and
+                        // the bound bite would lag a step behind.
+                        return true;
+                    }
+                });
 
         readStrings();
 
@@ -820,6 +888,9 @@ public class StrataMonitorView extends View implements Chrome {
     private void computeLayout(int w, int h) {
         viewW = w;
         viewH = h;
+        // a resize while zoomed must not strand panX past the new bound
+        // (the rotation contract: the zoom survives, the pan re-clamps)
+        panX = clampPan(panX, viewW, viewW, zoom);
         float u = Math.min(w / 1024f, h / 600f);
         if (u < 0.4f) {
             u = 0.4f;
@@ -1119,8 +1190,17 @@ public class StrataMonitorView extends View implements Chrome {
         // invalidates explicitly, and the scrollbar stays pinned to the
         // viewport because it is drawn after restore() (the MonitorView
         // pattern, MonitorView.java:1926-1961).
+        // Pinch zoom (user feature 2026-12-27) rides the same transform:
+        // scale first, then the pan in content px — a content point maps
+        // to screen = (content - pan) * zoom, so the panels keep their
+        // cached layout coordinates and every text scales with the canvas
+        // (allocation-light: two matrix ops, no re-layout, no re-bake —
+        // the view draws vectors directly, there are no baked layers).
+        // At 1x the scale is the identity and this reduces to the exact
+        // pre-zoom translate.
         canvas.save();
-        canvas.translate(0f, -scrollY);
+        canvas.scale(zoom, zoom);
+        canvas.translate(-panX, -scrollY);
         Snapshot s = snapshot;
         if (s == null) {
             // web: Card «Strata» + muted «ожидание данных…» — the Activity
@@ -1145,12 +1225,14 @@ public class StrataMonitorView extends View implements Chrome {
             return;
         }
         // Viewport culling (wave E E-1 R1): cards whose cached rect misses
-        // [scrollY, scrollY + viewH] are skipped wholesale — the drag path
-        // used to record the invisible 50-75 % of the content into the
-        // display list every frame. Culling never clips visible pixels: a
-        // block fully outside the band contributes nothing to it.
+        // [scrollY, scrollY + viewH / zoom] are skipped wholesale — the
+        // drag path used to record the invisible 50-75 % of the content
+        // into the display list every frame. Culling never clips visible
+        // pixels: a block fully outside the band contributes nothing to
+        // it. The band is the visible slice in CONTENT px: zooming in
+        // narrows it (viewH / zoom), so fewer cards draw while zoomed.
         float vTop = scrollY;
-        float vBot = scrollY + viewH;
+        float vBot = scrollY + viewH / zoom;
         if (instance.visible(vTop, vBot)) {
             instance.draw(canvas, s, theme);
         }
@@ -1512,10 +1594,12 @@ public class StrataMonitorView extends View implements Chrome {
      * Scroll clamp on content-shape change (was duplicated in computeContent
      * and computeEarlyContent; wave E E-1 R7). The translate-based scroll
      * needs no scrollTo: invalidate() keeps the old repaint-on-clamp without
-     * the framework's postInvalidateOnAnimation indirection.
+     * the framework's postInvalidateOnAnimation indirection. The band is
+     * the visible slice in content px (viewH / zoom): zooming in grows the
+     * scroll range, and a shape change re-clamps for the current zoom.
      */
     private void clampScroll() {
-        float max = Math.max(0f, contentH - viewH);
+        float max = Math.max(0f, contentH - viewH / zoom);
         if (scrollY > max) {
             scrollY = max;
             invalidate();
@@ -1523,22 +1607,123 @@ public class StrataMonitorView extends View implements Chrome {
     }
 
     private void drawScrollbar(Canvas canvas) {
-        float max = contentH - viewH;
+        // the indicator rides the visible band in content px (viewH /
+        // zoom): at 1x this is the exact pre-zoom indicator
+        float bandH = viewH / zoom;
+        float max = contentH - bandH;
         if (max <= 0f) {
             return;
         }
         float sbW = Math.max(2f, 3f * u);
         float sbX = viewW - sbW - 2f;
-        float indH = viewH * viewH / contentH;
+        float indH = viewH * bandH / contentH;
         float indY = (scrollY / max) * (viewH - indH);
         pFill.setColor(cScrollbar);
         Draw.roundRect(canvas, pFill, sbX, indY, sbX + sbW, indY + indH, sbW / 2f, sbW / 2f);
+    }
+
+    // ---------------------------------------------------------- pinch zoom
+
+    /**
+     * One pinch step (user feature 2026-12-27): the scale factor rides
+     * the gesture focal point — the content point under the fingers
+     * stays put while the canvas transform scales around it — and both
+     * pan axes re-clamp for the new zoom. A step at a bound (4x spread,
+     * 1x pinch-in) clamps back to the current zoom and changes nothing.
+     * Allocation-free; called at most once per touch event while a
+     * pinch is down.
+     */
+    private void applyPinch(float factor, float focusX, float focusY) {
+        float target = clampZoom(zoom * factor);
+        if (target == zoom) {
+            return;     // at a bound: the spread/pinch changes nothing
+        }
+        // focus compensation first (panForFocus), then the band clamp:
+        // the compensated pan may run past the bound at the new zoom
+        // (e.g. a focus near the edge while the content barely exceeds
+        // the viewport), and the clamp is the single source of truth
+        panX = clampPan(panForFocus(panX, zoom, target, focusX),
+                viewW, viewW, target);
+        scrollY = clampPan(panForFocus(scrollY, zoom, target, focusY),
+                viewH, contentH, target);
+        zoom = target;
+        invalidate();
+    }
+
+    /**
+     * The double-tap reset (user feature 2026-12-27): back to the
+     * fitted 1x. panX collapses to 0 (the 1x range is [0, 0]); the
+     * scroll position stays where the user left it, re-clamped for the
+     * full-height band. A no-op at 1x keeps the gesture from surprising
+     * a user who never zoomed.
+     */
+    private void resetZoom() {
+        if (zoom == ZOOM_MIN && panX == 0f) {
+            return;
+        }
+        zoom = ZOOM_MIN;
+        panX = 0f;
+        clampScroll();
+        invalidate();
+    }
+
+    /**
+     * The zoom clamped into [ZOOM_MIN, ZOOM_MAX]; NaN collapses to the
+     * fitted 1x (the bound the whole view assumes). Pure math, pinned by
+     * StrataMonitorViewZoomTest — the same pattern as ScrollClamp.
+     */
+    static float clampZoom(float zoom) {
+        if (Float.isNaN(zoom)) {
+            return ZOOM_MIN;
+        }
+        return zoom < ZOOM_MIN ? ZOOM_MIN : (zoom > ZOOM_MAX ? ZOOM_MAX : zoom);
+    }
+
+    /**
+     * The pan that keeps the content point under {@code focus} (view px)
+     * fixed across a scale change. The transform is screen = (content -
+     * pan) * zoom, so the content point under the focus is
+     * c = focus / zoomFrom + pan; requiring c to map back to focus at
+     * zoomTo gives pan' = pan + focus * (1/zoomFrom - 1/zoomTo). A
+     * spread (zoomTo > zoomFrom) grows the pan toward the focus side.
+     * Both zooms clamp defensively, so the helper stays total.
+     */
+    static float panForFocus(float pan, float zoomFrom, float zoomTo,
+                             float focus) {
+        float z0 = clampZoom(zoomFrom);
+        float z1 = clampZoom(zoomTo);
+        return pan + focus * (1f / z0 - 1f / z1);
+    }
+
+    /**
+     * The pan clamped into [0, max(0, content - viewport / zoom)]: the
+     * visible band is viewport / zoom content px wide, so zooming in
+     * grows the range (a zoomed-in page pans further) — and at 1x an
+     * axis whose content fits the viewport collapses to [0, 0] (the
+     * fitted view cannot pan: the exact pre-zoom behaviour). Mirrors
+     * ScrollClamp.clamp's regimes; pinned by StrataMonitorViewZoomTest.
+     */
+    static float clampPan(float pan, float viewport, float content,
+                          float zoom) {
+        if (pan <= 0f) {
+            return 0f;
+        }
+        float max = content - viewport / clampZoom(zoom);
+        if (max < 0f) {
+            return 0f;
+        }
+        return pan < max ? pan : max;
     }
 
     // --------------------------------------------------------------- touch
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
+        // the scale detector rides every event: while a multi-finger
+        // episode is down, onScale applies the zoom around the gesture
+        // focal point (applyPinch) — the single-finger pan below stays
+        // suspended for the episode (pinching)
+        scaleDetector.onTouchEvent(e);
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 // Idle-dim: a touch wakes the window from a dim/fade
@@ -1546,36 +1731,59 @@ public class StrataMonitorView extends View implements Chrome {
                 // activity the dashboard wake hook counts).
                 idleDim.touch();
                 scrolling = true;
+                pinching = false;
+                lastTouchX = e.getX();
                 lastTouchY = e.getY();
+                // a stationary single-finger press is a zoom-reset tap
+                // candidate; a drag or a scroll never pairs (the
+                // movement cancels the press)
+                doubleTap.down(e.getX(), e.getY());
                 if (getParent() != null) {
                     getParent().requestDisallowInterceptTouchEvent(true);
                 }
                 return true;
             case MotionEvent.ACTION_MOVE: {
+                // the multi-finger episode owns the gesture: the pinch
+                // scales, and the single-finger pan stays suspended
+                // until every finger lifts — a stale anchor must not
+                // jump the content when a pinch ends
+                if (pinching) {
+                    return true;
+                }
+                doubleTap.move(e.getX(), e.getY());
+                // drag deltas in screen px; the content moves 1:1 with
+                // the finger, so the pan steps ride 1/zoom content px
+                // per screen px (zoom 1x: the exact pre-zoom vertical
+                // scroll, the horizontal axis a no-op)
+                float dx = lastTouchX - e.getX();
                 float dy = lastTouchY - e.getY();
+                lastTouchX = e.getX();
                 lastTouchY = e.getY();
-                float max = Math.max(0f, contentH - viewH);
-                if (max > 0f) {
-                    float next = scrollY + dy;
-                    if (next < 0f) {
-                        next = 0f;
-                    } else if (next > max) {
-                        next = max;
-                    }
-                    if (next != scrollY) {
-                        // exact float compare is safe here: both sides are
-                        // arithmetic of the same running value (wave E R7)
-                        scrollY = next;
-                        // explicit invalidate (wave E E-1 R2): the old
-                        // scrollTo hid a postInvalidateOnAnimation inside
-                        // the framework and quantised the offset to int
-                        invalidate();
-                    }
+                float inv = 1f / zoom;
+                float nextX = clampPan(panX + dx * inv, viewW, viewW, zoom);
+                float nextY = clampPan(scrollY + dy * inv, viewH, contentH,
+                        zoom);
+                if (nextX != panX || nextY != scrollY) {
+                    // exact float compare is safe here: both sides are
+                    // arithmetic of the same running value (wave E R7)
+                    panX = nextX;
+                    scrollY = nextY;
+                    // explicit invalidate (wave E E-1 R2): the old
+                    // scrollTo hid a postInvalidateOnAnimation inside
+                    // the framework and quantised the offset to int
+                    invalidate();
                 }
                 return true;
             }
             case MotionEvent.ACTION_POINTER_DOWN:
-                // secondary finger: ignore, it must not corrupt lastTouchY
+                // the pinch owns the gesture from here on: a multi-finger
+                // press never counts towards the double tap (the same
+                // caller-side exclusion the dashboard's holds use —
+                // DoubleTapDetector leaves the multi-finger bookkeeping
+                // to its caller), and the single-finger pan stays
+                // suspended until UP/CANCEL
+                pinching = true;
+                doubleTap.reset();
                 return true;
             case MotionEvent.ACTION_POINTER_UP:
                 // the primary lift ends the drag; a secondary lift does not
@@ -1586,6 +1794,18 @@ public class StrataMonitorView extends View implements Chrome {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 scrolling = false;
+                pinching = false;
+                if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                    // two stationary presses within the window reset the
+                    // zoom to 1x (a drag never pairs: the movement
+                    // cancelled the press above)
+                    if (doubleTap.up(SystemClock.uptimeMillis(),
+                            e.getX(), e.getY())) {
+                        resetZoom();
+                    }
+                } else {
+                    doubleTap.reset();
+                }
                 return true;
             default:
                 return super.onTouchEvent(e);
