@@ -91,6 +91,12 @@ public final class CpuPanel {
      * line. The per-core grid, the temperature frame and the load chart were
      * removed; the speed card is the main block.
      *
+     * <p>K28 (user bug 2026-12-27): every column pair is separated by
+     * ONE gap rhythm — max(5, 8·u) — instead of the old three-tier
+     * side/mid/tight scheme; the unified gap equals the old tight, so
+     * the icon and the current column do not move and only the
+     * main-strip gaps shrink.
+     *
      * The current column is conditional (user request 2026-12-23): when
      * {@code batCurrent} is false no current text is drawn and its width
      * (plus the gap before it) is not reserved, so the load bar grows into
@@ -132,31 +138,36 @@ public final class CpuPanel {
         // the inner edge and read as glued to the card border)
         authChipShown = authShown;
         authIconS = Math.max(10f, 13f * u);
-        float side = Math.max(6f, 10f * u);
-        float mid = Math.max(10f, 16f * u);
-        float tight = Math.max(5f, 8f * u);
+        // K28 (user bug 2026-12-27: the ЦП strip read as unevenly
+        // spaced): ONE gap rhythm for the whole strip. The old
+        // three-tier scheme (side max(6, 10u) / mid max(10, 16u) /
+        // tight max(5, 8u)) alternated wide and narrow gaps between
+        // the blocks; 8u equals the old tight, so the icon and the
+        // current column keep their exact positions (the K25 inset
+        // fix stands) while the main-strip gaps shrink.
+        float gap = Math.max(5f, 8f * u);
         tempBarW = Math.max(50f, 70f * u);
         batBarW = Math.max(30f, 44f * u);
         batBoltS = Math.max(10f, 12f * u);
         cpuBarY = cpuY + (cpuH - barH) / 2f;
-        float x = cpuX + innerPad + cpuLabelW + side;
+        float x = cpuX + innerPad + cpuLabelW + gap;
         cpuBarX = x;
         // the load bar flexes between the label and the fixed right groups;
         // the current column (gap + text) only counts while it is drawn
         // and the auth chip column (gap + icon + trailing gap) only while
         // the chip shows (K22 B, icon-only since K25)
-        float fixedRight = cpuValW + side + mid + tempBarW + side + tempValW
-                + mid + batBoltS + side + batBarW + side + batValW
-                + (batCurrent ? tight + batCurW : 0f)
-                + (authChipShown ? tight + authIconS + tight : 0f);
+        float fixedRight = cpuValW + gap + gap + tempBarW + gap + tempValW
+                + gap + batBoltS + gap + batBarW + gap + batValW
+                + (batCurrent ? gap + batCurW : 0f)
+                + (authChipShown ? gap + authIconS + gap : 0f);
         cpuBarW = Math.max(30f, (cpuX + cpuW - innerPad) - x - fixedRight);
-        cpuValX = cpuBarX + cpuBarW + side;
-        tempBarX = cpuValX + cpuValW + mid;
-        tempValX = tempBarX + tempBarW + side;
-        batBoltX = tempValX + tempValW + mid;
-        batBarX = batBoltX + batBoltS + side;
-        batValX = batBarX + batBarW + side;
-        batCurX = batValX + batValW + tight;
+        cpuValX = cpuBarX + cpuBarW + gap;
+        tempBarX = cpuValX + cpuValW + gap;
+        tempValX = tempBarX + tempBarW + gap;
+        batBoltX = tempValX + tempValW + gap;
+        batBarX = batBoltX + batBoltS + gap;
+        batValX = batBarX + batBarW + gap;
+        batCurX = batValX + batValW + gap;
         if (authChipShown) {
             // icon-only chip (K25), right-anchored with a trailing gap
             // (user bug 2026-12-27: the icon ended exactly at the card's
@@ -165,9 +176,11 @@ public final class CpuPanel {
             // load-bar clamp can never push the icon outside the card
             // (when it clamps, the battery-current text may crowd the
             // icon — the pre-existing clamp trade-off); the icon's right
-            // edge sits `tight` inside the inner edge, the centre rides
-            // the strip's centre line.
-            float iconX = (cpuX + cpuW - innerPad) - tight - authIconS;
+            // edge sits one strip gap inside the inner edge, the centre
+            // rides the strip's centre line. Since K28 that gap is the
+            // same single constant every column uses — and it equals
+            // the old tight, so the icon keeps its exact K25 position.
+            float iconX = (cpuX + cpuW - innerPad) - gap - authIconS;
             authIconCx = iconX + authIconS / 2f;
             authChipCy = cpuY + cpuH / 2f;
         }
@@ -193,6 +206,48 @@ public final class CpuPanel {
     /** Chip icon size (the strip rhythm: max(10, 13u)). */
     public float authIconS() {
         return authIconS;
+    }
+
+    // ------------------------------------------------ test pins (K28)
+    // Package-private column views for CpuPanelGeometryTest (same
+    // package): the geometry test pins the unified-gap scheme with
+    // these. Production code never reads them — draw() uses the
+    // fields directly.
+
+    float cpuBarX() {
+        return cpuBarX;
+    }
+
+    float cpuBarW() {
+        return cpuBarW;
+    }
+
+    float cpuValX() {
+        return cpuValX;
+    }
+
+    float tempBarX() {
+        return tempBarX;
+    }
+
+    float tempValX() {
+        return tempValX;
+    }
+
+    float batBoltX() {
+        return batBoltX;
+    }
+
+    float batBarX() {
+        return batBarX;
+    }
+
+    float batValX() {
+        return batValX;
+    }
+
+    float batCurX() {
+        return batCurX;
     }
 
     public void draw(Canvas canvas, PanelCtx ctx, Snapshot s, double load) {
