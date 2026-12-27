@@ -31,12 +31,18 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The head (request line + headers) may not exceed this many bytes; a
 /// client sending more is dropped without a response.
 pub const MAX_HEAD_BYTES: usize = 64 * 1024;
+
+/// Slowloris guard for the body read: an IDLE timeout BETWEEN reads, not a
+/// total budget — a slow but steady client is legitimate; only a peer that
+/// goes silent mid-body is dropped (kiosk polls are short-lived, so the
+/// philosophy matches the tunnel's `hello_timeout`).
+const BODY_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The headers forwarded from the kiosk request into the tunnel frame
 /// (lowercased names; plan §5.4 step 5).
@@ -57,9 +63,15 @@ pub struct KioskCtx {
     pub rate: Arc<RateLimiter>,
 }
 
+/// Mirror of the server's `RATE_MAX_TRACKED_IPS` (server/auth.py): past
+/// this many tracked keys the limiter evicts — stale-window entries first,
+/// then arbitrary ones (see `RateLimiter::allow`).
+const RATE_MAX_TRACKED: usize = 4096;
+
 /// Fixed one-minute-window per-IP rate limiter (plan §5.2: RATE_PER_MIN).
 /// The window resets when the minute changes; the map is keyed by the TCP
-/// peer IP — bounded by the number of distinct kiosk addresses in practice.
+/// peer IP and bounded by construction (`RATE_MAX_TRACKED`): an attacker
+/// rotating source addresses cannot grow it until MemoryMax.
 pub struct RateLimiter {
     limit: usize,
     state: Mutex<std::collections::HashMap<String, (u64, usize)>>,
@@ -85,11 +97,59 @@ impl RateLimiter {
             entry.0 = minute;
             entry.1 = 0;
         }
-        if entry.1 >= self.limit {
-            return false;
+        let allowed = entry.1 < self.limit;
+        if allowed {
+            entry.1 += 1;
         }
-        entry.1 += 1;
-        true
+        // Bound the map after every update (mirror of the server's
+        // _evict_failures_locked). Stage 1 drops the entries whose window
+        // moved on — they would be reset on their next request anyway, so
+        // dropping them is safe. Stage 2 (still over the cap) drops
+        // arbitrary entries: a HashMap has no insertion order, so under a
+        // flood of more than RATE_MAX_TRACKED distinct keys within one
+        // minute the eviction is arbitrary — the same residual risk the
+        // server accepts (a per-IP limit is pointless against such a pool
+        // anyway).
+        if state.len() > RATE_MAX_TRACKED {
+            state.retain(|_, (entry_minute, _)| *entry_minute == minute);
+            while state.len() > RATE_MAX_TRACKED {
+                if let Some(key) = state.keys().next().cloned() {
+                    state.remove(&key);
+                } else {
+                    break;
+                }
+            }
+        }
+        allowed
+    }
+}
+
+#[cfg(test)]
+impl RateLimiter {
+    /// Test seam: how many keys the map tracks right now.
+    fn tracked_len(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
+    /// Test seam: seed one entry with an explicit minute and hit count
+    /// (production `allow` always stamps the current minute).
+    fn seed(&self, key: &str, minute: u64, hits: usize) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.to_string(), (minute, hits));
+    }
+
+    /// Test seam: the tracked entry of `key`, if any.
+    fn tracked(&self, key: &str) -> Option<(u64, usize)> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .copied()
     }
 }
 
@@ -227,7 +287,7 @@ where
     };
     eprintln!(
         "kiosk: {} {} peer={}",
-        parsed.method,
+        method_for_log(&parsed.method),
         sanitize_for_log(&raw_path),
         peer_ip
     );
@@ -324,7 +384,18 @@ where
     }
     while body.len() < content_length {
         let mut chunk = [0u8; 8192];
-        let n = match stream.read(&mut chunk).await {
+        // the bound applies per read (idle between reads), not to the whole
+        // body: a slow but steady client keeps flowing
+        let read =
+            match tokio::time::timeout(BODY_READ_IDLE_TIMEOUT, stream.read(&mut chunk)).await {
+                Ok(read) => read,
+                Err(_elapsed) => {
+                    // slowloris guard: one line per connection, then drop
+                    eprintln!("kiosk: body read from {peer} timed out, dropping the connection");
+                    return;
+                }
+            };
+        let n = match read {
             Ok(0) => break, // the client vanished mid-body
             Ok(n) => n,
             Err(_) => {
@@ -422,6 +493,15 @@ fn sanitize_for_log(path: &str) -> String {
         .collect()
 }
 
+/// The request method as it reaches the log: the same sanitization as the
+/// path plus a clip. The method is the raw token up to the first space of
+/// the request line — pre-auth it can carry up to MAX_HEAD_BYTES of
+/// control characters; methods are short, so 16 characters is generous.
+fn method_for_log(method: &str) -> String {
+    const MAX_LOG_LEN: usize = 16;
+    sanitize_for_log(method).chars().take(MAX_LOG_LEN).collect()
+}
+
 /// The value of the first header with this (lowercased) name.
 fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
@@ -508,4 +588,68 @@ where
         body.as_bytes(),
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{method_for_log, RateLimiter, RATE_MAX_TRACKED};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// The same minute `RateLimiter::allow` stamps.
+    fn current_minute() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() / 60)
+            .unwrap_or(0)
+    }
+
+    /// Mirror of the server's `test_failure_dict_stays_bounded`: the
+    /// tracked map cannot grow without limit — the stale-window entries
+    /// are evicted, the current ones survive.
+    #[test]
+    fn rate_limiter_map_stays_bounded() {
+        let limiter = RateLimiter::new(5);
+        let minute = current_minute();
+        // more stale entries than the cap (the previous minute)
+        for i in 0..RATE_MAX_TRACKED + 8 {
+            limiter.seed(&format!("stale::{i}"), minute.saturating_sub(1), 0);
+        }
+        // a few current entries
+        for i in 0..3 {
+            limiter.seed(&format!("live::{i}"), minute, 2);
+        }
+        assert_eq!(limiter.tracked_len(), RATE_MAX_TRACKED + 11);
+
+        // counting one current key triggers the eviction after the update
+        assert!(limiter.allow("live::0"));
+
+        // bounded: the stale entries are gone, the current ones survived
+        assert!(limiter.tracked_len() <= RATE_MAX_TRACKED + 1);
+        assert_eq!(limiter.tracked_len(), 3);
+        for i in 0..RATE_MAX_TRACKED + 8 {
+            assert!(limiter.tracked(&format!("stale::{i}")).is_none());
+        }
+        for i in 0..3 {
+            let hits = if i == 0 { 3 } else { 2 }; // live::0 just counted
+            assert_eq!(
+                limiter.tracked(&format!("live::{i}")),
+                Some((minute, hits))
+            );
+        }
+        // the limiter still works after the eviction: a fresh key counts
+        assert!(limiter.allow("fresh::0"));
+        assert_eq!(limiter.tracked("fresh::0"), Some((minute, 1)));
+    }
+
+    /// The request method reaches the log sanitized and clipped — the
+    /// pre-auth token can carry up to MAX_HEAD_BYTES of control characters.
+    #[test]
+    fn method_for_log_sanitizes_and_clips() {
+        assert_eq!(method_for_log("POST"), "POST");
+        // control characters never reach the log raw
+        assert_eq!(method_for_log("PO\nST"), "PO?ST");
+        // a pathological method is clipped to the cap
+        assert_eq!(method_for_log(&"P".repeat(100)), "P".repeat(16));
+        assert_eq!(method_for_log(""), "");
+    }
 }

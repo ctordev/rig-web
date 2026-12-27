@@ -341,9 +341,13 @@ const RIG_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Send one message to the rig and flush it, bounded by `timeout`.
 /// `Err(())` on a write error OR on bound expiry — both mean the tunnel is
 /// dead: the callers break out of the connection loop and take the drain
-/// path, never leaving a write hanging inside a `select!` branch.
+/// path, never leaving a write hanging inside a `select!` branch. `peer`
+/// is logged when the bound expires: the zombie-rig death mode is the one
+/// operators need to see, the exit line alone cannot tell it apart from a
+/// clean EOF.
 async fn send_bounded<S>(
     ws: &mut WebSocketStream<S>,
+    peer: &str,
     message: Message,
     timeout: Duration,
 ) -> Result<(), ()>
@@ -358,8 +362,16 @@ where
         },
     )
     .await;
-    // write error or bound expiry: the same verdict for the loop
-    outcome.unwrap_or(Err(()))
+    match outcome {
+        Ok(Ok(())) => Ok(()),
+        // write errors stay silent: the old code never logged them either,
+        // and the verdict for the loop is the same
+        Ok(Err(())) => Err(()),
+        Err(_elapsed) => {
+            eprintln!("tunnel: write to {peer} timed out, closing the tunnel");
+            Err(())
+        }
+    }
 }
 
 /// Send a close frame and flush it out; errors are ignored (the peer is
@@ -369,7 +381,7 @@ where
 /// (the stale-timeout branch relies on this call returning). The bounds are
 /// the ones tokio-tungstenite's Sink/Stream impls require of the inner
 /// stream.
-async fn send_close<S>(ws: &mut WebSocketStream<S>, code: u16, reason: &str)
+async fn send_close<S>(ws: &mut WebSocketStream<S>, peer: &str, code: u16, reason: &str)
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -379,7 +391,25 @@ where
         // reason (the close path is cold, the allocation is irrelevant)
         reason: Cow::Owned(reason.to_string()),
     }));
-    let _ = send_bounded(ws, frame, RIG_WRITE_TIMEOUT).await;
+    let _ = send_bounded(ws, peer, frame, RIG_WRITE_TIMEOUT).await;
+}
+
+/// The log shape of one received message: variant + size only, never
+/// content. The frame cap is ~10.7 MiB and the peer is unauthenticated
+/// before hello, so Debug-printing a frame would amplify attacker bytes
+/// into the hub's log (Binary prints ~4x its size); plan §5.6 forbids
+/// bodies in logs.
+fn frame_shape(msg: &Message) -> String {
+    match msg {
+        Message::Text(text) => format!("Text ({} bytes)", text.len()),
+        Message::Binary(data) => format!("Binary ({} bytes)", data.len()),
+        Message::Ping(_) => "Ping".to_string(),
+        Message::Pong(_) => "Pong".to_string(),
+        Message::Close(_) => "Close".to_string(),
+        // tungstenite never yields this variant while reading messages;
+        // logged honestly if it ever reaches a read path
+        Message::Frame(_) => "Frame".to_string(),
+    }
 }
 
 /// Everything the connection task needs from the configuration.
@@ -403,6 +433,9 @@ pub async fn handle_connection(
     config: TunnelLegConfig,
     peer: std::net::SocketAddr,
 ) {
+    // the send helpers take the peer as a string for their log line
+    // (SocketAddr formats the same as every other tunnel log line)
+    let peer_str = peer.to_string();
     let ws_config = WebSocketConfig {
         // BOTH limits must move together (plan §5.3): a `res` frame at the
         // cap has to fit, or the tunnel tears down on every large response.
@@ -427,8 +460,11 @@ pub async fn handle_connection(
     let first = match tokio::time::timeout(config.limits.hello_timeout, ws.next()).await {
         Ok(Some(Ok(Message::Text(text)))) => text,
         Ok(Some(Ok(other))) => {
-            eprintln!("tunnel: closing {peer}: the first frame must be hello, got {other:?}");
-            send_close(&mut ws, 4400, "the first frame must be hello").await;
+            eprintln!(
+                "tunnel: closing {peer}: the first frame must be hello, got {}",
+                frame_shape(&other)
+            );
+            send_close(&mut ws, &peer_str, 4400, "the first frame must be hello").await;
             return;
         }
         Ok(Some(Err(e))) => {
@@ -441,27 +477,34 @@ pub async fn handle_connection(
         }
         Err(_elapsed) => {
             eprintln!("tunnel: {peer} sent no hello within the timeout");
-            send_close(&mut ws, 4400, "hello timeout").await;
+            send_close(&mut ws, &peer_str, 4400, "hello timeout").await;
             return;
         }
     };
     let hello = match parse_frame(&first) {
         Ok(Frame::Hello(hello)) => hello,
         Ok(other) => {
-            eprintln!("tunnel: closing {peer}: expected hello, got {other:?}");
-            send_close(&mut ws, 4400, "the first frame must be hello").await;
+            // only the variant NAME reaches the log: the Debug format of a
+            // frame would print the whole base64 body (up to the frame cap)
+            let variant = match other {
+                Frame::Req(_) => "req",
+                Frame::Res(_) => "res",
+                Frame::Hello(_) => "hello",
+            };
+            eprintln!("tunnel: closing {peer}: expected hello, got {variant}");
+            send_close(&mut ws, &peer_str, 4400, "the first frame must be hello").await;
             return;
         }
         Err(e) => {
             eprintln!("tunnel: closing {peer}: malformed hello: {e}");
-            send_close(&mut ws, 4400, "the first frame must be hello").await;
+            send_close(&mut ws, &peer_str, 4400, "the first frame must be hello").await;
             return;
         }
     };
     // constant-time comparison (the Rust mirror of hmac.compare_digest)
     if !constant_time_eq(hello.token.as_bytes(), config.tunnel_token.as_bytes()) {
         eprintln!("tunnel: closing {peer}: invalid tunnel token");
-        send_close(&mut ws, 4401, "invalid token").await;
+        send_close(&mut ws, &peer_str, 4401, "invalid token").await;
         return;
     }
 
@@ -504,17 +547,17 @@ pub async fn handle_connection(
                             }
                             Ok(Frame::Hello(_)) => {
                                 eprintln!("tunnel: closing {peer}: hello is not the first frame");
-                                send_close(&mut ws, 4400, "hello is not the first frame").await;
+                                send_close(&mut ws, &peer_str, 4400, "hello is not the first frame").await;
                                 break;
                             }
                             Ok(Frame::Req(_)) => {
                                 eprintln!("tunnel: closing {peer}: the rig must not send req");
-                                send_close(&mut ws, 4400, "the rig must not send req").await;
+                                send_close(&mut ws, &peer_str, 4400, "the rig must not send req").await;
                                 break;
                             }
                             Err(e) => {
                                 eprintln!("tunnel: closing {peer}: protocol violation: {e}");
-                                send_close(&mut ws, 4400, "protocol violation").await;
+                                send_close(&mut ws, &peer_str, 4400, "protocol violation").await;
                                 break;
                             }
                         }
@@ -525,7 +568,7 @@ pub async fn handle_connection(
                         // answer explicitly: a queued Pong would only go out
                         // on the next write/flush (plan §5.3 keepalive note);
                         // the bound keeps a zombie rig from stalling the loop
-                        if send_bounded(&mut ws, Message::Pong(payload), RIG_WRITE_TIMEOUT)
+                        if send_bounded(&mut ws, &peer_str, Message::Pong(payload), RIG_WRITE_TIMEOUT)
                             .await
                             .is_err()
                         {
@@ -541,8 +584,11 @@ pub async fn handle_connection(
                         break;
                     }
                     Some(Ok(other)) => {
-                        eprintln!("tunnel: closing {peer}: text frames only, got {other:?}");
-                        send_close(&mut ws, 4400, "text frames only").await;
+                        eprintln!(
+                            "tunnel: closing {peer}: text frames only, got {}",
+                            frame_shape(&other)
+                        );
+                        send_close(&mut ws, &peer_str, 4400, "text frames only").await;
                         break;
                     }
                     Some(Err(e)) => {
@@ -572,6 +618,7 @@ pub async fn handle_connection(
                         // (a full send buffer would hang this branch forever)
                         if send_bounded(
                             &mut ws,
+                            &peer_str,
                             Message::Text(to_text(&frame)),
                             RIG_WRITE_TIMEOUT,
                         )
@@ -588,12 +635,12 @@ pub async fn handle_connection(
             }
             _ = &mut replaced => {
                 eprintln!("tunnel: replaced by a newer tunnel, closing {peer} with 4409");
-                send_close(&mut ws, 4409, "replaced").await;
+                send_close(&mut ws, &peer_str, 4409, "replaced").await;
                 break;
             }
             _ = ping_ticker.tick() => {
                 // the bound keeps a zombie rig from stalling the loop
-                if send_bounded(&mut ws, Message::Ping(Vec::new()), RIG_WRITE_TIMEOUT)
+                if send_bounded(&mut ws, &peer_str, Message::Ping(Vec::new()), RIG_WRITE_TIMEOUT)
                     .await
                     .is_err()
                 {
@@ -602,7 +649,7 @@ pub async fn handle_connection(
             }
             _ = &mut stale_sleep => {
                 eprintln!("tunnel: stale from {peer} (no frames within the timeout), closing");
-                send_close(&mut ws, 4400, "keepalive timeout").await;
+                send_close(&mut ws, &peer_str, 4400, "keepalive timeout").await;
                 break;
             }
         }
@@ -772,7 +819,12 @@ mod tests {
         // the stalled socket would hang the test instead of failing it
         let outcome = tokio::time::timeout(
             Duration::from_secs(2),
-            send_bounded(&mut ws, Message::Ping(Vec::new()), Duration::from_millis(50)),
+            send_bounded(
+                &mut ws,
+                "mock-peer",
+                Message::Ping(Vec::new()),
+                Duration::from_millis(50),
+            ),
         )
         .await;
         match outcome {
@@ -788,7 +840,12 @@ mod tests {
         let mut ws = ws_over(StallAfterBudget::new(vec![], usize::MAX)).await;
         let _ = tokio::time::timeout(
             Duration::from_secs(2),
-            send_bounded(&mut ws, Message::Ping(Vec::new()), Duration::from_secs(5)),
+            send_bounded(
+                &mut ws,
+                "mock-peer",
+                Message::Ping(Vec::new()),
+                Duration::from_secs(5),
+            ),
         )
         .await
         .expect("the write must not hang")

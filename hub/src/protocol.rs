@@ -65,10 +65,26 @@ impl fmt::Display for FrameError {
         match self {
             FrameError::NotJson => write!(f, "the frame is not valid JSON"),
             FrameError::MissingType => write!(f, "the frame has no \"t\" field"),
-            FrameError::UnknownType(t) => write!(f, "unknown frame type {t:?}"),
+            // clipped in Display only — the enum keeps the full value (the
+            // `t` field comes from an unauthenticated peer and the tunnel
+            // leg logs parse errors before hello; one huge value must not
+            // become one huge log line)
+            FrameError::UnknownType(t) => write!(f, "unknown frame type {:?}", clip_for_log(t)),
             FrameError::Malformed(why) => write!(f, "malformed frame: {why}"),
         }
     }
+}
+
+/// Clip a peer-supplied value for a log line: at most 64 characters,
+/// longer values get a `...` suffix. Character-based, not byte-based, so
+/// the result is always a valid UTF-8 prefix.
+fn clip_for_log(value: &str) -> String {
+    const MAX_CHARS: usize = 64;
+    if value.chars().count() <= MAX_CHARS {
+        return value.to_string();
+    }
+    let head: String = value.chars().take(MAX_CHARS).collect();
+    format!("{head}...")
 }
 
 /// Parse one text frame. Non-JSON or a missing/unknown `t` is an error — the

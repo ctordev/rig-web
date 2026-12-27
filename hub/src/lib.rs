@@ -22,6 +22,7 @@ pub use tunnel::Limits;
 use std::fs;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_native_tls::TlsAcceptor;
 
@@ -125,6 +126,14 @@ fn read_pem(path: &std::path::Path, var: &str) -> std::io::Result<Vec<u8>> {
         .map_err(|e| invalid_input(&format!("{var}: cannot read {}: {e}", path.display())))
 }
 
+/// Slowloris guards for the connection front door — the same philosophy as
+/// the tunnel's `hello_timeout`: a peer that never completes the TLS
+/// handshake or never delivers the head would pin a connection task, its
+/// TLS buffers and its fd forever. Generous limits — legitimate rig/kiosk
+/// connections finish both steps far faster; only silent peers hit them.
+const TLS_ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
+const HEAD_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// One connection: TLS accept, head peek, leg routing.
 async fn handle_connection(
     tcp: TcpStream,
@@ -137,21 +146,32 @@ async fn handle_connection(
     frame_cap: usize,
     max_response_bytes: usize,
 ) {
-    let stream = match acceptor.accept(tcp).await {
-        Ok(stream) => stream,
-        Err(e) => {
+    let stream = match tokio::time::timeout(TLS_ACCEPT_TIMEOUT, acceptor.accept(tcp)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(e)) => {
             // most of these are scanners probing the port — one line, no
             // panic, the hub keeps serving
             eprintln!("rig-web-hub: TLS handshake failed from {peer}: {e}");
             return;
         }
+        Err(_elapsed) => {
+            // slowloris guard: one line per connection (the task ends here),
+            // then the connection is dropped
+            eprintln!("rig-web-hub: TLS handshake from {peer} timed out, dropping the connection");
+            return;
+        }
     };
     let mut stream = stream;
-    let head = match kiosk::peek_head(&mut stream).await {
-        Ok(Some(head)) => head,
-        Ok(None) => return, // EOF or an oversized head before the terminator
-        Err(e) => {
+    let head = match tokio::time::timeout(HEAD_READ_TIMEOUT, kiosk::peek_head(&mut stream)).await {
+        Ok(Ok(Some(head))) => head,
+        Ok(Ok(None)) => return, // EOF or an oversized head before the terminator
+        Ok(Err(e)) => {
             eprintln!("rig-web-hub: head read failed from {peer}: {e}");
+            return;
+        }
+        Err(_elapsed) => {
+            // slowloris guard: one line per connection, then drop
+            eprintln!("rig-web-hub: head read from {peer} timed out, dropping the connection");
             return;
         }
     };
