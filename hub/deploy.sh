@@ -122,10 +122,13 @@ if [ "${#SSH_ARGV[@]}" -gt 0 ]; then
   _rsync_ssh_cmd+=" $(printf '%q ' "${SSH_ARGV[@]}")"
 fi
 
-# DELIBERATE MIRROR: _sh_quote/_ssh_bash_stdin/_ssh_bash below, _need and the
-# SSH_OPTS guards duplicate the same blocks in deploy/deploy.sh on purpose —
-# the two deploy scripts stay standalone (consolidation is deferred work).
-# Change both sides together.
+# DELIBERATE MIRROR: _sh_quote/_ssh_bash_stdin/_ssh_bash below, _sed_escape,
+# _need and the SSH_OPTS guards duplicate the same blocks in deploy/deploy.sh
+# on purpose — the two deploy scripts stay standalone (consolidation is
+# deferred work). Change both sides together. "Both sides" means the same
+# behaviour, NOT identical bodies: _sed_escape exists in two different sed
+# forms whose results are identical for every escapable character (backslash,
+# |, &) — keep that equivalence when editing either side.
 _sh_quote() { printf '%q' "$1"; }
 
 # Run a bash script on the VPS, passing the values as positional parameters:
@@ -278,6 +281,22 @@ _set_conf_value() {
 _ensure_tokens() {
   local conf=${HUB_DEPLOY_CONF-$HERE/deploy.conf}
   local generated=0
+  # Fail BEFORE generating anything: a conf path that exists but is not a
+  # regular file (e.g. /dev/null) would silently swallow the generated
+  # tokens — every hub deploy would then hand the VPS new tokens while the
+  # rig keeps calling with the old ones, breaking the tunnel after every
+  # deploy. The check only applies when a token is actually missing: with
+  # both tokens from the environment nothing is generated, and
+  # HUB_DEPLOY_CONF=/dev/null stays the documented way to disable the
+  # file. A MISSING conf is fine — it is created from deploy.conf.example
+  # below. The early return also skips the chmod below on such a path.
+  if [ -z "$RIGWEB_HUB_TUNNEL_TOKEN" ] || [ -z "$RIGWEB_HUB_KIOSK_TOKEN" ]; then
+    if [ -e "$conf" ] && [ ! -f "$conf" ]; then
+      echo "FAIL: $conf exists but is not a regular file — the tokens about to be generated would be lost" >&2
+      echo "FAIL: point HUB_DEPLOY_CONF at a regular file (or remove the path to create it from deploy.conf.example), or export both tokens" >&2
+      return 1
+    fi
+  fi
   if [ -z "$RIGWEB_HUB_TUNNEL_TOKEN" ]; then
     RIGWEB_HUB_TUNNEL_TOKEN=$(openssl rand -hex 32)
     generated=1

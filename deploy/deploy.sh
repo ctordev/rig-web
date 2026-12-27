@@ -111,10 +111,13 @@ if [ "${#SSH_ARGV[@]}" -gt 0 ]; then
   _rsync_ssh_cmd+=" $(printf '%q ' "${SSH_ARGV[@]}")"
 fi
 
-# DELIBERATE MIRROR: _sh_quote/_ssh_bash_stdin/_ssh_bash below, _need and the
-# SSH_OPTS guards duplicate the same blocks in hub/deploy.sh on purpose — the
-# two deploy scripts stay standalone (consolidation is deferred work). Change
-# both sides together.
+# DELIBERATE MIRROR: _sh_quote/_ssh_bash_stdin/_ssh_bash below, _sed_escape,
+# _need and the SSH_OPTS guards duplicate the same blocks in hub/deploy.sh on
+# purpose — the two deploy scripts stay standalone (consolidation is deferred
+# work). Change both sides together. "Both sides" means the same behaviour,
+# NOT identical bodies: _sed_escape exists in two different sed forms whose
+# results are identical for every escapable character (backslash, |, &) —
+# keep that equivalence when editing either side.
 #
 # bash-specific quoting: printf %q is a bash builtin and the shebang above
 # guarantees bash; the remote side receives the already-quoted string via
@@ -375,16 +378,20 @@ curl "${args[@]}" "$url"
 ' "$RIG_WEB_PORT"
 }
 
-# Print the build identity of the app answering on the rig port:
-# match / missing / mismatch:<repr> / invalid / unreachable. A live process
-# from the right directory is not enough: it may still run the old code.
-_remote_build_probe() {
-  local state probe
-  if ! state=$(_remote_state_curl); then
-    printf 'unreachable\n'
-    return 0
-  fi
-  probe=$(printf '%s' "$state" | python3 -c '
+# The build-identity probe: reads the /api/state JSON on stdin and prints
+# match / missing / mismatch:<repr> / invalid. ONE copy of the logic for
+# both call sites (_remote_build_probe below and the health-check loop);
+# the interpreter choice and the invalid fallback live here too, so a fix
+# to the logic can never leave one of the two sites behind.
+# LOCAL_PY is assigned here (the project venv interpreter) and preferred
+# when it runs; the system python3 is the fallback when the venv is not
+# there (fresh checkout, guard tests) — the probe body is stdlib-only, so
+# either interpreter produces the same answer.
+LOCAL_PY=$HERE/server/.venv/bin/python
+_build_probe() {
+  local py=python3
+  [ -x "${LOCAL_PY:-}" ] && py=$LOCAL_PY
+  "$py" -c '
 import json
 import sys
 
@@ -402,8 +409,21 @@ elif data.get("build") == expected:
     print("match")
 else:
     print("mismatch:" + repr(data.get("build")))
-' "$RIG_WEB_BUILD") || probe=invalid
-  printf '%s\n' "$probe"
+' "$RIG_WEB_BUILD" || printf "invalid\n"
+}
+
+# Print the build identity of the app answering on the rig port:
+# match / missing / mismatch:<repr> / invalid / unreachable. A live process
+# from the right directory is not enough: it may still run the old code.
+# Thin wrapper: fetch the state, report unreachable when the rig does not
+# answer, otherwise pipe the state through _build_probe.
+_remote_build_probe() {
+  local state
+  if ! state=$(_remote_state_curl); then
+    printf 'unreachable\n'
+    return 0
+  fi
+  printf '%s' "$state" | _build_probe
 }
 
 _restart_service() {
@@ -1178,7 +1198,8 @@ fi
 _step "health-check /api/state (up to 60 s)"
 # Build check: the old process may have survived the rsync. Accept only a
 # build match; an answer without build is the old process, not success.
-LOCAL_PY=$HERE/server/.venv/bin/python
+# The probe logic lives in _build_probe (one copy for both call sites;
+# LOCAL_PY is assigned there).
 _hc_deadline=$((SECONDS + 60))
 _last_health="no response"
 _build_missing_warned=0
@@ -1186,25 +1207,7 @@ for ((_i = 1; _i <= 60; _i++)); do
   # TLS-aware probe (see _remote_state_curl): https with --cacert when the
   # rig env file carries RIG_WEB_TLS_CERT, plain http otherwise
   if state=$(_remote_state_curl); then
-    probe=$(printf '%s' "$state" | "$LOCAL_PY" -c '
-import json
-import sys
-
-expected = sys.argv[1]
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    print("invalid")
-    raise SystemExit(0)
-if not isinstance(data, dict):
-    print("invalid")
-elif "build" not in data:
-    print("missing")
-elif data.get("build") == expected:
-    print("match")
-else:
-    print("mismatch:" + repr(data.get("build")))
-' "$RIG_WEB_BUILD")
+    probe=$(printf '%s' "$state" | _build_probe)
     case "$probe" in
       match)
         if _remote_process_ok; then

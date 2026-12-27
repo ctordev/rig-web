@@ -87,6 +87,31 @@ if [ "$rebuild" = 0 ]; then
   exit 0
 fi
 
+# One rebuild at a time per VENV_DIR (the deploy.sh parallel-deploy lock,
+# same shape): two runs inside the same rebuild window share the
+# .venv.new/.venv.old staging paths — their rm/mkdir/mv can interleave
+# into a corrupted .venv. The lock is a flock on a workstation-local file
+# keyed by the ABSOLUTE VENV_DIR path (different checkouts never block
+# each other), held until exit and released on a crash too. It lives under
+# TMPDIR, NOT inside the project tree: rsync-excludes.txt excludes .venv
+# but not a lock file placed next to it — a lock inside the tree would
+# travel with every deploy. Covers this workstation only — two
+# workstations are not serialized. The decision phase above stays outside
+# the lock: reading the criteria never mutates anything.
+if command -v flock >/dev/null 2>&1; then
+  _venv_abs=$(realpath -m -- "$VENV_DIR" 2>/dev/null || printf '%s' "$VENV_DIR")
+  _lock_key=$(printf '%s' "$_venv_abs" | sha256sum | cut -c1-16)
+  _lock_file="${TMPDIR:-/tmp}/rig-web-venv-${_lock_key}.lock"
+  exec 9>"$_lock_file"
+  if ! flock -n 9; then
+    echo "FAIL: a rig-web venv rebuild is already running for $VENV_DIR (lock: $_lock_file)" >&2
+    echo "FAIL: wait for the other run to finish; if none is actually running — remove the lock file" >&2
+    exit 1
+  fi
+else
+  echo "WARN: flock not found — rebuilding without parallel-run protection" >&2
+fi
+
 # Build the replacement next to the live venv. A failure here leaves the old
 # one untouched — no in-place pip, no rm -rf of a working environment.
 rm -rf "$NEW_DIR"

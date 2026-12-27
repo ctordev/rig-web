@@ -12,6 +12,10 @@
 #   - a line must contain "="; the name is everything before the first "="
 #     and must be a strict identifier ([A-Za-z_][A-Za-z0-9_]*), any other
 #     line is skipped;
+#   - a UTF-8 BOM is NOT supported: the BOM becomes part of the first
+#     line's name, the strict identifier rule above rejects it and the
+#     FIRST entry of the file is silently lost (identical behaviour to the
+#     three pre-loader copies; the example conf files carry no BOM);
 #   - ENVIRONMENT wins over the file: a name already set in the environment
 #     is never touched (set-but-empty counts as set, ${!name+x});
 #   - the value is everything after the first "=": a matching pair of double
