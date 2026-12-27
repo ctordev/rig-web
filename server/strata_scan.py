@@ -48,7 +48,8 @@ _LIST_KEY = "models"
 # Snapshot of the last served model list (ts + data), written by
 # list_models() only. RULE: the snapshot is an observation surface, not a
 # second invalidation path — it is reset only through
-# invalidate_list_cache(), never poked directly (tests included).
+# invalidate_list_cache(); direct poking is allowed only as save/restore
+# for test isolation, never as invalidation.
 _LIST_CACHE = {"ts": 0.0, "data": None}
 
 

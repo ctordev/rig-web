@@ -11,7 +11,9 @@ secret once), instant device revocation, the login/pair rate limit (the 11th
 failure in a minute IS the 429), the 0600 store (sha256 hashes AND
 AES-256-GCM-encrypted secret copies — user decision 2026-12-26 — with the
 reveal endpoint recovering the SAME secret), and the backward-compatible
-disabled state. Plus the route-guard test: it walks
+disabled state. The admin-token comparison runs on UTF-8 bytes: a non-ASCII
+cookie or token answers an honest 401 (and counts against the rate limiter)
+instead of a 500. Plus the route-guard test: it walks
 app.routes and pins that every mutation route is middleware-protected or in
 the named exempt list — a new dangerous route can never pass unnoticed.
 
@@ -894,6 +896,88 @@ class RateLimitTests(AuthCase):
         self.assertTrue(auth.rate_limited(fresh))
 
 
+# ------------------------------------------------- non-ASCII credentials
+class NonAsciiCredentialTests(AuthCase):
+    """The admin-token comparison runs on UTF-8 bytes: hmac.compare_digest
+    rejects non-ASCII strings with a TypeError, while the client side can
+    always produce them (a cookie decoded as latin-1 from raw bytes
+    ≥ 0x80) and the env side may carry them too. Non-ASCII input must be a
+    mismatch — an honest 401 that still counts against the rate limiter —
+    never a 500; ASCII semantics are unchanged."""
+
+    # non-ASCII on both sides of the comparison (latin-1-encodable: the
+    # wire bytes survive the latin-1 round trip of the cookie header)
+    NON_ASCII = "t\u00f6ken-\u00ff"
+    # a non-ASCII cookie value as the harness sends it (latin-1 bytes)
+    COOKIE = "s\u00e9cret-\u00ff"
+
+    def test_unit_non_ascii_token_against_ascii_expected(self):
+        # the presented side non-ASCII, the expected side ASCII: a clean
+        # mismatch, no TypeError (the old code raised here)
+        self.use_admin()  # ASCII expected
+        self.assertFalse(auth.is_admin_token(self.NON_ASCII))
+
+    def test_unit_non_ascii_expected_matches(self):
+        with mock.patch.object(config, "AUTH_ADMIN_TOKEN", self.NON_ASCII):
+            self.assertTrue(auth.is_admin_token(self.NON_ASCII))
+            self.assertFalse(auth.is_admin_token("wrong-\u00ff"))
+
+    def test_middleware_non_ascii_cookie_is_401_not_500(self):
+        # a protected route with a non-ASCII cookie: the middleware must
+        # answer 401 (the predicate protects the route, the response refuses)
+        self.use_admin()
+        for path, method in (("/api/auth/tokens", "GET"),
+                             ("/api/power", "POST")):
+            with self.subTest(path=path, method=method):
+                self.assertTrue(middleware.auth_required(path, method))
+                status, _h, body = self.request(method, path,
+                                                cookie=self.COOKIE)
+                self.assertEqual(status, 401, body)
+                self.assertEqual(json.loads(body),
+                                 {"ok": False,
+                                  "error": "authentication required"})
+
+    def test_login_non_ascii_token_is_401_and_counts(self):
+        # the login path: 401, not 500, and the failure reaches
+        # record_failure — a non-ASCII token cannot bypass the limiter
+        self.use_admin()
+        status, _h, body = self.login(self.NON_ASCII)
+        self.assertEqual(status, 401, body)
+        self.assertEqual(json.loads(body),
+                         {"ok": False, "error": "invalid token"})
+        entry = auth._FAILURES.get("127.0.0.1")
+        self.assertIsNotNone(entry)
+        self.assertEqual(len(entry["hits"]), 1)
+
+    def test_status_non_ascii_cookie_is_not_authed(self):
+        # the status endpoint answers authed:false instead of a 500
+        self.use_admin()
+        status, _h, body = self.get("/api/auth/status", cookie=self.COOKIE)
+        self.assertEqual(status, 200, body)
+        data = json.loads(body)
+        self.assertTrue(data["enabled"])
+        self.assertFalse(data["authed"])
+        self.assertIsNone(data["name"])
+
+    def test_non_ascii_env_token_both_directions(self):
+        # the env direction: a non-ASCII admin token must not crash the
+        # logins — a matching one succeeds (cookie issued), a wrong one is
+        # refused, and the middleware authenticates a matching cookie.
+        # The issued value itself rides the stdlib cookie serializer (it
+        # escapes non-ASCII values there); the issuance is what is pinned.
+        self.use_admin(self.NON_ASCII)
+        status, headers, body = self.login(self.NON_ASCII)
+        self.assertEqual(status, 200, body)
+        self.assertIn("set-cookie", headers)
+        status, _h, body = self.login("wrong-\u00ff")
+        self.assertEqual(status, 401, body)
+        status, _h, body = self.get("/api/auth/tokens", cookie=self.NON_ASCII)
+        self.assertEqual(status, 200, body)
+        status, _h, body = self.get("/api/auth/status", cookie=self.COOKIE)
+        self.assertEqual(status, 200, body)
+        self.assertFalse(json.loads(body)["authed"])
+
+
 # ------------------------------------------------- exempt list + guard
 class ExemptAndGuardTests(AuthCase):
     """The named exemptions are a frozen, commented set; the route guard
@@ -922,12 +1006,23 @@ class ExemptAndGuardTests(AuthCase):
         self.assertFalse(f("/api/state", "GET"))
         self.assertFalse(f("/api/state", "HEAD"))
         self.assertTrue(f("/api/auth/tokens", "HEAD"))     # protected prefix
+        self.assertFalse(f("/api/state", "OPTIONS"))
+        self.assertTrue(f("/api/auth/tokens", "OPTIONS"))  # protected prefix
 
     def test_head_under_protected_prefix_401_without_a_session(self):
         # HEAD counts as GET under the protected prefix: a HEAD-only probe
         # must not become a status oracle for the device list
         self.use_admin()
         status, _h, body = self.request("HEAD", "/api/auth/tokens")
+        self.assertEqual(status, 401, body)
+        self.assertEqual(json.loads(body),
+                         {"ok": False, "error": "authentication required"})
+
+    def test_options_under_protected_prefix_401_without_a_session(self):
+        # OPTIONS joins the safe branch the docstring promised: without a
+        # session it answers 401 instead of the router's 405
+        self.use_admin()
+        status, _h, body = self.request("OPTIONS", "/api/auth/tokens")
         self.assertEqual(status, 401, body)
         self.assertEqual(json.loads(body),
                          {"ok": False, "error": "authentication required"})

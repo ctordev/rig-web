@@ -3,7 +3,7 @@
 
 Covers: the RIG_WEB_RELAY_* config fail-fast (fresh `import config`
 subprocesses — config binds at import, the qa13 TLS pattern), the peer-IP
-plumbing (D9: _client_ip, _client_host, the frame validation), the whitelist
+plumbing (D9: _client_host, the frame validation), the whitelist
 duplicate parity against hub/whitelist.json (D3, defense in depth), the
 provisioning answer's relay_token field (D7), the GET /api/relay/status
 shape (never a token), the dispatch through the FULL middleware stack (D8:
@@ -144,46 +144,10 @@ class RelayConfigTests(unittest.TestCase):
 
 
 # ------------------------------------------------------------- peer IP (D9)
-class ClientIpTests(unittest.TestCase):
-    """_client_ip: the relay peer from the scope extensions wins; a
-    same-named HTTP header is never consulted."""
-
-    @staticmethod
-    def _request(scope):
-        return Request(scope)
-
-    def test_without_extensions_the_tcp_peer(self):
-        scope = http_scope("/api/power", "POST", peer=("203.0.113.9", 1234))
-        self.assertEqual(app_module._client_ip(self._request(scope)),
-                         "203.0.113.9")
-
-    def test_extensions_win(self):
-        scope = http_scope("/api/power", "POST", peer=("127.0.0.1", 1234))
-        scope["extensions"] = {"rigweb.relay_peer_ip": "203.0.113.7"}
-        self.assertEqual(app_module._client_ip(self._request(scope)),
-                         "203.0.113.7")
-
-    def test_spoofed_header_ignored(self):
-        # a forged header named like the extension never reaches the rate
-        # limits or the audit: only scope["extensions"] is the source
-        scope = http_scope(
-            "/api/power", "POST", peer=("192.0.2.5", 1234),
-            headers={"rigweb.relay_peer_ip": "203.0.113.7"})
-        self.assertEqual(app_module._client_ip(self._request(scope)),
-                         "192.0.2.5")
-        scope["extensions"] = {"rigweb.relay_peer_ip": "203.0.113.9"}
-        self.assertEqual(app_module._client_ip(self._request(scope)),
-                         "203.0.113.9")
-
-    def test_no_client_is_a_question_mark(self):
-        scope = http_scope("/api/power", "POST")
-        del scope["client"]
-        self.assertEqual(app_module._client_ip(self._request(scope)), "?")
-
-
 class ClientHostTests(unittest.TestCase):
-    """_client_host (the audit lines): the same extensions source; the
-    direct-call contract («?» without a scope) stays."""
+    """_client_host (the audit lines and the rate limits): the relay peer
+    from the scope extensions wins; a same-named HTTP header is never
+    consulted; the direct-call contract («?» without a scope) stays."""
 
     def test_without_extensions_the_tcp_peer(self):
         scope = http_scope("/api/power", "POST", peer=("203.0.113.9", 1))
@@ -193,6 +157,21 @@ class ClientHostTests(unittest.TestCase):
         scope = http_scope("/api/power", "POST", peer=("127.0.0.1", 1))
         scope["extensions"] = {"rigweb.relay_peer_ip": "203.0.113.7"}
         self.assertEqual(_client_host(Request(scope)), "203.0.113.7")
+
+    def test_spoofed_header_ignored(self):
+        # a forged header named like the extension never reaches the rate
+        # limits or the audit: only scope["extensions"] is the source
+        scope = http_scope(
+            "/api/power", "POST", peer=("192.0.2.5", 1234),
+            headers={"rigweb.relay_peer_ip": "203.0.113.7"})
+        self.assertEqual(_client_host(Request(scope)), "192.0.2.5")
+        scope["extensions"] = {"rigweb.relay_peer_ip": "203.0.113.9"}
+        self.assertEqual(_client_host(Request(scope)), "203.0.113.9")
+
+    def test_no_client_is_a_question_mark(self):
+        scope = http_scope("/api/power", "POST")
+        del scope["client"]
+        self.assertEqual(_client_host(Request(scope)), "?")
 
     def test_direct_call_without_scope(self):
         class Bare:

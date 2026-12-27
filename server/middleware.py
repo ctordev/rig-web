@@ -355,8 +355,10 @@ def auth_required(path: str, method: str = "") -> bool:
     method = method.upper()
     # HEAD counts as GET under the protected prefix: same resource, same
     # information leak (the status oracle); a HEAD-only probe must not slip
-    # past the session check the docstring promises.
-    if method in ("GET", "HEAD"):
+    # past the session check the docstring promises. OPTIONS joins the safe
+    # branch for the same promise: without a session it answers 401 instead
+    # of the router's 405 (the app has no CORS; nothing depends on OPTIONS).
+    if method in ("GET", "HEAD", "OPTIONS"):
         return path.startswith(AUTH_PROTECTED_GET_PREFIXES)
     return method in _MUTATING_METHODS
 

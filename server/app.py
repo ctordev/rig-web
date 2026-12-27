@@ -1058,16 +1058,6 @@ def _auth_disabled() -> JSONResponse:
                         status_code=404)
 
 
-def _client_ip(request: Request) -> str:
-    """Peer IP for the rate limits and the audit lines: the relay peer the
-    tunnel frame carried (validated by the dispatcher, plan D9) when the
-    request came through the hub, else the TCP peer («?» without a client).
-    The scope extensions are the only source — a same-named HTTP header is
-    never consulted."""
-    peer = (request.scope.get("extensions") or {}).get("rigweb.relay_peer_ip")
-    return peer or (request.client.host if request.client else "?")
-
-
 async def _auth_json_body(request: Request):
     """(payload dict, None) on success, (None, JSONResponse) on a non-JSON
     or non-object body — the project's 415/400 convention."""
@@ -1120,7 +1110,7 @@ async def api_auth_login(request: Request):
     for the session cookie. >10 failures per minute per IP -> 429."""
     if not auth.enabled():
         return _auth_disabled()
-    ip = _client_ip(request)
+    ip = _client_host(request)
     if auth.rate_limited(ip):
         return JSONResponse(
             {"ok": False, "error": "too many failed attempts — try again later"},
@@ -1165,7 +1155,7 @@ async def api_auth_pair(request: Request):
     cookie a login would set. >10 failures per minute per IP -> 429."""
     if not auth.enabled():
         return _auth_disabled()
-    ip = _client_ip(request)
+    ip = _client_host(request)
     if auth.rate_limited(ip):
         return JSONResponse(
             {"ok": False, "error": "too many failed attempts — try again later"},
@@ -1216,7 +1206,7 @@ async def api_auth_provision(request: Request):
     answer carried. >10 failures per minute per IP -> 429, like login/pair."""
     if not auth.enabled():
         return _auth_disabled()
-    ip = _client_ip(request)
+    ip = _client_host(request)
     if auth.rate_limited(ip):
         return JSONResponse(
             {"ok": False, "error": "too many failed attempts — try again later"},
@@ -1265,7 +1255,7 @@ async def api_auth_logout(request: Request):
         return _auth_disabled()
     identity = _request_session(request)
     _log.info("audit: logout name=%s from %s",
-              identity["name"] if identity else "?", _client_ip(request))
+              identity["name"] if identity else "?", _client_host(request))
     resp = JSONResponse({"ok": True})
     _clear_session_cookie(resp)
     return resp
@@ -1322,7 +1312,7 @@ async def api_auth_token_create(request: Request):
     provision_code = auth.issue_provision_code(account["id"], secret)
     identity = _request_session(request)
     _log.info("audit: token create name=%s id=%s from %s",
-              name, account["id"], _client_ip(request))
+              name, account["id"], _client_host(request))
     return {"ok": True, "token": account, "secret": secret,
             "pair_url": pair_url,
             "provision_code": provision_code,
@@ -1364,7 +1354,7 @@ async def api_auth_token_reveal(token_id: str, request: Request):
                             status_code=500)
     provision_code = auth.issue_provision_code(account["id"], secret)
     _log.info("audit: token reveal name=%s id=%s from %s",
-              account["name"], token_id, _client_ip(request))
+              account["name"], token_id, _client_host(request))
     return {"secret": secret, "name": account["name"],
             "provision_code": provision_code}
 
@@ -1387,7 +1377,7 @@ async def api_auth_token_delete(token_id: str, request: Request):
         return JSONResponse({"ok": False, "error": "token not found"},
                             status_code=404)
     _log.info("audit: token revoke id=%s from %s", token_id,
-              _client_ip(request))
+              _client_host(request))
     return {"ok": True}
 
 

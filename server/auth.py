@@ -355,9 +355,17 @@ def touch_last_used(account_id: str) -> None:
 # ------------------------------------------------------- credential checks
 def is_admin_token(token: str) -> bool:
     """The emergency admin token (constant-time compare; empty env means
-    there is no admin credential)."""
+    there is no admin credential). The comparison runs on the UTF-8 bytes:
+    hmac.compare_digest rejects non-ASCII strings with a TypeError, while
+    both sides can carry them — a cookie decoded as latin-1 from raw bytes
+    ≥ 0x80, or a non-ASCII env token (surrogatepass covers the
+    surrogateescape values os.environ accepts). Bytes keep the check
+    constant-time and total: a non-ASCII input is a mismatch (401), never
+    a 500."""
     expected = config.AUTH_ADMIN_TOKEN
-    return bool(expected) and hmac.compare_digest(token, expected)
+    return bool(expected) and hmac.compare_digest(
+        token.encode("utf-8", "surrogatepass"),
+        expected.encode("utf-8", "surrogatepass"))
 
 
 def find_device(secret: str) -> dict | None:
