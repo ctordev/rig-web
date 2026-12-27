@@ -232,9 +232,9 @@ class WhitelistParityTests(unittest.TestCase):
         cls.fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
 
     def test_fixture_shape(self):
-        self.assertEqual(len(self.fixture["entries"]), 8)
+        self.assertEqual(len(self.fixture["entries"]), 9)
         self.assertEqual(len(self.fixture["local"]), 2)
-        self.assertEqual(len(self.fixture["vectors"]), 20)
+        self.assertEqual(len(self.fixture["vectors"]), 22)
 
     def test_table_matches_fixture_entries(self):
         self.assertEqual(len(relay.ENTRIES), len(self.fixture["entries"]))
@@ -518,6 +518,17 @@ class DispatchScopeTests(unittest.TestCase):
                                                self._frame()))
         self.assertEqual(res["status"], 200)
         self.assertEqual(res["id"], "qa14-id-1")
+        json.loads(base64.b64decode(res["body"]))  # a real JSON payload
+
+    def test_stats_query_travels_separate_from_the_path(self):
+        # the stats window travels in the QUERY, never in the whitelisted
+        # path: the req frame carries path and query as separate fields,
+        # classify() sees the bare path only, and the app receives the
+        # query untouched (build_scope -> query_string)
+        res = asyncio.run(relay.dispatch_frame(
+            app_module.app,
+            self._frame(path="/api/stats", query="window=week")))
+        self.assertEqual(res["status"], 200)
         json.loads(base64.b64decode(res["body"]))  # a real JSON payload
 
     def test_mutation_without_cookie_is_401(self):

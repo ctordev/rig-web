@@ -79,6 +79,7 @@ _FALLBACK_PEER_IP = "127.0.0.1"
 ENTRIES = (
     ("GET", "/api/kiosk/state", True),
     ("GET", "/api/kiosk/history", True),
+    ("GET", "/api/stats", True),
     ("GET", "/api/models", True),
     ("POST", "/api/models/{id}/start", True),
     ("POST", "/api/models/{id}/stop", True),

@@ -33,6 +33,7 @@ pub struct Entry {
 pub const ENTRIES: &[Entry] = &[
     Entry { method: "GET",  pattern: "/api/kiosk/state",       token_required: true },
     Entry { method: "GET",  pattern: "/api/kiosk/history",     token_required: true },
+    Entry { method: "GET",  pattern: "/api/stats",             token_required: true },
     Entry { method: "GET",  pattern: "/api/models",            token_required: true },
     Entry { method: "POST", pattern: "/api/models/{id}/start", token_required: true },
     Entry { method: "POST", pattern: "/api/models/{id}/stop",  token_required: true },
@@ -306,7 +307,7 @@ mod tests {
     #[test]
     fn all_fixture_vectors() {
         let fx = fixture();
-        assert_eq!(fx.vectors.len(), 20, "the fixture must carry 20 vectors");
+        assert_eq!(fx.vectors.len(), 22, "the fixture must carry 22 vectors");
         for vector in &fx.vectors {
             let decision = classify(&vector.method, &vector.path);
             match vector.expect.as_str() {

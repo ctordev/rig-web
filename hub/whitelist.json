@@ -2,6 +2,7 @@
   "entries": [
     {"method": "GET",  "path": "/api/kiosk/state",       "token": true},
     {"method": "GET",  "path": "/api/kiosk/history",     "token": true},
+    {"method": "GET",  "path": "/api/stats",             "token": true},
     {"method": "GET",  "path": "/api/models",            "token": true},
     {"method": "POST", "path": "/api/models/{id}/start", "token": true},
     {"method": "POST", "path": "/api/models/{id}/stop",  "token": true},
@@ -17,6 +18,7 @@
     {"method": "GET",  "path": "/api/kiosk/state",        "expect": "relay"},
     {"method": "GET",  "path": "/api/kiosk/state/",       "expect": "relay", "normalized": "/api/kiosk/state"},
     {"method": "POST", "path": "/api/models/m1/start",    "expect": "relay"},
+    {"method": "GET",  "path": "/api/stats",              "expect": "relay"},
     {"method": "GET",  "path": "/api/models/m1/start",    "expect": "404"},
     {"method": "POST", "path": "/api/models//start",      "expect": "404"},
     {"method": "GET",  "path": "/api/kiosk/%2Fstate",     "expect": "404"},
@@ -31,6 +33,7 @@
     {"method": "GET",  "path": "/api/kiosk/version",      "expect": "404"},
     {"method": "GET",  "path": "/api/state",              "expect": "404"},
     {"method": "GET",  "path": "/ws/log",                 "expect": "404"},
+    {"method": "POST", "path": "/api/stats",              "expect": "404"},
     {"method": "GET",  "path": "/healthz",                "expect": "local"},
     {"method": "GET",  "path": "/ca",                     "expect": "local"},
     {"method": "POST", "path": "/api/auth/provision",     "expect": "relay-no-token"}
