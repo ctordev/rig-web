@@ -1,7 +1,7 @@
 //! Tunnel-leg integration tests (plan §9.2): hello rules, the 4401/4409
-//! close codes, replacement with in-flight 503, the frame caps, keepalive
-//! and the concurrency cap. The hub runs in-process with injected limits —
-//! no test waits the real 5/30/20/60 second timeouts.
+//! close codes, replacement with in-flight 503, the frame caps, keepalive,
+//! the stale timeout and the concurrency cap. The hub runs in-process with
+//! injected limits — no test waits the real 5/30/20/60 second timeouts.
 
 mod common;
 
@@ -312,4 +312,65 @@ async fn concurrency_cap_answers_429() {
     // clean up the still-pending second request
     rig.send_res(&id2, 200, vec![], b"two").await;
     assert_eq!(k2.await.unwrap().status, 200);
+}
+
+#[tokio::test]
+async fn silent_rig_is_closed_by_the_stale_timeout_and_drains_503() {
+    // The rig connects, says hello and then never sends a single frame.
+    // The stale watchdog must reap it: every write path is bounded
+    // (RIG_WRITE_TIMEOUT), so the connection loop stays alive and polls
+    // the stale sleep. Also closes the stale-timeout coverage gap (H9).
+    //
+    // The keepalive ping is scheduled OUTSIDE the test window (60 s vs the
+    // 3 s stale limit) on purpose: a tungstenite rig answers delivered
+    // Pings automatically (the reply is flushed on the next read), and
+    // answering a keepalive is proof of life BY DESIGN — the hub resets
+    // the stale deadline on any incoming frame. The zombie case stale
+    // exists for is a peer that sends NOTHING, not even keepalive replies.
+    // The injected limits keep the whole test hermetic (production: 60 s).
+    let port = spawn_hub(test_config(0), lim(500, 10_000, 60_000, 3000, 2)).await;
+    let mut rig = FakeRig::connect(port, TUNNEL_TOKEN).await;
+
+    // fill the concurrency window: two requests go in-flight and the rig
+    // never answers them
+    let k1 = tokio::spawn(async move {
+        common::kiosk_request(port, "GET", "/api/kiosk/state", Some(common::KIOSK_TOKEN), &[], &[])
+            .await
+    });
+    let k2 = tokio::spawn(async move {
+        common::kiosk_request(port, "GET", "/api/kiosk/state", Some(common::KIOSK_TOKEN), &[], &[])
+            .await
+    });
+    // synchronize: both req frames reached the rig before the stale fire
+    for _ in 0..2 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), rig.recv_frame())
+            .await
+            .expect("no req frame within 2 s — the dispatch never reached the rig");
+        assert!(matches!(frame, Frame::Req(_)), "expected a req frame, got {frame:?}");
+    }
+
+    // the stale watchdog reaps the silent tunnel: close 4400. The guard
+    // turns a regression (a stalled connection loop) into a failure, not a
+    // hang; the response timeout is 10 s, so a dead watchdog would also
+    // surface as 504s instead of the drained 503s below.
+    tokio::time::timeout(Duration::from_secs(10), rig.expect_close_code(4400))
+        .await
+        .expect("the hub never closed the silent tunnel with 4400 — the stale watchdog is dead");
+
+    // the drained in-flight dispatches: 503 "rig offline" (not 504 — the
+    // tunnel died before their response timeout)
+    let resp1 = k1.await.unwrap();
+    let resp2 = k2.await.unwrap();
+    assert_eq!(resp1.status, 503, "body: {}", resp1.body_str());
+    assert!(
+        resp1.body_str().contains("rig offline"),
+        "body: {}",
+        resp1.body_str()
+    );
+    assert_eq!(resp2.status, 503, "body: {}", resp2.body_str());
+    assert!(
+        resp2.body_str().contains("rig offline"),
+        "body: {}",
+        resp2.body_str()
+    );
 }

@@ -30,7 +30,16 @@ use tokio_native_tls::TlsAcceptor;
 pub async fn run(config: Config) -> std::io::Result<()> {
     let listener = TcpListener::bind(("0.0.0.0", config.port)).await?;
     let addr = listener.local_addr()?;
-    eprintln!("rig-web-hub: listening on {addr} (TLS 1.2+)");
+    // RIGWEB_HUB_HOST feeds this line (see Config::host): the listener is
+    // 0.0.0.0, the configured host is the operator-facing address hint
+    if config.host.is_empty() {
+        eprintln!("rig-web-hub: listening on {addr} (TLS 1.2+)");
+    } else {
+        eprintln!(
+            "rig-web-hub: listening on {addr} (configured host {}, TLS 1.2+)",
+            config.host
+        );
+    }
     serve(listener, config, Limits::production()).await
 }
 
@@ -162,69 +171,53 @@ async fn handle_connection(
         )
         .await;
     } else {
-        kiosk::handle(stream, head, peer, (*ctx).clone()).await;
+        // the ctx lives in an Arc for the whole session — borrow it, never
+        // clone the ~1-2 KB ca_pem per connection
+        kiosk::handle(stream, head, peer, &ctx).await;
     }
 }
 
 /// Is this head a WebSocket upgrade for `/tunnel`? (plan D2: the tunnel leg
 /// is distinguished from the kiosk leg by the request itself — one port,
 /// one certificate, no second listener.)
+///
+/// The head is parsed with `kiosk::parse_head` — the SAME parser the kiosk
+/// leg uses — so the routing decision and the receiving parsers always see
+/// the head the same way. A head the kiosk leg would reject (a parse error,
+/// e.g. a header line without a colon) is not a tunnel either: it falls
+/// through to the kiosk leg, which answers 400. `parse_head` returns header
+/// names lowercased; values keep their case and are compared
+/// case-insensitively here.
 fn is_tunnel_upgrade(head: &[u8]) -> bool {
-    let end = match kiosk::find_head_end_pub(head) {
-        Some(end) => end,
-        None => return false,
+    let parsed = match kiosk::parse_head(head) {
+        Ok(parsed) => parsed,
+        Err(_) => return false,
     };
-    let block = &head[..end];
-    let mut lines = block.split(|b| *b == b'\n');
-    let request_line = lines.next().map(strip_cr).unwrap_or(b"");
-    let mut parts = request_line.split(|b| *b == b' ');
-    if parts.next() != Some(b"GET".as_slice()) {
+    if parsed.method != "GET" {
         return false;
     }
-    let target = match parts.next() {
-        Some(target) => target,
-        None => return false,
-    };
     // the path part before the query must be exactly /tunnel
-    let path = match target.iter().position(|b| *b == b'?') {
-        Some(i) => &target[..i],
-        None => target,
+    let path = match parsed.target.find('?') {
+        Some(i) => &parsed.target[..i],
+        None => parsed.target.as_str(),
     };
-    if path != b"/tunnel" {
+    if path != "/tunnel" {
         return false;
     }
-    // Upgrade: websocket + Connection containing upgrade, case-insensitive
+    // Upgrade: websocket + Connection containing upgrade
     let mut has_upgrade = false;
     let mut has_connection_upgrade = false;
-    for line in lines {
-        let line = strip_cr(line);
-        if line.is_empty() {
-            continue;
-        }
-        let colon = match line.iter().position(|b| *b == b':') {
-            Some(colon) => colon,
-            None => continue,
-        };
-        let name = String::from_utf8_lossy(&line[..colon])
-            .trim()
-            .to_ascii_lowercase();
-        let value = String::from_utf8_lossy(&line[colon + 1..])
-            .trim()
-            .to_ascii_lowercase();
-        if name == "upgrade" && value == "websocket" {
+    for (name, value) in &parsed.headers {
+        if name == "upgrade" && value.eq_ignore_ascii_case("websocket") {
             has_upgrade = true;
         }
-        if name == "connection" && value.split(',').any(|part| part.trim() == "upgrade") {
+        if name == "connection"
+            && value
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case("upgrade"))
+        {
             has_connection_upgrade = true;
         }
     }
     has_upgrade && has_connection_upgrade
-}
-
-fn strip_cr(line: &[u8]) -> &[u8] {
-    if line.last() == Some(&b'\r') {
-        &line[..line.len() - 1]
-    } else {
-        line
-    }
 }

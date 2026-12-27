@@ -133,12 +133,6 @@ fn find_head_end(buf: &[u8], from: usize) -> Option<usize> {
     (from..=buf.len() - 4).find(|&i| &buf[i..i + 4] == b"\r\n\r\n")
 }
 
-/// Public face of `find_head_end` for the router (lib.rs): the head end in
-/// a complete peeked head.
-pub fn find_head_end_pub(head: &[u8]) -> Option<usize> {
-    find_head_end(head, 0)
-}
-
 /// A parsed HTTP/1.1 request head (the body is read separately).
 pub struct ParsedRequest {
     pub method: String,
@@ -210,8 +204,10 @@ fn strip_cr(line: &[u8]) -> &[u8] {
 }
 
 /// Serve one kiosk-leg connection to completion. `head` is the peeked head
-/// (including the terminator); the body follows on the stream.
-pub async fn handle<S>(mut stream: S, head: Vec<u8>, peer: SocketAddr, ctx: KioskCtx)
+/// (including the terminator); the body follows on the stream. The context
+/// is borrowed (it lives in an Arc for the whole session — no per-connection
+/// clone of the CA PEM).
+pub async fn handle<S>(mut stream: S, head: Vec<u8>, peer: SocketAddr, ctx: &KioskCtx)
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {

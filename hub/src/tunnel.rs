@@ -11,7 +11,8 @@
 //!    closes 4409 "replaced";
 //! 4. the main loop owns the socket: it reads frames (resolving pending
 //!    requests), writes dispatched `req` frames, sends keepalive Pings and
-//!    watches staleness;
+//!    watches staleness; EVERY write to the rig socket is bounded by
+//!    `RIG_WRITE_TIMEOUT` (a zombie rig must not stall the loop);
 //! 5. on ANY exit the hub slot is cleared (if still ours) and every pending
 //!    request is answered `Offline` (503) — their `res` can never arrive.
 //!
@@ -326,10 +327,48 @@ where
     }
 }
 
+/// Hard bound on ANY write to the rig socket (req frames, Ping/Pong, close
+/// frames). A zombie rig (alive but not reading) or a half-open TCP fills
+/// the send buffer; an unbounded `send` inside a `select!` branch would
+/// stall the whole connection loop — the stale watchdog would never be
+/// polled and the dead slot would stay occupied. On bound expiry the caller
+/// treats the tunnel as dead and exits the loop (the drain then answers the
+/// in-flight dispatches 503). Well below the production `stale_timeout`
+/// (60 s) so a stalled write can never outlive the watchdog, and generous
+/// enough for a slow-but-alive rig.
+const RIG_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Send one message to the rig and flush it, bounded by `timeout`.
+/// `Err(())` on a write error OR on bound expiry — both mean the tunnel is
+/// dead: the callers break out of the connection loop and take the drain
+/// path, never leaving a write hanging inside a `select!` branch.
+async fn send_bounded<S>(
+    ws: &mut WebSocketStream<S>,
+    message: Message,
+    timeout: Duration,
+) -> Result<(), ()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let outcome = tokio::time::timeout(
+        timeout,
+        async {
+            ws.send(message).await.map_err(|_| ())?;
+            ws.flush().await.map_err(|_| ())
+        },
+    )
+    .await;
+    // write error or bound expiry: the same verdict for the loop
+    outcome.unwrap_or(Err(()))
+}
+
 /// Send a close frame and flush it out; errors are ignored (the peer is
 /// gone or the socket is already dying — the TCP FIN still follows, and TCP
-/// orders the close frame before it). The bounds are the ones tokio-
-/// tungstenite's Sink/Stream impls require of the inner stream.
+/// orders the close frame before it). The write is bounded like every other
+/// rig-socket write: a zombie peer must not hang the closing path itself
+/// (the stale-timeout branch relies on this call returning). The bounds are
+/// the ones tokio-tungstenite's Sink/Stream impls require of the inner
+/// stream.
 async fn send_close<S>(ws: &mut WebSocketStream<S>, code: u16, reason: &str)
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -340,8 +379,7 @@ where
         // reason (the close path is cold, the allocation is irrelevant)
         reason: Cow::Owned(reason.to_string()),
     }));
-    let _ = ws.send(frame).await;
-    let _ = ws.flush().await;
+    let _ = send_bounded(ws, frame, RIG_WRITE_TIMEOUT).await;
 }
 
 /// Everything the connection task needs from the configuration.
@@ -485,11 +523,12 @@ pub async fn handle_connection(
                         stale_deadline = Instant::now() + config.limits.stale_timeout;
                         stale_sleep.as_mut().reset(stale_deadline);
                         // answer explicitly: a queued Pong would only go out
-                        // on the next write/flush (plan §5.3 keepalive note)
-                        if ws.send(Message::Pong(payload)).await.is_err() {
-                            break;
-                        }
-                        if ws.flush().await.is_err() {
+                        // on the next write/flush (plan §5.3 keepalive note);
+                        // the bound keeps a zombie rig from stalling the loop
+                        if send_bounded(&mut ws, Message::Pong(payload), RIG_WRITE_TIMEOUT)
+                            .await
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -529,7 +568,16 @@ pub async fn handle_connection(
                             headers: job.headers,
                             body: job.body_base64,
                         };
-                        if ws.send(Message::Text(to_text(&frame))).await.is_err() {
+                        // the bound keeps a zombie rig from stalling the loop
+                        // (a full send buffer would hang this branch forever)
+                        if send_bounded(
+                            &mut ws,
+                            Message::Text(to_text(&frame)),
+                            RIG_WRITE_TIMEOUT,
+                        )
+                        .await
+                        .is_err()
+                        {
                             break;
                         }
                     }
@@ -544,10 +592,11 @@ pub async fn handle_connection(
                 break;
             }
             _ = ping_ticker.tick() => {
-                if ws.send(Message::Ping(Vec::new())).await.is_err() {
-                    break;
-                }
-                if ws.flush().await.is_err() {
+                // the bound keeps a zombie rig from stalling the loop
+                if send_bounded(&mut ws, Message::Ping(Vec::new()), RIG_WRITE_TIMEOUT)
+                    .await
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -622,5 +671,127 @@ fn resolve_res(session: &Arc<Session>, res: &crate::protocol::ResFrame, max_resp
                 }));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::send_bounded;
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use std::time::Duration;
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+    use tungstenite::protocol::Role;
+    use tungstenite::Message;
+
+    /// Test stream: reads stall after the optional head bytes; writes
+    /// succeed for the first `budget` bytes and then NEVER complete —
+    /// `poll_write` parks forever, the shape of a socket whose send buffer
+    /// is full against a zombie peer.
+    struct StallAfterBudget {
+        head: std::io::Cursor<Vec<u8>>,
+        written: usize,
+        budget: usize,
+    }
+
+    impl StallAfterBudget {
+        fn new(head: Vec<u8>, budget: usize) -> Self {
+            StallAfterBudget {
+                head: std::io::Cursor::new(head),
+                written: 0,
+                budget,
+            }
+        }
+    }
+
+    impl AsyncRead for StallAfterBudget {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let this = self.get_mut();
+            let total = this.head.get_ref().len();
+            let pos = this.head.position() as usize;
+            if pos >= total || buf.remaining() == 0 {
+                // the read side stalls too: nothing else ever arrives
+                return Poll::Pending;
+            }
+            let src = &this.head.get_ref()[pos..total];
+            let n = src.len().min(buf.remaining());
+            buf.put_slice(&src[..n]);
+            this.head.set_position((pos + n) as u64);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for StallAfterBudget {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let this = self.get_mut();
+            if this.written >= this.budget {
+                // park forever WITHOUT a wakeup: only the bound can free the
+                // caller (the future is dropped when the bound fires)
+                return Poll::Pending;
+            }
+            let n = buf.len().min(this.budget - this.written);
+            this.written += n;
+            Poll::Ready(Ok(n))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A WebSocketStream over the mock WITHOUT a handshake: every write the
+    /// test performs goes straight to the mock's poll_write.
+    async fn ws_over(stream: StallAfterBudget) -> tokio_tungstenite::WebSocketStream<StallAfterBudget> {
+        tokio_tungstenite::WebSocketStream::from_raw_socket(
+            stream,
+            Role::Server,
+            Some(tungstenite::protocol::WebSocketConfig::default()),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn send_bounded_gives_up_on_a_stalled_socket() {
+        // budget 0: EVERY write hits the never-completing poll_write — the
+        // shape of a zombie rig whose send buffer is full
+        let mut ws = ws_over(StallAfterBudget::new(vec![], 0)).await;
+        // outer guard: if the bound inside send_bounded were ever removed,
+        // the stalled socket would hang the test instead of failing it
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            send_bounded(&mut ws, Message::Ping(Vec::new()), Duration::from_millis(50)),
+        )
+        .await;
+        match outcome {
+            Ok(Err(())) => {} // the bound fired: the expected verdict
+            Ok(Ok(())) => panic!("a stalled socket must not report a successful write"),
+            Err(_) => panic!("send_bounded hung past its bound — the timeout wrapper is gone"),
+        }
+    }
+
+    #[tokio::test]
+    async fn send_bounded_passes_a_writable_socket() {
+        // an unlimited budget: the write completes inside the bound
+        let mut ws = ws_over(StallAfterBudget::new(vec![], usize::MAX)).await;
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            send_bounded(&mut ws, Message::Ping(Vec::new()), Duration::from_secs(5)),
+        )
+        .await
+        .expect("the write must not hang")
+        .expect("a writable socket must report success");
     }
 }

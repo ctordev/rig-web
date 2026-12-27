@@ -236,8 +236,8 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    /// The parity fixture — the same file the future `test_qa14_relay.py`
-    /// reads on the rig side. Format is frozen (brief 2026-12-27).
+    /// The parity fixture — the same file `server/tests/test_qa14_relay.py`
+    /// reads on the rig side. Format is frozen.
     #[derive(Deserialize)]
     struct Fixture {
         entries: Vec<FixtureEntry>,
