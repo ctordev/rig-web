@@ -16,10 +16,21 @@ Source lives here; the rig only receives deploys.
             `rsync-excludes.txt` (the single exclude list deploy.sh and check.sh
             read — do not inline the patterns anywhere else)
 - `scripts/` integration checks (`check.sh`) and the shared entry points:
-            `gates.sh` (the release gates: QA + smoke + frontend unit tests —
-            called by deploy.sh, check.sh and `make test`; a missing smoke.py
-            or web/tests/*.test.mjs is an error), `ensure-venv.sh` (the single local
-            server/.venv bootstrap — called by the Makefile and check.sh)
+            `gates.sh` (the release gates: QA + smoke + frontend unit tests +
+            hub unit tests + the relay e2e — called by deploy.sh, check.sh and
+            `make test`; a missing smoke.py, web/tests/*.test.mjs,
+            hub/Cargo.toml or scripts/relay_e2e.sh is an error),
+            `relay_e2e.sh` (the hermetic relay gate: a local hub in a
+            resource-limited container + a fake authorized rig over a real
+            wss tunnel, the seven checks of plan §9.3),
+            `ensure-venv.sh` (the single local server/.venv bootstrap — called
+            by the Makefile and check.sh)
+- `hub/`     relay hub (VPS): a self-contained Rust binary (static OpenSSL
+            inside), deployed by `hub/deploy.sh` — NEVER to the rig (`/hub/`
+            is in `deploy/rsync-excludes.txt`); from-scratch guide:
+            `hub/README.md`
+- `kiosk/`   Android kiosk (native, min API 19): `kiosk/ARCHITECTURE.md`,
+            `kiosk/API.md` (the kiosk contract, incl. «Режим через хаб»)
 
 ## Rules
 
@@ -61,6 +72,21 @@ Source lives here; the rig only receives deploys.
   through the hashes, so rotate the accounts (revoke + recreate). Auth code
   reads configuration at call time (`config.AUTH_ADMIN_TOKEN`), not at import
   — tests enable auth by patching the config attribute.
+- Relay via the hub (plan 2026-12-27) — naming discipline: in the rig code
+  «hub» means the SSE hub (`server/events.py`); the rig's relay side is
+  «relay» (`server/relay.py`, the `RIG_WEB_RELAY_*` env vars); the VPS hub
+  is the `hub/` subproject (`RIGWEB_HUB_*` env vars, deployed by
+  `hub/deploy.sh`, never rsynced to the rig). The route whitelist is
+  duplicated on purpose (`hub/src/whitelist.rs` + `server/relay.py`,
+  defense in depth — a compromised hub cannot dispatch beyond it): change
+  both tables together — the parity fixture `hub/whitelist.json` is pinned
+  by the Rust tests and `server/tests/test_qa14_relay.py`; the fixture is
+  test-only, the runtime tables are constants of both modules.
+- Relay secrets: `RIG_WEB_RELAY_TUNNEL_TOKEN` / `RIG_WEB_RELAY_KIOSK_TOKEN`
+  (rig side) and the hub tokens (VPS side) live only in `/etc/rig-web.env`,
+  `hub/deploy.conf` (outside git, 0600) and `/etc/rig-web-hub.env` — never
+  in logs, never in API payloads (both tokens are masked in
+  `GET /api/settings`), never in argv.
 - No `git push` to remotes; deploys go over ssh/rsync (see `deploy/README.md`).
 - The backend must degrade gracefully when the engine is down:
   `strata.engine.up=false`, UI shows "engine stopped", never a 500.
