@@ -3,7 +3,7 @@ PYTHON ?= python3
 PY  := $(CURDIR)/server/.venv/bin/python
 REQ := $(CURDIR)/server/requirements.txt
 
-.PHONY: dev build test check deploy clean venv FORCE
+.PHONY: dev build test check deps deploy clean venv FORCE
 
 # Explicit default goal: the helper FORCE target below must not become the
 # first target.
@@ -57,6 +57,12 @@ build:
 # run_qa.py isolates the files and raises the environment itself.
 test: $(VENV_STAMP)
 	@bash scripts/gates.sh
+
+# The dependency audit of the whole chain (workstation + rig over read-only
+# ssh + the VPS note): scripts/deps-check.sh prints what is missing with the
+# install commands and installs nothing itself (plan §5.7).
+deps:
+	@bash scripts/deps-check.sh
 
 check: $(VENV_STAMP)
 	bash scripts/check.sh

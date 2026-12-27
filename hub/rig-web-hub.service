@@ -1,0 +1,28 @@
+[Unit]
+Description=rig-web hub — relay between the kiosks and the rig (public VPS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# This file is a TEMPLATE: hub/deploy.sh substitutes @RIGWEB_HUB_USER@,
+# @RIGWEB_HUB_ENV_FILE@ and @RIGWEB_HUB_BIN@ before installing it.
+User=@RIGWEB_HUB_USER@
+# All RIGWEB_HUB_* settings — including both tokens — live in the env file:
+# 0600, owned by the service user, written by hub/deploy.sh outside the
+# repository tree. The unit file itself carries NO secrets. Strict (no
+# leading "-"): a missing env file must fail the unit, not run half-configured.
+EnvironmentFile=@RIGWEB_HUB_ENV_FILE@
+ExecStart=@RIGWEB_HUB_BIN@
+# The hub is a small stateless relay: these are the plan §5.2 starting
+# limits, to be tuned by the load runs in the resource-limited container
+# (plan §9.5).
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=64
+# a crash or a stray exit must not leave the kiosks without their relay
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

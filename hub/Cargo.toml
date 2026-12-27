@@ -1,0 +1,44 @@
+[package]
+name = "rig-web-hub"
+version = "0.1.0"
+edition = "2021"
+description = "rig-web relay hub: one TLS listener with a tunnel leg (the rig) and a kiosk leg (whitelisted HTTP relay)"
+
+# The station's rustc 1.70 (no rustup) is too old for the MSRV of the pinned
+# crates — the primary build path is the Docker rust:1 image (hub/deploy.sh),
+# exactly like the kiosk builds (kiosk/android/build.sh is Docker-only too).
+# Cargo.lock is committed: the build is reproducible from the pins below.
+
+[dependencies]
+tokio = { version = "~1.38", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+# the native-tls feature brings the TLS client connector (Connector::
+# NativeTls, connect_async_tls_with_config) — the integration tests play the
+# rig side over wss://; the hub itself terminates TLS before tungstenite
+# and does not need it, the feature is additive and cheap.
+tokio-tungstenite = { version = "~0.21", features = ["native-tls"] }
+# the same tungstenite tokio-tungstenite rides on — a direct pin so the
+# hub's own code (Message, CloseCode, WebSocketConfig) names one version
+tungstenite = "~0.21"
+futures-util = "0.3"
+# native-tls with the vendored feature: a static OpenSSL inside the binary,
+# so the VPS needs no compatible libssl at all (plan 2026-12-27 §5.6).
+# tokio-native-tls rides the same native-tls 0.2 (cargo feature unification
+# keeps the vendored build for both).
+native-tls = { version = "0.2", features = ["vendored"] }
+tokio-native-tls = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.21"
+subtle = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[lib]
+name = "rig_web_hub"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rig-web-hub"
+path = "src/main.rs"
+
+[profile.release]
+strip = true

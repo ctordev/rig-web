@@ -14,3 +14,10 @@ deploy/deploy.conf
 # isolated dev dir); both are development garbage that must not spoil the
 # deploy identity.
 .dev-data*/
+# rig-web hub (Rust subproject): the machine config carries the VPS tokens,
+# hub/certs/ the CA material (the closed keys never go into git) and
+# hub/target/ the build output. Cargo.lock is NOT ignored — a binary project
+# commits it for reproducible builds.
+hub/deploy.conf
+hub/certs/
+hub/target/
