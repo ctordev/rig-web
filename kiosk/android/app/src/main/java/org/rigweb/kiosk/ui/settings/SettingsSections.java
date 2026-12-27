@@ -118,7 +118,13 @@ public final class SettingsSections {
      *  way into the connection card next to the manual fields; opens
      *  the scan screen (ui.ScanActivity). */
     public static final int ID_SCAN_QR = 51;
-    public static final int ID_COUNT = 52;
+    /** Relay token slot (plan 2026-12-27, rig-web relay via the hub
+     *  section 8.1): the connection card's manual fallback for the
+     *  token the provisioning answer delivers — a password field, never
+     *  prefilled; saved by the same Save pill as the URL and the device
+     *  secret, an empty save clears it. */
+    public static final int ID_RELAY_TOKEN = 52;
+    public static final int ID_COUNT = 53;
 
     /** Checkmark prefix of an enabled side pill (the user asked for
      *  checkmarks); measured with the prefix so the pill widths stay
@@ -460,11 +466,14 @@ public final class SettingsSections {
 
         // ------------------------------------------------- connection card
         // rows: URL + Save pill, device secret slot (Auth + TLS milestone:
-        // third input, full width — password field, never prefilled), QR
-        // provisioning pill (K13b: the scan-screen entry next to the
-        // manual fields), poll slot, Wi-Fi status row, open-Wi-Fi pill
+        // third input, full width — password field, never prefilled),
+        // relay token slot (hub relay 2026-12-27 section 8.1: the manual
+        // fallback for the token the provisioning answer delivers, same
+        // shape), QR provisioning pill (K13b: the scan-screen entry next
+        // to the manual fields), poll slot, Wi-Fi status row, open-Wi-Fi
+        // pill
         float h = pad + titleH + inputH + rowGap + inputH + rowGap
-                + pillH + rowGap
+                + inputH + rowGap + pillH + rowGap
                 + inputH + rowGap + statusH + rowGap + pillH + pad;
         cardTop[n] = y;
         cardH[n] = h;
@@ -478,8 +487,15 @@ public final class SettingsSections {
         // value — see SettingsView)
         setRect(ID_AUTH_SECRET, x0, ry, innerW, inputH);
         ry += inputH + rowGap;
-        // QR provisioning pill (K13b): right-aligned under the secret
-        // slot, the same rhythm as the open-Wi-Fi pill below
+        // relay token (hub relay 2026-12-27 section 8.1): full-width
+        // slot under the device secret — the manual fallback of the
+        // token the provisioning answer delivers; never prefilled, an
+        // empty save clears the stored token and its origin pin
+        // (SettingsActivity.saveRelayToken)
+        setRect(ID_RELAY_TOKEN, x0, ry, innerW, inputH);
+        ry += inputH + rowGap;
+        // QR provisioning pill (K13b): right-aligned under the relay
+        // token slot, the same rhythm as the open-Wi-Fi pill below
         setRect(ID_SCAN_QR, x0 + innerW - scanQrW, ry, scanQrW, pillH);
         ry += pillH + rowGap;
         float pollSlotW = 110f * u;

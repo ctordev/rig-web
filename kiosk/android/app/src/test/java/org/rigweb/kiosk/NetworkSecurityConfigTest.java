@@ -22,7 +22,9 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * and the pre-TLS rig are http) and must pin the rig CA from res/raw —
  * the frozen mechanism, no src="user" and no weaker trust model — and
  * the placeholder flow must keep a fresh clone building without the
- * real CA (R1-R5, kiosk/API.md). Repo files are located relative to the
+ * real CA (R1-R5, kiosk/API.md). Since the relay plan 2026-12-27
+ * section 8.3 the config pins a SECOND anchor, the hub CA, through the
+ * exact same placeholder flow. Repo files are located relative to the
  * app module dir, the unit tests' working dir (the ScriptDeployerTest
  * pattern).
  */
@@ -38,6 +40,12 @@ public class NetworkSecurityConfigTest {
     private static final String PLACEHOLDER = "../tools/rigweb-ca-placeholder.pem";
     /** The gitignored real-CA slot every part of the flow agrees on. */
     private static final String CA_SLOT = "app/src/main/res/raw/rigweb_ca.pem";
+    /** The hub CA placeholder (plan 2026-12-27 "rig-web relay via the
+     *  public hub" section 8.3): the second trust anchor follows the
+     *  exact same placeholder flow as the rig CA above. */
+    private static final String HUB_PLACEHOLDER = "../tools/rigweb-hub-ca-placeholder.pem";
+    /** The gitignored hub-CA slot the second anchor agrees on. */
+    private static final String HUB_CA_SLOT = "app/src/main/res/raw/rigweb_hub_ca.pem";
 
     // ---------------------------------------------------------------- utils
 
@@ -106,30 +114,63 @@ public class NetworkSecurityConfigTest {
         NodeList domains = ((Element) configs.item(0)).getElementsByTagName("domain");
         assertTrue("the rig domain-config must declare its domain",
                 domains.getLength() > 0);
-        // every certificates source is the pinned raw CA or the platform
-        // system anchors: no src="user", no weaker trust model (plan
-        // §2.3). Both the base anchors and the domain anchors carry
-        // @raw/rigweb_ca, so https validates for any host the kiosk URL
-        // names (the rig IP is personal infrastructure, never committed).
+        // every certificates source is one of the two pinned raw CAs or
+        // the platform system anchors: no src="user", no weaker trust
+        // model (plan §2.3; the hub anchor added by the relay plan
+        // 2026-12-27 section 8.3 stays inside the same whitelist).
+        // Both raw anchors sit in BOTH trust-anchor blocks (base-config
+        // and the rig domain-config), so https validates for any host
+        // the kiosk URL names — the rig and the hub alike (the rig IP
+        // and the hub address are personal infrastructure, never
+        // committed).
         NodeList certs = root.getElementsByTagName("certificates");
         assertTrue("the config must pin @raw/rigweb_ca",
                 nsc.contains("src=\"@raw/rigweb_ca\""));
+        assertTrue("the config must pin @raw/rigweb_hub_ca",
+                nsc.contains("src=\"@raw/rigweb_hub_ca\""));
         for (int i = 0; i < certs.getLength(); i++) {
             String src = ((Element) certs.item(i)).getAttribute("src");
             assertTrue("forbidden trust anchor src=\"" + src + "\"",
-                    "@raw/rigweb_ca".equals(src) || "system".equals(src));
+                    "@raw/rigweb_ca".equals(src)
+                            || "@raw/rigweb_hub_ca".equals(src)
+                            || "system".equals(src));
+        }
+        // both anchors in both blocks: every trust-anchors element
+        // carries the rig CA AND the hub CA (the kiosk talks to the rig
+        // and to the hub through the same code)
+        NodeList anchors = root.getElementsByTagName("trust-anchors");
+        assertTrue("the config must carry trust-anchor blocks",
+                anchors.getLength() >= 2);
+        for (int i = 0; i < anchors.getLength(); i++) {
+            NodeList blockCerts =
+                    ((Element) anchors.item(i)).getElementsByTagName(
+                            "certificates");
+            boolean rig = false;
+            boolean hub = false;
+            for (int j = 0; j < blockCerts.getLength(); j++) {
+                String src = ((Element) blockCerts.item(j))
+                        .getAttribute("src");
+                rig |= "@raw/rigweb_ca".equals(src);
+                hub |= "@raw/rigweb_hub_ca".equals(src);
+            }
+            assertTrue("trust-anchors block " + i + " must pin the rig CA"
+                    + " (found " + rig + ", hub " + hub + ")", rig);
+            assertTrue("trust-anchors block " + i + " must pin the hub CA"
+                    + " (found " + rig + ", hub " + hub + ")", hub);
         }
     }
 
     @Test
     public void freshCloneBuildsWithoutTheRealCa() throws Exception {
-        // R1/R2: the real CA is gitignored and never committed; the
-        // generated file must not spoil git status either
+        // R1/R2: the real CAs are gitignored and never committed; the
+        // generated files must not spoil git status either
         String ignore = read(GITIGNORE);
         assertTrue(".gitignore must exclude the real CA slot",
                 ignore.contains(CA_SLOT));
-        // R4: build.sh substitutes the committed placeholder with a loud
-        // warning whenever the real CA is missing
+        assertTrue(".gitignore must exclude the hub CA slot",
+                ignore.contains(HUB_CA_SLOT));
+        // R4: build.sh substitutes the committed placeholders with loud
+        // warnings whenever the real CAs are missing
         String build = read(BUILD_SH);
         assertTrue("build.sh must carry the ensure_rigweb_ca pre-step",
                 build.contains("ensure_rigweb_ca"));
@@ -147,11 +188,30 @@ public class NetworkSecurityConfigTest {
                 build.contains("rigweb-ca-placeholder.pem"));
         assertTrue("the substitution must warn loudly (R4)",
                 build.contains("WARNING: the APK trust anchor is the BUILD PLACEHOLDER"));
+        // the hub CA follows the exact same flow (plan 2026-12-27
+        // section 8.3): ensure_hubweb_ca defined + called by every
+        // gradle target, warning, placeholder template, fetch script
+        assertTrue("build.sh must carry the ensure_hubweb_ca pre-step",
+                build.contains("ensure_hubweb_ca"));
+        int hubEnsures = 0;
+        for (int at = build.indexOf("ensure_hubweb_ca"); at >= 0;
+                at = build.indexOf("ensure_hubweb_ca", at + 1)) {
+            hubEnsures++;
+        }
+        assertTrue("ensure_hubweb_ca must be defined AND called by every"
+                + " gradle target (found " + hubEnsures + " occurrences)",
+                hubEnsures >= 6);
+        assertTrue("build.sh must substitute the hub placeholder",
+                build.contains("rigweb-hub-ca-placeholder.pem"));
+        assertTrue("the hub substitution must warn loudly",
+                build.contains("WARNING: the hub trust anchor is the BUILD PLACEHOLDER"));
+        assertTrue("build.sh must point at kiosk/tools/fetch-hub-ca.sh",
+                build.contains("kiosk/tools/fetch-hub-ca.sh"));
         // R4: a build shipping the placeholder warns EVERY time — the
         // placeholder left by a previous build must not pass silently
         assertTrue("a leftover placeholder must still warn (R4)",
                 build.contains("! grep -q \"BUILD PLACEHOLDER\""));
-        // R2: the placeholder exists and is unmistakably labelled
+        // R2: the placeholders exist and are unmistakably labelled
         String placeholder = read(PLACEHOLDER);
         assertTrue("the placeholder must label itself",
                 placeholder.contains("BUILD PLACEHOLDER"));
@@ -159,13 +219,23 @@ public class NetworkSecurityConfigTest {
                 placeholder.contains("fetch-ca.sh"));
         assertTrue("the placeholder must be a parseable PEM block",
                 placeholder.contains("-----BEGIN CERTIFICATE-----"));
-        // R3: fetch-ca.sh (host-side tool, outside the build container)
-        // writes the very same slot the config pins — build.sh's warning
-        // is the pointer from inside the mount to it
+        String hubPlaceholder = read(HUB_PLACEHOLDER);
+        assertTrue("the hub placeholder must label itself",
+                hubPlaceholder.contains("BUILD PLACEHOLDER"));
+        assertTrue("the hub placeholder must point at fetch-hub-ca.sh",
+                hubPlaceholder.contains("fetch-hub-ca.sh"));
+        assertTrue("the hub placeholder must be a parseable PEM block",
+                hubPlaceholder.contains("-----BEGIN CERTIFICATE-----"));
+        // R3: fetch-ca.sh / fetch-hub-ca.sh (host-side tools, outside
+        // the build container) write the very slots the config pins —
+        // build.sh's warnings are the pointers from inside the mount to
+        // them
         assertTrue("build.sh must point at kiosk/tools/fetch-ca.sh",
                 build.contains("kiosk/tools/fetch-ca.sh"));
         assertTrue("the placeholder header must name the fetch script",
                 placeholder.contains("kiosk/tools/fetch-ca.sh"));
+        assertTrue("the hub placeholder header must name the fetch script",
+                hubPlaceholder.contains("kiosk/tools/fetch-hub-ca.sh"));
     }
 
     @Test

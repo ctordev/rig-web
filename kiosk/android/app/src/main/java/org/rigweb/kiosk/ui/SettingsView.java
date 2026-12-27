@@ -31,16 +31,16 @@ import org.rigweb.kiosk.ui.settings.SettingsSections;
  * the seek bar — the screen stayed in the dark scheme on every theme switch.
  * Drawing everything here removes that whole class of bug: the palette is
  * read at draw time, {@link #setThemeMode} swaps it instantly with no
- * recreate(), and the three text inputs stay real {@link EditText} children
+ * recreate(), and the four text inputs stay real {@link EditText} children
  * (keyboard, IME actions) placed over the drawn input slots.
  *
  * <p>Since the refactor-plan track S this view is the facade/orchestrator:
  * the section model and layout math live in {@link SettingsSections}, the
  * canvas primitives in {@link SettingsChrome} and the touch stream in
  * {@link SettingsInput} (all in {@code ui.settings}). What stays here:
- * the widget lifecycle (the three EditText children and their no-auto-IME
- * opt-in — including the device-secret field, which is never prefilled with
- * the stored secret), the cached strings and paints, the public setters, the
+ * the widget lifecycle (the four EditText children and their no-auto-IME
+ * opt-in — including the secret fields, which are never prefilled with the
+ * stored values), the cached strings and paints, the public setters, the
  * theme swap and the draw order.
  *
  * <p>Rules honoured: zero allocations in onDraw (paints, rects and strings
@@ -204,6 +204,11 @@ public class SettingsView extends FrameLayout
     /** Device-account secret (Auth + TLS milestone): password input, never
      *  prefilled with the stored value — the hint says what it is for. */
     private final EditText authEdit;
+    /** Relay token (plan 2026-12-27, rig-web relay via the hub section
+     *  8.1): password input, the manual fallback for the token the
+     *  provisioning answer delivers; never prefilled with the stored
+     *  value — the same lifecycle as {@link #authEdit}. */
+    private final EditText relayEdit;
 
     public SettingsView(Context ctx) {
         super(ctx);
@@ -257,6 +262,22 @@ public class SettingsView extends FrameLayout
         authEdit.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         addView(authEdit);
+        // Relay token (plan 2026-12-27, rig-web relay via the hub section
+        // 8.1): the manual fallback for the token the provisioning answer
+        // delivers — password input, the stored token NEVER prefilled,
+        // the same no-auto-IME lifecycle; saved/cleared by the same Save
+        // pill (SettingsActivity.saveRelayToken).
+        relayEdit = newInput(ctx, InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        relayEdit.setHint(ctx.getString(
+                R.string.settings_relay_token_hint));
+        relayEdit.setSingleLine(true);
+        // Platform rule (the authEdit comment): setSingleLine(true)
+        // resets the input type — the password variation must be applied
+        // AFTER it, otherwise the field renders its text unmasked.
+        relayEdit.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        addView(relayEdit);
         // Focus sink for the screen: a pill press (or the activity on
         // resume) parks focus here so no field keeps the keyboard up.
         setFocusableInTouchMode(true);
@@ -409,8 +430,9 @@ public class SettingsView extends FrameLayout
     public void setUrls(String url, long pollMs) {
         urlEdit.setText(url);
         pollEdit.setText(String.valueOf(pollMs));
-        // authEdit stays empty by design: the stored secret is never
-        // prefilled into a visible field (Auth + TLS milestone).
+        // authEdit and relayEdit stay empty by design: the stored secret
+        // and the stored relay token are never prefilled into visible
+        // fields (Auth + TLS milestone; hub relay 2026-12-27).
     }
 
     public EditText urlEdit() {
@@ -425,6 +447,10 @@ public class SettingsView extends FrameLayout
         return authEdit;
     }
 
+    public EditText relayEdit() {
+        return relayEdit;
+    }
+
     public String urlText() {
         return urlEdit.getText().toString();
     }
@@ -437,6 +463,12 @@ public class SettingsView extends FrameLayout
      *  stored secret is never read back into the field). */
     public String authSecretText() {
         return authEdit.getText().toString();
+    }
+
+    /** The typed relay token (empty until the user types one; the
+     *  stored token is never read back into the field). */
+    public String relayTokenText() {
+        return relayEdit.getText().toString();
     }
 
     /** Swaps the palette at draw time; instant, no recreate (bug fix). */
@@ -610,6 +642,9 @@ public class SettingsView extends FrameLayout
         authEdit.setTextColor(theme.text);
         authEdit.setHintTextColor(theme.textFaint);
         authEdit.setTextSize(TypedValue.COMPLEX_UNIT_PX, sections.fLabel);
+        relayEdit.setTextColor(theme.text);
+        relayEdit.setHintTextColor(theme.textFaint);
+        relayEdit.setTextSize(TypedValue.COMPLEX_UNIT_PX, sections.fLabel);
     }
 
     // ------------------------------------------------------------- layout
@@ -636,6 +671,9 @@ public class SettingsView extends FrameLayout
         SettingsSections.Rect4 a = sections.rect(
                 SettingsSections.ID_AUTH_SECRET);
         layoutInput(authEdit, a);
+        SettingsSections.Rect4 rt = sections.rect(
+                SettingsSections.ID_RELAY_TOKEN);
+        layoutInput(relayEdit, rt);
         SettingsSections.Rect4 p = sections.rect(SettingsSections.ID_POLL);
         layoutInput(pollEdit, p);
     }
@@ -682,6 +720,10 @@ public class SettingsView extends FrameLayout
         // device secret slot (Auth + TLS milestone): drawn like the URL
         // slot; the EditText child carries its own hint text
         chrome.drawSlot(canvas, theme, SettingsSections.ID_AUTH_SECRET);
+        // relay token slot (hub relay 2026-12-27 section 8.1): drawn
+        // like the device-secret slot; the EditText child carries its
+        // own hint text
+        chrome.drawSlot(canvas, theme, SettingsSections.ID_RELAY_TOKEN);
         // QR provisioning pill (K13b): neutral tone like the open-Wi-Fi
         // pill — it opens a screen, it saves nothing by itself
         chrome.drawPill(canvas, theme, SettingsSections.ID_SCAN_QR,

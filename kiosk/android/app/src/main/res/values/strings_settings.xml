@@ -43,6 +43,15 @@
     <string name="settings_auth_secret_invalid">The device secret cannot contain spaces</string>
     <string name="settings_auth_secret_saved">Device secret saved</string>
 
+    <!-- Relay token (plan 2026-12-27, rig-web relay via the hub): the
+         manual fallback for the token the provisioning answer delivers
+         — stored in app-private storage, sent to the hub as
+         X-Rigweb-Relay for the pinned origin only. Never prefilled; an
+         empty save clears it. -->
+    <string name="settings_relay_token_hint">Relay token (stored on this device, used for the hub relay)</string>
+    <string name="settings_relay_token_invalid">The relay token cannot contain spaces</string>
+    <string name="settings_relay_token_saved">Relay token saved</string>
+
     <!-- QR provisioning (K13b, user requirement 2026-12-26): the kiosk
          scans the «Доступ» card QR (<origin>/#prov=<code>) and exchanges
          the one-time code for its device secret (POST /api/auth/provision)

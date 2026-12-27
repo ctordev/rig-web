@@ -19,10 +19,12 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.HttpURLConnection;
+import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -406,7 +408,8 @@ public final class RigClient {
             new AuthSession.Transport() {
         @Override
         public AuthSession.Answer login(String secret) throws IOException {
-            return httpLogin(baseUrl() + LOGIN_PATH, secret);
+            String loginUrl = baseUrl() + LOGIN_PATH;
+            return httpLogin(loginUrl, secret, relayHeaderValue(loginUrl));
         }
 
         @Override
@@ -414,7 +417,8 @@ public final class RigClient {
                                          String cookie) throws IOException {
             HttpResult r = httpPost(url, body, MAX_BODY_CHARS_SMALL,
                     cookie == null ? null
-                            : AuthSession.COOKIE_NAME + "=" + cookie);
+                            : AuthSession.COOKIE_NAME + "=" + cookie,
+                    relayHeaderValue(url));
             return new AuthSession.Answer(r.code, r.body, r.message, null);
         }
     };
@@ -455,8 +459,13 @@ public final class RigClient {
                         // put(String, String) cannot fail on org.json;
                         // the server answers 400 for the empty code
                     }
+                    // No relay header on this request (plan 2026-12-27
+                    // section 5.4): the one-time code IS the credential,
+                    // the hub checks provisioning without the token, and
+                    // the base comes from the scanned QR — not from the
+                    // stored configuration.
                     r = httpPost(base + PROVISION_PATH, body,
-                            MAX_BODY_CHARS_SMALL, null);
+                            MAX_BODY_CHARS_SMALL, null, null);
                 } catch (Throwable err) {
                     Log.e(TAG, "provision worker failed", err);
                     postProvisionFailed(l, 0, describe(err));
@@ -466,17 +475,9 @@ public final class RigClient {
                     postProvisionFailed(l, r.code, failureText(r));
                     return;
                 }
-                String secret = null;
-                String name = "";
-                try {
-                    JSONObject o = new JSONObject(r.body);
-                    secret = o.optString("secret", "");
-                    if (o.has("name") && !o.isNull("name")) {
-                        name = String.valueOf(o.opt("name"));
-                    }
-                } catch (JSONException e) {
-                    // 2xx without a JSON body: no secret to hand over
-                }
+                ProvisionAnswer answer = parseProvisionAnswer(r.body);
+                String secret = answer.secret;
+                String name = answer.name;
                 if (secret == null || secret.length() == 0) {
                     // the answer lied: 2xx without the secret is a
                     // failed exchange, never a partial persist
@@ -484,6 +485,10 @@ public final class RigClient {
                             "provision answer carried no secret");
                     return;
                 }
+                // The exchange succeeded: the optional relay_token field
+                // persists now (a failed exchange above never reaches
+                // here — nothing partial is ever stored).
+                persistRelayToken(answer, base);
                 postProvisioned(l, secret, name);
             }
         }, "rigclient-provision");
@@ -523,6 +528,97 @@ public final class RigClient {
                 }
             }
         });
+    }
+
+    // ------------------------------------------------- provisioning answer
+
+    /** The relay-token state of a provisioning answer (plan 2026-12-27,
+     *  rig-web relay via the hub section 8.2): the optional
+     *  relay_token field carries the hub's shared token — or an
+     *  explicit JSON null (the relay is OFF: erase the stored token and
+     *  its origin pin) — or is absent altogether (an older rig: keep
+     *  whatever is stored). */
+    static final int RELAY_TOKEN_UNCHANGED = 0;
+    static final int RELAY_TOKEN_SET = 1;
+    static final int RELAY_TOKEN_CLEAR = 2;
+
+    /** The parsed provisioning answer: pure data (the parse function
+     *  below is static and side-effect free, the historyPath pattern)
+     *  so the JVM tests pin the relay_token handling off-device;
+     *  org.json is on the test classpath. */
+    static final class ProvisionAnswer {
+        /** The device secret ("" when absent or the body did not parse
+         *  — the exchange fails as it always did). */
+        final String secret;
+        /** The account name ("" when the answer carried none). */
+        final String name;
+        /** RELAY_TOKEN_UNCHANGED / _SET / _CLEAR. */
+        final int relayTokenState;
+        /** The token string (non-null only when relayTokenState ==
+         *  RELAY_TOKEN_SET). */
+        final String relayToken;
+
+        ProvisionAnswer(String secret, String name, int relayTokenState,
+                        String relayToken) {
+            this.secret = secret;
+            this.name = name;
+            this.relayTokenState = relayTokenState;
+            this.relayToken = relayToken;
+        }
+    }
+
+    /** Parses a provisioning answer body (the exchange already answered
+     *  2xx): the secret, the account name and the optional relay_token
+     *  field. Never throws — an unparsable body yields an empty secret,
+     *  so the caller fails the exchange exactly as before. */
+    static ProvisionAnswer parseProvisionAnswer(String body) {
+        // "" from the start: an unparsable body must read exactly like
+        // a body without the secret key (the caller fails the exchange
+        // on an empty secret either way)
+        String secret = "";
+        String name = "";
+        int relayState = RELAY_TOKEN_UNCHANGED;
+        String relayToken = null;
+        try {
+            JSONObject o = new JSONObject(body);
+            secret = o.optString("secret", "");
+            if (o.has("name") && !o.isNull("name")) {
+                name = String.valueOf(o.opt("name"));
+            }
+            if (o.has("relay_token")) {
+                if (o.isNull("relay_token")) {
+                    relayState = RELAY_TOKEN_CLEAR;
+                } else {
+                    Object v = o.opt("relay_token");
+                    relayToken = v == null ? "" : String.valueOf(v).trim();
+                    // The rig sends a token or null; an empty string is
+                    // a defensive reading of the same "relay off"
+                    // intent — erase the stored pair instead of
+                    // persisting a token that can never ride a request.
+                    relayState = relayToken.length() == 0
+                            ? RELAY_TOKEN_CLEAR : RELAY_TOKEN_SET;
+                }
+            }
+        } catch (JSONException e) {
+            // 2xx without a JSON body: no secret to hand over
+        }
+        return new ProvisionAnswer(secret, name, relayState, relayToken);
+    }
+
+    /** Persists the answer's relay token (plan 2026-12-27 section 8.2):
+     *  SET stores the token pinned to the base the exchange went to
+     *  (the QR's origin IS the hub origin), CLEAR erases both keys.
+     *  RigClient holds the application context, so the persistence
+     *  happens here — ScanActivity keeps persisting only the base URL
+     *  and the account secret. */
+    private void persistRelayToken(ProvisionAnswer answer, String base) {
+        if (answer.relayTokenState == RELAY_TOKEN_SET) {
+            Prefs.setRelayToken(ctx, answer.relayToken);
+            Prefs.setRelayOrigin(ctx, base);
+        } else if (answer.relayTokenState == RELAY_TOKEN_CLEAR) {
+            Prefs.setRelayToken(ctx, "");
+            Prefs.setRelayOrigin(ctx, "");
+        }
     }
 
     /** POST /api/power {"action": "reboot"|"shutdown"}. */
@@ -651,7 +747,8 @@ public final class RigClient {
                 postHistoryError(l, "rig URL not configured");
                 return;
             }
-            c = open(url + historyPath());
+            String full = url + historyPath();
+            c = open(full, relayHeaderValue(full));
             c.setRequestMethod("GET");
             c.setUseCaches(false);
             int code = c.getResponseCode();
@@ -721,8 +818,10 @@ public final class RigClient {
                     error = "rig URL not configured";
                 } else {
                     try {
-                        HttpResult r = httpGet(url + STATE_PATH,
-                                MAX_BODY_CHARS_SMALL);
+                        String stateUrl = url + STATE_PATH;
+                        HttpResult r = httpGet(stateUrl,
+                                MAX_BODY_CHARS_SMALL,
+                                relayHeaderValue(stateUrl));
                         if (r.isOk()) {
                             try {
                                 if (lastSnapshot != null
@@ -827,7 +926,9 @@ public final class RigClient {
                         return;
                     }
                     try {
-                        HttpResult r = httpGet(url + path, maxChars);
+                        String full = url + path;
+                        HttpResult r = httpGet(full, maxChars,
+                                relayHeaderValue(full));
                         if (r.isOk()) {
                             cb.onBody(r.body);
                         } else {
@@ -948,7 +1049,8 @@ public final class RigClient {
         }
     }
 
-    private static HttpURLConnection open(String url) throws IOException {
+    private static HttpURLConnection open(String url, String relayHeader)
+            throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         if (c instanceof HttpsURLConnection) {
             // K12 (2026-12-26): the rig serves https through OpenSSL 3.5
@@ -968,6 +1070,13 @@ public final class RigClient {
         c.setConnectTimeout(CONNECT_TIMEOUT_MS);
         c.setReadTimeout(READ_TIMEOUT_MS);
         c.setRequestProperty("User-Agent", USER_AGENT);
+        if (relayHeader != null) {
+            // The hub leg (plan 2026-12-27, rig-web relay via the hub
+            // section 8.2): the relay token rides the request; null =
+            // no header (LAN base URL, a foreign origin, or an endpoint
+            // that carries no token — provisioning).
+            c.setRequestProperty("X-Rigweb-Relay", relayHeader);
+        }
         return c;
     }
 
@@ -982,9 +1091,81 @@ public final class RigClient {
         return HISTORY_PATH + "?window_s=" + HISTORY_WINDOW_S;
     }
 
-    private static HttpResult httpGet(String url, int maxChars)
+    /**
+     * The X-Rigweb-Relay header value for a request to {@code baseUrl},
+     * or null when the header must stay OFF (plan 2026-12-27, rig-web
+     * relay via the hub section 8.2). The stored token rides a request
+     * only while the request's origin equals the origin the token is
+     * pinned to (Prefs.KEY_RELAY_ORIGIN): after a manual URL switch —
+     * the settings field accepts http:// too — or a token whose pin was
+     * cleared, nothing leaks to a different server. The FULL normalized
+     * origin decides (scheme + host + explicit non-default port), never
+     * the host alone: a host-only comparison would send the token in
+     * clear across schemes (http vs https). Scheme and host compare
+     * case-insensitively; 80/443 count only as explicit ports of a
+     * DIFFERENT scheme. Pure and static (the historyPath pattern) so
+     * the JVM tests exercise it off-device — the callers read Prefs and
+     * pass the values in; Prefs is never touched inside here.
+     */
+    static String relayHeader(String baseUrl, String token, String origin) {
+        if (token == null || token.trim().length() == 0) {
+            return null;
+        }
+        if (origin == null || origin.trim().length() == 0) {
+            return null;
+        }
+        String mine = normalizeOrigin(baseUrl);
+        String pinned = normalizeOrigin(origin);
+        if (mine == null || pinned == null || !mine.equals(pinned)) {
+            return null;
+        }
+        return token.trim();
+    }
+
+    /**
+     * The normalized origin of a URL: {@code scheme://host[:port]} with
+     * scheme and host lowercase, the port kept only when explicit and
+     * non-default for the scheme (80 for http, 443 for https), any
+     * path/query/fragment dropped. null when the URL does not parse OR
+     * carries a scheme other than http/https — an unparsable or foreign
+     * origin never matches, so the token stays home.
+     */
+    static String normalizeOrigin(String url) {
+        if (url == null) {
+            return null;
+        }
+        try {
+            URL u = new URL(url.trim());
+            String scheme = u.getProtocol().toLowerCase(Locale.ROOT);
+            // http/https only: the kiosk speaks these two schemes and
+            // nothing else, so any other scheme (ftp, file, ...) is a
+            // foreign origin by definition
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                return null;
+            }
+            String host = u.getHost();
+            if (host == null || host.length() == 0) {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder(scheme)
+                    .append("://")
+                    .append(host.toLowerCase(Locale.ROOT));
+            int port = u.getPort();
+            if (port > 0
+                    && !("http".equals(scheme) && port == 80)
+                    && !("https".equals(scheme) && port == 443)) {
+                sb.append(':').append(port);
+            }
+            return sb.toString();
+        } catch (MalformedURLException e) {
+            return null;
+        }
+    }
+
+    private static HttpResult httpGet(String url, int maxChars,
+                                      String relayHeader)
             throws IOException {
-        HttpURLConnection c = open(url);
+        HttpURLConnection c = open(url, relayHeader);
         try {
             c.setRequestMethod("GET");
             c.setUseCaches(false);
@@ -1002,15 +1183,17 @@ public final class RigClient {
 
     private static HttpResult httpPost(String url, String body, int maxChars)
             throws IOException {
-        return httpPost(url, body, maxChars, null);
+        return httpPost(url, body, maxChars, null, null);
     }
 
     /** The POST with an optional Cookie header (the mutation session
      *  cookie, {@code rigweb_session=<value>}; null = no cookie — the
-     *  pre-authorization behaviour). GET paths never carry it. */
+     *  pre-authorization behaviour) and the optional X-Rigweb-Relay
+     *  header (null = no relay header). GET paths never carry either. */
     private static HttpResult httpPost(String url, String body, int maxChars,
-                                       String cookie) throws IOException {
-        HttpURLConnection c = open(url);
+                                       String cookie, String relayHeader)
+            throws IOException {
+        HttpURLConnection c = open(url, relayHeader);
         try {
             c.setRequestMethod("POST");
             c.setDoOutput(true);
@@ -1045,9 +1228,10 @@ public final class RigClient {
      * every other endpoint (the login reply is tiny). API 19-safe:
      * HttpURLConnection + getHeaderFields only.
      */
-    private static AuthSession.Answer httpLogin(String url, String secret)
+    private static AuthSession.Answer httpLogin(String url, String secret,
+                                                String relayHeader)
             throws IOException {
-        HttpURLConnection c = open(url);
+        HttpURLConnection c = open(url, relayHeader);
         try {
             c.setRequestMethod("POST");
             c.setDoOutput(true);
@@ -1228,6 +1412,16 @@ public final class RigClient {
      *  the normalization lives in Prefs.baseUrl (single source). */
     private String baseUrl() {
         return Prefs.baseUrl(ctx);
+    }
+
+    /** The X-Rigweb-Relay value for a request to {@code url} (null = no
+     *  header): reads the stored relay token and its origin pin from
+     *  Prefs and delegates to the pure {@link #relayHeader(String,
+     *  String, String)} helper — the instance request paths compute the
+     *  header once and pass it into the static helpers/open(). */
+    private String relayHeaderValue(String url) {
+        return relayHeader(url, Prefs.relayToken(ctx),
+                Prefs.relayOrigin(ctx));
     }
 
     private void postSnapshot(final Snapshot s) {

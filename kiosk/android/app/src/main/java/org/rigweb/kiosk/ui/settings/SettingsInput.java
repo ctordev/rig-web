@@ -80,6 +80,7 @@ public final class SettingsInput {
                 view.urlEdit().clearFocus();
                 view.pollEdit().clearFocus();
                 view.authEdit().clearFocus();
+                view.relayEdit().clearFocus();
                 view.requestFocus();
                 fire(fired);
             }
@@ -119,6 +120,7 @@ public final class SettingsInput {
             if (i == SettingsSections.ID_URL
                     || i == SettingsSections.ID_POLL
                     || i == SettingsSections.ID_AUTH_SECRET
+                    || i == SettingsSections.ID_RELAY_TOKEN
                     || i == SettingsSections.ID_SLIDER) {
                 continue;   // real EditText children take their own taps
             }

@@ -1,17 +1,22 @@
 package org.rigweb.kiosk.net;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
 /**
- * The history request path (E-5 phase 3): the kiosk asks the server for
- * its chart window instead of the whole ring (API.md «GET
- * /api/kiosk/history» → «window_s»). Pure string constants — the same
- * off-device pattern as PrefsTest: the JVM test classpath has no
- * Android runtime, so only the wire shape and the coverage invariant
- * are pinned here.
+ * The pure static helpers of the net layer: the history request path
+ * (E-5 phase 3 — the kiosk asks the server for its chart window
+ * instead of the whole ring, API.md «GET /api/kiosk/history» →
+ * «window_s»), the relay header of the hub leg (plan 2026-12-27
+ * «риг-web — релей через публичный хаб» section 8.2) and the
+ * provisioning-answer parse (same plan, section 8.2 — the optional
+ * relay_token field). Pure string/JSON logic — the same off-device
+ * pattern as PrefsTest: the JVM test classpath has no Android
+ * runtime, so only the wire shape and the coverage invariant are
+ * pinned here (org.json is on the test classpath).
  */
 public class RigClientTest {
 
@@ -36,5 +41,163 @@ public class RigClientTest {
         int window = Integer.parseInt(path.substring(at + marker.length()));
         assertTrue("window must cover 900 s + lead/delay, got " + window,
                 window >= 912);
+    }
+
+    // ------------------------------------------------------- relay header
+
+    @Test
+    public void relayHeaderWithEmptyTokenStaysOff() {
+        // no token stored (or a blank one) -> no header, whatever the
+        // origin pin says
+        assertNull(RigClient.relayHeader("https://hub.example", null,
+                "https://hub.example"));
+        assertNull(RigClient.relayHeader("https://hub.example", "",
+                "https://hub.example"));
+        assertNull(RigClient.relayHeader("https://hub.example", "   ",
+                "https://hub.example"));
+    }
+
+    @Test
+    public void relayHeaderWithMissingOriginStaysOff() {
+        // a token without its origin pin never rides a request (the pin
+        // is what keeps it home)
+        assertNull(RigClient.relayHeader("https://hub.example", "tok", null));
+        assertNull(RigClient.relayHeader("https://hub.example", "tok", ""));
+        assertNull(RigClient.relayHeader("https://hub.example", "tok", "  "));
+    }
+
+    @Test
+    public void relayHeaderRidesTheOwnOrigin() {
+        // the stored token's origin equals the request base -> header
+        assertEquals("tok", RigClient.relayHeader("https://hub.example",
+                "tok", "https://hub.example"));
+        // the full URL (base + path) normalizes to the same origin
+        assertEquals("tok", RigClient.relayHeader(
+                "https://hub.example:8443/api/kiosk/state", "tok",
+                "https://hub.example:8443"));
+        // a trailing slash on the base changes nothing
+        assertEquals("tok", RigClient.relayHeader("https://hub.example/",
+                "tok", "https://hub.example"));
+    }
+
+    @Test
+    public void relayHeaderNeverLeaksToAForeignHost() {
+        // the main leak case: a manual URL switch to a different host
+        // must drop the header
+        assertNull(RigClient.relayHeader("https://evil.example", "tok",
+                "https://hub.example"));
+        assertNull(RigClient.relayHeader("http://192.168.1.6:8090", "tok",
+                "https://hub.example:8443"));
+    }
+
+    @Test
+    public void relayHeaderSchemeMismatchStaysOff() {
+        // THE scheme case: same host, different scheme (the settings
+        // URL field accepts http:// too) — a host-only comparison
+        // would send the token in clear; the full normalized origin
+        // (scheme + host + port) must decide
+        assertNull(RigClient.relayHeader("http://hub.example", "tok",
+                "https://hub.example"));
+        assertNull(RigClient.relayHeader("https://hub.example", "tok",
+                "http://hub.example"));
+    }
+
+    @Test
+    public void relayHeaderOriginCaseDoesNotMatter() {
+        // scheme and host compare case-insensitively
+        assertEquals("tok", RigClient.relayHeader("HTTPS://HUB.Example",
+                "tok", "https://hub.example"));
+        assertEquals("tok", RigClient.relayHeader("https://hub.example",
+                "tok", "HTTPS://HUB.Example"));
+    }
+
+    @Test
+    public void relayHeaderPortRules() {
+        // an explicit non-default port is part of the origin
+        assertEquals("tok", RigClient.relayHeader("https://hub.example:8443",
+                "tok", "https://hub.example:8443"));
+        assertNull(RigClient.relayHeader("https://hub.example:8443", "tok",
+                "https://hub.example"));
+        assertNull(RigClient.relayHeader("https://hub.example", "tok",
+                "https://hub.example:8443"));
+        // the default ports are dropped: an explicit 443 on https (80 on
+        // http) equals the bare origin
+        assertEquals("tok", RigClient.relayHeader("https://hub.example:443",
+                "tok", "https://hub.example"));
+        assertEquals("tok", RigClient.relayHeader("http://hub.example:80",
+                "tok", "http://hub.example"));
+        // ... but an explicit 80 on https is a DIFFERENT origin (80 is
+        // the default of http, not of https)
+        assertNull(RigClient.relayHeader("https://hub.example:80", "tok",
+                "https://hub.example"));
+        assertNull(RigClient.relayHeader("http://hub.example:443", "tok",
+                "http://hub.example"));
+    }
+
+    @Test
+    public void normalizeOriginRejectsUnparsableUrls() {
+        // an unparsable origin never matches -> the token stays home
+        assertNull(RigClient.normalizeOrigin(null));
+        assertNull(RigClient.normalizeOrigin(""));
+        assertNull(RigClient.normalizeOrigin("hub.example"));
+        assertNull(RigClient.normalizeOrigin("ftp://hub.example"));
+        // ... while a well-formed URL keeps scheme://host[:port]
+        assertEquals("https://hub.example",
+                RigClient.normalizeOrigin("https://hub.example"));
+        assertEquals("https://hub.example:8443",
+                RigClient.normalizeOrigin("https://hub.example:8443/x?y=1"));
+        assertEquals("http://192.168.1.6:8090",
+                RigClient.normalizeOrigin("http://192.168.1.6:8090"));
+    }
+
+    // ------------------------------------------------- provisioning answer
+
+    @Test
+    public void provisionAnswerCarriesSecretAndName() {
+        RigClient.ProvisionAnswer a = RigClient.parseProvisionAnswer(
+                "{\"secret\":\"s3cret\",\"name\":\"kitchen\"}");
+        assertEquals("s3cret", a.secret);
+        assertEquals("kitchen", a.name);
+        // an answer without the relay_token field (an older rig): keep
+        // whatever is stored
+        assertEquals(RigClient.RELAY_TOKEN_UNCHANGED, a.relayTokenState);
+        assertNull(a.relayToken);
+    }
+
+    @Test
+    public void provisionAnswerWithoutNameStaysEmpty() {
+        RigClient.ProvisionAnswer a = RigClient.parseProvisionAnswer(
+                "{\"secret\":\"s3cret\"}");
+        assertEquals("s3cret", a.secret);
+        assertEquals("", a.name);
+        assertEquals(RigClient.RELAY_TOKEN_UNCHANGED, a.relayTokenState);
+    }
+
+    @Test
+    public void provisionAnswerRelayTokenStringIsStored() {
+        RigClient.ProvisionAnswer a = RigClient.parseProvisionAnswer(
+                "{\"secret\":\"s3cret\",\"relay_token\":\"hub-tok\"}");
+        assertEquals(RigClient.RELAY_TOKEN_SET, a.relayTokenState);
+        assertEquals("hub-tok", a.relayToken);
+    }
+
+    @Test
+    public void provisionAnswerRelayTokenNullClears() {
+        // the explicit JSON null: the relay is off — the caller erases
+        // the stored token AND its origin pin
+        RigClient.ProvisionAnswer a = RigClient.parseProvisionAnswer(
+                "{\"secret\":\"s3cret\",\"relay_token\":null}");
+        assertEquals(RigClient.RELAY_TOKEN_CLEAR, a.relayTokenState);
+        assertNull(a.relayToken);
+    }
+
+    @Test
+    public void provisionAnswerBrokenBodyYieldsNoSecret() {
+        // 2xx without a parseable JSON body: the exchange fails exactly
+        // as before (no secret), the relay state untouched
+        RigClient.ProvisionAnswer a = RigClient.parseProvisionAnswer("oops");
+        assertEquals("", a.secret);
+        assertEquals("", a.name);
+        assertEquals(RigClient.RELAY_TOKEN_UNCHANGED, a.relayTokenState);
     }
 }

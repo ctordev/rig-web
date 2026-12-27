@@ -304,7 +304,7 @@ public final class UpdateClient {
     /** Reads {"versionCode": N, "versionName": "x.y"} from the release
      *  manifest; code 0 when absent. */
     private Release fetchVersion(String url) throws Exception {
-        HttpURLConnection c = open(url);
+        HttpURLConnection c = open(url, relayHeaderValue(url));
         try {
             c.setRequestMethod("GET");
             if (c.getResponseCode() != HttpURLConnection.HTTP_OK) {
@@ -365,7 +365,7 @@ public final class UpdateClient {
      */
     private File stageApk(String url, int versionCode, String baseUrl)
             throws Exception {
-        HttpURLConnection c = open(url);
+        HttpURLConnection c = open(url, relayHeaderValue(url));
         File tmp = null;
         try {
             c.setRequestMethod("GET");
@@ -550,7 +550,8 @@ public final class UpdateClient {
         });
     }
 
-    private HttpURLConnection open(String url) throws Exception {
+    private HttpURLConnection open(String url, String relayHeader)
+            throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         if (c instanceof HttpsURLConnection) {
             // K12 follow-up (2026-12-26): the same explicit TLS protocol
@@ -574,7 +575,27 @@ public final class UpdateClient {
         c.setRequestProperty("User-Agent", "rigweb-kiosk/"
                 + localVersionName());
         c.setUseCaches(false);
+        if (relayHeader != null) {
+            // The hub leg carries the same relay header as RigClient
+            // (plan 2026-12-27, rig-web relay via the hub section 8.2).
+            // Self-update stays a LAN operation though: the hub whitelist
+            // deliberately excludes /api/kiosk/version and
+            // /api/kiosk/apk, so through the hub these requests answer
+            // 404 — fetchVersion returns Release(0, "") and the settings
+            // update row shows STATE_FAIL. Cosmetic by design: the check
+            // runs every CHECK_INTERVAL_MS (10 min), the request never
+            // reaches the rig and there is no log noise.
+            c.setRequestProperty("X-Rigweb-Relay", relayHeader);
+        }
         return c;
+    }
+
+    /** The X-Rigweb-Relay value for a request to {@code url} (null = no
+     *  header): the same pure helper RigClient uses — the instance
+     *  request paths compute the header and pass it into open(). */
+    private String relayHeaderValue(String url) {
+        return RigClient.relayHeader(url, Prefs.relayToken(ctx),
+                Prefs.relayOrigin(ctx));
     }
 
     /** Installed versionCode via PackageManager (BuildConfig is not

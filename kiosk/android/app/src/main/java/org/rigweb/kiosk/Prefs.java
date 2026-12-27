@@ -33,6 +33,18 @@ public final class Prefs {
     /** Device-account secret for rig mutations (Auth + TLS milestone);
      *  see the device auth secret section below. */
     public static final String KEY_AUTH_SECRET = "auth_secret";
+    /** Relay token for the public hub (plan 2026-12-27, rig-web relay
+     *  via the hub, section 8.1): delivered by the provisioning answer
+     *  (net.RigClient.provision) or typed manually in settings; rides
+     *  every request to its pinned origin as X-Rigweb-Relay.
+     *  Empty/absent = no relay configured. */
+    public static final String KEY_RELAY_TOKEN = "relay_token";
+    /** The origin the relay token belongs to (the hub base URL recorded
+     *  at provisioning, or the base_url at a manual token entry): the
+     *  token rides a request only while the request's origin matches
+     *  this pin (net.RigClient.relayHeader) — it can never leak to a
+     *  different URL. Empty = no pin. */
+    public static final String KEY_RELAY_ORIGIN = "relay_origin";
     public static final String KEY_SAFE_MARGIN_DP = "safe_margin_dp";
     public static final String KEY_SAFE_SIDES = "safe_sides";
     /** Migration marker (K8, user bug report 2026-12-26): present once
@@ -273,6 +285,60 @@ public final class Prefs {
             }
         }
         return s;
+    }
+
+    // ---------------------------------------------------------- relay token
+
+    /**
+     * The stored relay token ("" when none), trimmed on read: the value
+     * a provisioning answer delivered or the user typed in settings.
+     * The token rides a request only for its pinned origin — see
+     * KEY_RELAY_ORIGIN and net.RigClient.relayHeader.
+     */
+    public static String relayToken(Context ctx) {
+        String s = get(ctx).getString(KEY_RELAY_TOKEN, "");
+        return s == null ? "" : s.trim();
+    }
+
+    /**
+     * Persists the relay token (trimmed); an empty/null value ERASES
+     * the key — the settings save flow and a provisioning answer
+     * carrying an explicit JSON null both clear it.
+     */
+    public static void setRelayToken(Context ctx, String token) {
+        String t = token == null ? "" : token.trim();
+        SharedPreferences.Editor e = get(ctx).edit();
+        if (t.length() == 0) {
+            e.remove(KEY_RELAY_TOKEN);
+        } else {
+            e.putString(KEY_RELAY_TOKEN, t);
+        }
+        e.apply();
+    }
+
+    /**
+     * The origin pin of the relay token ("" when none); see
+     * KEY_RELAY_ORIGIN.
+     */
+    public static String relayOrigin(Context ctx) {
+        String s = get(ctx).getString(KEY_RELAY_ORIGIN, "");
+        return s == null ? "" : s.trim();
+    }
+
+    /**
+     * Persists the relay origin pin; an empty/null value erases the key
+     * (clearing the token clears its pin too — both writers do the two
+     * writes together).
+     */
+    public static void setRelayOrigin(Context ctx, String origin) {
+        String o = origin == null ? "" : origin.trim();
+        SharedPreferences.Editor e = get(ctx).edit();
+        if (o.length() == 0) {
+            e.remove(KEY_RELAY_ORIGIN);
+        } else {
+            e.putString(KEY_RELAY_ORIGIN, o);
+        }
+        e.apply();
     }
 
     // ---------------------------------------------------------- poll period

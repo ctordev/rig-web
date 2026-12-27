@@ -582,6 +582,10 @@ public class SettingsActivity extends Activity
         // TLS milestone); an invalid one only produces its own toast,
         // never blocks the URL (the applyPollInterval pattern).
         saveAuthSecret();
+        // The relay token rides along too (plan 2026-12-27, rig-web relay
+        // via the hub section 8.1); an invalid one only produces its own
+        // toast, never blocks the URL (the same pattern).
+        saveRelayToken();
         Toast.makeText(this, R.string.settings_url_saved,
                 Toast.LENGTH_SHORT).show();
     }
@@ -609,6 +613,44 @@ public class SettingsActivity extends Activity
         }
         view.authEdit().setText("");
         Toast.makeText(this, R.string.settings_auth_secret_saved,
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /**
+     * Validates, persists and applies the relay token (plan 2026-12-27,
+     * rig-web relay via the hub section 8.1): the manual fallback for
+     * the token the provisioning answer delivers. Empty clears the
+     * stored token AND its origin pin; internal whitespace is rejected
+     * (a token is one token — the device-secret rule, toast no save).
+     * A manually typed token records the current base URL as its
+     * origin pin, so the token can never ride a request to a different
+     * URL (net.RigClient.relayHeader). Unlike the device secret, a
+     * change here does NOT touch the account session cookie — the relay
+     * token authenticates the hub, not the rig account. The typed value
+     * never stays on screen (the field is not prefilled on the next
+     * visit either).
+     */
+    private void saveRelayToken() {
+        // The one-token rule of the device secret fits verbatim: trim,
+        // reject internal whitespace (Prefs.normalizeSecret).
+        String token = Prefs.normalizeSecret(view.relayTokenText());
+        if (token == null) {
+            Toast.makeText(this, R.string.settings_relay_token_invalid,
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        Prefs.setRelayToken(this, token);
+        if (token.length() == 0) {
+            // an empty value erases the stored token AND its origin pin
+            Prefs.setRelayOrigin(this, "");
+        } else {
+            // the origin pin: the current base URL (Prefs.baseUrl is
+            // already normalized — trimmed, no trailing slash), so the
+            // token only ever rides requests to this URL
+            Prefs.setRelayOrigin(this, Prefs.baseUrl(this));
+        }
+        view.relayEdit().setText("");
+        Toast.makeText(this, R.string.settings_relay_token_saved,
                 Toast.LENGTH_SHORT).show();
     }
 

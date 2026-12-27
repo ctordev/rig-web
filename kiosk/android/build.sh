@@ -53,6 +53,18 @@ KEYSTORE_PROPS="$KEYSTORE_DIR/keystore.properties"
 # it too (kiosk/tools is outside the build container).
 CA_RAW="$ROOT/app/src/main/res/raw/rigweb_ca.pem"
 CA_PLACEHOLDER="$ROOT/tools/rigweb-ca-placeholder.pem"
+# The HUB CA pinned into the APK as the SECOND trust anchor
+# (network_security_config.xml -> @raw/rigweb_hub_ca; plan 2026-12-27
+# "rig-web relay via the public hub" section 8.3). The same flow as
+# the rig CA above: the real certificate is personal infrastructure and
+# never committed — kiosk/tools/fetch-hub-ca.sh writes it from the hub's
+# GET /ca endpoint. Until then every gradle target substitutes the
+# committed placeholder, and the warning below makes it impossible to
+# miss: an APK shipping the placeholder CANNOT trust the hub's CA —
+# the kiosk works through the hub only after the real certificate lands
+# (LAN mode keeps working meanwhile).
+HUB_CA_RAW="$ROOT/app/src/main/res/raw/rigweb_hub_ca.pem"
+HUB_CA_PLACEHOLDER="$ROOT/tools/rigweb-hub-ca-placeholder.pem"
 
 ensure_rigweb_ca() {
     # The real CA is in place only when the file exists AND is not the
@@ -74,6 +86,31 @@ ensure_rigweb_ca() {
     echo "# run kiosk/tools/fetch-ca.sh (the rig must have TLS: plan"
     echo "# §9 step 4) and rebuild before any https deployment. See"
     echo "# kiosk/API.md."
+    echo "############################################################"
+    echo
+}
+
+ensure_hubweb_ca() {
+    # Strict mirror of ensure_rigweb_ca for the hub CA: the real hub CA
+    # is in place only when the file exists AND is not the placeholder —
+    # a previous build may have left the placeholder behind, and every
+    # build shipping it must warn.
+    if [ -f "$HUB_CA_RAW" ] && ! grep -q "BUILD PLACEHOLDER" "$HUB_CA_RAW"; then
+        return 0
+    fi
+    [ -f "$HUB_CA_PLACEHOLDER" ] || {
+        echo "error: $HUB_CA_PLACEHOLDER is missing — the repository is broken." >&2
+        exit 1
+    }
+    mkdir -p "$(dirname "$HUB_CA_RAW")"
+    cp "$HUB_CA_PLACEHOLDER" "$HUB_CA_RAW"
+    echo
+    echo "############################################################"
+    echo "# WARNING: the hub trust anchor is the BUILD PLACEHOLDER"
+    echo "# (rigweb_hub_ca.pem). This APK CANNOT trust the hub's real"
+    echo "# CA — it works through the hub only after"
+    echo "# kiosk/tools/fetch-hub-ca.sh writes the real certificate"
+    echo "# (LAN mode keeps working meanwhile). See kiosk/API.md."
     echo "############################################################"
     echo
 }
@@ -146,6 +183,7 @@ case "${1:-apk}" in
         require_docker
         build_image
         ensure_rigweb_ca
+        ensure_hubweb_ca
         run_in_image ./gradlew assembleDebug
         mkdir -p "$ROOT/bin"
         cp "$DEBUG_APK" "$DEBUG_OUTPUT"
@@ -157,6 +195,7 @@ case "${1:-apk}" in
         require_keystore
         build_image
         ensure_rigweb_ca
+        ensure_hubweb_ca
         docker run --rm \
             -v "$ROOT:$WORKSPACE" \
             -v "$GRADLE_VOL:/root/.gradle" \
@@ -203,6 +242,7 @@ EOF
         require_docker
         build_image
         ensure_rigweb_ca
+        ensure_hubweb_ca
         run_in_image ./gradlew lintDebug
         echo
         echo "Lint report: app/build/reports/lint-results-debug.html"
@@ -214,6 +254,7 @@ EOF
         require_docker
         build_image
         ensure_rigweb_ca
+        ensure_hubweb_ca
         run_in_image ./gradlew testDebugUnitTest
         echo
         echo "Test report: app/build/reports/tests/testDebugUnitTest/index.html"
@@ -223,6 +264,7 @@ EOF
         shift
         build_image
         ensure_rigweb_ca
+        ensure_hubweb_ca
         run_in_image ./gradlew "$@"
         ;;
     deploy)
