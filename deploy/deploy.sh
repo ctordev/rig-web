@@ -986,6 +986,34 @@ if [ "$MODE" = check ]; then
   exit 0
 fi
 
+# ---------------------------------------------------------------------------
+# Workstation tools BEFORE the heavy steps (plan 2026-12-27 §5.7): every tool
+# this deploy drives on the station must exist here, or the deploy stops now
+# with the tool name and the install command — never halfway through a build
+# or a transfer. The rig-side counterparts are checked where they run (the
+# rig TLS step names a missing openssl itself, the venv bootstrap its own
+# pieces); the full chain audit — scripts/deps-check.sh (`make deps`).
+# ---------------------------------------------------------------------------
+
+_step "tool checks (workstation)"
+
+_need() {
+  # _need <command> <failure text with the install commands>: the philosophy
+  # of this script — FAIL with the tool name and how to install it
+  if command -v "$1" >/dev/null 2>&1; then
+    echo "OK: $1"
+  else
+    _fail "$2"
+  fi
+}
+
+_need rsync "rsync is required but not found — the deploy transfers with it: apt install rsync (Debian/Ubuntu) or dnf install rsync (Fedora/RHEL)"
+_need node "node >= 18.13 is required but not found — the frontend build runs on it: install a current Node.js (https://nodejs.org; the project pins Node 18.13 for the Vite 5 build)"
+_need npm "npm is required but not found — the frontend build runs on it: npm ships with Node.js, reinstall Node (https://nodejs.org)"
+# openssl on the station: the gates run before rsync and the relay e2e gate
+# generates its throwaway test CA with it (hub/tools/gen-ca.sh)
+_need openssl "openssl is required but not found — the relay e2e gate generates its test CA with it: apt install openssl (Debian/Ubuntu) or dnf install openssl (Fedora/RHEL)"
+
 # One deploy at a time per rig+dir: parallel runs race the .prev backup against
 # rsync --delete and fight over the unit restart. The lock is a flock on a
 # workstation-local file keyed by RIG_HOST:RIG_DIR (different rigs never block
@@ -1071,7 +1099,7 @@ _step "frontend: npm ci && npm run build"
 # scripts/gates.sh, the single entry point shared with check.sh and `make test`.
 [ -x "$HERE/server/.venv/bin/python" ] || _fail "no server/.venv — run make venv (or make deploy)"
 
-_step "gates (QA suite + smoke + frontend unit tests, scripts/gates.sh)"
+_step "gates (QA + smoke + frontend + hub tests + relay e2e, scripts/gates.sh)"
 if ! bash "$HERE/scripts/gates.sh"; then
   echo "FAIL: backend gates failed — deploy cancelled" >&2
   exit 1

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# gates.sh — the single entry point of the release gates (QA suite, smoke and
-# the frontend unit tests); the gate list and its order live here only, so a
-# new gate reaches all three callers: deploy.sh (a failure cancels the deploy
-# before rsync), check.sh and the Makefile `test` target. The gate output is
-# not captured: the runners print their reports directly.
+# gates.sh — the single entry point of the release gates (QA suite, smoke,
+# the frontend unit tests, the hub unit tests and the relay e2e); the gate
+# list and its order live here only, so a new gate reaches all three callers:
+# deploy.sh (a failure cancels the deploy before rsync), check.sh and the
+# Makefile `test` target. The gate output is not captured: the runners print
+# their reports directly.
 #
-# The required files are part of the repository: a missing smoke.py or
-# web/tests/*.test.mjs is a FAILURE, never a silent "basic coverage" pass.
+# The required files are part of the repository: a missing smoke.py,
+# web/tests/*.test.mjs, hub/Cargo.toml or scripts/relay_e2e.sh is a FAILURE,
+# never a silent "basic coverage" pass.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 PY="$HERE/server/.venv/bin/python"
@@ -95,6 +97,81 @@ else
     fi
   fi
   [ "$_fe_ok" = 1 ] || rc=1
+fi
+
+# ---------------------------------------------------------------------------
+# The hub subproject gates (plan 2026-12-27 §5.7/D12): the unit tests and the
+# hermetic relay e2e. Accumulating pattern — one failure does not silence the
+# rest of the report (the venv guard above exits immediately: without the
+# venv NOTHING can run, these two CAN).
+# ---------------------------------------------------------------------------
+
+echo "== hub: unit tests (cargo test)"
+# The station's system rustc (1.70, no rustup) is too old for the MSRV of the
+# pinned crates, so the Docker rust:1 image is the primary path — the same
+# mirror as hub/deploy.sh (named-volume caches rigweb-hub-cargo /
+# rigweb-hub-target keep the gate network-free on a warm machine). A missing
+# hub/Cargo.toml is a FAILURE, never a silent skip.
+#
+# The mount anchor MUST stay /src in every invocation (hub/deploy.sh, this
+# gate, scripts/relay_e2e.sh): the hub's tests read their fixtures via
+# env!("CARGO_MANIFEST_DIR"), which is baked in at COMPILE time, and cargo
+# does not rebuild an artifact when the manifest PATH changes — a target
+# volume carried over from a different anchor makes the tests look for
+# whitelist.json at a nonexistent path. If the anchor ever changes, wipe the
+# rigweb-hub-target volume once (docker run --rm -v rigweb-hub-target:/target
+# rust:1 sh -c 'rm -rf /target/* /target/.[!.]*').
+if [ ! -f "$HERE/hub/Cargo.toml" ]; then
+  echo "FAIL: hub/Cargo.toml is missing — the hub unit-test gate is mandatory" >&2
+  rc=1
+elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  docker image inspect rust:1 >/dev/null 2>&1 || docker pull rust:1
+  # named volumes start root-owned; the build runs as our uid — fix the
+  # ownership once, then the test is a cheap no-op (mirror of hub/deploy.sh)
+  for _vol_pair in rigweb-hub-cargo:/usr/local/cargo rigweb-hub-target:/target; do
+    if ! docker run --rm --user "$(id -u):$(id -g)" -v "$_vol_pair" rust:1 \
+        test -w "${_vol_pair#*:}" >/dev/null 2>&1; then
+      docker run --rm -v "$_vol_pair" rust:1 \
+        chown -R "$(id -u):$(id -g)" "${_vol_pair#*:}" >/dev/null
+    fi
+  done
+  if ! docker run --rm \
+      -v "$HERE/hub:/src" -w /src \
+      -v rigweb-hub-cargo:/usr/local/cargo \
+      -v rigweb-hub-target:/target \
+      -e CARGO_TARGET_DIR=/target \
+      --user "$(id -u):$(id -g)" \
+      -e CARGO_TERM_COLOR=never \
+      rust:1 cargo test; then
+    echo "FAIL: hub unit tests (cargo test)" >&2
+    rc=1
+  fi
+elif command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1 &&
+     {
+       _rustc_ver=$(rustc --version 2>/dev/null | awk '{print $2}')
+       _rustc_major=${_rustc_ver%%.*}
+       _rustc_minor=$(printf '%s' "$_rustc_ver" | cut -d. -f2)
+       [ "${_rustc_major:-0}" -gt 1 ] ||
+         { [ "${_rustc_major:-0}" -eq 1 ] && [ "${_rustc_minor:-0}" -ge 77 ]; }
+     }; then
+  if ! (cd "$HERE/hub" && cargo test); then
+    echo "FAIL: hub unit tests (cargo test)" >&2
+    rc=1
+  fi
+else
+  echo "FAIL: neither a reachable docker nor a cargo/rustc new enough for the hub crates (MSRV 1.77) — install docker (apt install docker.io / dnf install docker, then systemctl enable --now docker) or a current Rust toolchain" >&2
+  rc=1
+fi
+
+echo "== relay: hermetic e2e (scripts/relay_e2e.sh)"
+# The full circuit (local hub + fake rig-web with authorization over a real
+# wss tunnel, plan §9.3): a missing script is a FAILURE, never a skip.
+if [ ! -f "$HERE/scripts/relay_e2e.sh" ]; then
+  echo "FAIL: scripts/relay_e2e.sh is missing — the relay e2e gate is mandatory" >&2
+  rc=1
+elif ! bash "$HERE/scripts/relay_e2e.sh"; then
+  echo "FAIL: relay e2e checks failed" >&2
+  rc=1
 fi
 
 exit "$rc"
