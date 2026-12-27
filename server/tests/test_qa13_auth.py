@@ -461,8 +461,12 @@ class ProvisionCodeTests(AuthCase):
         self.assertEqual(status, 200, body)
         # the answer carries the account secret exactly once — the same
         # value the creation answer carried (the store keeps only its hash)
+        # — plus the relay token field (plan D7, 2026-12-27): ALWAYS
+        # present, null while the relay is off (the QA env carries no
+        # RIG_WEB_RELAY_* values)
         self.assertEqual(json.loads(body),
-                         {"secret": created["secret"], "name": "kiosk"})
+                         {"secret": created["secret"], "name": "kiosk",
+                          "relay_token": None})
         # one-time: a second exchange with the same code fails
         status, _h, body = self.post("/api/auth/provision",
                                      payload={"code": created["provision_code"]})
@@ -657,11 +661,14 @@ class SecretRevealTests(AuthCase):
         self.assertAlmostEqual(entry["expires"] - time.monotonic(),
                                auth.PROVISION_TTL_SEC, delta=5.0)
         # ... and that code exchanges for the same secret exactly once
+        # (the answer carries the relay token field like every provision
+        # exchange — null while the relay is off, plan D7)
         status, _h, body = self.post("/api/auth/provision",
                                      payload={"code": code})
         self.assertEqual(status, 200, body)
         self.assertEqual(json.loads(body),
-                         {"secret": secret, "name": "phone"})
+                         {"secret": secret, "name": "phone",
+                          "relay_token": None})
         status, _h, body = self.post("/api/auth/provision",
                                      payload={"code": code})
         self.assertEqual(status, 404, body)  # one-time: consumed

@@ -1,4 +1,5 @@
 """Configuration from environment variables."""
+import ipaddress
 import json
 import logging
 import math
@@ -6,6 +7,7 @@ import os
 import re
 from functools import partial
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -182,9 +184,11 @@ _SETTINGS_RULES = {
 # service's trust surface: bind/allowlists, privilege switches, executed
 # commands and paths, the WireGuard target, the kiosk staging dir, the
 # journal location itself, the ComfyUI mirror (comfy.py reads it straight
-# from the environment at import) or the authorization/TLS material of
+# from the environment at import), the authorization/TLS material of
 # plan 2026-12-25 (the credential and the certificate paths live in the
-# root-only env file; deploy.sh owns the TLS generation).
+# root-only env file; deploy.sh owns the TLS generation) or the relay
+# tunnel keys of plan 2026-12-27 (the hub URL and both tokens are the
+# deployment's network credential — env file only).
 _SETTINGS_LOCKED = frozenset({
     "RIG_WEB_ALLOWED_NET", "RIG_WEB_ALLOWED_HOSTS", "RIG_WEB_HOST",
     "RIG_WEB_PORT", "RIG_WEB_BUILD", "RIG_WEB_FAKE", "RIG_WEB_DATA_DIR",
@@ -195,6 +199,8 @@ _SETTINGS_LOCKED = frozenset({
     "RIG_WEB_VPN_IFACE", "RIG_WEB_VPN_CONF_DIR", "RIG_WEB_KIOSK_RELEASE_DIR",
     "RIG_WEB_AUTH_ADMIN_TOKEN", "RIG_WEB_AUTH_SESSION_DAYS",
     "RIG_WEB_TLS_CERT", "RIG_WEB_TLS_KEY",
+    "RIG_WEB_RELAY_URL", "RIG_WEB_RELAY_TUNNEL_TOKEN",
+    "RIG_WEB_RELAY_KIOSK_TOKEN", "RIG_WEB_RELAY_CA",
     "RIGWEB_COMFY_PROGRESS",
 })
 
@@ -512,6 +518,72 @@ if bool(TLS_CERT) != bool(TLS_KEY):
         f"{_tls_missing} is required together with {_tls_set} — TLS needs "
         "both the certificate and the key (set both or neither)")
 TLS_ENABLED = bool(TLS_CERT)
+
+# -- relay tunnel (public hub, plan 2026-12-27) --------------------------------
+
+# The rig-side relay (server/relay.py): one outgoing WebSocket to the public
+# hub — wss:// verified against RIG_WEB_RELAY_CA (the hub's own CA, D1), or
+# ws:// to a loopback host only (development, D11). All four empty (the
+# default) -> the relay is fully off and the app behaves exactly as before
+# (D10, backward compatibility). Any one set without the rest is a
+# misconfiguration: fail at import with the variable named, like the TLS
+# pair above.
+RELAY_URL = os.environ.get("RIG_WEB_RELAY_URL", "")
+RELAY_TUNNEL_TOKEN = os.environ.get("RIG_WEB_RELAY_TUNNEL_TOKEN", "")
+RELAY_KIOSK_TOKEN = os.environ.get("RIG_WEB_RELAY_KIOSK_TOKEN", "")
+RELAY_CA = os.environ.get("RIG_WEB_RELAY_CA", "")
+
+
+def _relay_is_loopback(host: str) -> bool:
+    """Is a relay URL host the local machine? The ws:// allowance (D11):
+    localhost and the loopback addresses; anything else needs wss://."""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost" or host.endswith(".localhost")
+
+
+if RELAY_CA and not RELAY_URL:
+    raise SystemExit(
+        "RIG_WEB_RELAY_CA is meaningless without RIG_WEB_RELAY_URL — the CA "
+        "verifies the hub certificate of the tunnel target (set the URL or "
+        "drop the CA)")
+if RELAY_URL or RELAY_TUNNEL_TOKEN or RELAY_KIOSK_TOKEN:
+    # the URL and the two tokens are one credential set (the tunnel leg and
+    # the kiosk leg of the same relay): the error names everything missing
+    _relay_missing = [name for name, value in (
+        ("RIG_WEB_RELAY_URL", RELAY_URL),
+        ("RIG_WEB_RELAY_TUNNEL_TOKEN", RELAY_TUNNEL_TOKEN),
+        ("RIG_WEB_RELAY_KIOSK_TOKEN", RELAY_KIOSK_TOKEN),
+    ) if not value]
+    if _relay_missing:
+        raise SystemExit(
+            "the relay tunnel needs RIG_WEB_RELAY_URL together with both "
+            "tokens — missing: " + ", ".join(_relay_missing) +
+            " (set all or none)")
+if RELAY_URL:
+    _relay_parts = urlsplit(RELAY_URL)
+    _relay_scheme = _relay_parts.scheme.lower()
+    _relay_host = _relay_parts.hostname or ""
+    if _relay_scheme not in ("ws", "wss"):
+        raise SystemExit(
+            f"RIG_WEB_RELAY_URL: expected a ws:// or wss:// URL, got "
+            f"{RELAY_URL!r}")
+    if not _relay_host:
+        raise SystemExit(
+            f"RIG_WEB_RELAY_URL: expected a host, got {RELAY_URL!r}")
+    if _relay_scheme == "wss" and not RELAY_CA:
+        # a wss:// without the hub CA would silently fall back to the system
+        # trust — the opposite of the own-CA rule (D1/D11)
+        raise SystemExit(
+            "RIG_WEB_RELAY_CA is required for a wss:// RIG_WEB_RELAY_URL — "
+            "the hub certificate is verified against the hub CA, never "
+            "against the system trust")
+    if _relay_scheme == "ws" and not _relay_is_loopback(_relay_host):
+        raise SystemExit(
+            f"RIG_WEB_RELAY_URL: ws:// is allowed only for loopback hosts "
+            f"(development), got {_relay_host!r} — use wss:// with "
+            f"RIG_WEB_RELAY_CA for anything else")
 
 # Where the built frontend lives (served statically if present).
 WEB_DIST = REPO_ROOT / "web" / "dist"

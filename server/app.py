@@ -27,6 +27,7 @@ import config
 import engine_stream
 import model_settings
 import power
+import relay
 import settings_api
 import strata as models_ctl
 import term
@@ -82,9 +83,17 @@ SSE_HEADERS = {
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(fastapi_app: FastAPI):
     hub.start(asyncio.get_running_loop())
     usage.start_worker()   # request journal + energy integration
+    # The relay tunnel (plan 2026-12-27): the argument is the GLOBAL `app`
+    # — the FULL middleware stack — never `fastapi_app`: the lifespan
+    # parameter used to shadow the global under the name `app`, and a bare
+    # FastAPI would dispatch kiosk requests without LocalNetOnly /
+    # SameOriginWrites / RequireAuth (plan §6.1). The lifespan runs after
+    # the module import, so the global is bound by then.
+    if config.RELAY_URL:
+        relay.start(app)
     _gpus()                # the settings form's GPU list, fixed at daemon start
     comfy_progress = comfy.start_progress()   # the ComfyUI run-progress reader
     # Auto-start of the last model: the last_model.json journal plus the
@@ -93,6 +102,12 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        # stop the tunnel first: no new dispatches while the workers below
+        # shut down (relay.stop is a no-op when the relay never started)
+        try:
+            await relay.stop()
+        except Exception:
+            pass
         comfy_progress.cancel()
         try:
             await asyncio.gather(comfy_progress, return_exceptions=True)
@@ -1052,7 +1067,13 @@ def _auth_disabled() -> JSONResponse:
 
 
 def _client_ip(request: Request) -> str:
-    return request.client.host if request.client else "?"
+    """Peer IP for the rate limits and the audit lines: the relay peer the
+    tunnel frame carried (validated by the dispatcher, plan D9) when the
+    request came through the hub, else the TCP peer («?» without a client).
+    The scope extensions are the only source — a same-named HTTP header is
+    never consulted."""
+    peer = (request.scope.get("extensions") or {}).get("rigweb.relay_peer_ip")
+    return peer or (request.client.host if request.client else "?")
 
 
 async def _auth_json_body(request: Request):
@@ -1237,7 +1258,11 @@ async def api_auth_provision(request: Request):
                             status_code=404)
     auth.clear_failures(ip)
     _log.info("audit: provision name=%s from %s", account["name"], ip)
-    return {"secret": entry["secret"], "name": account["name"]}
+    # the relay token rides the provisioning answer (plan D7): the field is
+    # ALWAYS present — null means the relay is off and the kiosk erases its
+    # stored copy; the secret itself never rides a QR
+    return {"secret": entry["secret"], "name": account["name"],
+            "relay_token": config.RELAY_KIOSK_TOKEN or None}
 
 
 @api.post("/api/auth/logout")
@@ -1394,6 +1419,15 @@ def api_tls_ca():
     return Response(content=pem, media_type="application/x-pem-file",
                     headers={"Content-Disposition":
                              'attachment; filename="rigweb_ca.pem"'})
+
+
+# ---------------------------------------------------------------- relay status
+@api.get("/api/relay/status")
+def api_relay_status():
+    """The tunnel state for the UI (plan 2026-12-27 §6.3): a LAN-open read
+    like the other GETs. Never carries a token — url is host:port only;
+    the kiosk token travels solely through the provisioning answer."""
+    return relay.status_payload()
 
 
 # ---------------------------------------------------------------- terminal
