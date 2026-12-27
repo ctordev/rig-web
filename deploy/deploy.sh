@@ -42,57 +42,16 @@ EOF
 done
 
 # machine-specific overrides, not in git (cp deploy.conf.example deploy.conf).
-# ENVIRONMENT wins over the file: deploy.conf only fills variables not already
-# set in the environment (set-but-empty counts as set, ${!name+x}). Lines are
-# parsed as DATA, never executed: an optional `export ` prefix, a strict
-# identifier name, the rest of the line is the value — matching simple quotes
-# are stripped, an unquoted trailing ` #...` is a comment; any other shell code
-# in the file ($( ), ` `, ; chains) stays text and is never run. A line
-# assigning several names (A=1 B=2) fills only A (the rest is its value) —
-# nothing beyond the identifier before the first = is ever assigned.
-# RIG_DEPLOY_CONF=/dev/null (or empty) disables the file.
-_load_deploy_conf() {
-  local conf=${RIG_DEPLOY_CONF-$HERE/deploy/deploy.conf}
-  [ -n "$conf" ] && [ -f "$conf" ] || return 0
-  local line name value
-  while IFS= read -r line || [ -n "$line" ]; do
-    line=${line#"${line%%[![:space:]]*}"}
-    case "$line" in ''|'#'*) continue ;; esac
-    case "$line" in
-      export\ *)
-        line=${line#export}
-        line=${line#"${line%%[![:space:]]*}"}
-        ;;
-    esac
-    case "$line" in
-      *=*) ;;
-      *) continue ;;
-    esac
-    name=${line%%=*}
-    # strict identifier: a case glob cannot express "only these characters"
-    # ([A-Za-z_][A-Za-z0-9_]* would let ANY string through — the trailing *
-    # matches anything — and a bad name then crashes the loader at ${!name+x}).
-    [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
-    [ -n "${!name+x}" ] && continue
-    value=${line#*=}
-    case "$value" in
-      \"*) value=${value#\"}; value=${value%%\"*} ;;
-      \'*) value=${value#\'}; value=${value%%\'*} ;;
-      *)
-        # unquoted: a comment starts at the first whitespace+#, trailing
-        # whitespace is not part of the value
-        value=${value%%[[:space:]]#*}
-        value=${value%"${value##*[![:space:]]}"}
-        ;;
-    esac
-    printf -v "$name" '%s' "$value"
-    export "$name"
-  done < "$conf"
-}
+# The loader is shared: scripts/deploy-conf.sh (_load_deploy_conf) — the one
+# implementation hub/deploy.sh and scripts/deps-check.sh source too; the
+# parsing rules (DATA, never executed) live in that file. ENVIRONMENT wins
+# over the file; RIG_DEPLOY_CONF=/dev/null (or empty) disables the file.
+# shellcheck source=scripts/deploy-conf.sh
+source "$HERE/scripts/deploy-conf.sh"
 # --check never reads the machine file: guard tests run against the pristine
 # environment by construction, and no line of deploy.conf can execute there.
 if [ "$MODE" != check ]; then
-  _load_deploy_conf
+  _load_deploy_conf "${RIG_DEPLOY_CONF-$HERE/deploy/deploy.conf}"
 fi
 
 # defaults; the exported environment and deploy.conf (loaded above in deploy
@@ -152,6 +111,11 @@ if [ "${#SSH_ARGV[@]}" -gt 0 ]; then
   _rsync_ssh_cmd+=" $(printf '%q ' "${SSH_ARGV[@]}")"
 fi
 
+# DELIBERATE MIRROR: _sh_quote/_ssh_bash_stdin/_ssh_bash below, _need and the
+# SSH_OPTS guards duplicate the same blocks in hub/deploy.sh on purpose — the
+# two deploy scripts stay standalone (consolidation is deferred work). Change
+# both sides together.
+#
 # bash-specific quoting: printf %q is a bash builtin and the shebang above
 # guarantees bash; the remote side receives the already-quoted string via
 # `bash -c` (see _ssh_bash_stdin), never parses it itself.

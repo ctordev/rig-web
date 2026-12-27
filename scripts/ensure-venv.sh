@@ -4,14 +4,21 @@
 # rig-web keeps its OWN venv, never Strata's — the Strata checkout is read-only.
 #
 # The rebuild criterion is shared with the rig side (deploy.sh, _sync_venv;
-# the rig block runs over ssh and cannot call this script): the stamp
-# .venv/.rigweb-python stores two lines — "command=<interpreter command>" and
-# "python=<version|implementation>"; rebuild when the actual
-# .venv/bin/python interpreter does not run or its signature differs from the
-# $PYTHON one, or when a stamp is stale. Dependencies are not installed into
-# the live venv: a requirements.txt change is a staged rebuild too, exactly
-# like the rig side — .venv.new is built, then swapped into place and the old
-# tree is removed only after the new one is complete.
+# the rig block runs over ssh and cannot call this script):
+#   - .venv/.rigweb-python stores two lines — "command=<interpreter command>"
+#     and "python=<version|implementation>"; rebuild when the actual
+#     .venv/bin/python interpreter does not run or its signature differs from
+#     the $PYTHON one, or when a stamp is stale;
+#   - .venv/.rigweb-requirements stores the CONTENT hash of requirements.txt
+#     ("sha256=<sum>", cksum fallback when sha256sum is missing — the same
+#     logic as the rig side); rebuild when the hash differs or the stamp is
+#     missing. A content hash instead of an mtime: a requirements.txt restored
+#     with an old mtime (rsync -a / tar -x / cp -p) must still rebuild.
+# A missing stamp is never "healthy": it is the only record of the install, so
+# it is rebuilt rather than trusted. Dependencies are not installed into the
+# live venv: a requirements.txt change is a staged rebuild too, exactly like
+# the rig side — .venv.new is built, then swapped into place and the old tree
+# is removed only after the new one is complete.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 VENV_DIR=${VENV_DIR:-$HERE/server/.venv}
@@ -21,6 +28,7 @@ PYTHON=${PYTHON:-python3}
 PY_BIN="$VENV_DIR/bin/python"
 PY_STAMP="$VENV_DIR/.rigweb-python"
 STAMP="$VENV_DIR/.rigweb-stamp"
+REQ_STAMP="$VENV_DIR/.rigweb-requirements"
 NEW_DIR="$VENV_DIR.new"
 OLD_DIR="$VENV_DIR.old"
 
@@ -35,6 +43,20 @@ want=$(_sig_cmd "$PYTHON" 2>/dev/null || true)
 if [ -z "$want" ]; then
   echo "FAIL: $PYTHON does not run — Python 3 with the venv module is required" >&2
   exit 1
+fi
+
+# Dependency criterion: the CONTENT hash of requirements.txt, the same logic
+# as the rig side (_sync_venv): sha256sum when available, cksum fallback.
+# The parameter expansions pick the hash/length fields without word splitting.
+[ -f "$REQ" ] || { echo "FAIL: $REQ is missing — the venv cannot be built without it" >&2; exit 1; }
+if command -v sha256sum >/dev/null 2>&1; then
+  _req_hash=$(sha256sum "$REQ")
+  req_want="sha256=${_req_hash%% *}"
+else
+  # cksum prints "<checksum> <length> <file>"; keep the first two fields
+  _req_hash=$(cksum "$REQ")
+  _req_rest=${_req_hash#* }
+  req_want="cksum=${_req_hash%% *}-${_req_rest%% *}"
 fi
 
 # A broken venv (no binary), a changed interpreter or stale stamps mean a
@@ -53,9 +75,11 @@ if [ -e "$VENV_DIR" ]; then
   fi
 fi
 if [ "$rebuild" = 0 ]; then
-  if [ ! -x "$PY_BIN" ] || [ ! -f "$STAMP" ] || [ ! -f "$PY_STAMP" ]; then
+  if [ ! -x "$PY_BIN" ] || [ ! -f "$STAMP" ] || [ ! -f "$PY_STAMP" ] \
+     || [ ! -f "$REQ_STAMP" ]; then
     rebuild=1
-  elif [ ! "$STAMP" -nt "$REQ" ] || [ "$PY_STAMP" -nt "$STAMP" ]; then
+  elif [ "$(cat "$REQ_STAMP" 2>/dev/null || true)" != "$req_want" ] \
+     || [ "$PY_STAMP" -nt "$STAMP" ]; then
     rebuild=1
   fi
 fi
@@ -73,6 +97,10 @@ mkdir -p "$NEW_DIR"
 stamp_want="command=$PYTHON
 python=$want"
 printf '%s\n' "$stamp_want" > "$NEW_DIR/.rigweb-python"
+# The dependency stamp mirrors the rig side (_sync_venv writes the same
+# .rigweb-requirements content hash): a requirements.txt CONTENT change
+# triggers the rebuild, not its mtime.
+printf '%s\n' "$req_want" > "$NEW_DIR/.rigweb-requirements"
 # requirements are pinned with ==: no --upgrade, versions change only by
 # a deliberate edit of the file. pip itself is untouched — same principle.
 "$NEW_DIR/bin/python" -m pip install -q -r "$REQ"

@@ -155,35 +155,17 @@ fi
 echo "== rig (ssh, read-only)"
 # ---------------------------------------------------------------------------
 
-# RIG_HOST: environment first, then deploy/deploy.conf (DATA parsing — the
-# same loader semantics as deploy/deploy.sh, never executed as shell code).
-_rig_host=${RIG_HOST:-}
+# RIG_HOST: environment first, then deploy/deploy.conf — the shared DATA
+# loader (scripts/deploy-conf.sh): the one implementation deploy/deploy.sh
+# and hub/deploy.sh source; values are never executed as shell code and
+# ENVIRONMENT wins over the file.
+# shellcheck source=scripts/deploy-conf.sh
+source "$HERE/scripts/deploy-conf.sh"
 _rig_conf="$HERE/deploy/deploy.conf"
-if [ -z "$_rig_host" ]; then
-  if [ -f "$_rig_conf" ]; then
-    while IFS= read -r _line || [ -n "$_line" ]; do
-      _line=${_line#"${_line%%[![:space:]]*}"}
-      case "$_line" in ''|'#'*) continue ;; esac
-      case "$_line" in
-        export\ *)
-          _line=${_line#export}
-          _line=${_line#"${_line%%[![:space:]]*}"}
-          ;;
-      esac
-      case "$_line" in RIG_HOST=*) ;; *) continue ;; esac
-      _rig_host=${_line#RIG_HOST=}
-      case "$_rig_host" in
-        \"*) _rig_host=${_rig_host#\"}; _rig_host=${_rig_host%%\"*} ;;
-        \'*) _rig_host=${_rig_host#\'}; _rig_host=${_rig_host%%\'*} ;;
-        *)
-          _rig_host=${_rig_host%%[[:space:]]#*}
-          _rig_host=${_rig_host%"${_rig_host##*[![:space:]]}"}
-          ;;
-      esac
-      break
-    done < "$_rig_conf"
-  fi
+if [ -z "${RIG_HOST:-}" ]; then
+  _load_deploy_conf "$_rig_conf"
 fi
+_rig_host=${RIG_HOST:-}
 
 if [ -z "$_rig_host" ]; then
   if [ ! -f "$_rig_conf" ]; then

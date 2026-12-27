@@ -15,7 +15,9 @@ bad() { printf "CHECK FAIL %s\n" "$1"; FAIL=1; }
 if [ ! -f server/app.py ]; then bad "server/app.py not found"; exit 1; fi
 
 # venv: the single bootstrap is scripts/ensure-venv.sh (the Makefile calls the
-# same script; the rebuild criterion is the .rigweb-python stamp)
+# same script; the rebuild criteria live in the venv stamp files — the
+# interpreter signature (.rigweb-python) and the requirements.txt content hash
+# (.rigweb-requirements))
 PY=server/.venv/bin/python
 if ! bash scripts/ensure-venv.sh; then
   bad "server/.venv (scripts/ensure-venv.sh)"
@@ -35,11 +37,12 @@ cleanup() {
 trap cleanup EXIT
 
 # ---------------------------------------------------------------- shell syntax
-for f in deploy/deploy.sh scripts/check.sh scripts/ensure-venv.sh scripts/gates.sh; do
+for f in deploy/deploy.sh scripts/check.sh scripts/deploy-conf.sh \
+         scripts/ensure-venv.sh scripts/gates.sh; do
   if bash -n "$f"; then ok "bash -n $f"; else bad "bash -n $f"; fi
 done
 if command -v shellcheck >/dev/null 2>&1; then
-  if shellcheck -x deploy/deploy.sh scripts/check.sh \
+  if shellcheck -x deploy/deploy.sh scripts/check.sh scripts/deploy-conf.sh \
      scripts/ensure-venv.sh scripts/gates.sh; then
     ok "shellcheck"
   else

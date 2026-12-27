@@ -16,7 +16,9 @@ FORCE:
 # The venv bootstrap lives in scripts/ensure-venv.sh — the single place that
 # decides "when to rebuild the venv" (stamp .rigweb-python: the interpreter
 # command and its "version|implementation" signature — the same two lines as
-# on the rig; the dependency rebuild follows the requirements.txt mtime).
+# on the rig; the dependency rebuild follows the requirements.txt content
+# hash — stamp .rigweb-requirements, sha256 with a cksum fallback, like the
+# rig side).
 # scripts/check.sh calls the same script — no duplicated logic. Neither side
 # installs into the live venv: both stage .venv.new and swap, moving the old
 # tree to .venv.old (the rig side runs the same logic over ssh).
