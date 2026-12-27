@@ -141,6 +141,27 @@ export function revealToken(id: string, opts?: RequestOptions): Promise<AuthToke
   );
 }
 
+/** POST /api/auth/tokens/<id>/pair-url — the «URL для браузера» row of the
+ *  reveal dialog (user request 2026-12-26): recovers the stored secret and
+ *  mints a FRESH one-time pair URL (TTL 60 s) that signs a browser in as
+ *  this device — the same pair flow the creation answer's pair_url feeds. */
+export interface AuthTokenPairUrl {
+  ok: boolean;
+  pair_url: string;
+}
+
+/** issue a fresh browser pair URL for an existing device; requires a session
+ *  (the middleware protects the mutation route). Same contract as
+ *  revealToken: 404 unknown/revoked, 409 legacy account (its secret cannot
+ *  be recovered), 500 broken store. */
+export function issuePairUrl(id: string, opts?: RequestOptions): Promise<AuthTokenPairUrl> {
+  return apiRequest<AuthTokenPairUrl>(
+    `/api/auth/tokens/${encodeURIComponent(id)}/pair-url`,
+    { method: "POST" },
+    opts,
+  );
+}
+
 /** The kiosk provisioning URL encoded in the «Доступ» QR: the rig base URL
  *  the user sees (window.location.origin) plus the one-time provision code
  *  in the #prov fragment. The kiosk app scans it, reads the fragment and

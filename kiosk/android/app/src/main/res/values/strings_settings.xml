@@ -51,6 +51,21 @@
     <string name="settings_relay_token_hint">Relay token (stored on this device, used for the hub relay)</string>
     <string name="settings_relay_token_invalid">The relay token cannot contain spaces</string>
     <string name="settings_relay_token_saved">Relay token saved</string>
+    <!-- K22 auth surfaces (user requirement 2026-12-26): the settings
+         «Режим» row mirrors the web AuthChip — the polled
+         GET /api/auth/status state in the kind's color (AuthModeModel).
+         The dashboard chip is icon-only (K25, user decision
+         2026-12-26: minimal, no text label), so it carries no string
+         here. settings_conn_changed is the transient hint a
+         successful QR scan leaves for the next Settings visit, spent
+         by the first Save (PendingConnChange). -->
+    <string name="settings_conn_changed">Connection changed — press Save</string>
+    <string name="settings_auth_mode_label">Mode</string>
+    <string name="settings_auth_mode_signed_in">via device token: %1$s</string>
+    <string name="settings_auth_mode_no_session">token set, session not active</string>
+    <string name="settings_auth_mode_no_secret">secret not set — mutations require sign-in</string>
+    <string name="settings_auth_mode_off">server without authorization</string>
+    <string name="settings_auth_mode_unknown">authorization mode unknown</string>
 
     <!-- QR provisioning (K13b, user requirement 2026-12-26): the kiosk
          scans the «Доступ» card QR (<origin>/#prov=<code>) and exchanges

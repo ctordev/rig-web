@@ -20,7 +20,11 @@ import java.util.List;
  *     answer without a usable Set-Cookie header falls back to the secret
  *     itself.</li>
  * <li>The secret and the cookie are memory-only — never persisted by this
- *     class, never logged, never attached to GET requests.</li>
+ *     class, never logged. The cookie is attached to the mutation POSTs
+ *     and to exactly ONE GET — the K22 auth-status probe, whose whole
+ *     purpose is reading this session's server-side truth
+ *     (GET /api/auth/status answers {@code authed} from the cookie);
+ *     every other GET stays cookie-free.</li>
  * <li>Login outcomes: 2xx ready; 401 rejected (fail, never retried inside
  *     the login); 429 rate limited (fail); 404 authorization disabled
  *     server-side (proceed WITHOUT a cookie — a stale secret must not
@@ -38,7 +42,10 @@ import java.util.List;
  * each action runs on its own "rigclient-action" worker thread, and two
  * simultaneous mutations must not double-login or race the cookie (every
  * cookie transition happens under the same monitor as the run that owns
- * it, so no identity re-check is needed on the discard path).
+ * it, so no identity re-check is needed on the discard path). The
+ * passive ensure entry (K31, {@link #ensure}) runs under the same
+ * monitor, driven by the poll worker — it serializes against the
+ * mutations exactly like they serialize against each other.
  *
  * <p>Android-free by construction: every I/O is injected ({@link
  * Transport}), the secret arrives through a supplier ({@link
@@ -145,6 +152,40 @@ final class AuthSession {
      *  device secret changes): the next mutation logs in again. */
     synchronized void clear() {
         cookie = null;
+    }
+
+    /**
+     * The current session cookie value, or null when no session is held.
+     * K22: the auth-status probe (RigClient.pollLoop) attaches it — the
+     * probe exists precisely to read this session's server-side truth
+     * (GET /api/auth/status answers {@code authed} from the cookie), so
+     * it is the ONE GET carrying it. Memory-only like every other access:
+     * never logged, never persisted.
+     */
+    synchronized String sessionCookie() {
+        return cookie;
+    }
+
+    /**
+     * The passive ensure entry (K31, user requirement 2026-12-27: the
+     * session must be established AT THE MOMENT the token is set AND at
+     * startup): the RigClient poll worker drives it between the tick's
+     * state GET and the auth-status probe, so the same tick's probe
+     * already carries the fresh cookie and answers authed=true. The
+     * semantics are exactly the ensure inside {@link #runMutation} — at
+     * most one login attempt, the same statuses (READY / NO_SECRET /
+     * DISABLED / FAILED) — but no mutation is sent and no outcome is
+     * produced. Under the same monitor as every other entry, so it
+     * serializes against concurrent mutations and a {@link #clear} can
+     * never interleave inside a login (the secret-set call sites order
+     * their writes Prefs → clear → arm, and the armed attempt then
+     * reads the NEW secret). The caller owns the retry policy (RigClient
+     * + AuthEnsurePolicy bounded backoff); an IOException propagates
+     * like any network error. The login body is never logged; only
+     * status lines are.
+     */
+    synchronized int ensure(Transport transport) throws IOException {
+        return ensureLocked(transport).status;
     }
 
     /**

@@ -1,8 +1,9 @@
 // «Доступ» block (Settings tab): the device-token registry behind the auth
 // plan — list with created / last-activity stamps, add-device (the secret,
 // the kiosk provisioning QR and the phone pair link appear ONCE), «Показать»
-// on every row (the dialog recovers the stored secret and mints a fresh
-// provisioning QR), two-click revoke. The Settings tab renders it inside a
+// on every row (the dialog recovers the stored secret, mints a fresh
+// provisioning QR and — below the secret row — offers a fresh browser pair
+// URL on demand), two-click revoke. The Settings tab renders it inside a
 // SettingsBlock spoiler whose head owns the title and caret, so this
 // component contributes only the body content: settings rows + Badge, no
 // card head of its own. The QR encodes the provisioning URL (origin +
@@ -26,6 +27,7 @@ import {
   revealToken,
   fetchRelayStatus,
   relayQrTargets,
+  issuePairUrl,
 } from "../api";
 import {
   formatDeviceTime,
@@ -42,10 +44,11 @@ import { useArmConfirm } from "./useArmConfirm";
 import { useGuardedFetch } from "./useGuardedFetch";
 
 // the provisioning QR pixel size shared by ALL the QRs (creation panel +
-// reveal dialog × LAN + hub): the user asked for a much larger code on
-// 2026-12-26 — «пробуем 1200px»; styles.css caps the display size at the
-// container width, so narrow screens never overflow
-const QR_PX = 1200;
+// reveal dialog × LAN + hub): the user asked to shrink it on 2026-12-26 —
+// «1200 пикселей сократи до 800» (fd67b75 tried 1200 first); styles.css
+// caps the display size at the container width, so narrow screens never
+// overflow
+const QR_PX = 800;
 
 // clipboard write with the legacy fallback: the async clipboard API needs a
 // secure context (https or localhost), and the rig serves plain http on the
@@ -140,7 +143,8 @@ function AccessPanel() {
   // the provision code are recoverable again through «Показать» (reveal)
   const [created, setCreated] = useState<AuthTokenCreated | null>(null);
   const [qr, setQr] = useState<string | null>(null);
-  const [copied, setCopied] = useState<"secret" | "pair" | "reveal" | null>(null);
+  const [copied, setCopied] =
+    useState<"secret" | "pair" | "reveal" | "browser" | null>(null);
   // the «Показать» dialog: one at a time, null when closed
   const [reveal, setReveal] = useState<RevealDialogState | null>(null);
   const [revealQr, setRevealQr] = useState<string | null>(null);
@@ -238,7 +242,10 @@ function AccessPanel() {
     [],
   );
 
-  const copy = async (what: "secret" | "pair" | "reveal", text: string) => {
+  const copy = async (
+    what: "secret" | "pair" | "reveal" | "browser",
+    text: string,
+  ) => {
     const ok = await copyText(text);
     if (!ok) {
       setErr(t("access.copyFailed"));
@@ -497,8 +504,10 @@ function AccessPanel() {
           hubQrTarget={revealHubQrTarget}
           hubQr={revealHubQr}
           copied={copied === "reveal"}
+          copiedBrowser={copied === "browser"}
           locale={locale}
           onCopy={(text) => void copy("reveal", text)}
+          onCopyBrowser={(text) => void copy("browser", text)}
           onClose={closeReveal}
         />
       )}
@@ -507,13 +516,15 @@ function AccessPanel() {
 }
 
 /** The «Показать» dialog (user decision 2026-12-26): the recovered secret
- *  (mono, copyable), the rig base URL the device sees, the created /
- *  last-used stamps and a FRESH provisioning QR (one-time code, 10-minute
- *  window — the hint says so); the hub QR (same fresh code, the hub's public
- *  origin) rides along while the relay is up. Minimal accessible dialog on
- *  the house pattern: the shared .modal-backdrop/.modal skin (+ the
- *  .modal-wide modifier so the large QR fits) + useDialog (Esc closes, Tab
- *  cycles inside, focus moves in and back to the opener); the backdrop click
+ *  (mono, copyable), the «URL для браузера» row right below it (a FRESH
+ *  one-time pair URL minted on demand — user request 2026-12-26), the rig
+ *  base URL the device sees, the created / last-used stamps and a FRESH
+ *  provisioning QR (one-time code, 10-minute window — the hint says so);
+ *  the hub QR (same fresh code, the hub's public origin) rides along while
+ *  the relay is up. Minimal accessible dialog on the house pattern: the
+ *  shared .modal-backdrop/.modal skin (+ the .modal-wide modifier so the
+ *  large QR fits) + useDialog (Esc closes, Tab cycles inside, focus moves
+ *  in and back to the opener); the backdrop click
  *  closes too. */
 function RevealDialog({
   state,
@@ -521,8 +532,10 @@ function RevealDialog({
   hubQrTarget,
   hubQr,
   copied,
+  copiedBrowser,
   locale,
   onCopy,
+  onCopyBrowser,
   onClose,
 }: {
   state: RevealDialogState;
@@ -532,13 +545,61 @@ function RevealDialog({
   hubQrTarget: string | null;
   hubQr: string | null;
   copied: boolean;
+  copiedBrowser: boolean;
   locale: string;
   onCopy: (text: string) => void;
+  onCopyBrowser: (text: string) => void;
   onClose: () => void;
 }) {
   // Escape / focus trap / focus restore on the dialog panel
   const dlgRef = useDialog(onClose);
   const { token, answer, error } = state;
+
+  // «URL для браузера» (user request 2026-12-26): the fresh pair URL is
+  // minted on demand — one press, one POST. The dialog can close while the
+  // request is in flight: the mounted flag drops the late answer instead of
+  // setting state on an unmounted dialog (the race the panel-level revealSeq
+  // counter guards for the reveal itself). The state dies with the dialog:
+  // a re-open starts from the button again, and the next press mints a
+  // brand-new code.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const [browser, setBrowser] = useState<{
+    loading: boolean;
+    url: string | null;
+    error: string | null;
+  }>({ loading: false, url: null, error: null });
+  // a const copy of the url: the narrowing survives into the JSX handlers
+  const revealedUrl = browser.url;
+
+  const showBrowserUrl = async () => {
+    if (browser.loading || revealedUrl !== null) return;
+    setBrowser({ loading: true, url: null, error: null });
+    try {
+      const issued = await issuePairUrl(token.id);
+      if (!mountedRef.current) return; // closed while in flight
+      // the row renders the URL EXACTLY as the endpoint answered it: the
+      // server builds the rig origin + the one-time #pair fragment, and the
+      // client never rewrites the origin
+      setBrowser({ loading: false, url: issued.pair_url, error: null });
+    } catch (e) {
+      if (!mountedRef.current) return;
+      setBrowser({
+        loading: false,
+        url: null,
+        error:
+          e instanceof ApiError && e.status === 409
+            ? t("access.revealLegacy")
+            : errorText(e),
+      });
+    }
+  };
+
   const createdText =
     formatDeviceTime(token.created_at, locale) ?? t("access.never");
   const lastText =
@@ -588,6 +649,50 @@ function RevealDialog({
               >
                 {copied ? t("access.copied") : t("access.copy")}
               </button>
+            </div>
+            {/* «URL для браузера» (user request 2026-12-26, placement per
+                the user screenshot): directly below the secret row, before
+                the QR block. One button until pressed; after the press the
+                fresh pair URL renders exactly as the endpoint answered it
+                (the server builds the rig origin + the #pair fragment) with
+                copy and open buttons — .access-pair-row wraps on narrow
+                screens inside the centered .modal-wide column */}
+            <div className="access-browser-row">
+              {revealedUrl !== null ? (
+                <>
+                  <div className="access-pair-row">
+                    <code className="access-pair-url mono">{revealedUrl}</code>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => onCopyBrowser(revealedUrl)}
+                    >
+                      {copiedBrowser ? t("access.copied") : t("access.copy")}
+                    </button>
+                    <a
+                      className="btn btn-sm"
+                      href={revealedUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {t("access.browserUrlOpen")}
+                    </a>
+                  </div>
+                  <div className="hint">{t("access.browserUrlHint")}</div>
+                </>
+              ) : browser.loading ? (
+                <div className="muted">{t("common.loading")}</div>
+              ) : browser.error !== null ? (
+                <div className="alert alert-err">{browser.error}</div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void showBrowserUrl()}
+                >
+                  {t("access.browserUrlShow")}
+                </button>
+              )}
             </div>
             <div className="access-qr-row">
               {qr !== null ? (

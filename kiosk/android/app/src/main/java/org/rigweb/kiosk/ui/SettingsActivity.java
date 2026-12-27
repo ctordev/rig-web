@@ -29,6 +29,7 @@ import android.widget.Toast;
 import org.rigweb.kiosk.Prefs;
 import org.rigweb.kiosk.R;
 import org.rigweb.kiosk.UiCompat;
+import org.rigweb.kiosk.net.AuthStatus;
 import org.rigweb.kiosk.net.RigClient;
 import org.rigweb.kiosk.net.Snapshot;
 import org.rigweb.kiosk.net.UpdateClient;
@@ -175,6 +176,10 @@ public class SettingsActivity extends Activity
                 lastSnapshot = s;
                 updatePowerVisibility();
                 updateAboutBuild();
+                // K22 B: the «Режим» row follows the polled auth state
+                // while the screen is up (the same lifecycle as the
+                // rows above — no rebuild on a hidden screen)
+                updateAuthMode();
             }
 
             @Override
@@ -233,6 +238,12 @@ public class SettingsActivity extends Activity
         updateKioskStatus();
         updatePowerVisibility();
         updateAboutBuild();
+        // K22 A/B: the connection-changed marker (a successful QR scan
+        // marks it, Save alone spends it — a peek keeps it alive across
+        // re-entries) and the «Режим» row (the secret presence may have
+        // changed while the screen was away)
+        updateConnChanged();
+        updateAuthMode();
         // Rig feed (finding 23): the callback follows the same
         // onResume..onPause lifecycle as the Wi-Fi monitor above — it
         // fires on every poll, so a hidden screen must not rebuild rows.
@@ -378,6 +389,10 @@ public class SettingsActivity extends Activity
         updateWifiStatus();
         updateKioskStatus();
         updateAboutBuild();
+        // K22 B: the pushed value texts were built in the old language
+        // (the marker flag itself lives in the view and survives the
+        // reload, so the hint line needs no re-push)
+        updateAuthMode();
     }
 
     // ------------------------------------------------------ view callbacks
@@ -572,6 +587,10 @@ public class SettingsActivity extends Activity
             return;
         }
         Prefs.setBaseUrl(this, url);
+        // K22 A: the marker is spent — the stored connection matches
+        // the screen now (the scan hint clears with the first Save)
+        PendingConnChange.clear();
+        view.setConnChanged(false);
         RigClient client = RigClient.get(this);
         client.setBaseUrl(url); // also persists to Prefs and wakes the poll loop
         client.pollNow();
@@ -596,8 +615,11 @@ public class SettingsActivity extends Activity
      * device-account creation. Empty clears it; internal whitespace is
      * rejected (a device secret is one token — toast, no save). A changed
      * value discards the in-memory session cookie, so the next mutation
-     * logs in with the new secret. The typed secret never stays on screen
-     * (the field is not prefilled on the next visit either).
+     * logs in with the new secret, and the K31 ensure hook (user
+     * requirement 2026-12-27: «должно сразу подключиться как задается
+     * токен») establishes the session itself within one poll tick after
+     * the Prefs write and the clear. The typed secret never stays on
+     * screen (the field is not prefilled on the next visit either).
      */
     private void saveAuthSecret() {
         String secret = Prefs.normalizeSecret(view.authSecretText());
@@ -609,9 +631,19 @@ public class SettingsActivity extends Activity
         boolean changed = !secret.equals(Prefs.authSecret(this));
         Prefs.setAuthSecret(this, secret);
         if (changed) {
-            RigClient.get(this).clearAuthSession();
+            RigClient client = RigClient.get(this);
+            client.clearAuthSession();
+            // K31 (user requirement 2026-12-27): the secret-set moment —
+            // AFTER the Prefs write and the clear above (so the NEW
+            // secret is the one the login uses), the ensure hook logs
+            // the kiosk in within one poll tick, no restart needed.
+            // Inert when the value cleared the secret.
+            client.ensureAuthSession();
         }
         view.authEdit().setText("");
+        // K22 B: the «Режим» row follows the secret presence right away
+        // (the session state itself lands with the next poll tick)
+        updateAuthMode();
         Toast.makeText(this, R.string.settings_auth_secret_saved,
                 Toast.LENGTH_SHORT).show();
     }
@@ -698,6 +730,51 @@ public class SettingsActivity extends Activity
         Prefs.setPollMs(this, ms);
         RigClient.get(this).setIntervalMs(ms); // also persists + wakes the loop
         return true;
+    }
+
+    /**
+     * K22 A: the transient «connection changed» marker — a successful
+     * QR scan (ScanActivity) marks it, this screen shows the hint +
+     * the Save ring until the first Save spends it. A PEEK, not a
+     * consume: re-entering the screen keeps the marker alive.
+     */
+    private void updateConnChanged() {
+        view.setConnChanged(PendingConnChange.isPending());
+    }
+
+    /**
+     * K22 B: the «Режим» row — the polled auth state
+     * (AuthStatus, fed by the RigClient poll loop) mapped through the
+     * pure AuthModeModel helper; the localized value text is built
+     * here, the color comes from the kind at draw time. Runs on every
+     * resume, after a secret save and on every snapshot while the
+     * screen is up.
+     */
+    private void updateAuthMode() {
+        boolean secretStored = Prefs.authSecret(this).length() > 0;
+        AuthStatus.State st = AuthStatus.get();
+        AuthModeModel.Kind kind = AuthModeModel.resolve(st.known,
+                st.enabled, st.authed, secretStored);
+        CharSequence value;
+        switch (kind) {
+            case SIGNED_IN:
+                value = getString(R.string.settings_auth_mode_signed_in,
+                        st.name != null ? st.name : "");
+                break;
+            case TOKEN_NO_SESSION:
+                value = getString(R.string.settings_auth_mode_no_session);
+                break;
+            case NO_SECRET:
+                value = getString(R.string.settings_auth_mode_no_secret);
+                break;
+            case AUTH_OFF:
+                value = getString(R.string.settings_auth_mode_off);
+                break;
+            default:
+                value = getString(R.string.settings_auth_mode_unknown);
+                break;
+        }
+        view.setAuthMode(kind, value);
     }
 
     /** Wi-Fi status line: connectivity + current SSID (REQUIREMENTS 3.4).

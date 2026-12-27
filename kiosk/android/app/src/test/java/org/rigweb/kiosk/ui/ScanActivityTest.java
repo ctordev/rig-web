@@ -28,11 +28,12 @@ import java.util.Collections;
  *     wide-angle look); letterboxSize is the centered rectangle the
  *     SurfaceView is fitted to, so the camera scaling never stretches.</li>
  * <li>PREVIEW ORIENTATION (#3) — previewRotationDeg is the
- *     setDisplayOrientation table from the live observations: the
- *     SM-T210 (API 19) with a landscape-locked activity showed the
- *     preview 180°-flipped («Камера вверх ногами», UI normal) ⇒
- *     landscape reads 180; the POCO in portrait reported no flip ⇒
- *     portrait reads 0. Back camera assumed (comment on the helper).</li>
+ *     setDisplayOrientation table from the live observations (K18,
+ *     corrected after the install 2026-12-26): forced landscape reads
+ *     0 (the POCO showed «камера верх ногами» at the forced 180),
+ *     forced reverse landscape reads 180 (Huawei DUA-L22), portrait
+ *     reads 0; the auto branch reads 180 at display rotation 90/270
+ *     (the SM-T210). Back camera assumed (comment on the helper).</li>
  * </ul>
  *
  * The android.jar in unit tests is stubbed (isReturnDefaultValues);
@@ -163,16 +164,22 @@ public class ScanActivityTest {
     // ------------------------------------------------- rotation table (#3)
 
     @Test
-    public void landscapeOrientationReads180() {
-        // SM-T210 observation 2026-12-26: landscape-locked activity,
-        // the raw preview showed the scene 180°-flipped
-        assertEquals(180, ScanActivity.previewRotationDeg(
+    public void landscapeReads0ReverseLandscapeReads180() {
+        // POCO 2305EPCC4G post-K18 observation 2026-12-26: forced
+        // landscape with the pre-K18 implicit 0 was upright (the old
+        // complaint was only «сплюснуто» — the stretched frame); the
+        // forced 180 showed «камера верх ногами» ⇒ 0
+        assertEquals(0, ScanActivity.previewRotationDeg(
                 ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, 90));
+        // the forced landscape reads 0 whatever the buffer rotation
+        assertEquals(0, ScanActivity.previewRotationDeg(
+                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, 0));
+        // Huawei DUA-L22 post-K18 observation 2026-12-26: forced
+        // reverse landscape is normal with 180 — the two forced
+        // landscape windows are rotated 180° apart, so their
+        // compensations differ by exactly 180°
         assertEquals(180, ScanActivity.previewRotationDeg(
                 ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, 270));
-        // the forced landscape reads 180 whatever the buffer rotation
-        assertEquals(180, ScanActivity.previewRotationDeg(
-                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, 0));
     }
 
     @Test

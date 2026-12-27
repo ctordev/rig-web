@@ -1319,6 +1319,37 @@ async def api_auth_token_create(request: Request):
             "created_by": identity["name"] if identity else "?"}
 
 
+def _recover_account_secret(token_id: str, action: str):
+    """The shared secret-recovery path of the reveal and pair-url endpoints:
+    ``((account, secret), None)`` when the encrypted copy verifies, or
+    ``(None, response)`` carrying the answer the endpoint must return —
+    404 unknown/revoked, 409 legacy account (hash only, the secret is gone
+    for good), 500 broken store (the message stays generic and log-safe by
+    construction, server/auth.py; never a wrong secret). The GCM
+    verification itself lives once, in auth.account_secret."""
+    account = auth.get_account(token_id)
+    if account is None:
+        # revoked or never existed: like the other token endpoints
+        return None, JSONResponse({"ok": False, "error": "token not found"},
+                                  status_code=404)
+    try:
+        secret = auth.account_secret(account)
+    except auth.LegacySecretError:
+        # created before encrypted storage: only the hash exists, login keeps
+        # working through it, the secret itself is gone for good
+        return None, JSONResponse(
+            {"ok": False,
+             "error": "secret is not recoverable for this account "
+                      "(created before encrypted secret storage)"},
+            status_code=409)
+    except auth.SecretDecryptError as exc:
+        _log.warning("token %s failed id=%s: %s", action, token_id, exc)
+        return None, JSONResponse({"ok": False,
+                                   "error": "secret could not be decrypted"},
+                                  status_code=500)
+    return (account, secret), None
+
+
 @api.post("/api/auth/tokens/{token_id}/reveal")
 async def api_auth_token_reveal(token_id: str, request: Request):
     """Recover the secret of an EXISTING device (user decision 2026-12-26:
@@ -1331,32 +1362,38 @@ async def api_auth_token_reveal(token_id: str, request: Request):
     secret. The secret and the fresh code never reach the log."""
     if not auth.enabled():
         return _auth_disabled()
-    account = auth.get_account(token_id)
-    if account is None:
-        # revoked or never existed: like the other token endpoints
-        return JSONResponse({"ok": False, "error": "token not found"},
-                            status_code=404)
-    try:
-        secret = auth.account_secret(account)
-    except auth.LegacySecretError:
-        # created before encrypted storage: only the hash exists, login keeps
-        # working through it, the secret itself is gone for good
-        return JSONResponse(
-            {"ok": False,
-             "error": "secret is not recoverable for this account "
-                      "(created before encrypted secret storage)"},
-            status_code=409)
-    except auth.SecretDecryptError as exc:
-        # the message is generic and log-safe by construction (server/auth.py)
-        _log.warning("token reveal failed id=%s: %s", token_id, exc)
-        return JSONResponse({"ok": False,
-                             "error": "secret could not be decrypted"},
-                            status_code=500)
+    recovered, err = _recover_account_secret(token_id, "reveal")
+    if err is not None:
+        return err
+    account, secret = recovered
     provision_code = auth.issue_provision_code(account["id"], secret)
     _log.info("audit: token reveal name=%s id=%s from %s",
               account["name"], token_id, _client_host(request))
     return {"secret": secret, "name": account["name"],
             "provision_code": provision_code}
+
+
+@api.post("/api/auth/tokens/{token_id}/pair-url")
+async def api_auth_token_pair_url(token_id: str, request: Request):
+    """Mint a FRESH browser pair URL for an EXISTING device (user request
+    2026-12-26: the «Доступ» reveal dialog grows a «URL для браузера» row).
+    The URL carries a one-time pair code (TTL 60 s): a browser that opens it
+    signs in as this device through the same pair flow the creation answer's
+    pair_url feeds. Same recovery contract as reveal — 404 unknown/revoked,
+    409 legacy account, 500 broken store — via the shared helper, never a
+    duplicate GCM path. The route is a mutation, so RequireAuth protects it
+    by default and the exempt list stays unchanged. The code is never logged
+    and never persisted."""
+    if not auth.enabled():
+        return _auth_disabled()
+    recovered, err = _recover_account_secret(token_id, "pair-url")
+    if err is not None:
+        return err
+    account, secret = recovered
+    code = auth.issue_pair_code(account["id"], secret)
+    _log.info("audit: token pair-url name=%s id=%s from %s",
+              account["name"], token_id, _client_host(request))
+    return {"ok": True, "pair_url": f"{request.base_url}#pair={code}"}
 
 
 @api.delete("/api/auth/tokens/{token_id}")

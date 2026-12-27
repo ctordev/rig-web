@@ -380,6 +380,22 @@ export function Dashboard({
                   ? { tone: "info", text: t("dashboard.bdPrefill", { rate: fmtNum(prefillRate, 0) }) }
                   : { tone: "ok", text: t("dashboard.bdInflight", { n: act.inflight }) };
 
+  // engine status row (moved here from the topbar): the same four-branch
+  // derivation the topbar pill used — latest==null reads neutral "connecting"
+  // so a fresh page never flashes "stopped"; known=false means the engine is
+  // not responding. The full text goes into data-tip; the name ellipsises on
+  // narrow screens (.dash-engine keeps the .engine-pill truncation styles).
+  const engine = latest?.strata?.engine;
+  const engineUp = engine?.up ?? false;
+  const enginePillText =
+    latest == null
+      ? t("status.connecting")
+      : engine?.known === false
+        ? t("status.engineNoResponse")
+        : engineUp
+          ? t("status.engineModel", { model: engine?.model_id ?? "—" })
+          : t("status.engineStopped");
+
   return (
     <div className="dash">
       <div className="dash-toolbar">
@@ -394,6 +410,17 @@ export function Dashboard({
             {t(w.labelKey)}
           </button>
         ))}
+        {/* engine status moved out of the topbar into this row: right-aligned
+            (.dash-engine pushes it with margin-left:auto) and kept in the pill
+            look, so it never reads as one of the time-window chips beside it;
+            neutral until the first live frame arrives */}
+        <span
+          className={`engine-pill dash-engine${latest == null ? "" : engineUp ? " engine-on" : " engine-off"}`}
+          data-tip={enginePillText}
+        >
+          <span className="dot" />
+          {enginePillText}
+        </span>
       </div>
 
       <div className="dash-grid">

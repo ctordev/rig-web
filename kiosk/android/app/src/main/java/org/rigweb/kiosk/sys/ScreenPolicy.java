@@ -26,7 +26,12 @@ import java.io.FileOutputStream;
  * app restores its own window brightness and writes "on"; the daemon
  * leaves the hardware level to that framework write. On devices without
  * the daemon the control file is invisible and stage 1 dim remains the
- * only effect (graceful fallback).
+ * only effect (graceful fallback). K27 (user bug 2026-12-27) verified
+ * this fallback is the honest maximum on non-root phones: no public API
+ * turns their display off AND lets the app wake it again when the rig
+ * answers — see {@link ScreenOffMechanism} for the evidence and the
+ * rejected DevicePolicyManager.lockNow() path. The stage-2 edge logs
+ * which mechanism the device actually has.
  *
  * Wake paths: a successful poll, or user activity on the dashboard
  * (touch / key event -> {@link #userWake()}); both restore the window
@@ -280,6 +285,36 @@ public final class ScreenPolicy {
         String action = controlActionFor(from, state);
         if (action != null) {
             writeControl(action);
+        }
+        if (state == STATE_OFF) {
+            // K27: the OFF edge is where the "dark like on the tablet"
+            // expectation lands — log which mechanism the device really
+            // has. Pure diagnostics: the control write above is unchanged
+            // (level protocol, idempotent) and the stage-1 dim stays the
+            // universal floor; see ScreenOffMechanism for the verdict.
+            logStage2Capability();
+        }
+    }
+
+    /**
+     * K27 diagnostics for the stage-2 edge: true-off needs the root
+     * daemon (the only mechanism with a safe wake path); without it the
+     * log says plainly that the dim is the only effect, so a field
+     * report of a phone that did not go dark is answerable from
+     * logcat. Never blocks anything and never throws (the probes answer
+     * false on a missing capability).
+     */
+    private void logStage2Capability() {
+        boolean daemon = ScreenOffMechanism.rootDaemonAlive(activity);
+        boolean owner = ScreenOffMechanism.dpmOwner(activity);
+        int mech = ScreenOffMechanism.mechanismFor(daemon, owner);
+        if (mech == ScreenOffMechanism.MECH_ROOT_DAEMON) {
+            Log.i(TAG, "stage 2: true-off via root daemon");
+        } else {
+            Log.w(TAG, "stage 2: no true-off mechanism (root daemon="
+                    + daemon + ", device owner=" + owner
+                    + "), stage-1 dim remains the only effect"
+                    + " (K27 verdict, see ScreenOffMechanism)");
         }
     }
 

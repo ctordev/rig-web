@@ -27,9 +27,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * privileged job still goes through the file requests that the installed
  * boot script's watcher daemon consumes.
  *
- * Deploy = copy each asset to /system/etc/init.d/&lt;name&gt; (remount
- * /system rw, copy, chmod 755, remount ro), stop a previously running
- * watcher loop of the boot script and start a fresh one
+ * Deploy (legacy layout) = copy each asset to /system/etc/init.d/&lt;name&gt;
+ * (remount /system rw, copy, chmod 755, remount ro), stop a previously
+ * running watcher loop of the boot script and start a fresh one
  * ({@code /system/bin/sh /system/etc/init.d/99rigweb-kiosk watchers}), so
  * entering kiosk mode takes effect without a reboot. The asset is first
  * extracted into the app's private files directory (root can read it);
@@ -42,6 +42,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * and restarts it through su even when the installed bytes match, so a
  * watcher that died at runtime is healed on the next app launch
  * (acceptance finding C-3).
+ *
+ * Install targets (K30, the rooted-phone follow-up to K27): the same
+ * daemon script reaches the same true-off behaviour through two
+ * layouts. Legacy rooted devices (SM-T210) keep the /system/etc/init.d
+ * install byte-identically; a modern system-as-root phone with Magisk
+ * gets the daemon under /data/adb/rigweb-kiosk plus a fixed launcher in
+ * /data/adb/service.d that Magisk runs as root at late_start. The
+ * target is classified before anything is touched ({@link
+ * #probeInstallTarget}, decision table in {@link #classify}); without
+ * either layout the verdict is logged and the stage-1 dim stays the
+ * only effect (K27 rule). The heartbeat contract is the same on both
+ * layouts, so the liveness check above keeps working unchanged.
  *
  * Threading: the sync work blocks on the su process (SuperSU may show
  * its grant prompt on screen), so {@link #deployAsync} runs it on a
@@ -60,6 +72,38 @@ public final class ScriptDeployer {
     static final String INITD_DIR = "/system/etc/init.d";
     /** Boot/daemon script whose watcher loop is restarted after deploy. */
     static final String DAEMON_SCRIPT = "99rigweb-kiosk";
+    /**
+     * Magisk's root data directory — the only persistent location a
+     * root shell owns on system-as-root devices, where /system stays
+     * read-only and nothing executes init.d (K30).
+     */
+    static final String MAGISK_ADB_DIR = "/data/adb";
+    /**
+     * Magisk late_start hook directory: the launcher script lives here
+     * and Magisk executes it as root after boot completion.
+     */
+    static final String SERVICE_D_DIR = MAGISK_ADB_DIR + "/service.d";
+    /**
+     * Fixed launcher name under {@link #SERVICE_D_DIR}. One fixed file
+     * per device: every deploy rewrites the same launcher (a stale
+     * launcher from a previous install is replaced) and Magisk runs
+     * exactly one copy — re-ensuring kiosk mode can never duplicate
+     * launchers (K30 idempotence requirement).
+     */
+    static final String SERVICE_D_LAUNCHER = "99rigweb-kiosk.sh";
+    /**
+     * Where the daemon script itself is deployed on the modern target;
+     * the service.d launcher execs it from here (K30).
+     */
+    static final String DAEMON_HOME_DIR = MAGISK_ADB_DIR + "/rigweb-kiosk";
+    /**
+     * Local byte record of the last successful modern install (under
+     * filesDir, next to the staging directory). The installed copies
+     * under /data/adb are root-only and unreadable for the app, so the
+     * ensure pass compares the assets against this record instead —
+     * the modern mirror of {@link #installedMatches}.
+     */
+    private static final String INSTALL_RECORD_DIR = "kiosk-installed";
     /** Staging directory under filesDir for the extracted copies. */
     private static final String STAGE_DIR = "kiosk-deploy";
     /** Heartbeat file the watcher loop refreshes on every 3 s poll. */
@@ -149,6 +193,144 @@ public final class ScriptDeployer {
         }
     }
 
+    /**
+     * Install-target classification (K30, the rooted-phone follow-up to
+     * K27): where the daemon script can be installed so that it runs at
+     * boot. The decision table is pure ({@link #classify}); the probes
+     * feeding it never throw.
+     */
+    enum InstallTarget {
+        /**
+         * Legacy rooted device (SM-T210): the /system/etc/init.d layout
+         * exists and the ROM hands a root shell to the script at boot.
+         * The install path here is byte-identical to the pre-K30
+         * behaviour.
+         */
+        LEGACY_INITD,
+        /**
+         * Modern system-as-root device with Magisk (POCO/MIUI, Huawei/
+         * EMUI after rooting): /system stays read-only and nothing
+         * executes init.d, but Magisk runs the scripts under
+         * /data/adb/service.d as root at late_start. The installer puts
+         * the daemon under {@link #DAEMON_HOME_DIR} and one fixed
+         * launcher under {@link #SERVICE_D_DIR}.
+         */
+        MAGISK_SERVICE_D,
+        /**
+         * No installable location (no init.d layout, no Magisk hooks,
+         * or an su that cannot run): nothing is installed, the stage-1
+         * dim stays the only effect and the verdict is logged (K27
+         * rule).
+         */
+        UNROOTED;
+
+        /** Log shape of a target id (the ScreenOffMechanism describe pattern). */
+        String describe() {
+            switch (this) {
+                case LEGACY_INITD:
+                    return "legacy init.d";
+                case MAGISK_SERVICE_D:
+                    return "magisk service.d";
+                default:
+                    return "unrooted";
+            }
+        }
+    }
+
+    /**
+     * The K30 decision table, pure: the legacy layout wins whenever it
+     * exists (a working tablet must never be rerouted underneath), then
+     * the Magisk hooks, then nothing installable. Pinned by
+     * ScriptDeployerTest.
+     */
+    static InstallTarget classify(boolean legacyInitd, boolean magiskHooks) {
+        if (legacyInitd) {
+            return InstallTarget.LEGACY_INITD;
+        }
+        if (magiskHooks) {
+            return InstallTarget.MAGISK_SERVICE_D;
+        }
+        return InstallTarget.UNROOTED;
+    }
+
+    /**
+     * Maps the probe command's stdout onto the decision table:
+     * LEGACY_INITD only when the root shell itself sees the legacy
+     * layout (the plain File probe missed it — an SELinux edge),
+     * MAGISK_SERVICE_D only with the hooks, and anything else (empty
+     * output, garbage) reads UNROOTED — a probe that ran cleanly but
+     * found nothing is a clean "no target", never a guess.
+     */
+    static InstallTarget parseProbeVerdict(String suOut) {
+        boolean legacy = suOut != null && suOut.contains("LEGACY_INITD");
+        boolean magisk = suOut != null && suOut.contains("MAGISK_SERVICE_D");
+        return classify(legacy, magisk);
+    }
+
+    /**
+     * Outcome of the install-target classification: either a target, or
+     * the su failure detail that prevented one (never both, never
+     * neither).
+     */
+    static final class TargetProbe {
+        /** The classified target; null when the probe could not run. */
+        final InstallTarget target;
+        /** Non-null exactly when target == null: what to report. */
+        final String failure;
+
+        TargetProbe(InstallTarget target, String failure) {
+            this.target = target;
+            this.failure = failure;
+        }
+    }
+
+    /**
+     * Classifies the install target (K30). The legacy probe is a pure
+     * File check — /system is world-readable — so a legacy tablet keeps
+     * exactly one su run (the install itself), byte-identical to before.
+     * The Magisk probe needs root (the app cannot read /data/adb), so
+     * it runs one su command; on an unrooted device that su simply
+     * fails and the failure shape is the one the deploy already
+     * reports. Never throws: the classification must not take the
+     * deploy thread down (the K27 probe rule).
+     */
+    static TargetProbe probeInstallTarget() {
+        try {
+            if (new File(INITD_DIR).isDirectory()) {
+                return new TargetProbe(InstallTarget.LEGACY_INITD, null);
+            }
+            SuRun r = suRun(buildTargetProbeCommand());
+            if (r.code == 0 && r.error == null && !r.timedOut) {
+                return new TargetProbe(parseProbeVerdict(r.out), null);
+            }
+            return new TargetProbe(null, suFailureResult(r).detail);
+        } catch (Exception failure) {
+            // belt and braces: a probe must never throw (K27 rule)
+            return new TargetProbe(null, "target probe: " + failure);
+        }
+    }
+
+    /**
+     * The classification probe (K30): one root shell answering which
+     * install layout the device offers. Mirrors {@link #classify} in
+     * shell — legacy layout first, then /data/adb plus any of the hook
+     * directories Magisk itself creates (magisk/, service.d/,
+     * post-fs-data.d/), so their presence is the Magisk marker. Always
+     * exits 0: a clean "no target" answer is a verdict, not a failure.
+     * Package-private and pure so the JVM tests can pin it.
+     */
+    static String buildTargetProbeCommand() {
+        return "if [ -d " + INITD_DIR + " ]; then\n"
+                + "  echo LEGACY_INITD\n"
+                + "elif [ -d " + MAGISK_ADB_DIR + " ] && { [ -d "
+                + MAGISK_ADB_DIR + "/magisk ] || [ -d " + SERVICE_D_DIR
+                + " ] || [ -d " + MAGISK_ADB_DIR + "/post-fs-data.d ]; }; then\n"
+                + "  echo MAGISK_SERVICE_D\n"
+                + "else\n"
+                + "  echo UNROOTED\n"
+                + "fi\n";
+    }
+
     /** Synchronous deploy; never throws. */
     static Result deploySync(Context app, boolean onlyIfChanged) {
         AssetManager am = app.getAssets();
@@ -163,8 +345,30 @@ public final class ScriptDeployer {
             return new Result(false, false,
                     "no scripts in assets/" + ASSET_DIR);
         }
+
+        // K30: classify the install target before touching anything.
+        // The legacy tablet path below is byte-identical to before; a
+        // modern system-as-root phone goes through the Magisk service.d
+        // branch; an unrooted device answers with the verdict and the
+        // stage-1 dim stays the only effect (K27 rule).
+        TargetProbe probe = probeInstallTarget();
+        if (probe.target == null) {
+            Log.w(TAG, "install target: probe failed: " + probe.failure);
+            return new Result(false, false, probe.failure);
+        }
+        if (probe.target == InstallTarget.UNROOTED) {
+            Log.w(TAG, "install target: unrooted (no " + INITD_DIR
+                    + " layout, no Magisk hooks in " + MAGISK_ADB_DIR
+                    + "); stage-1 dim remains");
+            return new Result(false, false,
+                    "unrooted: no init.d layout and no Magisk hooks; "
+                            + "stage-1 dim remains");
+        }
+        Log.i(TAG, "install target: " + probe.target.describe());
+        final boolean legacy = probe.target == InstallTarget.LEGACY_INITD;
+
         boolean bytesMatch = false;
-        if (onlyIfChanged) {
+        if (onlyIfChanged && legacy) {
             bytesMatch = installedMatches(am, names);
             if (bytesMatch && heartbeatFresh(app)) {
                 return new Result(true, false, "up to date");
@@ -195,8 +399,26 @@ public final class ScriptDeployer {
             // directory is the app's private one, root can traverse it.
             out.setReadable(true, false);
         }
-        Result r = runSu(buildSuCommand(stage.getAbsolutePath(), INITD_DIR,
-                names, DAEMON_SCRIPT));
+        File recordDir = new File(app.getFilesDir(), INSTALL_RECORD_DIR);
+        if (onlyIfChanged && !legacy) {
+            // The modern target cannot read the installed copies back
+            // (/data/adb is root-only): the ensure pass compares against
+            // the local record of the last successful install instead
+            // (needs the freshly staged bytes, hence the position after
+            // the staging loop above).
+            bytesMatch = localInstalledMatches(recordDir, stage, names);
+            if (bytesMatch && heartbeatFresh(app)) {
+                return new Result(true, false, "up to date");
+            }
+        }
+        Result r = legacy
+                ? runSu(buildSuCommand(stage.getAbsolutePath(), INITD_DIR,
+                        names, DAEMON_SCRIPT))
+                : runSu(buildServiceDSuCommand(stage.getAbsolutePath(),
+                        names, DAEMON_SCRIPT));
+        if (r.ok && !legacy) {
+            recordLocalInstall(stage, recordDir, names);
+        }
         if (r.ok && onlyIfChanged && bytesMatch) {
             // The installed bytes already matched; su ran only to
             // restart a watcher whose heartbeat went stale (C-3).
@@ -227,6 +449,58 @@ public final class ScriptDeployer {
             }
         }
         return names.length > 0;
+    }
+
+    /**
+     * True when the local install record byte-matches the staged copies
+     * (the staged bytes are the current APK asset bytes). The modern
+     * target's mirror of {@link #installedMatches}: the installed copies
+     * under /data/adb are root-only and unreadable for the app, so the
+     * last successful install is recorded locally and compared against
+     * that instead. Unreadable or missing files answer false so the
+     * deploy re-installs them. Pure file check, pinned by the tests.
+     */
+    static boolean localInstalledMatches(File recordDir, File stageDir,
+                                         String[] names) {
+        for (int i = 0; i < names.length; i++) {
+            File recorded = new File(recordDir, names[i]);
+            File staged = new File(stageDir, names[i]);
+            if (!recorded.isFile() || !staged.isFile()) {
+                return false;
+            }
+            try {
+                byte[] want = readAll(new FileInputStream(staged));
+                byte[] have = readAll(new FileInputStream(recorded));
+                if (!Arrays.equals(want, have)) {
+                    return false;
+                }
+            } catch (IOException e) {
+                return false;
+            }
+        }
+        return names.length > 0;
+    }
+
+    /**
+     * Records the staged bytes as the local install record after a
+     * successful modern install (K30). Best effort: a missing or stale
+     * record only costs one extra su run on the next ensure pass, which
+     * reinstalls and refreshes the record (self-healing).
+     */
+    static void recordLocalInstall(File stageDir, File recordDir,
+                                   String[] names) {
+        if (!recordDir.isDirectory() && !recordDir.mkdirs()) {
+            return;
+        }
+        for (int i = 0; i < names.length; i++) {
+            File src = new File(stageDir, names[i]);
+            File dst = new File(recordDir, names[i]);
+            try {
+                writeFile(dst, readAll(new FileInputStream(src)));
+            } catch (IOException failure) {
+                // the next ensure pass re-runs the install: nothing to do
+            }
+        }
     }
 
     /**
@@ -345,6 +619,104 @@ public final class ScriptDeployer {
         return sb.toString();
     }
 
+    /**
+     * The root shell script for the modern target (K30): refuse cleanly
+     * when the Magisk hooks are absent, then install the daemon scripts
+     * under {@link #DAEMON_HOME_DIR}, (re)write the fixed service.d
+     * launcher, stop a previously running watcher loop of this daemon
+     * (matched by its exact argv) and start a fresh one detached — the
+     * same install-then-restart shape as {@link #buildSuCommand}, only
+     * rooted at /data/adb instead of /system/etc/init.d. The daemon
+     * protocol itself is location-agnostic (the backlight node is
+     * auto-discovered, every control/heartbeat path is absolute), so
+     * the same script bytes serve both layouts. Distinct non-zero codes
+     * mark the failed step. Package-private and pure so the JVM tests
+     * can assert the shape.
+     */
+    static String buildServiceDSuCommand(String stageDir, String[] names,
+                                         String daemonName) {
+        String daemonPath = DAEMON_HOME_DIR + "/" + daemonName;
+        String launcherPath = SERVICE_D_DIR + "/" + SERVICE_D_LAUNCHER;
+        StringBuilder sb = new StringBuilder();
+        // Clean refusal when Magisk is not there: the classification
+        // probe already answered, this is the belt-and-braces check at
+        // install time (the hooks could disappear between the two runs).
+        sb.append("[ -d ").append(MAGISK_ADB_DIR).append(" ] || exit 20\n");
+        sb.append("[ -d ").append(SERVICE_D_DIR)
+                .append(" ] || [ -d ").append(MAGISK_ADB_DIR)
+                .append("/magisk ] || [ -d ").append(MAGISK_ADB_DIR)
+                .append("/post-fs-data.d ] || exit 21\n");
+        sb.append("mkdir -p '").append(DAEMON_HOME_DIR)
+                .append("' || exit 22\n");
+        sb.append("mkdir -p '").append(SERVICE_D_DIR)
+                .append("' || exit 23\n");
+        for (int i = 0; i < names.length; i++) {
+            String src = stageDir + "/" + names[i];
+            String dst = DAEMON_HOME_DIR + "/" + names[i];
+            sb.append("cp '").append(src).append("' '").append(dst)
+                    .append("' || exit 24\n");
+            sb.append("chmod 755 '").append(dst).append("' || exit 25\n");
+        }
+        // The launcher: one fixed file, rewritten on every deploy (a
+        // stale launcher from a previous install is replaced). The
+        // quoted heredoc keeps the body literal — no outer expansion.
+        sb.append("cat > '").append(launcherPath)
+                .append("' <<'RIGWEB_SERVICE_D' || exit 26\n");
+        sb.append(buildServiceDLauncher(daemonPath));
+        sb.append("RIGWEB_SERVICE_D\n");
+        sb.append("chmod 755 '").append(launcherPath).append("' || exit 27\n");
+        sb.append("for d in /proc/[0-9]*; do\n");
+        sb.append("  pid=${d#/proc/}\n");
+        sb.append("  [ -r \"$d/cmdline\" ] || continue\n");
+        sb.append("  set -- $(tr '\\0' ' ' < \"$d/cmdline\" 2>/dev/null)\n");
+        sb.append("  if [ \"$1\" = \"/system/bin/sh\" ] && [ \"$2\" = '")
+                .append(daemonPath).append("' ]; then\n");
+        sb.append("    kill \"$pid\" 2>/dev/null\n");
+        sb.append("  fi\n");
+        sb.append("done\n");
+        sb.append("sleep 1\n");
+        sb.append("( /system/bin/sh '").append(daemonPath)
+                .append("' watchers </dev/null >/dev/null 2>&1 & )\n");
+        sb.append("exit 0\n");
+        return sb.toString();
+    }
+
+    /**
+     * The fixed service.d launcher body (K30). Magisk executes this file
+     * as root at late_start; it only detaches the watcher loop of the
+     * deployed daemon — the daemon's boot-path side effects (adbd
+     * restart, autostart, keyguard) stay on the legacy init.d path,
+     * where they belong. Detached start with stdio on /dev/null: the
+     * service.d environment has no controlling terminal (and the loop
+     * needs none — it is a plain 3 s file poll), and the script exits
+     * immediately so Magisk never waits on the watcher. Package-private
+     * and pure so the JVM tests can assert the shape.
+     */
+    static String buildServiceDLauncher(String daemonPath) {
+        return "#!/system/bin/sh\n"
+                + "# rigweb-kiosk Magisk service.d launcher (K30).\n"
+                + "# Installed by sys/ScriptDeployer under a fixed name:\n"
+                + "# every deploy rewrites this one file, so re-ensuring\n"
+                + "# kiosk mode never duplicates launchers.\n"
+                + "DAEMON='" + daemonPath + "'\n"
+                + "if [ -f \"$DAEMON\" ]; then\n"
+                + "    ( /system/bin/sh \"$DAEMON\" watchers </dev/null >/dev/null 2>&1 & )\n"
+                + "fi\n"
+                + "exit 0\n";
+    }
+
+    /** The raw outcome of one su run (see {@link #suRun}). */
+    static final class SuRun {
+        /** Process exit code; -1 when it could not be read. */
+        int code = -1;
+        /** Bounded accumulated stdout+stderr, trimmed ("" on failure). */
+        String out = "";
+        /** Set when the watchdog destroyed an overlong run. */
+        boolean timedOut;
+        /** Exception detail of a run that could not complete (null otherwise). */
+        String error;
+    }
+
     /** Runs su -c with the command; exit 0 is success. A run still
      *  alive after {@link #SU_TIMEOUT_MS} is destroyed and reported as
      *  a failure, so a hung SuperSU prompt cannot block the
@@ -358,6 +730,44 @@ public final class ScriptDeployer {
      *  after the destroy — theoretical and device-dependent; API 19
      *  has no portable way to kill the whole process group.</p> */
     static Result runSu(String command) {
+        SuRun r = suRun(command);
+        if (r.code == 0) {
+            return new Result(true, true, "installed");
+        }
+        return suFailureResult(r);
+    }
+
+    /** The failure Result of a non-zero su run: runSu and the K30
+     *  target probe share the shape, so a probe failure reads exactly
+     *  like the su failure it is. The refusal only ever shows the first
+     *  300 characters (the historical bound of finding 35). */
+    static Result suFailureResult(SuRun r) {
+        String out = r.out;
+        if (out.length() > 300) {
+            out = out.substring(0, 300);
+        }
+        if (r.timedOut) {
+            return suTimedOut(out);
+        }
+        if (r.error != null) {
+            return new Result(false, false, "su: " + r.error);
+        }
+        return new Result(false, false,
+                "su exit " + r.code + (out.length() > 0 ? ": " + out : ""));
+    }
+
+    /**
+     * The su process execution shared by runSu and the K30 target
+     * probe: the old runSu body verbatim, filled into a {@link SuRun}
+     * holder so the caller can inspect the exit code, the bounded
+     * output and the timeout flag instead of a pre-mapped Result. The
+     * mapping back to a Result ({@link #runSu}) keeps the historical
+     * shapes branch for branch: timeout before exit code, the catch
+     * path reporting suTimedOut("") when the watchdog's destroy broke
+     * a blocked read.
+     */
+    private static SuRun suRun(String command) {
+        SuRun r = new SuRun();
         Process p = null;
         // Declared outside the try so the finally below can end the
         // watchdog's sleep even when the su sequence failed early.
@@ -399,32 +809,23 @@ public final class ScriptDeployer {
             // shows the first 300 characters, so the su output must not
             // grow the heap without limit; the stream keeps draining
             // past the cap (see readBounded).
-            String out = new String(
+            r.out = new String(
                     readBounded(p.getInputStream(), SU_OUTPUT_MAX_BYTES),
                     Charset.forName("UTF-8")).trim();
-            if (out.length() > 300) {
-                out = out.substring(0, 300);
-            }
-            int code = p.waitFor();
-            if (code == 0) {
-                return new Result(true, true, "installed");
-            }
-            if (timedOut.get()) {
-                return suTimedOut(out);
-            }
-            return new Result(false, false,
-                    "su exit " + code + (out.length() > 0 ? ": " + out : ""));
+            r.code = p.waitFor();
         } catch (Exception e) {
             if (p != null) {
                 p.destroy();
             }
+            r.error = String.valueOf(e);
             if (timedOut.get()) {
-                // the watchdog's destroy() broke a blocked read: report
-                // the timeout, not the stream side effect
-                return suTimedOut("");
+                // the watchdog's destroy() broke a blocked read: the
+                // timeout is what to report, output discarded (the
+                // historical shape)
+                r.out = "";
             }
-            return new Result(false, false, "su: " + e);
         } finally {
+            r.timedOut = timedOut.get();
             // End the watchdog's sleep as soon as the su sequence
             // returns (finding 32): the sleeping daemon thread would
             // otherwise hold the Process reference for the full
@@ -435,6 +836,7 @@ public final class ScriptDeployer {
                 watchdog.interrupt();
             }
         }
+        return r;
     }
 
     /** The su timeout refusal: same shape as a non-zero exit, with the

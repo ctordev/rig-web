@@ -5,6 +5,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import org.junit.Test;
 import org.rigweb.kiosk.Prefs;
@@ -25,7 +26,8 @@ import java.util.concurrent.TimeUnit;
  * the frozen server contract documented in kiosk/API.md «Мутации под
  * авторизацией»: login 200 carries Set-Cookie: rigweb_session=<secret>,
  * a wrong secret answers 401, the rate limit answers 429 and a disabled
- * authorization answers 404.
+ * authorization answers 404. The K31 passive ensure entry (the poll
+ * worker logs the kiosk in without a mutation) is pinned at the end.
  */
 public class AuthSessionTest {
 
@@ -389,6 +391,28 @@ public class AuthSessionTest {
         assertEquals("def", t.mutateCookies.get(1));
     }
 
+    /**
+     * K22: the auth-status probe reads the session through
+     * sessionCookie() — the ONE GET carrying it. The accessor follows
+     * the session monitor like every other cookie access: null before
+     * the first login, the live value while the session runs, null
+     * again after clear() (the probe then reports the anonymous truth,
+     * which is exactly what the settings «Режим» row must show).
+     */
+    @Test
+    public void sessionCookieFollowsTheSession() {
+        FakeTransport t = new FakeTransport();
+        t.scriptLogins(login(200, "rigweb_session=abc; Path=/"));
+        t.scriptMutates(mutation(200));
+        AuthSession s = new AuthSession(secrets("s3cret"));
+        assertNull("no session before the first login", s.sessionCookie());
+        s.runMutation(URL, BODY, t);
+        assertEquals("abc", s.sessionCookie());
+        s.clear();
+        assertNull("clear() discards the probe's cookie too",
+                s.sessionCookie());
+    }
+
     @Test
     public void loginIoFailureFailsLikeANetworkError() {
         FakeTransport t = new FakeTransport();
@@ -456,5 +480,114 @@ public class AuthSessionTest {
             assertNotNull(o.answer);
             assertEquals(200, o.answer.code);
         }
+    }
+
+    // ------------------------------------------------- passive ensure (K31)
+
+    /**
+     * K31 (user requirement 2026-12-27: the session must be established
+     * AT THE MOMENT the token is set AND at startup): the passive
+     * ensure entry the RigClient poll worker drives between the state
+     * GET and the auth-status probe — the same ensure semantics as the
+     * mutation path, without sending a mutation.
+     */
+    @Test
+    public void passiveEnsureEstablishesTheSession() throws Exception {
+        FakeTransport t = new FakeTransport();
+        t.scriptLogins(login(200, "rigweb_session=abc; Path=/"));
+        AuthSession s = new AuthSession(secrets("s3cret"));
+        assertNull("no session before the first login", s.sessionCookie());
+        assertEquals(AuthSession.READY, s.ensure(t));
+        assertEquals("the poll probe's cookie is the login's cookie",
+                "abc", s.sessionCookie());
+        assertEquals(1, t.logins);
+        assertEquals("the passive entry sends no mutation", 0, t.mutations);
+    }
+
+    @Test
+    public void passiveEnsureIsIdempotentWhenTheCookieHeld() throws Exception {
+        // a successful session is not re-established: the armed
+        // triggers (startup, secret-set moments) short-circuit on the
+        // held cookie instead of logging in again
+        FakeTransport t = new FakeTransport();
+        t.scriptLogins(login(200, "rigweb_session=abc; Path=/"));
+        AuthSession s = new AuthSession(secrets("s3cret"));
+        assertEquals(AuthSession.READY, s.ensure(t));
+        assertEquals(AuthSession.READY, s.ensure(t));
+        assertEquals("the session must not double-login", 1, t.logins);
+    }
+
+    @Test
+    public void passiveEnsureWithoutSecretIsInert() throws Exception {
+        // the NO_SECRET short-circuit happens before ANY network work:
+        // a non-auth rig keeps byte-identical poll behavior
+        FakeTransport t = new FakeTransport();
+        AuthSession s = new AuthSession(secrets("   "));
+        assertEquals(AuthSession.NO_SECRET, s.ensure(t));
+        assertEquals(0, t.logins);
+        assertNull(s.sessionCookie());
+    }
+
+    @Test
+    public void passiveEnsure401And429FailWithoutACookie() throws Exception {
+        FakeTransport rejected = new FakeTransport();
+        rejected.scriptLogins(login(401));
+        AuthSession s = new AuthSession(secrets("bad"));
+        assertEquals(AuthSession.FAILED, s.ensure(rejected));
+        assertNull("a rejected login holds no cookie", s.sessionCookie());
+
+        FakeTransport limited = new FakeTransport();
+        limited.scriptLogins(login(429));
+        AuthSession s2 = new AuthSession(secrets("s3cret"));
+        assertEquals(AuthSession.FAILED, s2.ensure(limited));
+        assertNull(s2.sessionCookie());
+    }
+
+    @Test
+    public void passiveEnsure404ReportsDisabledWithoutACookie() throws Exception {
+        // the auth-disabled gate: the server answers 404 (server/app.py
+        // _auth_disabled) — DISABLED, no cookie. The session degrades
+        // silently; the retry decision belongs to the caller (RigClient
+        // treats DISABLED as terminal: re-arm on the next secret change
+        // or poll startup only).
+        FakeTransport t = new FakeTransport();
+        t.scriptLogins(login(404));
+        AuthSession s = new AuthSession(secrets("stale"));
+        assertEquals(AuthSession.DISABLED, s.ensure(t));
+        assertNull(s.sessionCookie());
+    }
+
+    @Test
+    public void passiveEnsureIoFailurePropagates() throws Exception {
+        // the rig down: the socket failure propagates like any network
+        // error — the caller schedules the bounded backoff re-arm
+        FakeTransport t = new FakeTransport();
+        t.loginIo = true;
+        AuthSession s = new AuthSession(secrets("s3cret"));
+        try {
+            s.ensure(t);
+            fail("the socket failure must propagate");
+        } catch (IOException expected) {
+            // the caller owns the retry decision
+        }
+        assertNull(s.sessionCookie());
+    }
+
+    @Test
+    public void passiveEnsureSerializesAgainstMutations() throws Exception {
+        // the ensure runs under the session monitor like every other
+        // entry: a mutation after a passive ensure reuses the cookie
+        // instead of double-logging-in
+        FakeTransport t = new FakeTransport();
+        t.scriptLogins(login(200, "rigweb_session=abc; Path=/"));
+        t.scriptMutates(mutation(200));
+        AuthSession s = new AuthSession(secrets("s3cret"));
+        assertEquals(AuthSession.READY, s.ensure(t));
+        AuthSession.Outcome o = s.runMutation(URL, BODY, t);
+        assertEquals("the mutation reuses the passive session",
+                1, t.logins);
+        assertEquals("abc", t.mutateCookies.get(0));
+        assertNotNull(o.answer);
+        assertEquals(200, o.answer.code);
     }
 }

@@ -620,6 +620,9 @@ const ru = {
   "access.revealClose": "Закрыть",
   "access.revealHint": "Секрет показывается заново при каждом открытии — скопируйте его, если нужно.",
   "access.revealLegacy": "Секрет этого устройства восстановить нельзя: устройство создано до включения шифрованного хранилища. Отзовите устройство и создайте заново — новый секрет появится при создании.",
+  "access.browserUrlShow": "Показать URL для браузера",
+  "access.browserUrlOpen": "Открыть",
+  "access.browserUrlHint": "Одноразовая ссылка, живёт 60 секунд: откройте её в другом браузере — это добавит его как браузер-устройство.",
 
   // relay (GET /api/relay/status): the status chip on the «Доступ» card and
   // the second provisioning QR — the hub leg of the relay-over-hub feature.

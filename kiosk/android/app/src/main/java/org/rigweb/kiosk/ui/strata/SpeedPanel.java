@@ -18,10 +18,20 @@ import org.rigweb.kiosk.ui.Theme;
  * (package-private) and the draw reads the tracer output (paths, y
  * ceilings, gutters, legend values) through the charts reference.
  *
- * <p>The grid follows the web .speed-mini-grid media rules: four columns
- * at the kiosk widths (901-1200 px band, base four), two below 900 px;
- * the active chart hides on a one-slot engine, the PCIe chart only where
- * a card reports throughput counters (web pcieOk).</p>
+ * <p>The grid follows the web .speed-mini-grid BASE rule — four columns
+ * above 900 px, two below — and DEVIATES from the web's 1201-1599 px
+ * two-column band on purpose (user decision 2026-12-27, kiosk bug: the
+ * speed charts must stay on ONE row). The web stacks 2×2 there because
+ * the card stretches to the CPU card's height and four narrow cells
+ * would leave a quarter of it empty; that rationale does not apply to
+ * the kiosk — the Strata page is a scrollable canvas, the speed card
+ * keeps its natural height (layout() returns spH, nothing stretches it
+ * to a neighbour) and plotH is fixed, so four columns only narrow the
+ * cells, no empty quarter. The 16:9 rule holds: plotH = max(44, 68u)
+ * stays far below 9/16 of the narrowed cells (Huawei 1440 px: ~341 px
+ * cells, cap ~192 px vs plotH 76.5 px at u = 1.125). The active chart
+ * hides on a one-slot engine, the PCIe chart only where a card reports
+ * throughput counters (web pcieOk).</p>
  */
 public final class SpeedPanel {
 
@@ -172,8 +182,9 @@ public final class SpeedPanel {
         boolean solo = DevicesPanel.soloEngine(s);
         boolean pcieOk = SpeedCharts.pcieCountersAny(s);
         int nCharts = 2 + (solo ? 0 : 1) + (pcieOk ? 1 : 0);
-        int mediaCols = (geo.viewW <= 900f
-                || (geo.viewW > 1200f && geo.viewW <= 1599f)) ? 2 : 4;
+        // base rule only: the web's 1201-1599 px two-column band is NOT
+        // mirrored here (class javadoc — user decision 2026-12-27)
+        int mediaCols = geo.viewW <= 900f ? 2 : 4;
         spCols = Math.min(nCharts, mediaCols);
         spGridGap = Math.max(6f, 10f * geo.u);
         spChartCellW = (innerW - (spCols - 1) * spGridGap) / spCols;

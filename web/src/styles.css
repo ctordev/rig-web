@@ -580,6 +580,15 @@ html[data-width="3840"] .view { max-width: 3840px; }
   margin-right: 2px;
 }
 
+/* the engine status moved from the topbar into this row: margin-left:auto
+   pushes it to the right edge of the row — and to the right of its own line
+   when the toolbar wraps on narrow screens — so it never reads as one of the
+   time-window chips on the left. The .engine-pill look (dot, tone classes,
+   ellipsis) stays untouched. */
+.dash-engine {
+  margin-left: auto;
+}
+
 .chip {
   padding: 4px 12px;
   border-radius: 999px;
@@ -2205,11 +2214,11 @@ a.btn {
   box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
 }
 
-/* the «Показать» dialog carries the large provisioning QR: the wider panel
-   lets the ~1200 px code fit on wide screens. The modifier rides on that
+/* the «Показать» dialog carries the provisioning QR: the wider panel
+   lets the 800 px code fit on wide screens. The modifier rides on that
    dialog only (AccessCard.tsx); every other dialog keeps the default */
 .modal-wide {
-  width: min(1240px, 100%);
+  width: min(840px, 100%);
 }
 
 .modal-head {
@@ -2879,10 +2888,10 @@ a.btn {
 
 /* the QR stays light-on-dark regardless of the theme: a scanner reads a
    real code, and the white card is what phones expect. Display size is
-   ~1200 px (user request 2026-12-26 «пробуем 1200px»), capped at the
-   container width; the square ratio holds while the width shrinks */
+   800 px (user request 2026-12-26 «1200 пикселей сократи до 800»), capped
+   at the container width; the square ratio holds while the width shrinks */
 .access-qr {
-  width: 1200px;
+  width: 800px;
   max-width: 100%;
   height: auto;
   aspect-ratio: 1 / 1;

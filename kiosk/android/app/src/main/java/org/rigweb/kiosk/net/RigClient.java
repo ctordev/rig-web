@@ -40,7 +40,17 @@ import javax.net.ssl.SSLSocketFactory;
  * Mutations run under the in-memory auth session ({@link AuthSession}):
  * the device secret from {@link Prefs} is exchanged once for the
  * rigweb_session cookie and rides every mutation POST (a 401 answer
- * triggers exactly one re-login + retry); GET requests stay cookie-free.
+ * triggers exactly one re-login + retry); GET requests stay cookie-free
+ * except the K22 auth-status probe, which carries it on purpose.
+ *
+ * K31 (user requirement 2026-12-27: the session must be established AT
+ * THE MOMENT the token is set AND at startup): the kiosk also logs
+ * itself in PASSIVELY — poll startup with a stored secret and the
+ * secret-set moments (the QR provisioning success, the settings
+ * secret-save) arm ONE ensure-login attempt that the poll worker runs
+ * within a tick, right before the tick's auth-status probe, so the
+ * probe answers authed=true without waiting for the first mutation
+ * (AuthEnsurePolicy: single-flight triggers, bounded backoff).
  *
  * Threading contract:
  * - every callback ({@link Callback}, {@link ActionListener},
@@ -69,6 +79,12 @@ public final class RigClient {
     private static final String TAG = "RigClient";
 
     private static final String STATE_PATH = "/api/kiosk/state";
+    /** K22 (user requirement 2026-12-26): the authorization state the
+     *  dashboard chip and the settings «Режим» row mirror from the web
+     *  (web/src/authStatus.ts). The poll loop piggybacks ONE GET per
+     *  tick; the session cookie rides it (the server answers
+     *  {@code authed} from the cookie — AuthSession.sessionCookie). */
+    private static final String AUTH_STATUS_PATH = "/api/auth/status";
     /** Kiosk projection of the history ring (offload wave 2026-12-20,
      *  API.md «GET /api/kiosk/history»): no cores_pct, per-point
      *  strata.monitor.rates carries answer_mean_30s / pcie_mean_30s. */
@@ -244,6 +260,13 @@ public final class RigClient {
         running = true;
         generation++;
         final int gen = generation;
+        // K31: poll startup with a stored secret arms the passive
+        // ensure-login — the worker's FIRST tick logs the kiosk in (no
+        // wake needed: the thread runs immediately). Inert when no
+        // secret is stored: a non-auth rig keeps byte-identical poll
+        // behavior (AuthEnsurePolicy short-circuits before any network
+        // work).
+        armAuthEnsure();
         worker = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -432,6 +455,56 @@ public final class RigClient {
      *  again. */
     public void clearAuthSession() {
         auth.clear();
+    }
+
+    // ------------------------------------------------- passive ensure (K31)
+
+    /** K31 (user requirement 2026-12-27): the passive ensure-login
+     *  policy — single-flight trigger collapsing and the bounded backoff
+     *  re-arm the poll worker drives (AuthEnsurePolicy). The trigger
+     *  side ({@link #ensureAuthSession}, {@link #start}) runs on the
+     *  caller's thread, the attempt side on the single poll worker; the
+     *  policy serializes the two. */
+    private final AuthEnsurePolicy authEnsure = new AuthEnsurePolicy();
+
+    /**
+     * K31 (user requirement 2026-12-27: «должно сразу подключиться как
+     * задается токен» — the session must be established AT THE MOMENT
+     * the token is set AND at startup): arms ONE passive ensure-login
+     * attempt — the kiosk logs itself in without waiting for the first
+     * mutation. The poll worker runs the attempt within one tick (never
+     * on the calling thread, never blocking the main thread), right
+     * before the tick's auth-status probe, so the probe answers
+     * authed=true. Triggers: poll startup with a stored secret
+     * ({@link #start}) and the secret-set moments — the QR provisioning
+     * success path and the settings secret-save, called AFTER the Prefs
+     * writes and {@link #clearAuthSession()} so the NEW secret is the
+     * one the login uses. Concurrent triggers collapse into the one
+     * pending attempt (AuthEnsurePolicy). INERT without a stored
+     * secret: a non-auth rig keeps byte-identical poll behavior — the
+     * short-circuit happens before any network work.
+     */
+    public void ensureAuthSession() {
+        if (armAuthEnsure()) {
+            // the worker may sleep up to a poll interval: wake it so
+            // the attempt runs within one tick of the trigger
+            pollNow();
+        }
+    }
+
+    /**
+     * Arms the pending attempt when a secret is stored (the inert
+     * check of {@link #ensureAuthSession}, split out so start() can arm
+     * without a redundant wake — its worker runs the first tick
+     * immediately). True when armed.
+     */
+    private boolean armAuthEnsure() {
+        String secret = Prefs.authSecret(ctx);
+        if (secret == null || secret.trim().length() == 0) {
+            return false;   // nothing to log in with: no arm, no wake
+        }
+        authEnsure.arm();
+        return true;
     }
 
     /**
@@ -801,7 +874,10 @@ public final class RigClient {
      * body chunk-by-chunk into the ring — no full-body String, no
      * full-body DOM. Exactly one terminal callback per selection:
      * onHistory on success, onHistoryError on a bad payload, a stream
-     * failure or the cap abort. The connection is always disconnected.
+     * failure or the cap abort. Unlike the pooled poll GETs (K23), this
+     * one-shot seed still disconnects: it runs rarely outside the poll
+     * hot path, and a body aborted at the cap could not be reused
+     * anyway — the disconnect frees the socket right away.
      */
     private void fetchHistoryStream(final HistoryListener l) {
         HttpURLConnection c = null;
@@ -884,7 +960,7 @@ public final class RigClient {
                     try {
                         String stateUrl = url + STATE_PATH;
                         HttpResult r = httpGet(stateUrl,
-                                MAX_BODY_CHARS_SMALL,
+                                MAX_BODY_CHARS_SMALL, null,
                                 relayHeaderValue(stateUrl));
                         if (r.isOk()) {
                             try {
@@ -904,6 +980,34 @@ public final class RigClient {
                         }
                     } catch (IOException e) {
                         error = describe(e);
+                    }
+                    // K31: the passive ensure-login attempt (armed by
+                    // poll startup with a stored secret and by the
+                    // secret-set moments; single-flight via
+                    // AuthEnsurePolicy). Runs on THIS worker between
+                    // the state GET and the auth-status probe, so the
+                    // same tick's probe already carries the fresh
+                    // cookie. Inert when nothing is pending (one
+                    // policy read per tick); never touches the
+                    // snapshot result.
+                    runPendingAuthEnsure();
+                    // K22: the auth status piggybacks the same tick — one
+                    // extra GET on the same worker thread, no new loop.
+                    // The session cookie rides it (the server answers
+                    // {@code authed} from the cookie). A failure keeps the
+                    // last known state (web authStatus.ts degrades
+                    // silently) and never touches the snapshot result:
+                    // the auth surfaces are auxiliary, the poll contract
+                    // stays intact.
+                    try {
+                        HttpResult ar = httpGet(url + AUTH_STATUS_PATH,
+                                MAX_BODY_CHARS_SMALL, auth.sessionCookie(),
+                                null);
+                        if (ar.isOk()) {
+                            AuthStatus.update(ar.body);
+                        }
+                    } catch (Exception authIgnored) {
+                        // silent by design: the last known state stays
                     }
                 }
             } catch (Throwable t) {
@@ -938,6 +1042,49 @@ public final class RigClient {
                 backoffMs = Math.min(backoffMs * 2, BACKOFF_MAX_MS);
                 sleepUntil(System.currentTimeMillis() + wait);
             }
+        }
+    }
+
+    /**
+     * Runs ONE due passive ensure-login attempt (K31) on the poll
+     * worker. Single-flight: the policy collapses concurrent triggers
+     * into the one pending attempt, and a held session is never
+     * re-established (AuthSession.ensure short-circuits on the
+     * cookie). The attempt runs between the tick's state GET and the
+     * auth-status probe, so the probe already carries the fresh cookie
+     * — the login POST carries the secret in its body, the probe stays
+     * the ONE cookie-carrying GET (the K22 invariant). Outcomes:
+     * READY / NO_SECRET / DISABLED are terminal — DISABLED is the
+     * server answering 404, authorization is off there: degrade
+     * silently, no retry loop; the policy re-arms on the next secret
+     * change or poll startup. FAILED — a rejected (401), rate-limited
+     * (429), unexpected or socket-level failure — re-arms with the
+     * bounded backoff (first retry after the 60 s server error window,
+     * then doubling to the 5-minute cap; attempts only ever run on
+     * poll ticks, never faster than the poll period — AuthEnsurePolicy).
+     * Only status lines are logged — never the secret, never the cookie.
+     */
+    private void runPendingAuthEnsure() {
+        long epoch = authEnsure.takeAttempt(System.currentTimeMillis());
+        if (epoch < 0) {
+            return;   // nothing pending: the inert path, one policy read
+        }
+        boolean failed;
+        try {
+            failed = auth.ensure(transport) == AuthSession.FAILED;
+        } catch (Throwable t) {
+            // The rig is down (or anything else): the bounded retry
+            // path treats it like a failed answer. The exception text
+            // never carries the secret — the login body stays out of
+            // every socket-level message (the E-5 F3 degradation
+            // discipline).
+            Log.i(TAG, "passive ensure login failed: " + describe(t));
+            failed = true;
+        }
+        if (failed) {
+            authEnsure.onFailure(System.currentTimeMillis(), epoch);
+        } else {
+            authEnsure.onTerminal(epoch);
         }
     }
 
@@ -991,7 +1138,7 @@ public final class RigClient {
                     }
                     try {
                         String full = url + path;
-                        HttpResult r = httpGet(full, maxChars,
+                        HttpResult r = httpGet(full, maxChars, null,
                                 relayHeaderValue(full));
                         if (r.isOk()) {
                             cb.onBody(r.body);
@@ -1097,7 +1244,10 @@ public final class RigClient {
 
     // -------------------------------------------------------------- HTTP core
 
-    private static final class HttpResult {
+    /** One HTTP answer: status, body and reason phrase. Package-private
+     *  together with the {@link #httpGet(String, int)} seam so the K23
+     *  keep-alive pins can read the fields off-device. */
+    static final class HttpResult {
         final int code;
         final String body;
         final String message;
@@ -1226,23 +1376,74 @@ public final class RigClient {
         }
     }
 
+    /** Package-private seam for the JVM keep-alive pins (K23,
+     *  RigClientKeepAliveTest — the {@link #historyPath()} pattern):
+     *  drives the real HttpURLConnection pooling/retry path against a
+     *  local socket server. */
+    static HttpResult httpGet(String url, int maxChars)
+            throws IOException {
+        return httpGet(url, maxChars, null, null);
+    }
+
+    /** The GET with an optional session cookie (K22: the auth-status
+     *  probe reads the session's server-side truth — the ONE GET that
+     *  carries it; every other GET passes null and stays cookie-free)
+     *  and an optional X-Rigweb-Relay header (plan 2026-12-27, rig-web
+     *  relay via the hub section 8.2: the poll GETs carry it whenever the
+     *  origin is pinned to the stored token's; null = direct LAN request).
+     *
+     *  K23 (user requests 2026-12-26: keep-alive + reconnect on drop)
+     *  gives every GET two contracts:
+     *  KEEP-ALIVE — the connection is never disconnected: the body is
+     *  read fully and the stream closed, which hands the TLS connection
+     *  back to the platform pool and lets the next poll tick reuse it
+     *  instead of paying a fresh TCP+TLS handshake every interval. A
+     *  body aborted at the cap leaves the stream unconsumed, so the
+     *  platform discards that connection — correctness preserved, only
+     *  the reuse lost.
+     *  RECONNECT — the first attempt failing with IOException triggers
+     *  EXACTLY ONE retry inside this request on a fresh connection
+     *  (GET is idempotent, the replay is safe; the failed attempt's
+     *  dead socket is already discarded by the platform). A second
+     *  failure propagates like today: the poll loop shows the
+     *  connection-error state and the next tick tries again.
+     *  Mutations get no such retry — see {@link #httpPost}. */
     private static HttpResult httpGet(String url, int maxChars,
-                                      String relayHeader)
+                                      String cookie, String relayHeader)
+            throws IOException {
+        try {
+            return httpGetOnce(url, maxChars, cookie, relayHeader);
+        } catch (IOException first) {
+            Log.w(TAG, "GET failed, reconnecting once: " + describe(first),
+                    first);
+            return httpGetOnce(url, maxChars, cookie, relayHeader);
+        }
+    }
+
+    /** ONE GET attempt on its own connection — the unit the K23
+     *  keep-alive/retry pair in {@link #httpGet(String, int, String, String)}
+     *  drives. The response is read fully and the stream closed, but
+     *  the connection is NOT disconnected: a fully consumed response
+     *  lets the platform pool it for the next request to the same
+     *  host. A failure anywhere leaves the half-open connection to the
+     *  platform's discard path — nothing to clean up here. */
+    private static HttpResult httpGetOnce(String url, int maxChars,
+                                          String cookie, String relayHeader)
             throws IOException {
         HttpURLConnection c = open(url, relayHeader);
-        try {
-            c.setRequestMethod("GET");
-            c.setUseCaches(false);
-            int code = c.getResponseCode();
-            String message = c.getResponseMessage();
-            String body = readStream(
-                    code >= 200 && code < 300
-                            ? c.getInputStream() : c.getErrorStream(),
-                    c.getContentLength(), maxChars);
-            return new HttpResult(code, body, message);
-        } finally {
-            c.disconnect();
+        c.setRequestMethod("GET");
+        c.setUseCaches(false);
+        if (cookie != null) {
+            c.setRequestProperty("Cookie",
+                    AuthSession.COOKIE_NAME + "=" + cookie);
         }
+        int code = c.getResponseCode();
+        String message = c.getResponseMessage();
+        String body = readStream(
+                code >= 200 && code < 300
+                        ? c.getInputStream() : c.getErrorStream(),
+                c.getContentLength(), maxChars);
+        return new HttpResult(code, body, message);
     }
 
     private static HttpResult httpPost(String url, String body, int maxChars)
@@ -1253,7 +1454,15 @@ public final class RigClient {
     /** The POST with an optional Cookie header (the mutation session
      *  cookie, {@code rigweb_session=<value>}; null = no cookie — the
      *  pre-authorization behaviour) and the optional X-Rigweb-Relay
-     *  header (null = no relay header). GET paths never carry either. */
+     *  header (null = no relay header).
+     *
+     *  K23: unlike the GETs, a POST is NEVER replayed automatically and
+     *  keeps its disconnect(): when the answer is lost after the request
+     *  reached the rig, the outcome is ambiguous — replaying could apply
+     *  the mutation twice (a reboot sent twice, a model started and
+     *  stopped...). The caller (the auth session, the UI) owns every
+     *  retry decision; the disconnect also keeps mutations off the
+     *  connections the pooled GETs reuse. */
     private static HttpResult httpPost(String url, String body, int maxChars,
                                        String cookie, String relayHeader)
             throws IOException {
@@ -1291,6 +1500,11 @@ public final class RigClient {
      * {@link AuthSession#extractSessionCookie}; the body stays capped like
      * every other endpoint (the login reply is tiny). API 19-safe:
      * HttpURLConnection + getHeaderFields only.
+     *
+     *  K23: like every mutation POST this keeps disconnect() and gets no
+     *  automatic retry — an ambiguous login outcome must never be
+     *  replayed silently; every retry decision belongs to
+     *  {@link AuthSession}.
      */
     private static AuthSession.Answer httpLogin(String url, String secret,
                                                 String relayHeader)
@@ -1367,7 +1581,10 @@ public final class RigClient {
      * 24 MB transient — old char[2^22] + new char[2^23] — on a ~128 MiB
      *  heap). A lying or oversized Content-Length never triggers the big
      *  allocation: the pre-size is skipped and the incremental char
-     *  counter refuses the body instead.
+     *  counter refuses the body instead. A refused body also leaves the
+     *  stream unconsumed: the platform discards that connection instead
+     *  of pooling it (the K23 keep-alive reuses only fully consumed
+     *  responses) — correctness preserved, reuse lost.
      */
     private static String readStream(InputStream in, int contentLength,
                                      int maxChars) throws IOException {

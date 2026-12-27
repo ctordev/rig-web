@@ -55,6 +55,24 @@
     <string name="settings_relay_token_hint">Релейный токен (хранится на устройстве, используется для релея через хаб)</string>
     <string name="settings_relay_token_invalid">Релейный токен не может содержать пробелы</string>
     <string name="settings_relay_token_saved">Релейный токен сохранён</string>
+    <!-- K22: поверхности авторизации (требование пользователя
+         2026-12-26): строка «Режим» в настройках повторяет веб-чип
+         AuthChip — состояние, которое приходит с GET
+         /api/auth/status, в цвете своего состояния (AuthModeModel);
+         чип на дашборде — только иконка (K25, решение пользователя
+         2026-12-26: минимум, без текстовой подписи), поэтому строка
+         здесь для него не нужна.
+         settings_conn_changed — переходная подсказка, которую
+         успешное сканирование QR оставляет для следующего визита в
+         настройки; гасится первым нажатием «Сохранить»
+         (PendingConnChange). -->
+    <string name="settings_conn_changed">Подключение изменилось — нажмите «Сохранить»</string>
+    <string name="settings_auth_mode_label">Режим</string>
+    <string name="settings_auth_mode_signed_in">под токеном устройства: %1$s</string>
+    <string name="settings_auth_mode_no_session">токен задан, сессия не активна</string>
+    <string name="settings_auth_mode_no_secret">секрет не задан — мутации требуют входа</string>
+    <string name="settings_auth_mode_off">сервер без авторизации</string>
+    <string name="settings_auth_mode_unknown">режим авторизации неизвестен</string>
 
     <!-- QR provisioning (K13b, user requirement 2026-12-26): киоск
          сканирует QR-код карточки «Доступ» (<origin>/#prov=<код>) и

@@ -765,7 +765,8 @@ public class ScanActivity extends Activity {
     }
 
     /**
-     * Pure preview rotation correction (K18, live reports 2026-12-26):
+     * Pure preview rotation correction (K18, live reports 2026-12-26;
+     * corrected after the K18 install — live feedback 2026-12-26):
      * the angle for camera.setDisplayOrientation for the effective
      * orientation of the screen.
      *
@@ -773,12 +774,27 @@ public class ScanActivity extends Activity {
      * front-camera device would need its own row, a one-line change
      * here):
      * <ul>
-     * <li>effective LANDSCAPE — SM-T210 (API 19), landscape-locked
-     *     activity: the raw preview showed the scene 180°-flipped
-     *     («Камера вверх ногами», the UI itself normal) ⇒ 180;</li>
+     * <li>forced LANDSCAPE — POCO 2305EPCC4G (API 33), Prefs
+     *     orientation=landscape: before K18 the code never called
+     *     setDisplayOrientation (implicit 0) and the preview was
+     *     upright (the old complaint was only «сплюснуто», the
+     *     stretched 4:3 frame); with the K18 forced 180 the preview
+     *     showed «камера верх ногами» ⇒ 0;</li>
+     * <li>forced REVERSE_LANDSCAPE — Huawei DUA-L22 (API 27), Prefs
+     *     orientation=landscape_rev: the preview is normal with 180
+     *     ⇒ 180;</li>
      * <li>effective PORTRAIT — POCO (natural portrait), held upright:
-     *     no flip reported ⇒ 0.</li>
+     *     no flip reported ⇒ 0;</li>
+     * <li>auto — SM-T210 (API 19), no orientation key (the auto
+     *     setting), physically landscape: the old code (implicit 0)
+     *     was flipped, 180 fixed it — validated post-K18.</li>
      * </ul>
+     *
+     * <p>The forced landscape and the forced reverse landscape windows
+     * are rotated 180° apart, so their preview compensations differ by
+     * exactly 180° too — the K18 table first lumped both holds at
+     * 180, misattributing the tablet's auto-case flip onto the forced
+     * landscape.
      *
      * <p>The forced landscape/portrait constants decide regardless of
      * the buffer rotation; anything that forces none ("auto") follows
@@ -793,21 +809,29 @@ public class ScanActivity extends Activity {
      */
     static int previewRotationDeg(int orientationConst,
                                   int displayRotationDeg) {
-        boolean landscape;
-        if (orientationConst == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                || orientationConst
+        if (orientationConst == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) {
+            // forced landscape: the implicit 0 (no call before K18)
+            // was already upright on the POCO — no compensation
+            return 0;
+        }
+        if (orientationConst
                 == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE) {
-            landscape = true;
-        } else if (orientationConst
-                == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            // forced reverse landscape: the window sits 180° from the
+            // forced-landscape window, so the compensation differs by
+            // exactly 180° (the Huawei reads normal at 180)
+            return 180;
+        }
+        if (orientationConst == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 || orientationConst
                 == ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT) {
-            landscape = false;
-        } else {
-            int r = ((displayRotationDeg % 360) + 360) % 360;
-            landscape = (r == 90 || r == 270);
+            // forced portrait holds: upright, no flip reported
+            return 0;
         }
-        return landscape ? 180 : 0;
+        // anything that forces none ("auto") follows the display
+        // surface rotation: 90/270 = landscape holds ⇒ 180 (the
+        // SM-T210), 0/180 = portrait holds; anything unexpected ⇒ 0
+        int r = ((displayRotationDeg % 360) + 360) % 360;
+        return (r == 90 || r == 270) ? 180 : 0;
     }
 
     /** Starts the preview once the camera AND the surface are both up
@@ -1131,9 +1155,12 @@ public class ScanActivity extends Activity {
      * saveAuthSecret) and triggers the same reconnect: the new base URL
      * wakes the poll loop (client.setBaseUrl persists + pollNow, exactly
      * the save path), and the stale session cookie is discarded so the
-     * next mutation logs in with the new secret. Nothing is persisted
-     * before the exchange answered 200 with a secret — a failed run
-     * leaves the previous configuration untouched.
+     * next mutation logs in with the new secret. K31 (user requirement
+     * 2026-12-27): the ensure hook then establishes the session itself
+     * within one poll tick — the new secret lands together with the
+     * login, no restart needed. Nothing is persisted before the exchange
+     * answered 200 with a secret — a failed run leaves the previous
+     * configuration untouched.
      */
     private void persistProvisioned(String secret, String name) {
         String normalized = Prefs.normalizeSecret(secret);
@@ -1148,6 +1175,16 @@ public class ScanActivity extends Activity {
         client.clearAuthSession();               // new secret -> re-login
         client.setBaseUrl(exchangeBase);         // persists + wakes the poll
         client.pollNow();
+        // K31 (user requirement 2026-12-27): the session must be
+        // established AT THE MOMENT the secret lands — AFTER the Prefs
+        // writes and the clear above (so the NEW secret is the one the
+        // login uses), the ensure hook logs the kiosk in within one
+        // poll tick, no restart needed.
+        client.ensureAuthSession();
+        // K22 A: the connection changed — mark the transient hint so
+        // the settings screen (behind this one) points at its Save
+        // pill on the next resume; a failed run never reaches here
+        PendingConnChange.mark();
         exchangeBase = null;
         setState(ST_SUCCESS, name != null && name.length() > 0
                 ? getString(R.string.scan_success_named, name)
