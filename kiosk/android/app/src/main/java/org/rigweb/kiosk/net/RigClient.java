@@ -999,6 +999,14 @@ public final class RigClient {
                     // silently) and never touches the snapshot result:
                     // the auth surfaces are auxiliary, the poll contract
                     // stays intact.
+                    // C3-SEC2: the probe deliberately carries no relay
+                    // header (the fourth httpGet argument is null):
+                    // /api/auth/status is outside the hub whitelist (both
+                    // tables: hub/src/whitelist.rs and server/relay.py),
+                    // so in hub mode the answer is 404 and the «Режим»
+                    // chip keeps its last known state — a deliberate
+                    // degradation; the contract is the hub whitelist
+                    // (kiosk/API.md), which stays unchanged.
                     try {
                         HttpResult ar = httpGet(url + AUTH_STATUS_PATH,
                                 MAX_BODY_CHARS_SMALL, auth.sessionCookie(),
@@ -1444,11 +1452,6 @@ public final class RigClient {
                         ? c.getInputStream() : c.getErrorStream(),
                 c.getContentLength(), maxChars);
         return new HttpResult(code, body, message);
-    }
-
-    private static HttpResult httpPost(String url, String body, int maxChars)
-            throws IOException {
-        return httpPost(url, body, maxChars, null, null);
     }
 
     /** The POST with an optional Cookie header (the mutation session

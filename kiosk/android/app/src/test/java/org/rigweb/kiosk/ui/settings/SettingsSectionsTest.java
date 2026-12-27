@@ -281,8 +281,6 @@ public class SettingsSectionsTest {
 
         // cards: tops, heights, count, content height (the connection
         // card carries the device-secret row since batch V1 (+42), the
-        // cards: tops, heights, count, content height (the connection
-        // card carries the device-secret row since batch V1 (+42), the
         // QR provisioning pill since K13b (+38), the relay token row
         // since the hub relay plan (+42) and the «Режим» row since K22
         // (+32))
