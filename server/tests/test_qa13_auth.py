@@ -876,6 +876,23 @@ class RateLimitTests(AuthCase):
             status, _h, _b = self.login("wrong", peer=self.IP)
             self.assertEqual(status, 401)  # ... so 10 fresh misses stay 401
 
+    def test_failure_dict_stays_bounded(self):
+        # the tracker is bounded: thousands of distinct failing IPs cannot
+        # grow the dict without limit; the oldest entries are evicted first,
+        # the newest entry survives
+        count = auth.RATE_MAX_TRACKED_IPS + 512
+        ips = [f"10.{i >> 8}.{i & 0xff}.1" for i in range(count)]
+        for ip in ips:
+            auth.record_failure(ip)
+        self.assertLessEqual(len(auth._FAILURES), auth.RATE_MAX_TRACKED_IPS)
+        self.assertNotIn(ips[0], auth._FAILURES)   # the oldest was evicted
+        self.assertIn(ips[-1], auth._FAILURES)     # the newest survived
+        # the limiter still works after the flood: a fresh IP blocks at 11
+        fresh = "10.255.255.2"
+        for _ in range(11):
+            auth.record_failure(fresh)
+        self.assertTrue(auth.rate_limited(fresh))
+
 
 # ------------------------------------------------- exempt list + guard
 class ExemptAndGuardTests(AuthCase):
@@ -904,6 +921,16 @@ class ExemptAndGuardTests(AuthCase):
         self.assertFalse(f("/ws/log"))
         self.assertFalse(f("/api/state", "GET"))
         self.assertFalse(f("/api/state", "HEAD"))
+        self.assertTrue(f("/api/auth/tokens", "HEAD"))     # protected prefix
+
+    def test_head_under_protected_prefix_401_without_a_session(self):
+        # HEAD counts as GET under the protected prefix: a HEAD-only probe
+        # must not become a status oracle for the device list
+        self.use_admin()
+        status, _h, body = self.request("HEAD", "/api/auth/tokens")
+        self.assertEqual(status, 401, body)
+        self.assertEqual(json.loads(body),
+                         {"ok": False, "error": "authentication required"})
 
     def test_route_guard_covers_every_mutation_route(self):
         # walk the real route table: every mutation route and every WebSocket

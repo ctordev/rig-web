@@ -66,6 +66,11 @@ PROVISION_TTL_SEC = 600.0
 RATE_WINDOW_SEC = 60.0
 RATE_MAX_FAILURES = 10
 RATE_BLOCK_SEC = 60.0
+# Bound of the failure dict: past this many tracked IPs the oldest entries
+# are evicted (record_failure), so the dict cannot grow without limit —
+# every distinct peer IP seen in a failure would otherwise pin an entry
+# forever.
+RATE_MAX_TRACKED_IPS = 4096
 
 # The two failures of the secret recovery path (the reveal endpoint in
 # server/app.py turns them into its answers). LegacySecretError is a state of
@@ -456,7 +461,8 @@ def rate_limited(ip: str) -> bool:
 
 def record_failure(ip: str) -> None:
     """One failed credential attempt; the >10th inside the window blocks the
-    IP for RATE_BLOCK_SEC."""
+    IP for RATE_BLOCK_SEC. The dict is bounded: past RATE_MAX_TRACKED_IPS
+    the oldest entries are evicted (see _evict_failures_locked)."""
     now = time.monotonic()
     with _LOCK:
         entry = _FAILURES.setdefault(ip, {"hits": [], "blocked_until": 0.0})
@@ -464,6 +470,26 @@ def record_failure(ip: str) -> None:
         entry["hits"].append(now)
         if len(entry["hits"]) > RATE_MAX_FAILURES:
             entry["blocked_until"] = now + RATE_BLOCK_SEC
+        _evict_failures_locked(now)
+
+
+def _evict_failures_locked(now: float) -> None:
+    """Bound the failure dict (the caller holds _LOCK). First drop the
+    entries that can no longer matter — block expired and no hit left in
+    the window; while still over the cap, evict the oldest-inserted entries
+    (the dict is insertion-ordered). A legitimate user's counter survives:
+    a successful login clears it anyway (clear_failures)."""
+    if len(_FAILURES) <= RATE_MAX_TRACKED_IPS:
+        return
+    stale = [ip for ip, entry in _FAILURES.items()
+             if entry["blocked_until"] <= now
+             and all(now - t > RATE_WINDOW_SEC for t in entry["hits"])]
+    for ip in stale:
+        del _FAILURES[ip]
+    overflow = len(_FAILURES) - RATE_MAX_TRACKED_IPS
+    if overflow > 0:
+        for ip in list(_FAILURES)[:overflow]:
+            del _FAILURES[ip]
 
 
 def clear_failures(ip: str) -> None:

@@ -729,7 +729,7 @@ class StoredContextTests(unittest.TestCase):
         with TempStrata() as ts:
             ts.add_model("alpha", context=1000)
             config.STRATA_DIR = ts.root
-            strata._LIST_CACHE.update(ts=0.0, data=None)
+            strata.invalidate_list_cache()
             body = model_settings.ModelSettingsBody(
                 context=None, prefill=2000,
                 gpus=[model_settings.SettingsGpu(index=0, role="main")])
@@ -743,7 +743,7 @@ class StoredContextTests(unittest.TestCase):
         with TempStrata() as ts:
             ts.add_model("alpha", context=1000)
             config.STRATA_DIR = ts.root
-            strata._LIST_CACHE.update(ts=0.0, data=None)
+            strata.invalidate_list_cache()
             body = model_settings.ModelSettingsBody(
                 context=None, prefill=500,
                 gpus=[model_settings.SettingsGpu(index=0, role="main")])
@@ -768,7 +768,7 @@ class SettingsWriteValidationTests(unittest.TestCase):
         self.addCleanup(self.ts.close)
         self.ts.add_model("alpha", context=1000)
         config.STRATA_DIR = self.ts.root
-        strata._LIST_CACHE.update(ts=0.0, data=None)
+        strata.invalidate_list_cache()
         self.addCleanup(self._restore)
 
     def _restore(self):
@@ -791,7 +791,7 @@ class SettingsWriteValidationTests(unittest.TestCase):
             "context_length": 4096,
             "args": ["--max-context", "8192"],
         }), encoding="utf-8")
-        strata._LIST_CACHE.update(ts=0.0, data=None)
+        strata.invalidate_list_cache()
         resp = model_settings.write_settings("alpha", self._body(context=0))
         self.assertIsInstance(resp, dict, resp)
         self.assertTrue(resp.get("ok"), resp)
@@ -809,7 +809,7 @@ class SettingsWriteValidationTests(unittest.TestCase):
             "ling",
             args=["--ctx", "262144", "--parallel", "4",
                   "--prefill", "128", "--vram-reserve-mib", "512"])
-        strata._LIST_CACHE.update(ts=0.0, data=None)
+        strata.invalidate_list_cache()
         resp = model_settings.write_settings(
             "ling", self._body(gpus=[
                 model_settings.SettingsGpu(index=0, role="main")]))

@@ -173,7 +173,7 @@ class SettingsContractK13Tests(unittest.TestCase):
         self.addCleanup(self.ts.close)
         self.ts.add_model("alpha", context=1000)
         config.STRATA_DIR = self.ts.root
-        strata._LIST_CACHE.update(ts=0.0, data=None)
+        strata.invalidate_list_cache()
 
     def _restore(self):
         config.STRATA_DIR = self._old_dir
@@ -225,7 +225,7 @@ class SettingsContractK13Tests(unittest.TestCase):
             "max_context_length": 8192,
             "args": [],
         }), encoding="utf-8")
-        strata._LIST_CACHE.update(ts=0.0, data=None)
+        strata.invalidate_list_cache()
         resp = model_settings.read_settings("alpha")
         self.assertTrue(resp.get("ok"), resp)
         self.assertEqual(resp.get("context"), 8192,
@@ -243,7 +243,7 @@ class SettingsContractK13Tests(unittest.TestCase):
             "context_length": 2048,
             "args": ["--parallel", "3"],
         }), encoding="utf-8")
-        strata._LIST_CACHE.update(ts=0.0, data=None)
+        strata.invalidate_list_cache()
         row = next(it for it in strata.list_models()["items"]
                    if it["id"] == "alpha")
         resp = model_settings.read_settings("alpha")

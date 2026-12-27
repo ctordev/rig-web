@@ -4,7 +4,6 @@ Run:  RIG_WEB_FAKE=1 RIG_WEB_PORT=18090 RIG_WEB_DATA_DIR=.dev-data python server
 """
 import asyncio
 import hashlib
-import inspect
 import json
 import logging
 import math
@@ -87,9 +86,8 @@ async def lifespan(fastapi_app: FastAPI):
     hub.start(asyncio.get_running_loop())
     usage.start_worker()   # request journal + energy integration
     # The relay tunnel (plan 2026-12-27): the argument is the GLOBAL `app`
-    # — the FULL middleware stack — never `fastapi_app`: the lifespan
-    # parameter used to shadow the global under the name `app`, and a bare
-    # FastAPI would dispatch kiosk requests without LocalNetOnly /
+    # — the FULL middleware stack — never `fastapi_app`: a bare FastAPI
+    # would dispatch kiosk requests without LocalNetOnly /
     # SameOriginWrites / RequireAuth (plan §6.1). The lifespan runs after
     # the module import, so the global is bound by then.
     if config.RELAY_URL:
@@ -113,23 +111,18 @@ async def lifespan(fastapi_app: FastAPI):
             await asyncio.gather(comfy_progress, return_exceptions=True)
         except Exception:
             pass
-        # stop_worker may be missing in older builds — shutdown is safe
-        # without it. The join must not block the event loop, so the
-        # synchronous function goes to the threadpool.
-        stop_usage = getattr(usage, "stop_worker", None)
-        if callable(stop_usage):
-            try:
-                result = await run_in_threadpool(stop_usage)
-                if inspect.isawaitable(result):
-                    await result
-            except Exception:
-                _log.exception("usage worker stop failed")
+        # The usage worker stop joins a thread: the join must not block the
+        # event loop, so the synchronous function goes to the threadpool.
+        # stop_worker is an unconditional re-export of the journal facade —
+        # a failure here is logged, shutdown continues.
         try:
-            stop = getattr(hub, "stop", None)
-            if stop is not None:
-                # hub.stop joins the collector threads (up to 2 s each):
-                # off the event loop, like the usage worker stop above
-                await run_in_threadpool(stop)
+            await run_in_threadpool(usage.stop_worker)
+        except Exception:
+            _log.exception("usage worker stop failed")
+        try:
+            # hub.stop joins the collector threads (up to 2 s each):
+            # off the event loop, like the usage worker stop above
+            await run_in_threadpool(hub.stop)
         except Exception:
             pass
         try:
@@ -230,9 +223,8 @@ def api_kiosk_state():
     snap["build"] = config.BUILD
     out = project(snap, config.POWER_ENABLED == "1")
     # the trailing 30 s means ride the rates block (user decision
-    # 2026-12-20): the server owns the history ring, so it owns the mean
-    # the kiosk used to recompute per rebuild; a degraded path without a
-    # rates block simply carries no means
+    # 2026-12-20): the server owns the history ring, so it owns the means;
+    # a degraded path without a rates block simply carries no means
     rates = out.get("rates")
     if isinstance(rates, dict):
         rates.update(current_means_30s())

@@ -225,8 +225,8 @@ def history_points(window_s: float | None = None) -> list:
 
 
 # The trailing mean window of the kiosk's 30 s average series (user decision
-# 2026-12-20: the server owns the ring, so it owns the mean the kiosk used to
-# recompute per rebuild — see the offload analysis).
+# 2026-12-20, offload analysis: the server owns the ring, so it owns the
+# mean).
 _MEAN_WINDOW_S = 30.0
 
 

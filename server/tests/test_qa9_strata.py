@@ -69,7 +69,8 @@ class FacadeTests(unittest.TestCase):
         "_CONFIG_RE", "_CONFIG_RE_QUOTED", "_LIST_CACHE", "_LIST_CACHE_SEC",
         "_dup_warned", "_engine_current", "_family_of", "_known_flag",
         "_model_id_from_starter", "_parse_config", "_public_list",
-        "_scan_starters", "_to_int", "find_model", "list_models",
+        "_scan_starters", "_to_int", "find_model", "invalidate_list_cache",
+        "list_models",
         # control plane
         "_LOAD_TERM_GRACE_SEC", "_OUTPUT_CAP_BYTES", "_STARTER_WRAPPER",
         "_STARTING_TTL_SEC", "_STOP_TIMEOUT_SEC", "_STOPPING_TTL_SEC",
@@ -107,6 +108,7 @@ class FacadeTests(unittest.TestCase):
             (strata.resume_once, strata_resume.resume_once),
             (strata.start_resume_thread, strata_resume.start_resume_thread),
             (strata._LIST_CACHE, strata_scan._LIST_CACHE),
+            (strata.invalidate_list_cache, strata_scan.invalidate_list_cache),
             (strata._ctl_lock, strata_ctl._ctl_lock),
             (strata._starting, strata_ctl._starting),
             (strata._stopping, strata_ctl._stopping),
@@ -139,11 +141,9 @@ class ListScanSingleFlightTests(unittest.TestCase):
     runs the starter-dir scan once, the waiters share the value."""
 
     def setUp(self):
-        # cold start: empty TTL cache, invalidated legacy dict
-        strata_scan._LIST_TTL.clear()
-        strata_scan._LIST_CACHE.update(ts=0.0, data=None)
-        self.addCleanup(strata_scan._LIST_TTL.clear)
-        self.addCleanup(strata_scan._LIST_CACHE.update, ts=0.0, data=None)
+        # cold start: the helper clears the TTL cache and resets the snapshot
+        strata_scan.invalidate_list_cache()
+        self.addCleanup(strata_scan.invalidate_list_cache)
 
     def _counting_factory(self, calls, calls_lock, hold=None):
         """A factory that records every run; with `hold` it keeps the flight
@@ -178,10 +178,6 @@ class ListScanSingleFlightTests(unittest.TestCase):
 
         with mock.patch.object(strata_scan, "_LIST_TTL", ttl), \
              mock.patch.object(strata_scan, "_build_model_list", slow_factory):
-            # the legacy dict carries a payload: the workers never take
-            # the invalidation branch
-            strata_scan._LIST_CACHE.update(
-                ts=time.monotonic(), data={"current": "", "items": []})
             # the entry expires; the wave must single-flight
             clock.advance(strata_scan._LIST_CACHE_SEC)
 
@@ -232,9 +228,9 @@ class ListScanSingleFlightTests(unittest.TestCase):
             strata.list_models()
         self.assertEqual(len(calls), 2)
 
-    def test_legacy_dict_invalidation_forces_a_rescan(self):
-        # the invalidation surface the QA suite pokes: data=None drops the
-        # cache even while the TTL entry is still fresh
+    def test_invalidate_list_cache_forces_a_rescan(self):
+        # the explicit invalidation surface: the helper drops the cache even
+        # while the TTL entry is still fresh
         clock = _FakeClock()
         calls: list = []
         with mock.patch.object(strata_scan, "_LIST_TTL",
@@ -245,7 +241,7 @@ class ListScanSingleFlightTests(unittest.TestCase):
                  self._counting_factory(calls, threading.Lock())):
             strata.list_models()
             self.assertEqual(len(calls), 1)
-            strata_scan._LIST_CACHE.update(ts=0.0, data=None)
+            strata_scan.invalidate_list_cache()
             strata.list_models()
             self.assertEqual(len(calls), 2,
                              "the invalidated cache still served the old list")
@@ -312,7 +308,7 @@ class ScanConfigPathTests(unittest.TestCase):
             encoding="utf-8")
 
     def _scan(self):
-        strata._LIST_CACHE.update(ts=0.0, data=None)
+        strata.invalidate_list_cache()
         return strata.list_models()["items"]
 
     def test_commented_example_does_not_beat_the_active_config(self):
@@ -734,7 +730,7 @@ class MissingStrataDirTests(unittest.TestCase):
     def test_fake_missing_dir_still_gets_the_fixtures(self):
         config.FAKE = True
         config.STRATA_DIR = self.missing
-        strata._LIST_CACHE.update(ts=0.0, data=None)
+        strata.invalidate_list_cache()
         result = strata.list_models()
         self.assertEqual(result["current"], fakes._FAKE_CURRENT)
         self.assertEqual(len(result["items"]), len(fakes._FAKE_MODELS))
@@ -776,7 +772,7 @@ class BrokenConfigEncodingTests(unittest.TestCase):
                 f"#!/bin/sh\n# --config {cfg}\nexit 0\n", encoding="utf-8")
         config.FAKE = False
         config.STRATA_DIR = self.root
-        strata._LIST_CACHE.update(ts=0.0, data=None)
+        strata.invalidate_list_cache()
         items = {it["id"]: it for it in strata.list_models()["items"]}
         self.assertIn("good", items)
         self.assertIn("bad", items)  # the broken config falls back to the id

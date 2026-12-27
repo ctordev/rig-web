@@ -738,7 +738,7 @@ class DeclaredParallelScanTests(unittest.TestCase):
             old_cache = dict(strata_scan._LIST_CACHE)
             config.STRATA_DIR = d
             config.FAKE = True          # no engine poll: _FAKE_CURRENT only
-            strata_scan._LIST_CACHE["data"] = None   # force a rescan
+            strata_scan.invalidate_list_cache()   # force a rescan
             sc._PARALLEL_CACHE.clear()
 
             def restore():

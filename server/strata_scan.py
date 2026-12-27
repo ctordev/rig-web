@@ -45,10 +45,20 @@ _LIST_CACHE_SEC = 3.0
 # key's lock and share the value.
 _LIST_TTL = TTLCache(_LIST_CACHE_SEC)
 _LIST_KEY = "models"
-# Legacy surface kept for direct poke/invalidation: `update(ts=0.0,
-# data=None)` drops the TTL cache before the next scan. list_models() keeps
-# the dict in sync, so a snapshot of it reflects the last served list.
+# Snapshot of the last served model list (ts + data), written by
+# list_models() only. RULE: the snapshot is an observation surface, not a
+# second invalidation path — it is reset only through
+# invalidate_list_cache(), never poked directly (tests included).
 _LIST_CACHE = {"ts": 0.0, "data": None}
+
+
+def invalidate_list_cache() -> None:
+    """Explicit invalidation of the model-list cache: drop the TTL entry and
+    reset the snapshot, so the next list_models() scans the starter directory
+    again whatever the TTL still holds. The only supported way to force a
+    rescan; production code relies on TTL expiry alone."""
+    _LIST_TTL.clear()
+    _LIST_CACHE.update(ts=0.0, data=None)
 
 
 def _model_id_from_starter(starter_name: str) -> str:
@@ -231,10 +241,6 @@ def _build_model_list() -> dict:
 
 def list_models() -> dict:
     """GET /api/models payload (cached for a few seconds)."""
-    if _LIST_CACHE["data"] is None:
-        # explicit invalidation: the next call must scan, whatever the TTL
-        # cache still holds
-        _LIST_TTL.clear()
     result = _LIST_TTL.get_or_set(_LIST_KEY, _build_model_list)
     _LIST_CACHE.update(ts=time.monotonic(), data=result)
     return _public_list(result)

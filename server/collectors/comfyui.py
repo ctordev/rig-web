@@ -36,7 +36,7 @@ _FAKE_PROGRESS = {
 
 # poll_progress_file() can block on the journal: the periodic stage flush
 # and the mirror high-water write take _db_lock with a busy_timeout up to
-# 5 s, and a busy DB used to stall the WHOLE snapshot (every collector runs
+# 5 s, and a busy DB would stall the WHOLE snapshot (every collector runs
 # under _SNAPSHOT_LOCK). The fold lives in its own thread: at most one at a
 # time, ticks never wait for it; a hung fold freezes only the comfy block
 # (the last folded state keeps being served), not every chart at once.

@@ -60,7 +60,7 @@ class ModelSettingsAtomicWriteTests(unittest.TestCase):
         self.addCleanup(self.ts.close)
         self.ts.add_model("alpha", context=1000)
         config.STRATA_DIR = self.ts.root
-        strata._LIST_CACHE.update(ts=0.0, data=None)
+        strata.invalidate_list_cache()
 
     def _restore(self):
         config.STRATA_DIR = self._old_dir

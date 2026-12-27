@@ -234,7 +234,14 @@ def validated_peer_ip(raw) -> str:
     """The peer IP from a req frame, validated before it reaches the audit
     log (D9): anything that is not a plain IP address — control characters,
     newlines, non-addresses — falls back to 127.0.0.1. The audit journal
-    only ever sees an address, never an injection attempt."""
+    only ever sees an address, never an injection attempt.
+
+    Residual risk (the «compromised hub» model): the frame's peer_ip only
+    passes format validation, never authenticity — a compromised hub could
+    rotate addresses to sidestep the per-IP rate limiter in auth.py. It
+    still gets no further than the rig's whitelist (classify above): the
+    blast radius stays inside the tunnel, which is why this is recorded as
+    an accepted residual risk, not a defect."""
     if not isinstance(raw, str):
         return _FALLBACK_PEER_IP
     try:

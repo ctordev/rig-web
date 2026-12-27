@@ -42,6 +42,7 @@ from strata_scan import (  # noqa: E402,F401 - the facade re-export contract
     _scan_starters,
     _to_int,
     find_model,
+    invalidate_list_cache,
     list_models,
 )
 # fake-mode fixtures, shared with collectors/strata.py and the smoke tests
