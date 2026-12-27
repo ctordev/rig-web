@@ -1,5 +1,5 @@
 // The legend layer: one chip per series — a colour swatch, the label and the
-// current value. Pure DOM, no canvas: Chart.tsx keeps the memo gate (compact
+// current value. Pure DOM, no canvas: Chart.tsx keeps the render gate (compact
 // mode and the legend prop) and renders this when the chips are wanted.
 
 // direct module import: the ../../api barrel would drag React and the
