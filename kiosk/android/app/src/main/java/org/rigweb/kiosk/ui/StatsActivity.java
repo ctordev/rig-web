@@ -147,7 +147,6 @@ public class StatsActivity extends Activity {
             recreate();
             return;
         }
-        statsView.setThemeMode(Prefs.theme(this));
         UiCompat.applyBrightness(this, Prefs.brightness(this));
         // Orientation and safe edges may have changed in Settings.
         UiCompat.applyOrientation(this, Prefs.orientation(this));

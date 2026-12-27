@@ -8,6 +8,8 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
+import java.util.HashMap;
+
 import android.graphics.Paint;
 import android.graphics.Typeface;
 
@@ -32,7 +34,12 @@ import android.graphics.Typeface;
  * <p>Plus the value-label cache seam (K1/K6): the unconditional reset
  * above the column threshold (a wider snapshot never inherits the
  * previous window's labels) and the per-card unit formulas (counts /
- * rubles / Wh, the web's per-chart fmt).
+ * rubles / Wh; the rubles and Wh labels mirror the web's per-chart
+ * fmt, the counts keep the kiosk's grouped convention — see the
+ * buildValueLabels javadoc).
+ *
+ * <p>Plus the speed join key seam (K15): the nullish model_raw ??
+ * model rule the unnamed rows depend on.
  */
 public class StatsViewTest {
 
@@ -331,9 +338,10 @@ public class StatsViewTest {
 
     /**
      * The value-label cache below the threshold (K6): one row per card,
-     * each cell formatted with the card's own unit formula (the web's
-     * per-chart fmt) — usage counts with space separators, cost in
-     * rubles, energy Wh scaled to kWh. A zero sum carries no label.
+     * each cell formatted with the card's own unit formula — the cost
+     * in rubles and the energy Wh scaled to kWh mirror the web's
+     * per-chart fmt, the usage counts keep the kiosk's grouped
+     * convention with space separators. A zero sum carries no label.
      */
     @Test
     public void valueLabelsFollowThePerCardFormula() {
@@ -377,5 +385,34 @@ public class StatsViewTest {
         assertEquals(14, at[0].length);
         assertNotNull(StatsView.buildValueLabels(0, new double[3][0],
                 "Wh", "kWh"));
+    }
+
+    // ------------------------------------------------- speed join key
+
+    /**
+     * The K15 pin: the speeds join follows the web's nullish rule
+     * (s.model_raw ?? s.model) — an EMPTY modelRaw is a valid key, so
+     * the unnamed model (model_raw="" in BOTH arrays, display «—»)
+     * joins on "" and keeps its speeds row; a named model is
+     * unaffected (model == modelRaw); a null modelRaw falls back to
+     * the display model.
+     */
+    @Test
+    public void speedJoinKeyJoinsUnnamedModelsOnTheRawKey() {
+        // unnamed: "" is a valid key — the display dash must not leak
+        assertEquals("", StatsView.speedJoinKey("", "\u2014"));
+        // the join end to end: the speeds row and the by_model row of
+        // the unnamed model resolve to the SAME key — the lookup hits
+        HashMap<String, String> speedBy = new HashMap<String, String>();
+        speedBy.put(StatsView.speedJoinKey("", ""), "12.5");
+        assertEquals("12.5",
+                speedBy.get(StatsView.speedJoinKey("", "\u2014")));
+        // named models are unaffected: model == modelRaw
+        assertEquals("llama-3",
+                StatsView.speedJoinKey("llama-3", "llama-3"));
+        // a null modelRaw falls back to the display model
+        assertEquals("\u2014", StatsView.speedJoinKey(null, "\u2014"));
+        assertEquals("llama-3",
+                StatsView.speedJoinKey(null, "llama-3"));
     }
 }

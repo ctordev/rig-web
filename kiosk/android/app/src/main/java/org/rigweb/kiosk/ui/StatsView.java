@@ -83,13 +83,13 @@ public class StatsView extends View {
     // ------------------------------------------------------------- state
 
     private Theme theme;
-    private String themeMode;
 
     /** The last answer; null until the first one lands. */
     private StatsSnapshot stats;
     private boolean loading;
-    /** The last failure detail (null when the last fetch succeeded). */
-    private String errorDetail;
+    /** Whether the LAST fetch ended in an error (the banner draws a
+     *  fixed message; the failure detail itself is never stored). */
+    private boolean hasError;
 
     /** The picked preset (Prefs) and the drill-down state: drilled shows
      *  one day hour by hour, backPeriod is the preset «← Назад» restores. */
@@ -248,8 +248,7 @@ public class StatsView extends View {
 
     public StatsView(Context context) {
         super(context);
-        themeMode = Prefs.theme(context);
-        theme = Theme.get(themeMode);
+        theme = Theme.get(Prefs.theme(context));
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         period = Prefs.statsPeriod(context);
         cum = Prefs.statsCum(context);
@@ -325,16 +324,6 @@ public class StatsView extends View {
 
     // ------------------------------------------------------------- theme
 
-    public void setThemeMode(String mode) {
-        if (mode == null || mode.equals(themeMode)) {
-            return;
-        }
-        themeMode = mode;
-        theme = Theme.get(mode);
-        applyTheme();
-        invalidate();
-    }
-
     private void applyTheme() {
         pCard.setColor(theme.panel);
         pBorder.setColor(theme.border);
@@ -363,7 +352,7 @@ public class StatsView extends View {
      */
     public void refresh() {
         loading = true;
-        errorDetail = null;
+        hasError = false;
         final long seq = ++fetchSeq;
         RigClient.get(getContext()).fetchStats(
                 drilled ? WINDOW_CUSTOM : period, drillFrom, drillTo,
@@ -375,7 +364,7 @@ public class StatsView extends View {
                         }
                         stats = s;
                         loading = false;
-                        errorDetail = null;
+                        hasError = false;
                         selected = -1;
                         relayout();
                         invalidate();
@@ -387,7 +376,10 @@ public class StatsView extends View {
                             return;      // a stale error over fresh data
                         }
                         loading = false;
-                        errorDetail = detail;
+                        // detail rides the StatsListener contract but
+                        // is never stored: the banner draws a fixed
+                        // message (C2-K3)
+                        hasError = true;
                         invalidate();
                     }
                 });
@@ -794,9 +786,13 @@ public class StatsView extends View {
      * snapshot never inherits a narrower snapshot's cache (the draw
      * path checks only != null — K1). Null above
      * {@link #VALUE_LABEL_MAX_COLUMNS} columns (the web's Bars.tsx
-     * threshold); each card formats its sums with the card's own unit
-     * formula (K6, the web's per-chart fmt: counts / rubles / Wh); a
-     * zero sum carries no label.
+     * threshold); the per-card formulas (K6) split in their parity:
+     * cost (fmtRub) and energy (fmtWh) mirror the web's per-chart fmt
+     * exactly (format.ts fmtRub/fmtWh), while the usage label keeps
+     * the kiosk convention — grouped counters (countStr) — where the
+     * web prints the compact notation (Stats.tsx compact.format); the
+     * divergence is the documented K6 adaptation, not a parity gap.
+     * A zero sum carries no label.
      */
     static String[][] buildValueLabels(int n, double[][] totals,
                                        String unitWh, String unitKwh) {
@@ -927,8 +923,7 @@ public class StatsView extends View {
         // object itself is reused — no churn outside rebuild either)
         speedBy.clear();
         for (StatsSnapshot.SpeedRow s : stats.speeds) {
-            String key = s.modelRaw != null && s.modelRaw.length() > 0
-                    ? s.modelRaw : s.model;
+            String key = speedJoinKey(s.modelRaw, s.model);
             if (key != null) {
                 speedBy.put(key, s);
             }
@@ -950,13 +945,25 @@ public class StatsView extends View {
                 name = name + " · " + strInactive;
             }
             tableModelCells[r] = ellipsize(name, modelW - cellPad);
-            // the documented join: model_raw ?? model
-            String joinKey = m.modelRaw != null && m.modelRaw.length() > 0
-                    ? m.modelRaw : m.model;
+            // the join key: model_raw ?? model (the shared seam, K15)
+            String joinKey = speedJoinKey(m.modelRaw, m.model);
             StatsSnapshot.SpeedRow sp = joinKey != null
                     ? speedBy.get(joinKey) : null;
             tableCellsCache[r] = tableCells(m, sp);
         }
+    }
+
+    /**
+     * The speed join key (K15): the web's `s.model_raw ?? s.model`
+     * rule with JS nullish semantics — an EMPTY modelRaw is a valid
+     * key (the server sends model_raw="" for unnamed models in BOTH
+     * arrays), so the display name («—») must never leak into the
+     * key; only a null modelRaw falls back to the display model.
+     * Pure and package-visible (the buildValueLabels pattern): both
+     * join points use it, the JVM tests pin it without Android.
+     */
+    static String speedJoinKey(String modelRaw, String model) {
+        return modelRaw != null ? modelRaw : model;
     }
 
     /**
@@ -1004,7 +1011,7 @@ public class StatsView extends View {
         drawContent(canvas);
         canvas.restore();
         drawToolbar(canvas);
-        if (errorDetail != null && stats != null) {
+        if (hasError && stats != null) {
             drawErrorBanner(canvas);
         }
         drawScrollIndicator(canvas);
