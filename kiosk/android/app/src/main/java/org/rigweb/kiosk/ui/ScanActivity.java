@@ -1155,9 +1155,12 @@ public class ScanActivity extends Activity {
      * saveAuthSecret) and triggers the same reconnect: the new base URL
      * wakes the poll loop (client.setBaseUrl persists + pollNow, exactly
      * the save path), and the stale session cookie is discarded so the
-     * next mutation logs in with the new secret. Nothing is persisted
-     * before the exchange answered 200 with a secret — a failed run
-     * leaves the previous configuration untouched.
+     * next mutation logs in with the new secret. K31 (user requirement
+     * 2026-12-27): the ensure hook then establishes the session itself
+     * within one poll tick — the new secret lands together with the
+     * login, no restart needed. Nothing is persisted before the exchange
+     * answered 200 with a secret — a failed run leaves the previous
+     * configuration untouched.
      */
     private void persistProvisioned(String secret, String name) {
         String normalized = Prefs.normalizeSecret(secret);
@@ -1172,6 +1175,12 @@ public class ScanActivity extends Activity {
         client.clearAuthSession();               // new secret -> re-login
         client.setBaseUrl(exchangeBase);         // persists + wakes the poll
         client.pollNow();
+        // K31 (user requirement 2026-12-27): the session must be
+        // established AT THE MOMENT the secret lands — AFTER the Prefs
+        // writes and the clear above (so the NEW secret is the one the
+        // login uses), the ensure hook logs the kiosk in within one
+        // poll tick, no restart needed.
+        client.ensureAuthSession();
         // K22 A: the connection changed — mark the transient hint so
         // the settings screen (behind this one) points at its Save
         // pill on the next resume; a failed run never reaches here

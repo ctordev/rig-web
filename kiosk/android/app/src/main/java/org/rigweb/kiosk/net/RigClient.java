@@ -38,7 +38,17 @@ import javax.net.ssl.SSLSocketFactory;
  * Mutations run under the in-memory auth session ({@link AuthSession}):
  * the device secret from {@link Prefs} is exchanged once for the
  * rigweb_session cookie and rides every mutation POST (a 401 answer
- * triggers exactly one re-login + retry); GET requests stay cookie-free.
+ * triggers exactly one re-login + retry); GET requests stay cookie-free
+ * except the K22 auth-status probe, which carries it on purpose.
+ *
+ * K31 (user requirement 2026-12-27: the session must be established AT
+ * THE MOMENT the token is set AND at startup): the kiosk also logs
+ * itself in PASSIVELY — poll startup with a stored secret and the
+ * secret-set moments (the QR provisioning success, the settings
+ * secret-save) arm ONE ensure-login attempt that the poll worker runs
+ * within a tick, right before the tick's auth-status probe, so the
+ * probe answers authed=true without waiting for the first mutation
+ * (AuthEnsurePolicy: single-flight triggers, bounded backoff).
  *
  * Threading contract:
  * - every callback ({@link Callback}, {@link ActionListener},
@@ -244,6 +254,13 @@ public final class RigClient {
         running = true;
         generation++;
         final int gen = generation;
+        // K31: poll startup with a stored secret arms the passive
+        // ensure-login — the worker's FIRST tick logs the kiosk in (no
+        // wake needed: the thread runs immediately). Inert when no
+        // secret is stored: a non-auth rig keeps byte-identical poll
+        // behavior (AuthEnsurePolicy short-circuits before any network
+        // work).
+        armAuthEnsure();
         worker = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -430,6 +447,56 @@ public final class RigClient {
      *  again. */
     public void clearAuthSession() {
         auth.clear();
+    }
+
+    // ------------------------------------------------- passive ensure (K31)
+
+    /** K31 (user requirement 2026-12-27): the passive ensure-login
+     *  policy — single-flight trigger collapsing and the bounded backoff
+     *  re-arm the poll worker drives (AuthEnsurePolicy). The trigger
+     *  side ({@link #ensureAuthSession}, {@link #start}) runs on the
+     *  caller's thread, the attempt side on the single poll worker; the
+     *  policy serializes the two. */
+    private final AuthEnsurePolicy authEnsure = new AuthEnsurePolicy();
+
+    /**
+     * K31 (user requirement 2026-12-27: «должно сразу подключиться как
+     * задается токен» — the session must be established AT THE MOMENT
+     * the token is set AND at startup): arms ONE passive ensure-login
+     * attempt — the kiosk logs itself in without waiting for the first
+     * mutation. The poll worker runs the attempt within one tick (never
+     * on the calling thread, never blocking the main thread), right
+     * before the tick's auth-status probe, so the probe answers
+     * authed=true. Triggers: poll startup with a stored secret
+     * ({@link #start}) and the secret-set moments — the QR provisioning
+     * success path and the settings secret-save, called AFTER the Prefs
+     * writes and {@link #clearAuthSession()} so the NEW secret is the
+     * one the login uses. Concurrent triggers collapse into the one
+     * pending attempt (AuthEnsurePolicy). INERT without a stored
+     * secret: a non-auth rig keeps byte-identical poll behavior — the
+     * short-circuit happens before any network work.
+     */
+    public void ensureAuthSession() {
+        if (armAuthEnsure()) {
+            // the worker may sleep up to a poll interval: wake it so
+            // the attempt runs within one tick of the trigger
+            pollNow();
+        }
+    }
+
+    /**
+     * Arms the pending attempt when a secret is stored (the inert
+     * check of {@link #ensureAuthSession}, split out so start() can arm
+     * without a redundant wake — its worker runs the first tick
+     * immediately). True when armed.
+     */
+    private boolean armAuthEnsure() {
+        String secret = Prefs.authSecret(ctx);
+        if (secret == null || secret.trim().length() == 0) {
+            return false;   // nothing to log in with: no arm, no wake
+        }
+        authEnsure.arm();
+        return true;
     }
 
     /**
@@ -751,6 +818,16 @@ public final class RigClient {
                     } catch (IOException e) {
                         error = describe(e);
                     }
+                    // K31: the passive ensure-login attempt (armed by
+                    // poll startup with a stored secret and by the
+                    // secret-set moments; single-flight via
+                    // AuthEnsurePolicy). Runs on THIS worker between
+                    // the state GET and the auth-status probe, so the
+                    // same tick's probe already carries the fresh
+                    // cookie. Inert when nothing is pending (one
+                    // policy read per tick); never touches the
+                    // snapshot result.
+                    runPendingAuthEnsure();
                     // K22: the auth status piggybacks the same tick — one
                     // extra GET on the same worker thread, no new loop.
                     // The session cookie rides it (the server answers
@@ -801,6 +878,49 @@ public final class RigClient {
                 backoffMs = Math.min(backoffMs * 2, BACKOFF_MAX_MS);
                 sleepUntil(System.currentTimeMillis() + wait);
             }
+        }
+    }
+
+    /**
+     * Runs ONE due passive ensure-login attempt (K31) on the poll
+     * worker. Single-flight: the policy collapses concurrent triggers
+     * into the one pending attempt, and a held session is never
+     * re-established (AuthSession.ensure short-circuits on the
+     * cookie). The attempt runs between the tick's state GET and the
+     * auth-status probe, so the probe already carries the fresh cookie
+     * — the login POST carries the secret in its body, the probe stays
+     * the ONE cookie-carrying GET (the K22 invariant). Outcomes:
+     * READY / NO_SECRET / DISABLED are terminal — DISABLED is the
+     * server answering 404, authorization is off there: degrade
+     * silently, no retry loop; the policy re-arms on the next secret
+     * change or poll startup. FAILED — a rejected (401), rate-limited
+     * (429), unexpected or socket-level failure — re-arms with the
+     * bounded backoff (first retry after the 60 s server error window,
+     * then doubling to the 5-minute cap; attempts only ever run on
+     * poll ticks, never faster than the poll period — AuthEnsurePolicy).
+     * Only status lines are logged — never the secret, never the cookie.
+     */
+    private void runPendingAuthEnsure() {
+        long epoch = authEnsure.takeAttempt(System.currentTimeMillis());
+        if (epoch < 0) {
+            return;   // nothing pending: the inert path, one policy read
+        }
+        boolean failed;
+        try {
+            failed = auth.ensure(transport) == AuthSession.FAILED;
+        } catch (Throwable t) {
+            // The rig is down (or anything else): the bounded retry
+            // path treats it like a failed answer. The exception text
+            // never carries the secret — the login body stays out of
+            // every socket-level message (the E-5 F3 degradation
+            // discipline).
+            Log.i(TAG, "passive ensure login failed: " + describe(t));
+            failed = true;
+        }
+        if (failed) {
+            authEnsure.onFailure(System.currentTimeMillis(), epoch);
+        } else {
+            authEnsure.onTerminal(epoch);
         }
     }
 

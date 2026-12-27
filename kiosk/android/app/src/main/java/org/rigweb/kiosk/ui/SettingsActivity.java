@@ -611,8 +611,11 @@ public class SettingsActivity extends Activity
      * device-account creation. Empty clears it; internal whitespace is
      * rejected (a device secret is one token — toast, no save). A changed
      * value discards the in-memory session cookie, so the next mutation
-     * logs in with the new secret. The typed secret never stays on screen
-     * (the field is not prefilled on the next visit either).
+     * logs in with the new secret, and the K31 ensure hook (user
+     * requirement 2026-12-27: «должно сразу подключиться как задается
+     * токен») establishes the session itself within one poll tick after
+     * the Prefs write and the clear. The typed secret never stays on
+     * screen (the field is not prefilled on the next visit either).
      */
     private void saveAuthSecret() {
         String secret = Prefs.normalizeSecret(view.authSecretText());
@@ -624,7 +627,14 @@ public class SettingsActivity extends Activity
         boolean changed = !secret.equals(Prefs.authSecret(this));
         Prefs.setAuthSecret(this, secret);
         if (changed) {
-            RigClient.get(this).clearAuthSession();
+            RigClient client = RigClient.get(this);
+            client.clearAuthSession();
+            // K31 (user requirement 2026-12-27): the secret-set moment —
+            // AFTER the Prefs write and the clear above (so the NEW
+            // secret is the one the login uses), the ensure hook logs
+            // the kiosk in within one poll tick, no restart needed.
+            // Inert when the value cleared the secret.
+            client.ensureAuthSession();
         }
         view.authEdit().setText("");
         // K22 B: the «Режим» row follows the secret presence right away

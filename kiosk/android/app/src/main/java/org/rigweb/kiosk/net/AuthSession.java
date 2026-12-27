@@ -42,7 +42,10 @@ import java.util.List;
  * each action runs on its own "rigclient-action" worker thread, and two
  * simultaneous mutations must not double-login or race the cookie (every
  * cookie transition happens under the same monitor as the run that owns
- * it, so no identity re-check is needed on the discard path).
+ * it, so no identity re-check is needed on the discard path). The
+ * passive ensure entry (K31, {@link #ensure}) runs under the same
+ * monitor, driven by the poll worker — it serializes against the
+ * mutations exactly like they serialize against each other.
  *
  * <p>Android-free by construction: every I/O is injected ({@link
  * Transport}), the secret arrives through a supplier ({@link
@@ -161,6 +164,28 @@ final class AuthSession {
      */
     synchronized String sessionCookie() {
         return cookie;
+    }
+
+    /**
+     * The passive ensure entry (K31, user requirement 2026-12-27: the
+     * session must be established AT THE MOMENT the token is set AND at
+     * startup): the RigClient poll worker drives it between the tick's
+     * state GET and the auth-status probe, so the same tick's probe
+     * already carries the fresh cookie and answers authed=true. The
+     * semantics are exactly the ensure inside {@link #runMutation} — at
+     * most one login attempt, the same statuses (READY / NO_SECRET /
+     * DISABLED / FAILED) — but no mutation is sent and no outcome is
+     * produced. Under the same monitor as every other entry, so it
+     * serializes against concurrent mutations and a {@link #clear} can
+     * never interleave inside a login (the secret-set call sites order
+     * their writes Prefs → clear → arm, and the armed attempt then
+     * reads the NEW secret). The caller owns the retry policy (RigClient
+     * + AuthEnsurePolicy bounded backoff); an IOException propagates
+     * like any network error. The login body is never logged; only
+     * status lines are.
+     */
+    synchronized int ensure(Transport transport) throws IOException {
+        return ensureLocked(transport).status;
     }
 
     /**
