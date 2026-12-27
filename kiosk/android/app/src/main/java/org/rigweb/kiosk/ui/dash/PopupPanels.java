@@ -8,7 +8,7 @@ import org.rigweb.kiosk.ui.settings.SettingsSections;
 /**
  * Resolved geometry of the two dashboard popup panels — the quick
  * brightness panel (double-tap) and the swipe-revealed nav panel
- * (Models | Strata | Settings) — DPI-aware (batch K4, user feedback
+ * (Models | Strata | Settings | Stats) — DPI-aware (batch K4, user feedback
  * 2026-12-25: the settings-screen control scaling pleased the user,
  * «сделать так же для контролов на дашборд»). The same mechanism as
  * the settings screen (SettingsSections, batch K3), scoped to the two
@@ -82,14 +82,14 @@ public final class PopupPanels {
     public float quickGlyphCy;
     public float quickGlyphSize;
 
-    // nav panel (Models | Strata | Settings pills), px
+    // nav panel (Models | Strata | Settings | Stats pills), px
     public float navPanelX;
     public float navPanelY;
     public float navPanelW;
     /** Shared with the quick panel (user correction 2026-12-21). */
     public float navPanelH;
-    public final float[] navBtnX = new float[3];
-    public final float[] navBtnW = new float[3];
+    public final float[] navBtnX = new float[4];
+    public final float[] navBtnW = new float[4];
     public float navBtnPadX;
 
     /**
@@ -104,7 +104,8 @@ public final class PopupPanels {
      */
     public void compute(int w, float density, float footerY, float pad,
                         float gap, Paint pText, String navModels,
-                        String navStrata, String navSettings) {
+                        String navStrata, String navSettings,
+                        String navStats) {
         // Control scale (K3 mechanism, scoped to the panels): the
         // geometry follows the physical screen width in dp. The 1024-dp
         // reference grid gives uC = 1.0 (tablet identity), a 360-dp
@@ -162,14 +163,15 @@ public final class PopupPanels {
         pText.setTextSize(navTextSize);
         pText.setTypeface(ScreenFonts.regular());
         float buttonsW = 0f;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             String lbl = i == 0 ? navModels
-                    : i == 1 ? navStrata : navSettings;
+                    : i == 1 ? navStrata
+                    : i == 2 ? navSettings : navStats;
             navBtnW[i] = pText.measureText(lbl, 0, lbl.length())
                     + 2 * navBtnPadX;
             buttonsW += navBtnW[i];
         }
-        buttonsW += 2 * btnGap;
+        buttonsW += 3 * btnGap;
         navPanelW = buttonsW + 2 * navBtnPadX;
         // ONE shared popup height (user correction 2026-12-21: keep the
         // coupling — the nav panel grows to the quick panel's size)
@@ -177,7 +179,7 @@ public final class PopupPanels {
         navPanelX = (w - navPanelW) / 2f;
         navPanelY = footerY - navPanelH - gap;
         float bx = navPanelX + navBtnPadX;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             navBtnX[i] = bx;
             bx += navBtnW[i] + btnGap;
         }

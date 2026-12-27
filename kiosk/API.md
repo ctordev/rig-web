@@ -16,6 +16,7 @@
 | GET | `/api/kiosk/apk` | релизный APK из release-каталога рига; 404, пока релиз не выложен (новый) |
 | GET | `/api/history` | серверное кольцо графиков `{"points":[...]}` — seed для дашборд-графиков (существующий, тот же источник, чем питаются графики веб-дашборда; параметр `window_s` — то же окно, см. ниже) |
 | GET | `/api/models` | список моделей, `current`, `speeds` (существующий) |
+| GET | `/api/stats` | агрегаты журнала использования для экрана «Статистика» (существующий — тот же эндпоинт, что читает веб-дашборд; параметр `window`, см. ниже) |
 | POST | `/api/models/{id}/start` | старт модели → 202 (существующий) |
 | POST | `/api/models/{id}/stop` | стоп модели → 200 (существующий) |
 | POST | `/api/power` | `{"action": "reboot"\|"shutdown"}` (существующий) |
@@ -603,6 +604,92 @@ seed (REQUIREMENTS 2.5): `fetchHistory` при старте и после вос
 секунду). Пропущенные сенсоры — `null` → в Java-модели `HistoryPoint`
 превращаются в `NaN` (разрыв линии, не ноль).
 
+## GET /api/stats — экран «Статистика» (волна kiosk-stats 2026-12-27)
+
+Агрегаты журнала использования (`server/collectors/usage_stats.py
+get_stats`) — тот же эндпоинт, что читает вкладка Stats веб-дашборда;
+киоск добавляет ему только четвёртую кнопку нав-панели. **Только
+чтение**: ценами на киоске не торгуют, журнал не чистят (решение
+пользователя), вручную диапазон не задают.
+
+### Параметры запроса
+
+- `window` = `day` | `week` | `month` | `all` | `custom`. Пресеты:
+  сутки / 7 дней / 30 дней / всё время (от первой строки журнала).
+- `window=custom` + `from`/`to` — границы `[from, to)` в epoch-секундах:
+  сервер прижимает оба конца к `now`, ограничивает диапазон 366 сутками и
+  при мусоре (не-число, `from >= to`) молча откатывается на `week`.
+  Киоск шлёт custom только для drill-down'а: тап по дневной колонке
+  открывает этот день почасово (`StatsMath.dayRange` — локальные полночи
+  календаря РИГА, не планшета), «← Назад» возвращает пресет.
+- Ширина корзины `bucket_sec` приходит в ответе: 3600 — для `day` и
+  custom-спана ≤ 48 ч, иначе 86400.
+
+### Форма ответа
+
+```json
+{
+  "window": "week",
+  "bucket_sec": 86400,
+  "from": 1734000000.0, "to": 1734600000.0,
+  "first_ts": 1730000000.0,          // null — журнал пуст (маркер)
+  "server_tz_offset_sec": 10800,     // календарь РИГА для подписей
+  "totals": {
+    "requests": 42, "prompt_tokens": 123456, "fresh": 100000,
+    "reused": 23456, "output_tokens": 7890,
+    "prompt_ms": 12000, "decode_ms": 340000,
+    "api_cost_usd": 0.123456, "api_cost_rub": 11.1,
+    "energy_wh": {"gpu": 12.3, "cpu": 1.1},
+    "measured_sec": 3600.0,          // делитель «средней мощности»
+    "energy_rub": 0.5
+  },
+  "buckets": [                        // старые первые, ≤ 400 (хвост)
+    {"t": 1734000000, "requests": 3, "prompt": 9000, "fresh": 7000,
+     "reused": 2000, "output": 500, "gpu_wh": 1.2, "cpu_wh": 0.1,
+     "measured_sec": 900.0, "api_cost_usd": 0.01}
+  ],
+  "by_model": [                       // top-12 по prompt+output
+    {"model": "qwen…", "model_raw": "qwen…", "requests": 40,
+     "prompt": 120000, "fresh": 98000, "reused": 22000, "output": 7000,
+     "decode_ms": 330000, "last_ts": 1734599000.0,
+     "api_cost_usd": 0.12, "active": true}
+  ],
+  "speeds": [                         // скользящие окна, от окна не зависят
+    {"model": "…", "model_raw": "…", "requests": 40, "solo_requests": 10,
+     "tps_stream": 21.5, "multi_requests": 30, "tps": 34.0,
+     "active": true}
+  ],
+  "prices": {"label": "…", "price_in_usd": 0.6, "price_cached_usd": 0.15,
+             "price_out_usd": 1.2, "usd_rub": 90.0, "tariff_rub_kwh": 6.0}
+}
+```
+
+Ошибка журнала — `{"error": "stats unavailable: …"}` (клиент бросает
+JSONException, как на другие ошибки сервера; «пустой журнал» — это НЕ
+ошибка, а `first_ts: null`).
+
+### Маппинг на киоск
+
+- Java-модель — `net/StatsSnapshot` (+ вложенные `Totals`/`Bucket`/
+  `ModelRow`/`SpeedRow`/`Prices`), парсер — `SnapshotParser.parseStats`
+  (толстый маппинг: отсутствующие ключи → 0/null/[]/false; `first_ts`
+  держит `null`).
+- Запрос — `RigClient.fetchStats(window, from, to, listener)`; путь
+  пинит `RigClient.statsPath` (`?window=…` либо `?window=custom&from=…
+  &to=…`). Не часть poll-цикла: выборка по событию (вход на экран,
+  смена периода, drill-down).
+- Деньги киоск пересчитывает сам из `fresh`/`reused`/`output` с ценами
+  из `prices` (`StatsMath.costUsd` — зеркало серверного `_usd_for`):
+  тумблер «учитывать reused» обнуляет кэшированное слагаемое, поэтому
+  цифры совпадают с дашбордом в обоих режимах, а журнал не трогается.
+  «Накопительно» — префиксные суммы колонок (`StatsMath.cumulative`).
+- Подписи корзин (`5 дек` / `14:05`) и колонка «последний» считаются в
+  календаре РИГА (`server_tz_offset_sec`), месяцами из словаря
+  (`stats_mon_1..12`) — не в календаре планшета.
+- Через хаб эндпоинт разрешён (белый список выше); заголовок
+  `X-Rigweb-Relay` едет автоматически (полный origin совпадает с
+  привязкой — правило из «Режим через хаб»).
+
 ## GET /api/kiosk/version и /api/kiosk/apk — самообновление киоска
 
 Пара эндпоинтов релизного каталога рига (`config.KIOSK_RELEASE_DIR`,
@@ -995,6 +1082,7 @@ origin он не едет. Реализация — чистая статика 
 |---|---|---|
 | GET | `/api/kiosk/state` | дашборд |
 | GET | `/api/kiosk/history` | seed графиков |
+| GET | `/api/stats` | экран «Статистика» |
 | GET | `/api/models` | список стартеров |
 | POST | `/api/models/<id>/start` | мутация: плюс куки-сессия |
 | POST | `/api/models/<id>/stop` | мутация: плюс куки-сессия |

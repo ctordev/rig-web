@@ -30,6 +30,7 @@ import org.rigweb.kiosk.ui.ScreenFonts;
 import org.rigweb.kiosk.ui.Theme;
 import org.rigweb.kiosk.ui.ThemedDialogs;
 import org.rigweb.kiosk.ui.SettingsActivity;
+import org.rigweb.kiosk.ui.StatsActivity;
 import org.rigweb.kiosk.ui.StrataActivity;
 
 /**
@@ -139,6 +140,11 @@ public class KioskActivity extends Activity {
             @Override
             public void onOpenSettings() {
                 startActivity(new Intent(KioskActivity.this, SettingsActivity.class));
+            }
+
+            @Override
+            public void onOpenStats() {
+                startActivity(new Intent(KioskActivity.this, StatsActivity.class));
             }
         });
 

@@ -103,6 +103,8 @@ public class MonitorView extends View implements PanelCtx {
         void onOpenModels();
 
         void onOpenSettings();
+
+        void onOpenStats();
     }
 
     /** User-activity hook (wake hook for ScreenPolicy, kiosk shell):
@@ -571,6 +573,7 @@ public class MonitorView extends View implements PanelCtx {
     private String strNavStrata;
     private String strNavModels;
     private String strNavSettings;
+    private String strNavStats;
 
     // CPU card
     private String lblCtx;
@@ -662,16 +665,16 @@ public class MonitorView extends View implements PanelCtx {
     // below; unit-testable outside the View (ui/dash/PopupPanels).
     private final PopupPanels popupPanels = new PopupPanels();
 
-    // swipe-revealed nav panel (Models / Strata / Settings, auto-hide).
-    // Button order: 0 Models, 1 Strata, 2 Settings.
+    // swipe-revealed nav panel (Models / Strata / Settings / Stats,
+    // auto-hide). Button order: 0 Models, 1 Strata, 2 Settings, 3 Stats.
     private boolean navPanelVisible;
     private boolean portrait;
     private float navPanelX;
     private float navPanelY;
     private float navPanelW;
     private float navPanelH;
-    private final float[] navBtnX = new float[3];
-    private final float[] navBtnW = new float[3];
+    private final float[] navBtnX = new float[4];
+    private final float[] navBtnW = new float[4];
     private float navBtnPadX;
     /** Panel-internal text size (px) for the pill labels: the
      *  density-floor legibility scale, NOT the global fLabel (batch
@@ -1359,6 +1362,7 @@ public class MonitorView extends View implements PanelCtx {
         strNavStrata = context.getString(R.string.nav_strata);
         strNavModels = context.getString(R.string.nav_models);
         strNavSettings = context.getString(R.string.nav_settings);
+        strNavStats = context.getString(R.string.nav_stats);
 
         lblCtx = context.getString(R.string.dash_ctx);
         tokOutput = context.getString(R.string.dash_tok_output);
@@ -2341,7 +2345,7 @@ public class MonitorView extends View implements PanelCtx {
         // reference grid stays bit-identical (PopupPanelsTest).
         popupPanels.compute(w, getResources().getDisplayMetrics().density,
                 footerY, pad, gap, pText,
-                strNavModels, strNavStrata, strNavSettings);
+                strNavModels, strNavStrata, strNavSettings, strNavStats);
         quickPanelX = popupPanels.quickPanelX;
         quickPanelY = popupPanels.quickPanelY;
         quickPanelW = popupPanels.quickPanelW;
@@ -2368,8 +2372,8 @@ public class MonitorView extends View implements PanelCtx {
         navPanelY = popupPanels.navPanelY;
         navPanelW = popupPanels.navPanelW;
         navPanelH = popupPanels.navPanelH;
-        System.arraycopy(popupPanels.navBtnX, 0, navBtnX, 0, 3);
-        System.arraycopy(popupPanels.navBtnW, 0, navBtnW, 0, 3);
+        System.arraycopy(popupPanels.navBtnX, 0, navBtnX, 0, 4);
+        System.arraycopy(popupPanels.navBtnW, 0, navBtnW, 0, 4);
         navBtnPadX = popupPanels.navBtnPadX;
         navTextSize = popupPanels.navTextSize;
 
@@ -4272,8 +4276,8 @@ public class MonitorView extends View implements PanelCtx {
         }
     }
 
-    /** Swipe-revealed nav panel: Models | Strata | Settings pills in a
-     *  rounded card above the footer; auto-hides when no button is
+    /** Swipe-revealed nav panel: Models | Strata | Settings | Stats pills
+     *  in a rounded card above the footer; auto-hides when no button is
      *  pressed. Amber popup frame shared with the quick panel (user
      *  2026-12-21: popups must not blend into the background). */
     private void drawNavPanel(Canvas canvas) {
@@ -4286,14 +4290,22 @@ public class MonitorView extends View implements PanelCtx {
         pText.setTextSize(navTextSize);
         pText.setTypeface(ScreenFonts.regular());
         pText.setColor(theme.text);
-        for (int i = 0; i < 3; i++) {
-            String lbl = i == 0 ? strNavModels
-                    : i == 1 ? strNavStrata : strNavSettings;
+        for (int i = 0; i < 4; i++) {
+            String lbl = navLabel(i);
             float tw = pText.measureText(lbl);
             Draw.text(canvas, pText, lbl,
                     navBtnX[i] + (navBtnW[i] - tw) / 2f,
                     Draw.baseline(pText, navPanelY + navPanelH / 2f));
         }
+    }
+
+    /** The nav pill label of button {@code i} (the draw path and the
+     *  comments share the order: 0 Models, 1 Strata, 2 Settings,
+     *  3 Stats). */
+    private String navLabel(int i) {
+        return i == 0 ? strNavModels
+                : i == 1 ? strNavStrata
+                : i == 2 ? strNavSettings : strNavStats;
     }
 
     /**
@@ -4691,7 +4703,7 @@ public class MonitorView extends View implements PanelCtx {
             if (navPanelVisible) {
                 // panel buttons win while the panel is up
                 if (y >= navPanelY && y <= navPanelY + navPanelH) {
-                    for (int i = 0; i < 3; i++) {
+                    for (int i = 0; i < 4; i++) {
                         if (x >= navBtnX[i] && x <= navBtnX[i] + navBtnW[i]) {
                             hideNavPanel();
                             if (navListener != null) {
@@ -4699,8 +4711,10 @@ public class MonitorView extends View implements PanelCtx {
                                     navListener.onOpenModels();
                                 } else if (i == 1) {
                                     navListener.onOpenStrata();
-                                } else {
+                                } else if (i == 2) {
                                     navListener.onOpenSettings();
+                                } else {
+                                    navListener.onOpenStats();
                                 }
                             }
                             return true;

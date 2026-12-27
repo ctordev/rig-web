@@ -84,6 +84,10 @@ public final class RigClient {
      *  degrades gracefully against a not-yet-updated rig. */
     private static final int HISTORY_WINDOW_S = 960;
     private static final String MODELS_PATH = "/api/models";
+    /** The usage journal aggregates (kiosk/API.md «Статистика»): the
+     *  Stats screen asks for one period at a time (window=day|week|
+     *  month|all, or window=custom with the drill-down from/to bounds). */
+    private static final String STATS_PATH = "/api/stats";
     private static final String POWER_PATH = "/api/power";
     /** The credential exchange of the mutation auth session (Auth + TLS
      *  milestone, API.md «Мутации под авторизацией»): the request body
@@ -676,6 +680,66 @@ public final class RigClient {
                 postError(l, detail);
             }
         });
+    }
+
+    // ---------------------------------------------------------------- stats
+
+    public interface StatsListener {
+        void onStats(StatsSnapshot s);
+
+        void onStatsError(String detail);
+    }
+
+    /**
+     * GET /api/stats (async; safe to call repeatedly). The window is a
+     * preset name (day|week|month|all) or {@code "custom"} with the
+     * drill-down bounds: {@code from}/{@code to} are epoch seconds and
+     * ride only for custom (the server clamps them to now and caps the
+     * span; garbage falls back to its week default — the parser accepts
+     * whatever comes back). Not part of the poll loop: the Stats screen
+     * decides when to fetch (open, period change, drill-down).
+     */
+    public void fetchStats(final String window, final double from,
+                           final double to, final StatsListener l) {
+        fetchAsync(statsPath(window, from, to), MAX_BODY_CHARS_SMALL,
+                new FetchCallback() {
+                    @Override
+                    public void onBody(String body) {
+                        try {
+                            final StatsSnapshot s =
+                                    SnapshotParser.parseStats(body);
+                            main.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    l.onStats(s);
+                                }
+                            });
+                        } catch (JSONException e) {
+                            postStatsError(l, "bad stats payload: "
+                                    + e.getMessage());
+                        }
+                    }
+
+                    @Override
+                    public void onFailure(String detail) {
+                        postStatsError(l, detail);
+                    }
+                });
+    }
+
+    /**
+     * The stats request path (kiosk/API.md «Статистика»): the window
+     * parameter for the presets, window=custom plus from/to for the
+     * drill-down bounds. Package-private and side-effect free so the
+     * JVM tests pin the exact wire shape (the historyPath pattern).
+     */
+    static String statsPath(String window, double from, double to) {
+        String w = window == null || window.length() == 0 ? "week" : window;
+        if ("custom".equals(w) && from > 0 && to > from) {
+            return STATS_PATH + "?window=custom&from=" + (long) from
+                    + "&to=" + (long) to;
+        }
+        return STATS_PATH + "?window=" + w;
     }
 
     // --------------------------------------------------------------- history
@@ -1500,6 +1564,23 @@ public final class RigClient {
                     l.onHistoryError(detail);
                 } catch (RuntimeException e) {
                     Log.w(TAG, "HistoryListener callback failed", e);
+                }
+            }
+        });
+    }
+
+    private void postStatsError(final StatsListener l,
+                                final String detail) {
+        if (l == null) {
+            return;
+        }
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    l.onStatsError(detail);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "StatsListener callback failed", e);
                 }
             }
         });

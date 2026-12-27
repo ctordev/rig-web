@@ -1,0 +1,1516 @@
+package org.rigweb.kiosk.ui;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
+import android.graphics.Paint;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+
+import org.rigweb.kiosk.Prefs;
+import org.rigweb.kiosk.R;
+import org.rigweb.kiosk.net.RigClient;
+import org.rigweb.kiosk.net.StatsMath;
+import org.rigweb.kiosk.net.StatsSnapshot;
+
+import java.util.HashMap;
+import java.util.Locale;
+
+/**
+ * The Stats screen canvas (usage journal aggregates, GET /api/stats —
+ * contract: kiosk/API.md «Статистика»). A port of the web Stats tab
+ * (web/src/views/Stats.tsx) adapted to the kiosk idiom: the pinned
+ * toolbar carries the period chips (Сутки/Неделя/Месяц/Всё) and the two
+ * toggles («Накопительно», «учитывать reused»), three stacked-bar chart
+ * cards (Usage / Cost / Energy, the Bars.tsx semantics: niceScale
+ * gridlines, a dashed average line, value labels while the columns are
+ * few, a 1.6 % minimum bar height) sit above the per-model table and the
+ * passive prices strip; the content scrolls under the pinned toolbar
+ * (the MonitorView scroll pattern).
+ *
+ * <p>Touch adaptations (no hover on a tablet): a tap on a DAILY bucket
+ * drills into that day hour by hour (the web's drillDay — a custom
+ * [dayStart, dayStart+1d) range in the RIG's calendar, the «← Назад»
+ * chip returns); a tap on an HOURLY bucket shows the selected-bucket
+ * readout in place of a tooltip (a second tap on the same bucket, or a
+ * tap outside the charts, clears it).
+ *
+ * <p>VIEW-ONLY (user decision): no price editing, no journal reset, no
+ * manual date range. The cost numbers recompute client-side from
+ * fresh/reused/output with the price labels the answer carries
+ * (StatsMath.costUsd mirrors the server's _usd_for), so the «учитывать
+ * reused» toggle is a display mode — the journal stays untouched.
+ *
+ * <p>The fetch belongs to the view (one-shot per period change, not a
+ * poll feed): StatsActivity calls {@link #refresh()} on resume; every
+ * callback is posted to the main thread by RigClient. A failed refresh
+ * keeps the previous answer on screen with an error banner (the kiosk
+ * has no hover to hide stale values with — the banner is the signal).
+ *
+ * <p>Performance discipline (the MonitorView contract): every data
+ * transform (cumulative mode, the reused toggle, the cost mirror, the
+ * bucket labels, the y labels, the readouts) lands in the cached
+ * strings/arrays of {@link #rebuild()}; onDraw only renders the cache —
+ * zero allocations in the draw path. The geometry resolves once per
+ * layout through the pure {@link #layout} static (the PopupPanels
+ * pattern — the JVM tests pin it with a stub Paint). Java 8 without
+ * desugaring: no java.time, no streams, no lambdas. API ≤ 19.
+ */
+public class StatsView extends View {
+
+    /** The period vocabulary (the server's _WINDOWS names); the chips
+     *  offer exactly these four, in this order. */
+    static final String[] PERIODS = {"day", "week", "month", "all"};
+    /** The window name of the drill-down fetch. */
+    static final String WINDOW_CUSTOM = "custom";
+
+    /** The month-name resources for the daily bucket labels (index 0 =
+     *  January; the dictionaries carry the words). */
+    private static final int[] MON_RES = {
+            R.string.stats_mon_1, R.string.stats_mon_2, R.string.stats_mon_3,
+            R.string.stats_mon_4, R.string.stats_mon_5, R.string.stats_mon_6,
+            R.string.stats_mon_7, R.string.stats_mon_8, R.string.stats_mon_9,
+            R.string.stats_mon_10, R.string.stats_mon_11,
+            R.string.stats_mon_12,
+    };
+
+    // ------------------------------------------------------------- state
+
+    private Theme theme;
+    private String themeMode;
+
+    /** The last answer; null until the first one lands. */
+    private StatsSnapshot stats;
+    private boolean loading;
+    /** The last failure detail (null when the last fetch succeeded). */
+    private String errorDetail;
+
+    /** The picked preset (Prefs) and the drill-down state: drilled shows
+     *  one day hour by hour, backPeriod is the preset «← Назад» restores. */
+    private String period;
+    private String backPeriod;
+    private double drillFrom;
+    private double drillTo;
+    private boolean drilled;
+
+    /** «Накопительно» and «учитывать reused» (both persisted). */
+    private boolean cum;
+    private boolean reusedOn;
+    /** The selected bucket for the readout rows (-1: none). */
+    private int selected = -1;
+
+    // ------------------------------------------------------ draw cache
+
+    /** One stacked series of a chart card: colour + per-bucket values
+     *  (already transformed: cumulative mode, reused toggle). Rebuilt
+     *  by {@link #rebuild()}, read-only in the draw path. */
+    private static final class Series {
+        final int color;
+        final String label;
+        final double[] values;
+
+        Series(int color, String label, double[] values) {
+            this.color = color;
+            this.label = label;
+            this.values = values;
+        }
+    }
+
+    private final Series[][] seriesCache = new Series[3][];
+    /** Per card: the stacked totals, the scale top, the average and the
+     *  active-bucket count (the legend + the average line). */
+    private final double[][] totalsCache = new double[3][];
+    private final double[] topCache = new double[3];
+    private final double[] avgCache = new double[3];
+    private final int[] activeCache = new int[3];
+    /** Per card: the y-axis labels (the energy card carries two-line
+     *  labels: value over unit, like the web's yLines). */
+    private final String[][] yLabelsCache = new String[3][];
+    /** The x labels of the current bucket set (rig-calendar render). */
+    private String[] bucketLabels = new String[0];
+    /** The value labels above the columns (n ≤ 14 only). */
+    private String[] valueLabels;
+    /** The legend average captions («в среднем X»; null in cum mode). */
+    private final String[] avgCaption = new String[3];
+    /** The card stat rows (two lines per card) + the prices strip. */
+    private final String[] statRow1 = new String[3];
+    private final String[] statRow2 = new String[3];
+    private String pricesText = "";
+    /** The selected-bucket readouts (null when nothing is selected). */
+    private final String[] readout = new String[3];
+
+    // ---------------------------------------------------------- geometry
+
+    private final Geom g = new Geom();
+    private float scrollY;
+    private float scrollMax;
+
+    // ------------------------------------------------------------- input
+
+    private boolean scrolling;
+    private float downX;
+    private float downY;
+    private float lastY;
+    private final float touchSlop;
+
+    // ------------------------------------------------------------- paints
+
+    private final Paint pCard = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pBorder = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pGrid = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pBar = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pAvg = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pHi = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    // ------------------------------------------------------------ strings
+
+    private final String[] periodLabels = new String[4];
+    private String strCum;
+    private String strReused;
+    private String strBack;
+    private final String[] cardTitles = new String[4];
+    private String strAvgTpl;
+    private String strLoading;
+    private String strNoJournal;
+    private String strUnavailable;
+    private String strInactive;
+    private final String[] months = new String[12];
+    private String unitKwh;
+    private String unitWh;
+    private String unitH;
+    private String unitMin;
+    private String unitS;
+    private String unitW;
+    // table headers
+    private String colModel;
+    private String colRequests;
+    private String colFresh;
+    private String colReused;
+    private String colOutput;
+    private String colGeneration;
+    private String colSolo;
+    private String colMulti;
+    private String colApi;
+    private String colLast;
+    // legend words
+    private String lgReused;
+    private String lgFresh;
+    private String lgOutput;
+    private String lgApiRub;
+    private String lgLightRub;
+    // row templates (filled by readStrings, consumed by rebuild)
+    private String tplUsageRowR;
+    private String tplUsageRow;
+    private String tplUsageRow2;
+    private String tplCostRow1;
+    private String tplCostRow2;
+    private String tplEnergyRow1;
+    private String tplEnergyRow2;
+    private String tplPricesRow;
+    private String tplReadoutUsageR;
+    private String tplReadoutUsage;
+    private String tplReadoutCost;
+    private String tplReadoutEnergy;
+
+    public StatsView(Context context) {
+        super(context);
+        themeMode = Prefs.theme(context);
+        theme = Theme.get(themeMode);
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        period = Prefs.statsPeriod(context);
+        cum = Prefs.statsCum(context);
+        reusedOn = Prefs.statsReused(context);
+        pAvg.setStyle(Paint.Style.STROKE);
+        pAvg.setStrokeWidth(Math.max(1.4f, 1.8f));
+        pAvg.setPathEffect(new DashPathEffect(new float[]{6f, 5f}, 0f));
+        pGrid.setStyle(Paint.Style.STROKE);
+        pBorder.setStyle(Paint.Style.STROKE);
+        readStrings(context);
+        applyTheme();
+    }
+
+    // ------------------------------------------------------------ strings
+
+    private void readStrings(Context context) {
+        periodLabels[0] = context.getString(R.string.stats_win_day);
+        periodLabels[1] = context.getString(R.string.stats_win_week);
+        periodLabels[2] = context.getString(R.string.stats_win_month);
+        periodLabels[3] = context.getString(R.string.stats_win_all);
+        strCum = context.getString(R.string.stats_cum);
+        strReused = context.getString(R.string.stats_reused);
+        strBack = context.getString(R.string.stats_back);
+        cardTitles[0] = context.getString(R.string.stats_card_usage);
+        cardTitles[1] = context.getString(R.string.stats_card_cost);
+        cardTitles[2] = context.getString(R.string.stats_card_energy);
+        cardTitles[3] = context.getString(R.string.stats_card_by_model);
+        strAvgTpl = context.getString(R.string.stats_avg);
+        strLoading = context.getString(R.string.stats_loading);
+        strNoJournal = context.getString(R.string.stats_no_journal);
+        strUnavailable = context.getString(R.string.stats_unavailable);
+        strInactive = context.getString(R.string.stats_inactive);
+        for (int i = 0; i < 12; i++) {
+            months[i] = context.getString(MON_RES[i]);
+        }
+        unitKwh = context.getString(R.string.stats_unit_kwh);
+        unitWh = context.getString(R.string.stats_unit_wh);
+        unitH = context.getString(R.string.str_unit_h);
+        unitMin = context.getString(R.string.str_unit_min);
+        unitS = context.getString(R.string.str_unit_s);
+        unitW = context.getString(R.string.strata_unit_w);
+        colModel = context.getString(R.string.stats_col_model);
+        colRequests = context.getString(R.string.stats_requests);
+        colFresh = context.getString(R.string.stats_prompt_fresh);
+        colReused = context.getString(R.string.stats_reused_col);
+        colOutput = context.getString(R.string.stats_output);
+        colGeneration = context.getString(R.string.stats_generation);
+        colSolo = context.getString(R.string.stats_col_solo);
+        colMulti = context.getString(R.string.stats_col_multi);
+        colApi = context.getString(R.string.stats_col_api);
+        colLast = context.getString(R.string.stats_col_last);
+        lgReused = context.getString(R.string.stats_s_reused);
+        lgFresh = context.getString(R.string.stats_prompt_fresh);
+        lgOutput = context.getString(R.string.stats_output);
+        lgApiRub = context.getString(R.string.stats_api_rub);
+        lgLightRub = context.getString(R.string.stats_electricity_rub);
+        tplUsageRowR = context.getString(R.string.stats_usage_row_r);
+        tplUsageRow = context.getString(R.string.stats_usage_row);
+        tplUsageRow2 = context.getString(R.string.stats_usage_row2);
+        tplCostRow1 = context.getString(R.string.stats_cost_row1);
+        tplCostRow2 = context.getString(R.string.stats_cost_row2);
+        tplEnergyRow1 = context.getString(R.string.stats_energy_row1);
+        tplEnergyRow2 = context.getString(R.string.stats_energy_row2);
+        tplPricesRow = context.getString(R.string.stats_prices_row);
+        tplReadoutUsageR = context.getString(R.string.stats_readout_usage_r);
+        tplReadoutUsage = context.getString(R.string.stats_readout_usage);
+        tplReadoutCost = context.getString(R.string.stats_readout_cost);
+        tplReadoutEnergy = context.getString(R.string.stats_readout_energy);
+    }
+
+    // ------------------------------------------------------------- theme
+
+    public void setThemeMode(String mode) {
+        if (mode == null || mode.equals(themeMode)) {
+            return;
+        }
+        themeMode = mode;
+        theme = Theme.get(mode);
+        applyTheme();
+        invalidate();
+    }
+
+    private void applyTheme() {
+        pCard.setColor(theme.panel);
+        pBorder.setColor(theme.border);
+        pText.setColor(theme.text);
+        pGrid.setColor(theme.borderSoft);
+        pAvg.setColor(theme.textFaint);
+        pHi.setColor(Draw.withAlpha(theme.text, 26));
+        pText.setTypeface(ScreenFonts.regular());
+    }
+
+    // -------------------------------------------------------------- data
+
+    /**
+     * One fetch of the current period (or the drilled day). Called by
+     * the host activity on every resume: a one-shot answer, no poll
+     * feed. The previous answer stays on screen while the new one is
+     * in flight (a fast LAN/hub answer makes a loading flash worse than
+     * the stale frame).
+     */
+    public void refresh() {
+        loading = true;
+        errorDetail = null;
+        RigClient.get(getContext()).fetchStats(
+                drilled ? WINDOW_CUSTOM : period, drillFrom, drillTo,
+                new RigClient.StatsListener() {
+                    @Override
+                    public void onStats(StatsSnapshot s) {
+                        if (detached) {
+                            return;
+                        }
+                        stats = s;
+                        loading = false;
+                        errorDetail = null;
+                        selected = -1;
+                        relayout();
+                        invalidate();
+                    }
+
+                    @Override
+                    public void onStatsError(String detail) {
+                        if (detached) {
+                            return;
+                        }
+                        loading = false;
+                        errorDetail = detail;
+                        invalidate();
+                    }
+                });
+    }
+
+    /** The detached gate: a late answer must not rebuild a dead screen. */
+    private boolean detached;
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        detached = false;
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        detached = true;
+    }
+
+    /** Re-resolve the geometry (the table height follows the row count)
+     *  and rebuild the draw cache after a data/state change. */
+    private void relayout() {
+        rebuild();
+        if (getWidth() > 0 && getHeight() > 0) {
+            layout(getWidth(), getHeight(), g, tableRows(), pText,
+                    chipLabels(), drilled);
+            scrollMax = g.scrollMax;
+            if (scrollY > scrollMax) {
+                scrollY = scrollMax;
+            }
+        }
+    }
+
+    private int tableRows() {
+        return stats != null ? stats.byModel.length : 0;
+    }
+
+    // ----------------------------------------------------------- actions
+
+    private void selectPeriod(String p) {
+        if (p == null || (p.equals(period) && !drilled)) {
+            return;
+        }
+        period = p;
+        drilled = false;
+        selected = -1;
+        Prefs.setStatsPeriod(getContext(), p);
+        refresh();
+    }
+
+    private void exitDrill() {
+        if (!drilled) {
+            return;
+        }
+        period = backPeriod != null ? backPeriod : Prefs.DEFAULT_STATS_PERIOD;
+        drilled = false;
+        selected = -1;
+        refresh();
+    }
+
+    /** The day drill-down: one daily bucket opens that day hour by hour
+     *  (the web's drillDay — the range is the bucket's own local day in
+     *  the rig's calendar; the server clamps the far end to now). */
+    private void drillInto(StatsSnapshot.Bucket b) {
+        if (stats == null || stats.bucketSec < 86400L || drilled) {
+            return;
+        }
+        long[] range = StatsMath.dayRange(b.t, stats.tzOffsetSec);
+        backPeriod = period;
+        drillFrom = range[0];
+        drillTo = range[1];
+        drilled = true;
+        selected = -1;
+        refresh();
+    }
+
+    private void toggleCum() {
+        cum = !cum;
+        Prefs.setStatsCum(getContext(), cum);
+        rebuild();
+        invalidate();
+    }
+
+    private void toggleReused() {
+        reusedOn = !reusedOn;
+        Prefs.setStatsReused(getContext(), reusedOn);
+        rebuild();
+        invalidate();
+    }
+
+    // ------------------------------------------------------------- layout
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        relayout();
+    }
+
+    /**
+     * The ONE place the screen geometry is resolved (the computeLayout
+     * contract): every number derives from the view size through the
+     * canonical unit u = max(0.4, min(w/1024, h/600)) and the typography
+     * floors. Static and Paint-injected so the JVM tests pin it with the
+     * WidthPaint stub (the PopupPanels pattern): the stub's zero font
+     * metrics make the chip heights deterministic there too.
+     *
+     * @param chipLabels the toolbar chips in layout order: the four
+     *                   period labels, then (when showBack) the «←
+     *                   Назад» chip, then the two toggles
+     * @param showBack   insert the back chip after the period group
+     * @param tableRows  the by_model row count (the table card height
+     *                   follows it; an empty table keeps one slot)
+     */
+    public static Geom layout(int w, int h, Geom out, int tableRows,
+                              Paint pText, String[] chipLabels,
+                              boolean showBack) {
+        float u = Math.min(w / 1024f, h / 600f);
+        if (u < 0.4f) {
+            u = 0.4f;
+        }
+        out.u = u;
+        out.fTiny = Math.max(12f, 12f * u);
+        out.fLabel = Math.max(15f, 14.5f * u);
+        out.borderW = Math.max(1f, u);
+        out.pad = Math.max(5f, 9f * u);
+        out.gap = Math.max(4f, 7f * u);
+        out.cardR = Math.max(6f, 14f * u);
+        out.innerPad = Math.max(5f, 9f * u);
+
+        // ---- toolbar: two chip groups (periods + back / toggles); each
+        // group wraps into extra rows only when its labels do not fit
+        // one row (the reference grids never wrap; a very narrow phone
+        // keeps every chip tappable instead of clipping it)
+        out.chipGap = Math.max(4f, 6f * u);
+        out.chipPadX = Math.max(6f, 10f * u);
+        float chipPadV = Math.max(4f, 6f * u);
+        pText.setTextSize(out.fTiny);
+        out.chipH = Draw.chipH(pText, chipPadV, out.borderW);
+
+        int nPeriod = 4;
+        int aCount = nPeriod + (showBack ? 1 : 0);
+        int nChips = chipLabels != null ? chipLabels.length
+                : aCount + 2;
+        out.nChips = nChips;
+        out.chipX = new float[nChips];
+        out.chipW = new float[nChips];
+        out.chipY = new float[nChips];
+        float[] textW = new float[nChips];
+        if (chipLabels != null) {
+            for (int i = 0; i < nChips; i++) {
+                String lbl = chipLabels[i] != null ? chipLabels[i] : "";
+                // indexed overload: the test stubs override it (the
+                // PopupPanels idiom — the 1-arg stub measures zero)
+                textW[i] = pText.measureText(lbl, 0, lbl.length());
+            }
+        }
+        // group A: the period chips + the back chip; group B: the
+        // toggles (one fixed gap separates the groups)
+        int[] rowsA = layoutGroup(out, textW, 0, aCount, w, out.pad);
+        out.rowsA = rowsA[0];
+        float pitchA = out.chipH + out.chipGap;
+        float baseB = out.pad + out.rowsA * pitchA + out.gap;
+        int[] rowsB = layoutGroup(out, textW, aCount, nChips, w, baseB);
+        out.rowsB = rowsB[0];
+        out.toolbarH = out.pad + out.rowsA * out.chipH
+                + (out.rowsA - 1) * out.chipGap + out.gap
+                + out.rowsB * out.chipH
+                + (out.rowsB - 1) * out.chipGap + out.pad;
+        out.contentTop = out.toolbarH + out.gap;
+
+        // ---- chart cards: title + two stat rows + plot + x labels +
+        // legend + the reserved readout row (the selected bucket lands
+        // there without moving the cards around)
+        out.titleH = out.fLabel + Math.max(4f, 6f * u);
+        out.statRowH = out.fTiny + Math.max(2f, 3f * u);
+        out.plotH = Math.max(110f, 130f * u);
+        out.xAxisH = out.fTiny + Math.max(3f, 4f * u);
+        out.legendH = out.fTiny + Math.max(4f, 6f * u);
+        out.readoutH = out.fTiny + Math.max(4f, 6f * u);
+        out.axisGutterW = Math.max(30f, 38f * u);
+        out.chartCardH = 2f * out.innerPad + out.titleH + 2f * out.statRowH
+                + out.plotH + out.xAxisH + out.legendH + out.readoutH;
+
+        // ---- table card: title + header + one slot per row (an empty
+        // table keeps a single hint slot)
+        out.tableHeaderH = out.fTiny + Math.max(4f, 6f * u);
+        out.rowH = Math.max(24f, 26f * u);
+        int slots = Math.max(1, tableRows);
+        out.tableCardH = 2f * out.innerPad + out.titleH + out.tableHeaderH
+                + slots * out.rowH;
+
+        // ---- the passive prices strip below the table
+        out.priceH = out.fTiny + Math.max(4f, 6f * u);
+
+        // ---- stack: three chart cards, the table, the prices strip
+        float y = out.contentTop;
+        for (int i = 0; i < 3; i++) {
+            out.cardY[i] = y;
+            y += out.chartCardH + out.gap;
+        }
+        out.cardY[3] = y;                       // the table card
+        y += out.tableCardH + out.gap;
+        out.pricesY = y;
+        y += out.priceH + out.pad;
+        out.contentH = y;
+        out.scrollMax = Math.max(0f, out.contentH - h);
+        return out;
+    }
+
+    /**
+     * Place one chip group left to right starting at {@code baseY},
+     * wrapping into extra rows when a chip does not fit the viewport.
+     * Returns {rows}; fills x/w/y for the group's label range
+     * [from, to).
+     */
+    private static int[] layoutGroup(Geom out, float[] textWs, int from,
+                                     int to, int w, float baseY) {
+        float x = out.pad;
+        int rows = 1;
+        float rowTop = baseY;
+        for (int i = from; i < to; i++) {
+            out.chipW[i] = textWs[i] + 2f * out.chipPadX;
+            if (i > from && x + out.chipW[i] > w - out.pad) {
+                rows++;
+                x = out.pad;
+                rowTop += out.chipH + out.chipGap;
+            }
+            out.chipX[i] = x;
+            out.chipY[i] = rowTop;
+            x += out.chipW[i] + out.chipGap;
+        }
+        return new int[]{rows};
+    }
+
+    // ------------------------------------------------------- draw cache
+
+    /**
+     * Rebuild every draw-cache entry from the current snapshot + state
+     * (the cumulative mode, the reused toggle, the client-side cost
+     * mirror, the rig-calendar labels, the y labels, the stat rows, the
+     * readouts). Called on every data/state change, never from onDraw.
+     */
+    private void rebuild() {
+        if (stats == null) {
+            return;
+        }
+        int n = stats.buckets.length;
+        buildSeries(n);
+        buildScales(n);
+        buildLabels(n);
+        buildRows();
+        buildReadouts();
+    }
+
+    private void buildSeries(int n) {
+        // usage: reused (dim) / fresh (blue) / output (ok) — the web
+        // palette mapping; the reused series drops with the toggle
+        double[] reused = new double[n];
+        double[] fresh = new double[n];
+        double[] out = new double[n];
+        for (int i = 0; i < n; i++) {
+            StatsSnapshot.Bucket b = stats.buckets[i];
+            reused[i] = b.reused;
+            fresh[i] = b.fresh;
+            out[i] = b.output;
+        }
+        if (cum) {
+            reused = StatsMath.cumulative(reused);
+            fresh = StatsMath.cumulative(fresh);
+            out = StatsMath.cumulative(out);
+        }
+        seriesCache[0] = reusedOn
+                ? new Series[]{
+                        new Series(theme.dim, lgReused, reused),
+                        new Series(theme.blue, lgFresh, fresh),
+                        new Series(theme.ok, lgOutput, out),
+                }
+                : new Series[]{
+                        new Series(theme.blue, lgFresh, fresh),
+                        new Series(theme.ok, lgOutput, out),
+                };
+        // cost: the API equivalent in ₽ + the electricity in ₽ (the
+        // client-side mirror of the server's _usd_for)
+        StatsSnapshot.Prices p = stats.prices;
+        double[] api = new double[n];
+        double[] light = new double[n];
+        for (int i = 0; i < n; i++) {
+            StatsSnapshot.Bucket b = stats.buckets[i];
+            api[i] = costUsd(b.fresh, b.reused, b.output) * p.usdRub;
+            light[i] = (b.gpuWh + b.cpuWh) / 1000.0 * p.tariffRubKwh;
+        }
+        if (cum) {
+            api = StatsMath.cumulative(api);
+            light = StatsMath.cumulative(light);
+        }
+        seriesCache[1] = new Series[]{
+                new Series(theme.violet, lgApiRub, api),
+                new Series(theme.warn, lgLightRub, light),
+        };
+        // energy: GPU (violet) / CPU (accent)
+        double[] gpu = new double[n];
+        double[] cpu = new double[n];
+        for (int i = 0; i < n; i++) {
+            gpu[i] = stats.buckets[i].gpuWh;
+            cpu[i] = stats.buckets[i].cpuWh;
+        }
+        if (cum) {
+            gpu = StatsMath.cumulative(gpu);
+            cpu = StatsMath.cumulative(cpu);
+        }
+        seriesCache[2] = new Series[]{
+                new Series(theme.violet, "GPU", gpu),
+                new Series(theme.accent, "CPU", cpu),
+        };
+    }
+
+    /** The stacked totals, the niceScale top, the average and the
+     *  active-bucket count per card (the web's max/avg rules). */
+    private void buildScales(int n) {
+        for (int k = 0; k < 3; k++) {
+            double[] totals = new double[n];
+            double max = 0;
+            double sum = 0;
+            int active = 0;
+            Series[] series = seriesCache[k];
+            for (int i = 0; i < n; i++) {
+                for (Series s : series) {
+                    totals[i] += i < s.values.length ? s.values[i] : 0;
+                }
+                if (totals[i] > max) {
+                    max = totals[i];
+                }
+                if (totals[i] > 0) {
+                    sum += totals[i];
+                    active++;
+                }
+            }
+            double[] scale = StatsMath.niceScale(max);
+            topCache[k] = scale[0];
+            totalsCache[k] = totals;
+            avgCache[k] = active > 0 ? sum / active : 0;
+            activeCache[k] = active;
+            // the y labels: one per gridline step (the energy card
+            // stacks value over unit onto two lines)
+            double top = scale[0];
+            double step = scale[1];
+            int ticks = (int) Math.floor(top / step + 0.5);
+            String[] labs = new String[Math.max(0, ticks)];
+            for (int t = 0; t < labs.length; t++) {
+                double v = step * (t + 1);
+                if (k == 0) {
+                    labs[t] = countStr(v);
+                } else if (k == 1) {
+                    labs[t] = StatsMath.fmtRub(v);
+                } else {
+                    String[] parts = StatsMath.whParts(v, unitWh, unitKwh);
+                    labs[t] = parts[1].length() > 0
+                            ? parts[0] + "\n" + parts[1] : parts[0];
+                }
+            }
+            yLabelsCache[k] = labs;
+        }
+    }
+
+    private void buildLabels(int n) {
+        bucketLabels = new String[n];
+        for (int i = 0; i < n; i++) {
+            bucketLabels[i] = StatsMath.bucketLabel(stats.buckets[i].t,
+                    stats.bucketSec, stats.tzOffsetSec, months);
+        }
+        // the value labels above the columns: only while they are few
+        valueLabels = n <= 14 ? new String[n] : null;
+        if (valueLabels != null) {
+            for (int k = 0; k < 3; k++) {
+                for (int i = 0; i < n; i++) {
+                    double t = totalsCache[k][i];
+                    valueLabels[i] = t > 0 ? countStr(t) : null;
+                }
+                // the labels are per card — rebuild per card below
+                break;
+            }
+            // the value labels belong to the USAGE card only? No: the
+            // web shows them on every chart (fmt of the bucket sum).
+            // Per-card arrays keep the draw path allocation-free.
+            valueLabelsCache = new String[3][n];
+            for (int k = 0; k < 3; k++) {
+                for (int i = 0; i < n; i++) {
+                    double t = totalsCache[k][i];
+                    valueLabelsCache[k][i] = t > 0 ? countStr(t) : null;
+                }
+            }
+        }
+    }
+
+    /** Per-card value labels (n ≤ 14; null above). */
+    private String[][] valueLabelsCache;
+
+    private void buildRows() {
+        StatsSnapshot.Totals t = stats.totals;
+        StatsSnapshot.Prices p = stats.prices;
+        // usage card
+        if (reusedOn) {
+            int pct = t.promptTokens > 0
+                    ? (int) Math.round(t.reused / t.promptTokens * 100)
+                    : 0;
+            statRow1[0] = String.format(Locale.US, tplUsageRowR,
+                    countStr(t.requests), countStr(t.fresh),
+                    countStr(t.reused), Integer.toString(pct));
+        } else {
+            statRow1[0] = String.format(Locale.US, tplUsageRow,
+                    countStr(t.requests), countStr(t.fresh));
+        }
+        statRow2[0] = String.format(Locale.US, tplUsageRow2,
+                countStr(t.outputTokens),
+                StatsMath.fmtHours(t.decodeMs, unitH, unitMin, unitS));
+        // cost card
+        double usd = costUsd(t.fresh, t.reused, t.outputTokens);
+        statRow1[1] = String.format(Locale.US, tplCostRow1,
+                StatsMath.fmtUsd(usd), StatsMath.fmtRub(usd * p.usdRub));
+        statRow2[1] = String.format(Locale.US, tplCostRow2,
+                StatsMath.fmtRub(t.energyRub));
+        // energy card: the average power reads only over the measured
+        // time (the web's avgW gate)
+        double measuredH = t.measuredSec / 3600.0;
+        double avgW = measuredH > 0
+                ? (t.energyGpuWh + t.energyCpuWh) / measuredH : 0;
+        statRow1[2] = String.format(Locale.US, tplEnergyRow1,
+                StatsMath.fmtWh(t.energyGpuWh, unitWh, unitKwh),
+                StatsMath.fmtWh(t.energyCpuWh, unitWh, unitKwh));
+        statRow2[2] = String.format(Locale.US, tplEnergyRow2,
+                avgW > 0 ? StatsMath.fixed(avgW, 0) + " " + unitW
+                        : StatsMath.DASH);
+        // the legend average captions (hidden in cumulative mode)
+        for (int k = 0; k < 3; k++) {
+            if (cum || avgCache[k] <= 0) {
+                avgCaption[k] = null;
+            } else {
+                String val = k == 0 ? countStr(avgCache[k])
+                        : k == 1 ? StatsMath.fmtRub(avgCache[k])
+                        : StatsMath.fmtWh(avgCache[k], unitWh, unitKwh);
+                avgCaption[k] = String.format(Locale.US, strAvgTpl, val);
+            }
+        }
+        // the passive prices strip
+        String label = p.label != null && p.label.length() > 0
+                ? p.label : StatsMath.DASH;
+        pricesText = String.format(Locale.US, tplPricesRow, label,
+                StatsMath.fixed(p.priceInUsd, 2),
+                StatsMath.fixed(p.priceCachedUsd, 2),
+                StatsMath.fixed(p.priceOutUsd, 2),
+                StatsMath.fixed(p.usdRub, 0),
+                StatsMath.fixed(p.tariffRubKwh, 1));
+    }
+
+    private void buildReadouts() {
+        int n = stats.buckets.length;
+        if (selected < 0 || selected >= n || stats.bucketSec >= 86400L) {
+            readout[0] = null;
+            readout[1] = null;
+            readout[2] = null;
+            return;
+        }
+        StatsSnapshot.Bucket b = stats.buckets[selected];
+        StatsSnapshot.Prices p = stats.prices;
+        String label = bucketLabels[selected];
+        if (reusedOn) {
+            readout[0] = String.format(Locale.US, tplReadoutUsageR, label,
+                    countStr(b.requests), countStr(b.reused),
+                    countStr(b.fresh), countStr(b.output),
+                    countStr(b.reused + b.fresh + b.output));
+        } else {
+            readout[0] = String.format(Locale.US, tplReadoutUsage, label,
+                    countStr(b.requests), countStr(b.fresh),
+                    countStr(b.output), countStr(b.fresh + b.output));
+        }
+        double api = costUsd(b.fresh, b.reused, b.output) * p.usdRub;
+        double light = (b.gpuWh + b.cpuWh) / 1000.0 * p.tariffRubKwh;
+        readout[1] = String.format(Locale.US, tplReadoutCost, label,
+                StatsMath.fmtRub(api), StatsMath.fmtRub(light),
+                StatsMath.fmtRub(api + light));
+        readout[2] = String.format(Locale.US, tplReadoutEnergy, label,
+                StatsMath.fmtWh(b.gpuWh, unitWh, unitKwh),
+                StatsMath.fmtWh(b.cpuWh, unitWh, unitKwh),
+                StatsMath.fmtWh(b.gpuWh + b.cpuWh, unitWh, unitKwh));
+    }
+
+    /** The client-side cost mirror (Stats.tsx costUsd): the reused
+     *  toggle zeroes the cached term, the prices ride the answer. */
+    private double costUsd(double fresh, double reused, double out) {
+        StatsSnapshot.Prices p = stats.prices;
+        return StatsMath.costUsd(fresh, reusedOn ? reused : 0, out,
+                p.priceInUsd, p.priceCachedUsd, p.priceOutUsd);
+    }
+
+    // --------------------------------------------------------------- draw
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        canvas.drawColor(theme.bg);
+        if (g.nChips == 0) {
+            return;                       // pre-layout frame
+        }
+        // the content scrolls under the pinned toolbar
+        canvas.save();
+        canvas.translate(0f, -scrollY);
+        drawContent(canvas);
+        canvas.restore();
+        drawToolbar(canvas);
+        if (errorDetail != null && stats != null) {
+            drawErrorBanner(canvas);
+        }
+        drawScrollIndicator(canvas);
+    }
+
+    private void drawContent(Canvas canvas) {
+        if (stats == null) {
+            // loading / unavailable: centred in the viewport
+            String msg = loading ? strLoading : strUnavailable;
+            pText.setTextSize(g.fTiny);
+            pText.setColor(theme.textDim);
+            Draw.textCenter(canvas, pText, msg, getWidth() / 2f,
+                    scrollY + g.toolbarH
+                            + (getHeight() - g.toolbarH) / 2f);
+            return;
+        }
+        if (stats.firstTs == null) {
+            // the empty journal: one honest line, centred like the
+            // loading state (no zero cards over an empty journal)
+            pText.setTextSize(g.fTiny);
+            pText.setColor(theme.textDim);
+            Draw.textCenter(canvas, pText, strNoJournal, getWidth() / 2f,
+                    scrollY + g.toolbarH
+                            + (getHeight() - g.toolbarH) / 2f);
+            return;
+        }
+        for (int k = 0; k < 3; k++) {
+            drawChartCard(canvas, k);
+        }
+        drawTableCard(canvas);
+        drawPrices(canvas);
+    }
+
+    /** The toolbar band: pinned surface + the chips + the separator. */
+    private void drawToolbar(Canvas canvas) {
+        float w = getWidth();
+        pCard.setColor(theme.panel);
+        canvas.drawRect(0f, 0f, w, g.toolbarH, pCard);
+        pBorder.setColor(theme.borderSoft);
+        pBorder.setStrokeWidth(g.borderW);
+        canvas.drawLine(0f, g.toolbarH - g.borderW / 2f, w,
+                g.toolbarH - g.borderW / 2f, pBorder);
+        pText.setTextSize(g.fTiny);
+        for (int i = 0; i < g.nChips; i++) {
+            String lbl = chipLabel(i);
+            if (lbl == null) {
+                continue;
+            }
+            boolean active = chipActive(i);
+            float x = g.chipX[i];
+            float y = g.chipY[i];
+            pCard.setColor(active ? theme.accentTint : theme.panel);
+            Draw.roundRect(canvas, pCard, x, y, x + g.chipW[i], y + g.chipH,
+                    g.chipH / 2f, g.chipH / 2f);
+            pBorder.setColor(active ? theme.accent : theme.borderSoft);
+            pBorder.setStrokeWidth(g.borderW);
+            Draw.roundRect(canvas, pBorder, x + g.borderW / 2f,
+                    y + g.borderW / 2f, x + g.chipW[i] - g.borderW / 2f,
+                    y + g.chipH - g.borderW / 2f, g.chipH / 2f, g.chipH / 2f);
+            pText.setColor(active ? theme.accent : theme.text);
+            float tw = pText.measureText(lbl);
+            Draw.text(canvas, pText, lbl, x + (g.chipW[i] - tw) / 2f,
+                    Draw.baseline(pText, y + g.chipH / 2f));
+        }
+    }
+
+    private void drawErrorBanner(Canvas canvas) {
+        pText.setTextSize(g.fTiny);
+        pText.setColor(theme.err);
+        Draw.text(canvas, pText, strUnavailable, g.pad,
+                g.toolbarH + g.gap + g.fTiny);
+    }
+
+    /** The thin scroll indicator, drawn outside the content translate
+     *  (the MonitorView P2-1 pattern). */
+    private void drawScrollIndicator(Canvas canvas) {
+        if (scrollMax <= 0f) {
+            return;
+        }
+        float sbW = Math.max(2f, 3f * g.u);
+        float sbX = getWidth() - sbW - 2f;
+        float viewH = getHeight() - g.toolbarH;
+        float indH = viewH * viewH / g.contentH;
+        float indY = g.toolbarH + (scrollY / scrollMax) * (viewH - indH);
+        pBar.setColor(theme.textFaint);
+        Draw.roundRect(canvas, pBar, sbX, indY, sbX + sbW, indY + indH,
+                sbW / 2f, sbW / 2f);
+    }
+
+    /**
+     * One chart card: title, the two stat rows, the Bars.tsx plot
+     * (niceScale gridlines, stacked columns with the 1.6 % minimum
+     * height, value labels while the columns are few, the dashed average
+     * line, the x labels, the legend) and the reserved readout row.
+     * Everything it draws comes from the rebuild() cache.
+     */
+    private void drawChartCard(Canvas canvas, int k) {
+        float w = getWidth();
+        float x = g.pad;
+        float y = g.cardY[k];
+        float cardW = w - 2f * g.pad;
+        Draw.card(canvas, pCard, pBorder, x, y, cardW, g.chartCardH,
+                g.cardR, g.borderW);
+        float ix = x + g.innerPad;
+        float iw = cardW - 2f * g.innerPad;
+        float iy = y + g.innerPad;
+
+        // title + stat rows
+        pText.setColor(theme.text);
+        pText.setTextSize(g.fLabel);
+        pText.setFakeBoldText(true);
+        Draw.text(canvas, pText, cardTitles[k], ix,
+                Draw.baseline(pText, iy + g.titleH / 2f));
+        pText.setFakeBoldText(false);
+        pText.setTextSize(g.fTiny);
+        pText.setColor(theme.textDim);
+        if (statRow1[k] != null) {
+            Draw.text(canvas, pText, statRow1[k], ix,
+                    iy + g.titleH + Draw.baseline(pText, g.statRowH / 2f));
+        }
+        if (statRow2[k] != null) {
+            Draw.text(canvas, pText, statRow2[k], ix,
+                    iy + g.titleH + g.statRowH
+                            + Draw.baseline(pText, g.statRowH / 2f));
+        }
+
+        // the plot box
+        float plotX = ix + g.axisGutterW;
+        float plotW = iw - g.axisGutterW;
+        float plotY = iy + g.titleH + 2f * g.statRowH;
+        float plotBottom = plotY + g.plotH;
+        int n = stats.buckets.length;
+        double top = topCache[k];
+
+        // gridlines + the y labels
+        pGrid.setColor(theme.borderSoft);
+        pGrid.setStrokeWidth(Math.max(1f, 0.75f * g.u));
+        pText.setTextSize(g.fTiny);
+        pText.setColor(theme.textFaint);
+        float labelRight = ix + g.axisGutterW - Math.max(3f, 4f * g.u);
+        String[] labs = yLabelsCache[k];
+        double step = top / Math.max(1, labs.length);
+        for (int t = 0; t < labs.length; t++) {
+            float v = (float) (step * (t + 1));
+            float gy = plotBottom - v / (float) top * g.plotH;
+            canvas.drawLine(plotX, gy, plotX + plotW, gy, pGrid);
+            String lab = labs[t];
+            int nl = lab.indexOf('\n');
+            if (nl >= 0) {
+                // the two-line energy label: value over unit, centred
+                // on the gridline like the web's yLines
+                float base = Draw.baseline(pText, gy);
+                float half = g.fTiny * 0.6f;
+                Draw.textRight(canvas, pText, lab.substring(0, nl),
+                        labelRight, base - half);
+                Draw.textRight(canvas, pText, lab.substring(nl + 1),
+                        labelRight, base + half);
+            } else {
+                Draw.textRight(canvas, pText, lab, labelRight,
+                        Draw.baseline(pText, gy));
+            }
+        }
+        // the baseline
+        canvas.drawLine(plotX, plotBottom, plotX + plotW, plotBottom,
+                pGrid);
+
+        // the columns
+        if (n > 0 && plotW > 0 && top > 0) {
+            float bw = plotW / n;
+            float barPad = Math.min(bw * 0.15f, plotW * 0.009f);
+            float minH = g.plotH * 0.016f;          // 1.6 % (Bars.tsx)
+            // the selected column highlight behind the bars
+            if (selected >= 0 && selected < n) {
+                canvas.drawRect(plotX + selected * bw, plotY,
+                        plotX + (selected + 1) * bw, plotBottom, pHi);
+            }
+            Series[] series = seriesCache[k];
+            for (int i = 0; i < n; i++) {
+                float acc = 0f;
+                for (Series s : series) {
+                    double v = i < s.values.length ? s.values[i] : 0;
+                    if (v <= 0) {
+                        continue;
+                    }
+                    float h = (float) Math.min(
+                            Math.max(v / top * g.plotH, minH),
+                            g.plotH - acc);
+                    pBar.setColor(s.color);
+                    float bx = plotX + i * bw + barPad;
+                    float bwi = Math.max(bw - 2 * barPad, plotW * 0.004f);
+                    canvas.drawRect(bx, plotBottom - acc - h, bx + bwi,
+                            plotBottom - acc, pBar);
+                    acc += h;
+                }
+            }
+            // value labels above the columns while they are few
+            if (valueLabelsCache != null && k < valueLabelsCache.length
+                    && valueLabelsCache[k] != null) {
+                pText.setTextSize(g.fTiny);
+                pText.setColor(theme.textDim);
+                String[] vals = valueLabelsCache[k];
+                for (int i = 0; i < n && i < vals.length; i++) {
+                    if (vals[i] == null) {
+                        continue;
+                    }
+                    float vy = plotBottom
+                            - (float) (totalsCache[k][i] / top) * g.plotH
+                            - 2f;
+                    Draw.textCenter(canvas, pText, vals[i],
+                            plotX + (i + 0.5f) * bw,
+                            Math.max(vy, plotY + g.fTiny));
+                }
+            }
+            // the x labels: every 8th column (the web's density)
+            int every = Math.max(1, (int) Math.ceil(n / 8f));
+            pText.setTextSize(g.fTiny);
+            pText.setColor(theme.textFaint);
+            for (int i = 0; i < n; i++) {
+                if (i % every != 0 || bucketLabels[i] == null) {
+                    continue;
+                }
+                String lab = bucketLabels[i];
+                float cx = plotX + (i + 0.5f) * bw;
+                float half = pText.measureText(lab) / 2f;
+                cx = Math.max(plotX + half,
+                        Math.min(cx, plotX + plotW - half));
+                Draw.textCenter(canvas, pText, lab, cx,
+                        plotBottom + g.xAxisH - Math.max(2f, 3f * g.u));
+            }
+        }
+
+        // the dashed average line (hidden in cumulative mode — the web's
+        // showAvg = !cum)
+        if (!cum && avgCache[k] > 0 && top > 0) {
+            float ay = plotBottom
+                    - (float) (avgCache[k] / top) * g.plotH;
+            canvas.drawLine(plotX, ay, plotX + plotW, ay, pAvg);
+        }
+
+        // the legend + the average caption
+        float lx = ix;
+        float ly = plotBottom + g.xAxisH + g.legendH / 2f;
+        pText.setTextSize(g.fTiny);
+        pText.setColor(theme.textDim);
+        float sq = g.fTiny * 0.8f;
+        Series[] series = seriesCache[k];
+        for (int si = 0; si < series.length; si++) {
+            Series s = series[si];
+            pBar.setColor(s.color);
+            Draw.legendSquare(canvas, pBar, lx, ly, sq);
+            lx += sq + Math.max(3f, 4f * g.u);
+            Draw.text(canvas, pText, s.label, lx,
+                    Draw.baseline(pText, ly));
+            lx += pText.measureText(s.label) + Math.max(8f, 10f * g.u);
+        }
+        if (avgCaption[k] != null) {
+            pAvg.setColor(theme.textFaint);
+            float dashW = Math.max(10f, 14f * g.u);
+            canvas.drawLine(lx, ly, lx + dashW, ly, pAvg);
+            lx += dashW + Math.max(3f, 4f * g.u);
+            Draw.text(canvas, pText, avgCaption[k], lx,
+                    Draw.baseline(pText, ly));
+        }
+
+        // the readout row (reserved): the selected hourly bucket
+        if (readout[k] != null) {
+            pText.setTextSize(g.fTiny);
+            pText.setColor(theme.text);
+            Draw.text(canvas, pText,
+                    ellipsize(readout[k], iw), ix,
+                    Draw.baseline(pText, plotBottom + g.xAxisH
+                            + g.legendH + g.readoutH / 2f));
+        }
+    }
+
+    // ------------------------------------------------------- table card
+
+    private void drawTableCard(Canvas canvas) {
+        float w = getWidth();
+        float x = g.pad;
+        float y = g.cardY[3];
+        float cardW = w - 2f * g.pad;
+        Draw.card(canvas, pCard, pBorder, x, y, cardW, g.tableCardH,
+                g.cardR, g.borderW);
+        float ix = x + g.innerPad;
+        float iw = cardW - 2f * g.innerPad;
+        float iy = y + g.innerPad;
+
+        pText.setColor(theme.text);
+        pText.setTextSize(g.fLabel);
+        pText.setFakeBoldText(true);
+        Draw.text(canvas, pText, cardTitles[3], ix,
+                Draw.baseline(pText, iy + g.titleH / 2f));
+        pText.setFakeBoldText(false);
+
+        int rows = stats.byModel.length;
+        if (rows == 0) {
+            pText.setTextSize(g.fTiny);
+            pText.setColor(theme.textDim);
+            Draw.text(canvas, pText, strNoJournal, ix,
+                    Draw.baseline(pText,
+                            iy + g.titleH + g.tableHeaderH + g.rowH / 2f));
+            return;
+        }
+
+        // the columns: model (left, wide) + the numeric columns sharing
+        // the rest; the reused column appears with the toggle (the web)
+        int numCols = 8 + (reusedOn ? 1 : 0);
+        float modelW = iw * 0.26f;
+        float numW = (iw - modelW) / numCols;
+        float cellPad = Math.max(3f, 5f * g.u);
+        float headerY = iy + g.titleH;
+
+        pText.setTextSize(g.fTiny);
+        pText.setColor(theme.textFaint);
+        float hy = headerY + g.tableHeaderH / 2f;
+        Draw.text(canvas, pText, colModel, ix,
+                Draw.baseline(pText, hy));
+        float cx = ix + modelW;
+        String[] headers = tableHeaders();
+        for (int c = 0; c < headers.length; c++) {
+            Draw.textRight(canvas, pText, headers[c], cx + numW - cellPad,
+                    Draw.baseline(pText, hy));
+            cx += numW;
+        }
+        // the header underline
+        pGrid.setColor(theme.borderSoft);
+        pGrid.setStrokeWidth(g.borderW);
+        canvas.drawLine(ix, headerY + g.tableHeaderH, ix + iw,
+                headerY + g.tableHeaderH, pGrid);
+
+        // the speed join: model_raw ?? model (the web's speedBy map)
+        HashMap<String, StatsSnapshot.SpeedRow> speedBy =
+                new HashMap<String, StatsSnapshot.SpeedRow>();
+        for (StatsSnapshot.SpeedRow s : stats.speeds) {
+            String key = s.modelRaw != null && s.modelRaw.length() > 0
+                    ? s.modelRaw : s.model;
+            if (key != null) {
+                speedBy.put(key, s);
+            }
+        }
+
+        pText.setTextSize(g.fTiny);
+        float rowY = headerY + g.tableHeaderH;
+        for (int r = 0; r < rows; r++) {
+            StatsSnapshot.ModelRow m = stats.byModel[r];
+            float cy = rowY + r * g.rowH + g.rowH / 2f;
+            boolean inactive = !m.active;
+            pText.setColor(inactive ? theme.textFaint : theme.text);
+            // the model cell: name + the inactive suffix, ellipsized
+            String name = m.model != null ? m.model : StatsMath.DASH;
+            if (inactive) {
+                name = name + " · " + strInactive;
+            }
+            Draw.text(canvas, pText, ellipsize(name, modelW - cellPad), ix,
+                    Draw.baseline(pText, cy));
+            cx = ix + modelW;
+            // the documented join: model_raw ?? model (the web's
+            // speedBy map — the by_model row and the speeds row share
+            // the journal key)
+            String joinKey = m.modelRaw != null && m.modelRaw.length() > 0
+                    ? m.modelRaw : m.model;
+            StatsSnapshot.SpeedRow sp = joinKey != null
+                    ? speedBy.get(joinKey) : null;
+            String[] cells = tableCells(m, sp);
+            for (int c = 0; c < cells.length; c++) {
+                Draw.textRight(canvas, pText, cells[c], cx + numW - cellPad,
+                        Draw.baseline(pText, cy));
+                cx += numW;
+            }
+        }
+    }
+
+    private String[] tableHeaders() {
+        return reusedOn
+                ? new String[]{colRequests, colFresh, colReused, colOutput,
+                        colGeneration, colSolo, colMulti, colApi, colLast}
+                : new String[]{colRequests, colFresh, colOutput,
+                        colGeneration, colSolo, colMulti, colApi, colLast};
+    }
+
+    /** One table row's numeric cells (allocation per row per frame is
+     *  the table's cost; the rows are few — top-12 — and the strings
+     *  come from the cached formatters). */
+    private String[] tableCells(StatsSnapshot.ModelRow m,
+                                StatsSnapshot.SpeedRow sp) {
+        String solo = sp != null && sp.tpsStream > 0
+                ? StatsMath.fixed(sp.tpsStream, 0) + " t/s"
+                : StatsMath.DASH;
+        String multi = sp != null && sp.tps > 0
+                ? StatsMath.fixed(sp.tps, 0) + " t/s"
+                : StatsMath.DASH;
+        String api = StatsMath.fmtUsd(costUsd(m.fresh, m.reused, m.output));
+        String last = StatsMath.fmtClock(m.lastTs, stats.tzOffsetSec);
+        String gen = StatsMath.fmtHours(m.decodeMs, unitH, unitMin, unitS);
+        return reusedOn
+                ? new String[]{countStr(m.requests), countStr(m.fresh),
+                        countStr(m.reused), countStr(m.output), gen, solo,
+                        multi, api, last}
+                : new String[]{countStr(m.requests), countStr(m.fresh),
+                        countStr(m.output), gen, solo, multi, api, last};
+    }
+
+    // ------------------------------------------------------ prices strip
+
+    private void drawPrices(Canvas canvas) {
+        pText.setTextSize(g.fTiny);
+        pText.setColor(theme.textDim);
+        Draw.text(canvas, pText,
+                ellipsize(pricesText, getWidth() - 2f * g.pad), g.pad,
+                Draw.baseline(pText, g.pricesY + g.priceH / 2f));
+    }
+
+    // -------------------------------------------------------------- input
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        int action = e.getActionMasked();
+        float x = e.getX();
+        float y = e.getY();
+        if (action == MotionEvent.ACTION_DOWN) {
+            downX = x;
+            downY = y;
+            lastY = y;
+            scrolling = false;
+            return true;
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (!scrolling && (Math.abs(x - downX) > touchSlop
+                    || Math.abs(y - downY) > touchSlop)) {
+                scrolling = true;
+            }
+            if (scrolling) {
+                float next = scrollY + (lastY - y);
+                if (next < 0f) {
+                    next = 0f;
+                } else if (next > scrollMax) {
+                    next = scrollMax;
+                }
+                if (next != scrollY) {
+                    scrollY = next;
+                    invalidate();
+                }
+            }
+            lastY = y;
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP) {
+            if (!scrolling) {
+                handleTap(x, y);
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_CANCEL) {
+            scrolling = false;
+        }
+        return super.onTouchEvent(e);
+    }
+
+    /** The tap dispatch: the pinned toolbar first (screen coordinates),
+     *  then the scrolled content (content coordinates). */
+    private void handleTap(float x, float y) {
+        if (y <= g.toolbarH) {
+            for (int i = 0; i < g.nChips; i++) {
+                if (x >= g.chipX[i] && x <= g.chipX[i] + g.chipW[i]
+                        && y >= g.chipY[i] && y <= g.chipY[i] + g.chipH) {
+                    chipTap(i);
+                    return;
+                }
+            }
+            return;
+        }
+        float cy = y + scrollY;
+        if (stats == null || stats.firstTs == null) {
+            return;
+        }
+        // the chart plots: a daily bucket drills, an hourly one toggles
+        // the readout; a tap outside the plots clears the selection
+        boolean hit = false;
+        for (int k = 0; k < 3; k++) {
+            float plotY = g.cardY[k] + g.innerPad + g.titleH
+                    + 2f * g.statRowH;
+            if (cy < plotY || cy > plotY + g.plotH) {
+                continue;
+            }
+            float plotX = g.pad + g.innerPad + g.axisGutterW;
+            float plotW = getWidth() - 2f * g.pad - 2f * g.innerPad
+                    - g.axisGutterW;
+            if (x < plotX || x > plotX + plotW) {
+                continue;
+            }
+            int n = stats.buckets.length;
+            if (n <= 0) {
+                return;
+            }
+            int i = (int) ((x - plotX) / (plotW / n));
+            if (i < 0) {
+                i = 0;
+            } else if (i >= n) {
+                i = n - 1;
+            }
+            hit = true;
+            if (stats.bucketSec >= 86400L && !drilled) {
+                drillInto(stats.buckets[i]);
+            } else {
+                selected = selected == i ? -1 : i;
+                rebuild();
+            }
+            invalidate();
+            return;
+        }
+        if (!hit && selected != -1) {
+            selected = -1;
+            rebuild();
+            invalidate();
+        }
+    }
+
+    private void chipTap(int i) {
+        if (i < 4) {
+            selectPeriod(PERIODS[i]);
+        } else if (i == 4 && drilled) {
+            exitDrill();
+        } else if (i == toggleIndex(4)) {
+            toggleCum();
+        } else if (i == toggleIndex(5)) {
+            toggleReused();
+        }
+    }
+
+    /**
+     * Which chip index the toggles sit at: the «← Назад» chip takes
+     * index 4 while drilled, pushing the toggles one slot right.
+     */
+    private int toggleIndex(int slot) {
+        return drilled ? slot + 1 : slot;
+    }
+
+    /** Which chip sits at index i given the drill state (the layout
+     *  order: periods 0..3, back 4 WHEN DRILLED, cum, reused — the
+     *  back chip exists only while drilled, so every later index
+     *  shifts by one then). */
+    private boolean chipActive(int i) {
+        if (i < 4) {
+            return !drilled && period != null && period.equals(PERIODS[i]);
+        }
+        if (i == 4 && drilled) {
+            return true;                    // the back chip
+        }
+        return (drilled ? i - 1 : i) == 4 ? cum : reusedOn;
+    }
+
+    private String chipLabel(int i) {
+        if (i < 4) {
+            return periodLabels[i];
+        }
+        if (i == 4 && drilled) {
+            return "\u2190 " + strBack;
+        }
+        return (drilled ? i - 1 : i) == 4 ? strCum : strReused;
+    }
+
+    /** The chip label array for the layout resolver (the back chip
+     *  rides between the periods and the toggles while drilled). */
+    private String[] chipLabels() {
+        if (drilled) {
+            return new String[]{periodLabels[0], periodLabels[1],
+                    periodLabels[2], periodLabels[3],
+                    "\u2190 " + strBack, strCum, strReused};
+        }
+        return new String[]{periodLabels[0], periodLabels[1],
+                periodLabels[2], periodLabels[3], strCum, strReused};
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    /** Draw.fmtCount as a String (the app-wide token-count format). */
+    private static String countStr(double v) {
+        StringBuilder local = new StringBuilder();
+        Draw.fmtCount(local, v);
+        return local.toString();
+    }
+
+    /** Cut a text at the last space that fits {@code maxW}, ending with
+     *  the ellipsis glyph (the passive rows never wrap on the kiosk). */
+    String ellipsize(String text, float maxW) {
+        if (text == null || text.length() == 0) {
+            return "";
+        }
+        if (pText.measureText(text) <= maxW) {
+            return text;
+        }
+        int end = text.length();
+        // walk back to the last space that fits, keeping room for «…»
+        while (end > 0) {
+            int sp = text.lastIndexOf(' ', end - 1);
+            if (sp < 0) {
+                end = -1;
+                break;
+            }
+            String candidate = text.substring(0, sp) + "\u2026";
+            if (pText.measureText(candidate) <= maxW) {
+                return candidate;
+            }
+            end = sp;
+        }
+        // no space fits: hard-cut by characters
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            sb.append(text.charAt(i));
+            if (pText.measureText(sb.toString() + "\u2026") > maxW) {
+                sb.setLength(sb.length() - 1);
+                break;
+            }
+        }
+        sb.append('\u2026');
+        return sb.toString();
+    }
+
+    /** The resolved layout numbers of one frame (see {@link #layout}). */
+    public static final class Geom {
+        public float u;
+        public float fTiny;
+        public float fLabel;
+        public float borderW;
+        public float pad;
+        public float gap;
+        public float cardR;
+        public float innerPad;
+        public float chipH;
+        public float chipPadX;
+        public float chipGap;
+        public int rowsA;
+        public int rowsB;
+        public float toolbarH;
+        public float[] chipX = new float[0];
+        public float[] chipW = new float[0];
+        public float[] chipY = new float[0];
+        public int nChips;
+        public float contentTop;
+        public float axisGutterW;
+        public float titleH;
+        public float statRowH;
+        public float plotH;
+        public float xAxisH;
+        public float legendH;
+        public float readoutH;
+        public float chartCardH;
+        public final float[] cardY = new float[4];
+        public float tableHeaderH;
+        public float rowH;
+        public float tableCardH;
+        public float pricesY;
+        public float priceH;
+        public float contentH;
+        public float scrollMax;
+    }
+}

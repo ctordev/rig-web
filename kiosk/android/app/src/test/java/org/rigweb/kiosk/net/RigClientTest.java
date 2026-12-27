@@ -43,6 +43,50 @@ public class RigClientTest {
                 window >= 912);
     }
 
+    // ------------------------------------------------------------ stats
+
+    /** The stats wire shape (kiosk/API.md «GET /api/stats»): the preset
+     *  name rides verbatim; a null/empty window degrades to the
+     *  server's default (week), never to an empty parameter. */
+    @Test
+    public void statsPathCarriesTheWindowParameter() {
+        assertEquals("/api/stats?window=day",
+                RigClient.statsPath("day", 0, 0));
+        assertEquals("/api/stats?window=month",
+                RigClient.statsPath("month", 0, 0));
+        assertEquals("/api/stats?window=all",
+                RigClient.statsPath("all", 0, 0));
+        assertEquals("/api/stats?window=week",
+                RigClient.statsPath("week", 0, 0));
+        assertEquals("/api/stats?window=week",
+                RigClient.statsPath(null, 0, 0));
+        assertEquals("/api/stats?window=week",
+                RigClient.statsPath("", 0, 0));
+    }
+
+    /** The drill-down bounds ride only for custom with sane numbers:
+     *  from > 0 and to > from (the server clamps anyway; garbage
+     *  degrades to the bare window instead of a broken range). */
+    @Test
+    public void statsPathCustomBounds() {
+        assertEquals("/api/stats?window=custom&from=1000&to=2000",
+                RigClient.statsPath("custom", 1000, 2000));
+        // bounds absent/inverted: the server's week fallback would
+        // answer anyway, but the kiosk sends no garbage
+        assertEquals("/api/stats?window=custom",
+                RigClient.statsPath("custom", 0, 0));
+        assertEquals("/api/stats?window=custom",
+                RigClient.statsPath("custom", 2000, 1000));
+        assertEquals("/api/stats?window=custom",
+                RigClient.statsPath("custom", -5, 10));
+        // epoch seconds truncate to whole seconds on the wire
+        assertEquals("/api/stats?window=custom&from=99&to=200",
+                RigClient.statsPath("custom", 99.7, 200.2));
+        // the bounds never ride a preset window
+        assertEquals("/api/stats?window=week",
+                RigClient.statsPath("week", 1000, 2000));
+    }
+
     // ------------------------------------------------------- relay header
 
     @Test

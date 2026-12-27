@@ -103,11 +103,15 @@ public class MonitorViewGeometryTest {
         }
     }
 
-    // The nav labels are identical in both dictionaries (res/values and
-    // res/values-ru strings.xml: nav_models / nav_strata / nav_settings)
+    // nav_models / nav_strata / nav_settings are identical in both
+    // dictionaries (res/values and res/values-ru strings.xml); nav_stats
+    // differs («Stats» / «Статистика») — the pins use the ENGLISH label,
+    // the longer Russian one fits the grids with margin (see
+    // PopupPanelsTest).
     private static final String NAV_MODELS = "Models";
     private static final String NAV_STRATA = "Strata";
     private static final String NAV_SETTINGS = "Settings";
+    private static final String NAV_STATS = "Stats";
 
     // ------------------------------------------------- layout fixture
 
@@ -262,7 +266,7 @@ public class MonitorViewGeometryTest {
         // the nav pills share (the real resolver, batch K4 floors)
         PopupPanels pp = new PopupPanels();
         pp.compute(w, density, h - p, p, gap(u), new WidthPaint(),
-                NAV_MODELS, NAV_STRATA, NAV_SETTINGS);
+                NAV_MODELS, NAV_STRATA, NAV_SETTINGS, NAV_STATS);
         assertTrue(tag + " above popup panels",
                 g[1] + size <= pp.quickPanelY + EPS);
     }

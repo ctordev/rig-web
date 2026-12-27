@@ -24,6 +24,19 @@ public final class Prefs {
     public static final String KEY_LANGUAGE = "language";
     public static final String KEY_KIOSK_ACTIVE = "kiosk_active";
     public static final String KEY_CHART_WINDOW = "chart_window";
+    /** Stats screen period (day|week|month|all — the period chip the
+     *  user last picked; the web persists rigweb.statsWindow the same
+     *  way). Drill-down bounds are transient screen state, never
+     *  persisted: a stored custom range would outlive the journal. */
+    public static final String KEY_STATS_PERIOD = "stats_period";
+    /** «Накопительно» cumulative-charts toggle (default off — the web's
+     *  rigweb.statsCum). */
+    public static final String KEY_STATS_CUM = "stats_cum";
+    /** «учитывать reused» toggle (default on — the web's
+     *  rigweb.statsReused): with it off, reused tokens drop out of the
+     *  charts, the cost and the table — display mode only, the journal
+     *  stays untouched. */
+    public static final String KEY_STATS_REUSED = "stats_reused";
     public static final String KEY_SCREEN_OFF_MS = "screen_off_ms";
     public static final String KEY_IDLE_DIM_ENABLED = "idle_dim_enabled";
     public static final String KEY_IDLE_DIM_LEVEL = "idle_dim_level";
@@ -78,6 +91,13 @@ public final class Prefs {
     /** English is the default: a fresh install never follows the system
      *  locale (the kiosk carries its own language choice). */
     public static final String DEFAULT_LANGUAGE = LANG_EN;
+
+    /** Stats period vocabulary + default (the server's _WINDOWS names):
+     *  the period chips offer exactly these four, and a stored value
+     *  outside the set falls back to the default instead of selecting
+     *  nothing (the screenOffIndex pattern). */
+    public static final String[] STATS_PERIODS = {"day", "week", "month", "all"};
+    public static final String DEFAULT_STATS_PERIOD = "week";
 
     /** How long the rig may stay silent before the screen is truly turned
      *  off (backlight 0 via the root boot daemon, REQUIREMENTS 3.2 stage 2).
@@ -429,6 +449,55 @@ public final class Prefs {
 
     public static void setChartWindow(Context ctx, int idx) {
         get(ctx).edit().putInt(KEY_CHART_WINDOW, idx).apply();
+    }
+
+    // ---------------------------------------------------------- stats screen
+
+    /** The persisted period of the Stats screen; a stored value outside
+     *  {@link #STATS_PERIODS} falls back to the default (the validator
+     *  is the pure part, pinned off-device). */
+    public static String statsPeriod(Context ctx) {
+        return statsPeriodOrNull(get(ctx).getString(KEY_STATS_PERIOD, null));
+    }
+
+    public static void setStatsPeriod(Context ctx, String window) {
+        get(ctx).edit().putString(KEY_STATS_PERIOD, statsPeriod(window))
+                .apply();
+    }
+
+    /** {@link #DEFAULT_STATS_PERIOD} for anything outside the chip set —
+     *  a hand-edited XML or an older build must never select nothing. */
+    public static String statsPeriod(String raw) {
+        return statsPeriodOrNull(raw);
+    }
+
+    private static String statsPeriodOrNull(String raw) {
+        if (raw != null) {
+            for (String p : STATS_PERIODS) {
+                if (p.equals(raw)) {
+                    return raw;
+                }
+            }
+        }
+        return DEFAULT_STATS_PERIOD;
+    }
+
+    /** «Накопительно»: off by default (the web's statsCum). */
+    public static boolean statsCum(Context ctx) {
+        return get(ctx).getBoolean(KEY_STATS_CUM, false);
+    }
+
+    public static void setStatsCum(Context ctx, boolean on) {
+        get(ctx).edit().putBoolean(KEY_STATS_CUM, on).apply();
+    }
+
+    /** «учитывать reused»: on by default (the web's statsReused). */
+    public static boolean statsReused(Context ctx) {
+        return get(ctx).getBoolean(KEY_STATS_REUSED, true);
+    }
+
+    public static void setStatsReused(Context ctx, boolean on) {
+        get(ctx).edit().putBoolean(KEY_STATS_REUSED, on).apply();
     }
 
     // ------------------------------------------------------ screen without rig

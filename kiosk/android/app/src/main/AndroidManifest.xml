@@ -85,6 +85,14 @@
             android:excludeFromRecents="true"
             android:exported="false" />
 
+        <!-- Stats screen (usage journal aggregates, GET /api/stats):
+             read-only, opened from the dashboard nav panel. -->
+        <activity
+            android:name=".ui.StatsActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="false" />
+
         <!-- QR provisioning scan screen (K13b): opened from the settings
              connection card; requests the CAMERA permission at runtime
              on API 23+ (none needed on API 19). -->

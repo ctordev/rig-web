@@ -316,4 +316,40 @@ public class PrefsTest {
         assertEquals("", Prefs.normalizeSecret(""));
         assertEquals("", Prefs.normalizeSecret("   "));
     }
+
+    // -------------------------------------------------------- stats screen
+
+    /** The stats period validator (the pure part): the four chip names
+     *  pass through verbatim, anything else — a hand-edited XML, an
+     *  older build, a renamed server window — falls back to the default
+     *  (week), never to "nothing selected". */
+    @Test
+    public void statsPeriodAcceptsOnlyTheChipSet() {
+        assertEquals("day", Prefs.statsPeriod("day"));
+        assertEquals("week", Prefs.statsPeriod("week"));
+        assertEquals("month", Prefs.statsPeriod("month"));
+        assertEquals("all", Prefs.statsPeriod("all"));
+        assertEquals("week", Prefs.statsPeriod((String) null));
+        assertEquals("week", Prefs.statsPeriod(""));
+        assertEquals("week", Prefs.statsPeriod("custom"));
+        assertEquals("week", Prefs.statsPeriod("YEAR"));
+        assertEquals("week", Prefs.statsPeriod("Week"));
+    }
+
+    /** The default and the chip order are the wire contract (the server
+     *  _WINDOWS names; StatsView.PERIODS mirrors the same order). */
+    @Test
+    public void statsPeriodContract() {
+        assertEquals("week", Prefs.DEFAULT_STATS_PERIOD);
+        assertEquals(4, Prefs.STATS_PERIODS.length);
+        assertEquals("day", Prefs.STATS_PERIODS[0]);
+        assertEquals("week", Prefs.STATS_PERIODS[1]);
+        assertEquals("month", Prefs.STATS_PERIODS[2]);
+        assertEquals("all", Prefs.STATS_PERIODS[3]);
+        // the persisted keys are part of the stored shape: a rename
+        // would orphan every installed kiosk's choice
+        assertEquals("stats_period", Prefs.KEY_STATS_PERIOD);
+        assertEquals("stats_cum", Prefs.KEY_STATS_CUM);
+        assertEquals("stats_reused", Prefs.KEY_STATS_REUSED);
+    }
 }

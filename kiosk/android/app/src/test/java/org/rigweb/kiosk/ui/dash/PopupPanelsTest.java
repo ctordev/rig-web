@@ -92,10 +92,14 @@ public class PopupPanelsTest {
     }
 
     // The nav labels are identical in both dictionaries (res/values and
-    // res/values-ru strings.xml: nav_models / nav_strata / nav_settings)
+    // res/values-ru strings.xml: nav_models / nav_strata / nav_settings);
+    // nav_stats differs («Stats» / «Статистика») — the pins below use the
+    // ENGLISH labels, the longer Russian one is covered by the overflow
+    // grid margins (10 chars x 0.5 em still fits both 360-dp phones).
     private static final String NAV_MODELS = "Models";
     private static final String NAV_STRATA = "Strata";
     private static final String NAV_SETTINGS = "Settings";
+    private static final String NAV_STATS = "Stats";
 
     private static final float EPS = 0.01f;
 
@@ -114,7 +118,7 @@ public class PopupPanelsTest {
         float gap = Math.max(4f, 7f * u);
         PopupPanels p = new PopupPanels();
         p.compute(w, density, h - pad, pad, gap, new WidthPaint(),
-                NAV_MODELS, NAV_STRATA, NAV_SETTINGS);
+                NAV_MODELS, NAV_STRATA, NAV_SETTINGS, NAV_STATS);
         return p;
     }
 
@@ -157,19 +161,22 @@ public class PopupPanelsTest {
         assertEquals(556f, p.quickSliderCy, EPS);
 
         // nav panel: stub widths — every label letter 0.5 em, so
-        // Models/Strata 45 px, Settings 60 px at the 15 px text size
+        // Models/Strata 45 px, Settings 60 px, Stats 37.5 px at the
+        // 15 px text size
         assertEquals(12f, p.navBtnPadX, EPS);
         assertEquals(69f, p.navBtnW[0], EPS);        // 45+2*12
         assertEquals(69f, p.navBtnW[1], EPS);
         assertEquals(84f, p.navBtnW[2], EPS);        // 60+2*12
-        assertEquals(266f, p.navPanelW, EPS);        // 222+2*10+2*12
+        assertEquals(61.5f, p.navBtnW[3], EPS);      // 37.5+2*12
+        assertEquals(337.5f, p.navPanelW, EPS);      // 283.5+3*10+2*12
         assertEquals(56f, p.navPanelH, EPS);         // shared height
         assertEquals(p.quickPanelH, p.navPanelH, 0f);
-        assertEquals(379f, p.navPanelX, EPS);        // (1024-266)/2
+        assertEquals(343.25f, p.navPanelX, EPS);     // (1024-337.5)/2
         assertEquals(528f, p.navPanelY, EPS);
-        assertEquals(391f, p.navBtnX[0], EPS);       // 379+12
-        assertEquals(470f, p.navBtnX[1], EPS);       // 391+69+10
-        assertEquals(549f, p.navBtnX[2], EPS);       // 470+69+10
+        assertEquals(355.25f, p.navBtnX[0], EPS);    // 343.25+12
+        assertEquals(434.25f, p.navBtnX[1], EPS);    // 355.25+69+10
+        assertEquals(513.25f, p.navBtnX[2], EPS);    // 434.25+69+10
+        assertEquals(607.25f, p.navBtnX[3], EPS);    // 513.25+84+10
     }
 
     // ---------------------------------------------------- phone portrait
@@ -225,10 +232,11 @@ public class PopupPanelsTest {
         assertEquals(123.6f, p.navBtnW[0], EPS);  // 90+2x16.8
         assertEquals(123.6f, p.navBtnW[1], EPS);
         assertEquals(153.6f, p.navBtnW[2], EPS);  // 120+2x16.8
-        assertEquals(462.4f, p.navPanelW, EPS);
+        assertEquals(108.6f, p.navBtnW[3], EPS);  // 75+2x16.8 (Stats)
+        assertEquals(585f, p.navPanelW, EPS);     // 509.4+3x14+2x16.8
         assertEquals(p.quickPanelH, p.navPanelH, 0f);   // shared height
-        assertEquals(128.8f, p.navPanelX, EPS);
-        assertEquals(145.6f, p.navBtnX[0], EPS);
+        assertEquals(67.5f, p.navPanelX, EPS);    // (720-585)/2
+        assertEquals(84.3f, p.navBtnX[0], EPS);   // 67.5+16.8
         assertTrue("pill height dp (hit band)",
                 p.navPanelH / 2.0f >= SettingsSections.TOUCH_MIN_DP);
         assertTrue("pill width dp",
@@ -365,9 +373,9 @@ public class PopupPanelsTest {
         // other; every pill a valid touch target
         assertTrue(tag + " pills inside panel",
                 p.navBtnX[0] >= p.navPanelX - EPS
-                        && p.navBtnX[2] + p.navBtnW[2]
+                        && p.navBtnX[3] + p.navBtnW[3]
                         <= p.navPanelX + p.navPanelW + EPS);
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             assertTrue(tag + " pill " + i + " width dp",
                     p.navBtnW[i] / density
                             >= SettingsSections.TOUCH_MIN_DP);

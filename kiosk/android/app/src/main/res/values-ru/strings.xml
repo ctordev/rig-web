@@ -305,4 +305,83 @@
     <string name="strata_fin_error">Error</string>
     <string name="strata_fin_timeout">Timeout</string>
 
+    <!-- stats screen (web/src/views/Stats.tsx 1:1; VIEW-ONLY: no price
+          editing, no journal reset, no manual date range — user decision;
+          the Russian values are the web texts, the English ones in
+          values/ are their translations). -->
+    <string name="nav_stats">Статистика</string>
+    <string name="stats_title">Статистика</string>
+    <!-- period chips (the server's _WINDOWS names) -->
+    <string name="stats_win_day">Сутки</string>
+    <string name="stats_win_week">Неделя</string>
+    <string name="stats_win_month">Месяц</string>
+    <string name="stats_win_all">Всё</string>
+    <!-- the two toggles (chips with an active state) -->
+    <string name="stats_cum">Накопительно</string>
+    <string name="stats_reused">учитывать reused</string>
+    <!-- drill-down back chip («← » prefix rides the view) -->
+    <string name="stats_back">Назад</string>
+    <!-- chart card titles -->
+    <string name="stats_card_usage">Использование</string>
+    <string name="stats_card_cost">Стоимость</string>
+    <string name="stats_card_energy">Энергия</string>
+    <string name="stats_card_by_model">По моделям</string>
+    <!-- table columns + legend words. «prompt fresh», «prompt reused»
+          and «API» stay literals in BOTH dictionaries — the web keeps
+          them literal too (the engine's own vocabulary). -->
+    <string name="stats_col_model">модель</string>
+    <string name="stats_requests">запросы</string>
+    <string name="stats_prompt_fresh">prompt fresh</string>
+    <string name="stats_reused_col">prompt reused</string>
+    <string name="stats_output">вывод</string>
+    <string name="stats_generation">генерация</string>
+    <string name="stats_col_solo">соло</string>
+    <string name="stats_col_multi">мульти</string>
+    <string name="stats_col_api">API</string>
+    <string name="stats_col_last">последний</string>
+    <string name="stats_inactive">неактивна</string>
+    <string name="stats_s_reused">reused (кэш)</string>
+    <string name="stats_api_rub">API ₽</string>
+    <string name="stats_electricity_rub">электричество ₽</string>
+    <!-- card stat rows (label: value templates; the view fills them) -->
+    <string name="stats_usage_row_r">запросы: %1$s · prompt fresh: %2$s · prompt reused: %3$s · %4$s %%</string>
+    <string name="stats_usage_row">запросы: %1$s · prompt fresh: %2$s</string>
+    <string name="stats_usage_row2">вывод: %1$s · генерация: %2$s</string>
+    <string name="stats_cost_row1">эквивалент API: %1$s · в рублях: %2$s</string>
+    <string name="stats_cost_row2">электричество: %1$s</string>
+    <string name="stats_energy_row1">GPU: %1$s · CPU: %2$s</string>
+    <string name="stats_energy_row2">средняя мощность: %1$s</string>
+    <string name="stats_prices_row">%1$s · вход $%2$s/M · кэш $%3$s/M · вывод $%4$s/M · $ = %5$s ₽ · тариф %6$s ₽/кВт·ч</string>
+    <!-- selected-bucket readouts (touch has no hover: a tap on an
+          hourly bucket shows its series values in place of a tooltip) -->
+    <string name="stats_readout_usage_r">%1$s — запросы: %2$s · reused: %3$s · fresh: %4$s · вывод: %5$s · итого: %6$s</string>
+    <string name="stats_readout_usage">%1$s — запросы: %2$s · fresh: %3$s · вывод: %4$s · итого: %5$s</string>
+    <string name="stats_readout_cost">%1$s — API ₽: %2$s · электричество ₽: %3$s · итого: %4$s</string>
+    <string name="stats_readout_energy">%1$s — GPU: %2$s · CPU: %3$s · итого: %4$s</string>
+    <!-- chart legend average line (Bars.tsx bars.avg) -->
+    <string name="stats_avg">в среднем %s</string>
+    <!-- states -->
+    <string name="stats_loading">Загрузка…</string>
+    <string name="stats_no_journal">нет данных — журнал пуст</string>
+    <string name="stats_unavailable">данные недоступны</string>
+    <!-- unit words (the web's UNITS table; h/min/s reuse str_unit_*,
+          W reuses strata_unit_w) -->
+    <string name="stats_unit_kwh">кВт·ч</string>
+    <string name="stats_unit_wh">Вт·ч</string>
+    <!-- short month names for the daily bucket labels («5 дек»): the
+          web renders them with Intl, the kiosk dictionaries carry the
+          words (index 1 = January) -->
+    <string name="stats_mon_1">янв</string>
+    <string name="stats_mon_2">фев</string>
+    <string name="stats_mon_3">мар</string>
+    <string name="stats_mon_4">апр</string>
+    <string name="stats_mon_5">май</string>
+    <string name="stats_mon_6">июн</string>
+    <string name="stats_mon_7">июл</string>
+    <string name="stats_mon_8">авг</string>
+    <string name="stats_mon_9">сен</string>
+    <string name="stats_mon_10">окт</string>
+    <string name="stats_mon_11">ноя</string>
+    <string name="stats_mon_12">дек</string>
+
 </resources>

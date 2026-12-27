@@ -542,6 +542,189 @@ public final class SnapshotParser {
         return out;
     }
 
+    // ------------------------------------------------------------------ stats
+
+    /** Parse GET /api/stats (contract: kiosk/API.md «Статистика»). Throws
+     *  JSONException on malformed JSON and for the server's error body
+     *  ({@code {"error": "stats unavailable: ..."}}), exactly like
+     *  parseModels/parseHistory: the Stats screen must tell «the data
+     *  could not be read» apart from «the journal is empty».
+     *
+     *  first_ts keeps its null (the empty-journal marker); every other
+     *  missing key falls back to the generic mapping defaults, so a
+     *  degraded/partial answer still parses into a usable snapshot. */
+    public static StatsSnapshot parseStats(String json) throws JSONException {
+        JSONObject root = object(json);
+        if (!root.isNull("error")) {
+            String detail = str(root, "error");
+            throw new JSONException(detail != null ? detail : "server error");
+        }
+        // first_ts: null is the empty-journal marker — presence decides
+        Double firstTs = known(root, "first_ts") ? dblOrNull(root, "first_ts")
+                : null;
+        return new StatsSnapshot(
+                str(root, "window"),
+                lng(root, "bucket_sec"),
+                dbl0(root, "from"),
+                dbl0(root, "to"),
+                firstTs,
+                intg(root, "server_tz_offset_sec"),
+                statsTotals(root.optJSONObject("totals")),
+                buckets(arr(root, "buckets")),
+                byModel(arr(root, "by_model")),
+                statsSpeeds(arr(root, "speeds")),
+                prices(root.optJSONObject("prices")));
+    }
+
+    /** Stats aggregate number: 0 when null/missing/not a number — the
+     *  lenient mapping of StatsSnapshot (a missing aggregate means
+     *  «nothing recorded», unlike the live sensors whose dbl() keeps
+     *  NaN to draw a line break instead of a fake zero). */
+    private static double dbl0(JSONObject o, String key) {
+        if (o == null || o.isNull(key)) {
+            return 0.0;
+        }
+        try {
+            double v = o.getDouble(key);
+            return Double.isNaN(v) || Double.isInfinite(v) ? 0.0 : v;
+        } catch (JSONException e) {
+            return 0.0;
+        }
+    }
+
+    /** The stats totals block (the models snapshot carries its own
+     *  totals(JSONObject) with a different shape — the names keep them
+     *  apart). */
+    private static StatsSnapshot.Totals statsTotals(JSONObject o) {
+        if (o == null) {
+            return new StatsSnapshot.Totals();
+        }
+        JSONObject energy = o.optJSONObject("energy_wh");
+        return new StatsSnapshot.Totals(
+                lng(o, "requests"),
+                dbl0(o, "prompt_tokens"),
+                dbl0(o, "fresh"),
+                dbl0(o, "reused"),
+                dbl0(o, "output_tokens"),
+                dbl0(o, "prompt_ms"),
+                dbl0(o, "decode_ms"),
+                dbl0(o, "api_cost_usd"),
+                dbl0(o, "api_cost_rub"),
+                energy != null ? dbl0(energy, "gpu") : 0.0,
+                energy != null ? dbl0(energy, "cpu") : 0.0,
+                dbl0(o, "measured_sec"),
+                dbl0(o, "energy_rub"));
+    }
+
+    private static StatsSnapshot.Bucket[] buckets(JSONArray a) {
+        if (a == null) {
+            return new StatsSnapshot.Bucket[0];
+        }
+        StatsSnapshot.Bucket[] out = new StatsSnapshot.Bucket[a.length()];
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o == null) {
+                out[i] = new StatsSnapshot.Bucket(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+                continue;
+            }
+            out[i] = new StatsSnapshot.Bucket(
+                    dbl0(o, "t"),
+                    dbl0(o, "requests"),
+                    dbl0(o, "prompt"),
+                    dbl0(o, "fresh"),
+                    dbl0(o, "reused"),
+                    dbl0(o, "output"),
+                    dbl0(o, "gpu_wh"),
+                    dbl0(o, "cpu_wh"),
+                    dbl0(o, "measured_sec"),
+                    dbl0(o, "api_cost_usd"));
+        }
+        return out;
+    }
+
+    private static StatsSnapshot.ModelRow[] byModel(JSONArray a) {
+        if (a == null) {
+            return new StatsSnapshot.ModelRow[0];
+        }
+        StatsSnapshot.ModelRow[] out = new StatsSnapshot.ModelRow[a.length()];
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o == null) {
+                out[i] = new StatsSnapshot.ModelRow(null, null, 0, 0, 0, 0, 0,
+                        0, 0, 0, true);
+                continue;
+            }
+            out[i] = new StatsSnapshot.ModelRow(
+                    str(o, "model"),
+                    str(o, "model_raw"),
+                    dbl0(o, "requests"),
+                    dbl0(o, "prompt"),
+                    dbl0(o, "fresh"),
+                    dbl0(o, "reused"),
+                    dbl0(o, "output"),
+                    dbl0(o, "decode_ms"),
+                    dbl0(o, "last_ts"),
+                    dbl0(o, "api_cost_usd"),
+                    bool(o, "active"));
+        }
+        return out;
+    }
+
+    /** The stats speeds rows (the models snapshot carries its own
+     *  speeds(JSONArray) — same collision as totals above). */
+    private static StatsSnapshot.SpeedRow[] statsSpeeds(JSONArray a) {
+        if (a == null) {
+            return new StatsSnapshot.SpeedRow[0];
+        }
+        StatsSnapshot.SpeedRow[] out = new StatsSnapshot.SpeedRow[a.length()];
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o == null) {
+                out[i] = new StatsSnapshot.SpeedRow(null, null, 0, 0, 0, 0, 0,
+                        true);
+                continue;
+            }
+            out[i] = new StatsSnapshot.SpeedRow(
+                    str(o, "model"),
+                    str(o, "model_raw"),
+                    dbl0(o, "tps"),
+                    dbl0(o, "tps_stream"),
+                    dbl0(o, "requests"),
+                    dbl0(o, "solo_requests"),
+                    dbl0(o, "multi_requests"),
+                    bool(o, "active"));
+        }
+        return out;
+    }
+
+    private static StatsSnapshot.Prices prices(JSONObject o) {
+        if (o == null) {
+            return new StatsSnapshot.Prices();
+        }
+        return new StatsSnapshot.Prices(
+                str(o, "label"),
+                dbl0(o, "price_in_usd"),
+                dbl0(o, "price_cached_usd"),
+                dbl0(o, "price_out_usd"),
+                dbl0(o, "usd_rub"),
+                dbl0(o, "tariff_rub_kwh"));
+    }
+
+    /** Sensor number that keeps its null: null when the key is absent,
+     *  NaN-free 0 when the wire carried null, the value otherwise. The
+     *  first_ts marker needs null and the value apart (the generic dbl()
+     *  would fold both into NaN). */
+    private static Double dblOrNull(JSONObject o, String key) {
+        if (o == null || o.isNull(key)) {
+            return null;
+        }
+        try {
+            return Double.valueOf(o.getDouble(key));
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
     // ---------------------------------------------------------------- history
 
     /**
