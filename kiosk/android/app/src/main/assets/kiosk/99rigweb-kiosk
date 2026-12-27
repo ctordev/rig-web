@@ -44,6 +44,16 @@
 # mode (sys/ScriptDeployer), then restarts this "watchers" loop. At boot
 # the ROM hands a root shell to this init.d script.
 #
+# K30 (rooted phones): a system-as-root device with Magisk has no
+# writable init.d, so the installer deploys this same script to
+# /data/adb/rigweb-kiosk/ and writes a fixed launcher to
+# /data/adb/service.d/99rigweb-kiosk.sh — Magisk runs the launcher as
+# root at late_start and the launcher only detaches this same
+# "watchers" loop (no boot-path side effects). Everything below is
+# location-agnostic: the backlight node is auto-discovered and every
+# control/heartbeat path is absolute, so no functional line differs
+# between the two layouts.
+#
 # Device shell note (SM-T210, Android 4.4 toolbox): no head/sed -- file
 # reads use the read builtin and cat; string surgery uses mksh parameter
 # expansion (${var#prefix}).
