@@ -28,7 +28,12 @@ package org.rigweb.kiosk.net;
  */
 public final class StatsMath {
 
-    /** The app-wide «no data» glyph (Draw.DASH). */
+    /** The app-wide «no data» glyph. The duplication of Draw.DASH is
+     *  forced, not an oversight: the net layer stays android-free so
+     *  the JVM tests pin it off-device, hence StatsMath cannot borrow
+     *  the constant from the ui layer — StatsMathTest pins this glyph
+     *  instead. Rule: change one copy, change the other in the same
+     *  commit (the pad2 copies follow the same rule). */
     public static final String DASH = "\u2014";
 
     private StatsMath() {
@@ -137,7 +142,10 @@ public final class StatsMath {
     }
 
     /** HH:MM of an epoch timestamp in the rig's zone (the table's
-     *  «последний» column; the web's fmtClock on the same offset). */
+     *  «последний» column; the web's fmtClock on the same offset).
+     *  Do not confuse with Fmt.fmtClockRu — a different zone (the
+     *  tablet's wall clock) and a different format (HH:MM:SS); the
+     *  similar names are a known collision, not a mirror. */
     public static String fmtClock(double t, int tzOffsetSec) {
         if (Double.isNaN(t) || Double.isInfinite(t) || t <= 0) {
             return DASH;
@@ -261,7 +269,14 @@ public final class StatsMath {
     /** fixed() with rounding like JS toFixed (half away from zero at
      *  the digit), dot decimals, no grouping — the kiosk mirrors the
      *  web's toFixed output character for character. Public: the view
-     *  layer formats the prices strip and the tps cells with it. */
+     *  layer formats the prices strip and the tps cells with it.
+     *  Do not change the rounding without checking Draw.fmtFixed: the
+     *  two fixed-decimal implementations live in different layers on
+     *  purpose (this one android-free for the JVM tests, the ui twin
+     *  appends into the frame StringBuilder) and DIVERGE on the
+     *  boundary cases (-0, absurd magnitudes — floor(abs*f+0.5) with
+     *  a long clamp vs Math.round with a POW10 cap). They agree on
+     *  the current data; keep them deliberately in step. */
     public static String fixed(double v, int digits) {
         if (Double.isNaN(v) || Double.isInfinite(v)) {
             return DASH;

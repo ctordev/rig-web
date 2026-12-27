@@ -60,10 +60,15 @@ import java.util.Locale;
 public class StatsView extends View {
 
     /** The period vocabulary (the server's _WINDOWS names); the chips
-     *  offer exactly these four, in this order. */
-    static final String[] PERIODS = {"day", "week", "month", "all"};
+     *  offer exactly these four, in this order. The single source is
+     *  {@link Prefs#STATS_PERIODS} — the same array the persisted-value
+     *  validator reads, so the chips and the validator cannot drift. */
+    static final String[] PERIODS = Prefs.STATS_PERIODS;
     /** The window name of the drill-down fetch. */
     static final String WINDOW_CUSTOM = "custom";
+    /** Value labels above the columns only while the columns are few
+     *  (the web's Bars.tsx threshold). */
+    static final int VALUE_LABEL_MAX_COLUMNS = 14;
 
     /** The month-name resources for the daily bucket labels (index 0 =
      *  January; the dictionaries carry the words). */
@@ -118,19 +123,23 @@ public class StatsView extends View {
     }
 
     private final Series[][] seriesCache = new Series[3][];
-    /** Per card: the stacked totals, the scale top, the average and the
-     *  active-bucket count (the legend + the average line). */
+    /** Per card: the stacked totals, the scale top and the average
+     *  (the legend + the average line). */
     private final double[][] totalsCache = new double[3][];
     private final double[] topCache = new double[3];
     private final double[] avgCache = new double[3];
-    private final int[] activeCache = new int[3];
-    /** Per card: the y-axis labels (the energy card carries two-line
-     *  labels: value over unit, like the web's yLines). */
+    /** Per card: the y-axis labels, one per gridline step. The energy
+     *  card carries two lines (value over unit, like the web's
+     *  yLines): the value line lives here, the unit line in
+     *  {@link #yUnitCache} ("" on the single-line cards) — the draw
+     *  path renders the pair as-is, no substring split per frame. */
     private final String[][] yLabelsCache = new String[3][];
+    private final String[][] yUnitCache = new String[3][];
     /** The x labels of the current bucket set (rig-calendar render). */
     private String[] bucketLabels = new String[0];
-    /** The value labels above the columns (n ≤ 14 only). */
-    private String[] valueLabels;
+    /** The value labels above the columns (n ≤ 14 only). Rebuilt on
+     *  EVERY rebuild() — see {@link #buildValueLabels}. */
+    private String[][] valueLabelsCache;
     /** The legend average captions («в среднем X»; null in cum mode). */
     private final String[] avgCaption = new String[3];
     /** The card stat rows (two lines per card) + the prices strip. */
@@ -139,6 +148,26 @@ public class StatsView extends View {
     private String pricesText = "";
     /** The selected-bucket readouts (null when nothing is selected). */
     private final String[] readout = new String[3];
+
+    // ------------------------------------------------- table draw cache
+
+    /** The speed join map (model_raw ?? model → the speeds row),
+     *  rebuilt with every snapshot/toggle; the draw path only reads
+     *  the precomputed cells, so the map never reaches onDraw. */
+    private final HashMap<String, StatsSnapshot.SpeedRow> speedBy =
+            new HashMap<String, StatsSnapshot.SpeedRow>();
+    /** The table header labels for the current reusedOn state. */
+    private String[] tableHeadersCache = new String[0];
+    /** The numeric cells of the table rows, aligned with stats.byModel. */
+    private String[][] tableCellsCache = new String[0][];
+    /** The model cells as drawn: the name with the inactive suffix,
+     *  ellipsized to the model column of the current layout. */
+    private String[] tableModelCells = new String[0];
+    /** The prices strip as drawn (ellipsized to the viewport width). */
+    private String pricesDrawText = "";
+    /** The readout rows as drawn (ellipsized to the card inner width;
+     *  aligned with {@link #readout}, null when nothing is selected). */
+    private final String[] readoutDraw = new String[3];
 
     // ---------------------------------------------------------- geometry
 
@@ -170,6 +199,9 @@ public class StatsView extends View {
     private String strCum;
     private String strReused;
     private String strBack;
+    /** The back chip label («← Назад»), precomputed once: the toolbar
+     *  draw path concatenates nothing per frame (K9 contract). */
+    private String strBackChip;
     private final String[] cardTitles = new String[4];
     private String strAvgTpl;
     private String strLoading;
@@ -223,7 +255,9 @@ public class StatsView extends View {
         cum = Prefs.statsCum(context);
         reusedOn = Prefs.statsReused(context);
         pAvg.setStyle(Paint.Style.STROKE);
-        pAvg.setStrokeWidth(Math.max(1.4f, 1.8f));
+        // the floor only until the first relayout scales the pen with
+        // the layout unit (g.u resolves with the first layout; K10)
+        pAvg.setStrokeWidth(1.4f);
         pAvg.setPathEffect(new DashPathEffect(new float[]{6f, 5f}, 0f));
         pGrid.setStyle(Paint.Style.STROKE);
         pBorder.setStyle(Paint.Style.STROKE);
@@ -241,6 +275,7 @@ public class StatsView extends View {
         strCum = context.getString(R.string.stats_cum);
         strReused = context.getString(R.string.stats_reused);
         strBack = context.getString(R.string.stats_back);
+        strBackChip = "\u2190 " + strBack;
         cardTitles[0] = context.getString(R.string.stats_card_usage);
         cardTitles[1] = context.getString(R.string.stats_card_cost);
         cardTitles[2] = context.getString(R.string.stats_card_energy);
@@ -312,6 +347,13 @@ public class StatsView extends View {
 
     // -------------------------------------------------------------- data
 
+    /** Bumped by every {@link #refresh()}: a callback carries the seq it
+     *  was issued with and drops itself once a newer refresh superseded
+     *  it — a fast period switch can resolve an older fetch last (the
+     *  web's useGuardedFetch/requestKey guard). Main-thread only: both
+     *  callbacks arrive through RigClient's main-thread posting. */
+    private long fetchSeq;
+
     /**
      * One fetch of the current period (or the drilled day). Called by
      * the host activity on every resume: a one-shot answer, no poll
@@ -322,13 +364,14 @@ public class StatsView extends View {
     public void refresh() {
         loading = true;
         errorDetail = null;
+        final long seq = ++fetchSeq;
         RigClient.get(getContext()).fetchStats(
                 drilled ? WINDOW_CUSTOM : period, drillFrom, drillTo,
                 new RigClient.StatsListener() {
                     @Override
                     public void onStats(StatsSnapshot s) {
-                        if (detached) {
-                            return;
+                        if (detached || seq != fetchSeq) {
+                            return;      // a superseded request
                         }
                         stats = s;
                         loading = false;
@@ -340,8 +383,8 @@ public class StatsView extends View {
 
                     @Override
                     public void onStatsError(String detail) {
-                        if (detached) {
-                            return;
+                        if (detached || seq != fetchSeq) {
+                            return;      // a stale error over fresh data
                         }
                         loading = false;
                         errorDetail = detail;
@@ -366,9 +409,10 @@ public class StatsView extends View {
     }
 
     /** Re-resolve the geometry (the table height follows the row count)
-     *  and rebuild the draw cache after a data/state change. */
+     *  and rebuild the draw cache after a data/state change. The
+     *  geometry resolves FIRST: rebuild() closes with the width-bound
+     *  draw strings (the ellipsize), which must see the final g. */
     private void relayout() {
-        rebuild();
         if (getWidth() > 0 && getHeight() > 0) {
             layout(getWidth(), getHeight(), g, tableRows(), pText,
                     chipLabels(), drilled);
@@ -376,7 +420,11 @@ public class StatsView extends View {
             if (scrollY > scrollMax) {
                 scrollY = scrollMax;
             }
+            // the average-line pen scales with the unit like its
+            // neighbours (pGrid) — K10
+            pAvg.setStrokeWidth(Math.max(1.4f, 1.8f * g.u));
         }
+        rebuild();
     }
 
     private int tableRows() {
@@ -393,6 +441,12 @@ public class StatsView extends View {
         drilled = false;
         selected = -1;
         Prefs.setStatsPeriod(getContext(), p);
+        // synchronous geometry refresh (the toggleCum pattern): until
+        // the answer lands, the old chips must not stay on screen — a
+        // fast double tap would hit the stale chip layout with the new
+        // index logic (K3)
+        relayout();
+        invalidate();
         refresh();
     }
 
@@ -403,6 +457,8 @@ public class StatsView extends View {
         period = backPeriod != null ? backPeriod : Prefs.DEFAULT_STATS_PERIOD;
         drilled = false;
         selected = -1;
+        relayout();          // K3: geometry follows the state at once
+        invalidate();
         refresh();
     }
 
@@ -419,6 +475,8 @@ public class StatsView extends View {
         drillTo = range[1];
         drilled = true;
         selected = -1;
+        relayout();          // K3: geometry follows the state at once
+        invalidate();
         refresh();
     }
 
@@ -586,7 +644,12 @@ public class StatsView extends View {
      * Rebuild every draw-cache entry from the current snapshot + state
      * (the cumulative mode, the reused toggle, the client-side cost
      * mirror, the rig-calendar labels, the y labels, the stat rows, the
-     * readouts). Called on every data/state change, never from onDraw.
+     * readouts, the table cells, the ellipsized passive rows). Called
+     * on every data/state change, never from onDraw. The width-bound
+     * strings close the rebuild so they see the current geometry:
+     * {@link #relayout()} resolves the layout FIRST, and the direct
+     * callers (the toggles, the bucket selection) run against an
+     * unchanged size.
      */
     private void rebuild() {
         if (stats == null) {
@@ -598,6 +661,8 @@ public class StatsView extends View {
         buildLabels(n);
         buildRows();
         buildReadouts();
+        buildTable();
+        buildFittedText();
     }
 
     private void buildSeries(int n) {
@@ -662,8 +727,8 @@ public class StatsView extends View {
         };
     }
 
-    /** The stacked totals, the niceScale top, the average and the
-     *  active-bucket count per card (the web's max/avg rules). */
+    /** The stacked totals, the niceScale top and the average per card
+     *  (the web's max/avg rules). */
     private void buildScales(int n) {
         for (int k = 0; k < 3; k++) {
             double[] totals = new double[n];
@@ -687,26 +752,30 @@ public class StatsView extends View {
             topCache[k] = scale[0];
             totalsCache[k] = totals;
             avgCache[k] = active > 0 ? sum / active : 0;
-            activeCache[k] = active;
             // the y labels: one per gridline step (the energy card
-            // stacks value over unit onto two lines)
+            // stacks value over unit onto two lines — kept as a pair,
+            // the draw path never splits a joined string)
             double top = scale[0];
             double step = scale[1];
             int ticks = (int) Math.floor(top / step + 0.5);
             String[] labs = new String[Math.max(0, ticks)];
+            String[] units = new String[Math.max(0, ticks)];
             for (int t = 0; t < labs.length; t++) {
                 double v = step * (t + 1);
                 if (k == 0) {
                     labs[t] = countStr(v);
+                    units[t] = "";
                 } else if (k == 1) {
                     labs[t] = StatsMath.fmtRub(v);
+                    units[t] = "";
                 } else {
                     String[] parts = StatsMath.whParts(v, unitWh, unitKwh);
-                    labs[t] = parts[1].length() > 0
-                            ? parts[0] + "\n" + parts[1] : parts[0];
+                    labs[t] = parts[0];
+                    units[t] = parts[1];
                 }
             }
             yLabelsCache[k] = labs;
+            yUnitCache[k] = units;
         }
     }
 
@@ -716,32 +785,44 @@ public class StatsView extends View {
             bucketLabels[i] = StatsMath.bucketLabel(stats.buckets[i].t,
                     stats.bucketSec, stats.tzOffsetSec, months);
         }
-        // the value labels above the columns: only while they are few
-        valueLabels = n <= 14 ? new String[n] : null;
-        if (valueLabels != null) {
-            for (int k = 0; k < 3; k++) {
-                for (int i = 0; i < n; i++) {
-                    double t = totalsCache[k][i];
-                    valueLabels[i] = t > 0 ? countStr(t) : null;
-                }
-                // the labels are per card — rebuild per card below
-                break;
-            }
-            // the value labels belong to the USAGE card only? No: the
-            // web shows them on every chart (fmt of the bucket sum).
-            // Per-card arrays keep the draw path allocation-free.
-            valueLabelsCache = new String[3][n];
-            for (int k = 0; k < 3; k++) {
-                for (int i = 0; i < n; i++) {
-                    double t = totalsCache[k][i];
-                    valueLabelsCache[k][i] = t > 0 ? countStr(t) : null;
-                }
-            }
-        }
+        valueLabelsCache = buildValueLabels(n, totalsCache, unitWh, unitKwh);
     }
 
-    /** Per-card value labels (n ≤ 14; null above). */
-    private String[][] valueLabelsCache;
+    /**
+     * The value labels above the columns: rebuilt on EVERY rebuild(),
+     * the n > 14 reset happens here unconditionally, so a wider
+     * snapshot never inherits a narrower snapshot's cache (the draw
+     * path checks only != null — K1). Null above
+     * {@link #VALUE_LABEL_MAX_COLUMNS} columns (the web's Bars.tsx
+     * threshold); each card formats its sums with the card's own unit
+     * formula (K6, the web's per-chart fmt: counts / rubles / Wh); a
+     * zero sum carries no label.
+     */
+    static String[][] buildValueLabels(int n, double[][] totals,
+                                       String unitWh, String unitKwh) {
+        if (n > VALUE_LABEL_MAX_COLUMNS) {
+            return null;
+        }
+        String[][] out = new String[3][n];
+        for (int k = 0; k < 3; k++) {
+            for (int i = 0; i < n; i++) {
+                double t = totals[k][i];
+                out[k][i] = t > 0 ? cardValue(k, t, unitWh, unitKwh) : null;
+            }
+        }
+        return out;
+    }
+
+    /** One card value in the card's own unit (K6, the web's per-chart
+     *  fmt): usage counts, cost rubles, energy Wh scaled to kWh. The
+     *  shared formula of the value labels and the legend average
+     *  caption. */
+    private static String cardValue(int k, double v,
+                                    String unitWh, String unitKwh) {
+        return k == 0 ? countStr(v)
+                : k == 1 ? StatsMath.fmtRub(v)
+                : StatsMath.fmtWh(v, unitWh, unitKwh);
+    }
 
     private void buildRows() {
         StatsSnapshot.Totals t = stats.totals;
@@ -778,15 +859,14 @@ public class StatsView extends View {
         statRow2[2] = String.format(Locale.US, tplEnergyRow2,
                 avgW > 0 ? StatsMath.fixed(avgW, 0) + " " + unitW
                         : StatsMath.DASH);
-        // the legend average captions (hidden in cumulative mode)
+        // the legend average captions (hidden in cumulative mode; the
+        // value follows the card's own unit formula — K6)
         for (int k = 0; k < 3; k++) {
             if (cum || avgCache[k] <= 0) {
                 avgCaption[k] = null;
             } else {
-                String val = k == 0 ? countStr(avgCache[k])
-                        : k == 1 ? StatsMath.fmtRub(avgCache[k])
-                        : StatsMath.fmtWh(avgCache[k], unitWh, unitKwh);
-                avgCaption[k] = String.format(Locale.US, strAvgTpl, val);
+                avgCaption[k] = String.format(Locale.US, strAvgTpl,
+                        cardValue(k, avgCache[k], unitWh, unitKwh));
             }
         }
         // the passive prices strip
@@ -830,6 +910,75 @@ public class StatsView extends View {
                 StatsMath.fmtWh(b.gpuWh, unitWh, unitKwh),
                 StatsMath.fmtWh(b.cpuWh, unitWh, unitKwh),
                 StatsMath.fmtWh(b.gpuWh + b.cpuWh, unitWh, unitKwh));
+    }
+
+    /**
+     * The table card draw cache (K9): the speed join map, the header
+     * labels, the numeric cells and the model display names — all
+     * rebuilt with every snapshot/toggle so the draw path only reads.
+     * The join key stays the documented model_raw ?? model (the web's
+     * speedBy map — the by_model row and the speeds row share the
+     * journal key).
+     */
+    private void buildTable() {
+        pText.setTextSize(g.fTiny);   // the ellipsize measures at fTiny
+        tableHeadersCache = tableHeaders();
+        // the speed join map: cleared + refilled per rebuild (the map
+        // object itself is reused — no churn outside rebuild either)
+        speedBy.clear();
+        for (StatsSnapshot.SpeedRow s : stats.speeds) {
+            String key = s.modelRaw != null && s.modelRaw.length() > 0
+                    ? s.modelRaw : s.model;
+            if (key != null) {
+                speedBy.put(key, s);
+            }
+        }
+        int rows = stats.byModel.length;
+        if (tableCellsCache == null || tableCellsCache.length != rows) {
+            tableCellsCache = new String[rows][];
+            tableModelCells = new String[rows];
+        }
+        // the model column of the current layout (drawTableCard places
+        // the cells with the same numbers)
+        float modelW = cardInnerWidth() * 0.26f;
+        float cellPad = Math.max(3f, 5f * g.u);
+        for (int r = 0; r < rows; r++) {
+            StatsSnapshot.ModelRow m = stats.byModel[r];
+            // the model cell: name + the inactive suffix, ellipsized
+            String name = m.model != null ? m.model : StatsMath.DASH;
+            if (!m.active) {
+                name = name + " · " + strInactive;
+            }
+            tableModelCells[r] = ellipsize(name, modelW - cellPad);
+            // the documented join: model_raw ?? model
+            String joinKey = m.modelRaw != null && m.modelRaw.length() > 0
+                    ? m.modelRaw : m.model;
+            StatsSnapshot.SpeedRow sp = joinKey != null
+                    ? speedBy.get(joinKey) : null;
+            tableCellsCache[r] = tableCells(m, sp);
+        }
+    }
+
+    /**
+     * The width-bound draw strings (K9): the ellipsize of the passive
+     * rows (the prices strip + the readouts) against the current
+     * layout widths — the draw path never ellipsizes itself. Closes
+     * {@link #rebuild()} so the fitted texts see the final geometry.
+     */
+    private void buildFittedText() {
+        pText.setTextSize(g.fTiny);   // the ellipsize measures at fTiny
+        pricesDrawText = ellipsize(pricesText, getWidth() - 2f * g.pad);
+        float iw = cardInnerWidth();
+        for (int k = 0; k < 3; k++) {
+            readoutDraw[k] = readout[k] != null
+                    ? ellipsize(readout[k], iw) : null;
+        }
+    }
+
+    /** The inner content width of a card: the draw cards and the
+     *  rebuild width-bound strings share the one formula. */
+    private float cardInnerWidth() {
+        return getWidth() - 2f * g.pad - 2f * g.innerPad;
     }
 
     /** The client-side cost mirror (Stats.tsx costUsd): the reused
@@ -1003,16 +1152,15 @@ public class StatsView extends View {
             float gy = plotBottom - v / (float) top * g.plotH;
             canvas.drawLine(plotX, gy, plotX + plotW, gy, pGrid);
             String lab = labs[t];
-            int nl = lab.indexOf('\n');
-            if (nl >= 0) {
+            String unit = yUnitCache[k][t];
+            if (unit.length() > 0) {
                 // the two-line energy label: value over unit, centred
-                // on the gridline like the web's yLines
+                // on the gridline like the web's yLines (the pair is
+                // cached — no substring split per frame)
                 float base = Draw.baseline(pText, gy);
                 float half = g.fTiny * 0.6f;
-                Draw.textRight(canvas, pText, lab.substring(0, nl),
-                        labelRight, base - half);
-                Draw.textRight(canvas, pText, lab.substring(nl + 1),
-                        labelRight, base + half);
+                Draw.textRight(canvas, pText, lab, labelRight, base - half);
+                Draw.textRight(canvas, pText, unit, labelRight, base + half);
             } else {
                 Draw.textRight(canvas, pText, lab, labelRight,
                         Draw.baseline(pText, gy));
@@ -1121,11 +1269,10 @@ public class StatsView extends View {
         }
 
         // the readout row (reserved): the selected hourly bucket
-        if (readout[k] != null) {
+        if (readoutDraw[k] != null) {
             pText.setTextSize(g.fTiny);
             pText.setColor(theme.text);
-            Draw.text(canvas, pText,
-                    ellipsize(readout[k], iw), ix,
+            Draw.text(canvas, pText, readoutDraw[k], ix,
                     Draw.baseline(pText, plotBottom + g.xAxisH
                             + g.legendH + g.readoutH / 2f));
         }
@@ -1175,7 +1322,7 @@ public class StatsView extends View {
         Draw.text(canvas, pText, colModel, ix,
                 Draw.baseline(pText, hy));
         float cx = ix + modelW;
-        String[] headers = tableHeaders();
+        String[] headers = tableHeadersCache;
         for (int c = 0; c < headers.length; c++) {
             Draw.textRight(canvas, pText, headers[c], cx + numW - cellPad,
                     Draw.baseline(pText, hy));
@@ -1187,17 +1334,8 @@ public class StatsView extends View {
         canvas.drawLine(ix, headerY + g.tableHeaderH, ix + iw,
                 headerY + g.tableHeaderH, pGrid);
 
-        // the speed join: model_raw ?? model (the web's speedBy map)
-        HashMap<String, StatsSnapshot.SpeedRow> speedBy =
-                new HashMap<String, StatsSnapshot.SpeedRow>();
-        for (StatsSnapshot.SpeedRow s : stats.speeds) {
-            String key = s.modelRaw != null && s.modelRaw.length() > 0
-                    ? s.modelRaw : s.model;
-            if (key != null) {
-                speedBy.put(key, s);
-            }
-        }
-
+        // the rows come from the rebuild() cache (the speed join, the
+        // cells and the model names are precomputed there — K9)
         pText.setTextSize(g.fTiny);
         float rowY = headerY + g.tableHeaderH;
         for (int r = 0; r < rows; r++) {
@@ -1205,22 +1343,10 @@ public class StatsView extends View {
             float cy = rowY + r * g.rowH + g.rowH / 2f;
             boolean inactive = !m.active;
             pText.setColor(inactive ? theme.textFaint : theme.text);
-            // the model cell: name + the inactive suffix, ellipsized
-            String name = m.model != null ? m.model : StatsMath.DASH;
-            if (inactive) {
-                name = name + " · " + strInactive;
-            }
-            Draw.text(canvas, pText, ellipsize(name, modelW - cellPad), ix,
+            Draw.text(canvas, pText, tableModelCells[r], ix,
                     Draw.baseline(pText, cy));
             cx = ix + modelW;
-            // the documented join: model_raw ?? model (the web's
-            // speedBy map — the by_model row and the speeds row share
-            // the journal key)
-            String joinKey = m.modelRaw != null && m.modelRaw.length() > 0
-                    ? m.modelRaw : m.model;
-            StatsSnapshot.SpeedRow sp = joinKey != null
-                    ? speedBy.get(joinKey) : null;
-            String[] cells = tableCells(m, sp);
+            String[] cells = tableCellsCache[r];
             for (int c = 0; c < cells.length; c++) {
                 Draw.textRight(canvas, pText, cells[c], cx + numW - cellPad,
                         Draw.baseline(pText, cy));
@@ -1229,6 +1355,9 @@ public class StatsView extends View {
         }
     }
 
+    /** The table header labels (the reused column appears with the
+     *  toggle — the web); called by {@link #buildTable()}, never from
+     *  the draw path. */
     private String[] tableHeaders() {
         return reusedOn
                 ? new String[]{colRequests, colFresh, colReused, colOutput,
@@ -1237,9 +1366,9 @@ public class StatsView extends View {
                         colGeneration, colSolo, colMulti, colApi, colLast};
     }
 
-    /** One table row's numeric cells (allocation per row per frame is
-     *  the table's cost; the rows are few — top-12 — and the strings
-     *  come from the cached formatters). */
+    /** One table row's numeric cells: built by {@link #buildTable()}
+     *  (the reused column appears with the toggle, the web), read-only
+     *  in the draw path. */
     private String[] tableCells(StatsSnapshot.ModelRow m,
                                 StatsSnapshot.SpeedRow sp) {
         String solo = sp != null && sp.tpsStream > 0
@@ -1264,8 +1393,8 @@ public class StatsView extends View {
     private void drawPrices(Canvas canvas) {
         pText.setTextSize(g.fTiny);
         pText.setColor(theme.textDim);
-        Draw.text(canvas, pText,
-                ellipsize(pricesText, getWidth() - 2f * g.pad), g.pad,
+        // the fitted string comes from the rebuild() cache (K9)
+        Draw.text(canvas, pText, pricesDrawText, g.pad,
                 Draw.baseline(pText, g.pricesY + g.priceH / 2f));
     }
 
@@ -1413,7 +1542,7 @@ public class StatsView extends View {
             return periodLabels[i];
         }
         if (i == 4 && drilled) {
-            return "\u2190 " + strBack;
+            return strBackChip;
         }
         return (drilled ? i - 1 : i) == 4 ? strCum : strReused;
     }
@@ -1424,7 +1553,7 @@ public class StatsView extends View {
         if (drilled) {
             return new String[]{periodLabels[0], periodLabels[1],
                     periodLabels[2], periodLabels[3],
-                    "\u2190 " + strBack, strCum, strReused};
+                    strBackChip, strCum, strReused};
         }
         return new String[]{periodLabels[0], periodLabels[1],
                 periodLabels[2], periodLabels[3], strCum, strReused};

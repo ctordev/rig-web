@@ -22,7 +22,9 @@ import android.graphics.RectF;
  */
 public final class Draw {
 
-    /** Stand-in for a missing sensor reading (NaN / null). */
+    /** Stand-in for a missing sensor reading (NaN / null). The ui-layer
+     *  twin of StatsMath.DASH (the net layer stays android-free for the
+     *  JVM tests, hence the duplication): change one, change the other. */
     public static final String DASH = "\u2014";
 
     private static final long[] POW10 = {
@@ -506,7 +508,11 @@ public final class Draw {
     // All formatters append into a caller-owned StringBuilder: no String is
     // created per frame. NaN/Infinity formats as DASH (never as zero).
 
-    /** Fixed-decimal formatting; NaN/Inf -> DASH. */
+    /** Fixed-decimal formatting; NaN/Inf -> DASH. The ui-layer twin of
+     *  StatsMath.fixed — the two live in different layers on purpose
+     *  (the net layer stays android-free for the JVM tests) and DIVERGE
+     *  on the boundary cases (-0, absurd magnitudes): change the
+     *  rounding here only after checking StatsMath.fixed there. */
     public static void fmtFixed(StringBuilder sb, double v, int decimals) {
         if (Double.isNaN(v) || Double.isInfinite(v)) {
             sb.append(DASH);

@@ -2,6 +2,8 @@ package org.rigweb.kiosk.ui;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -26,6 +28,11 @@ import android.graphics.Typeface;
  * <li>200x800 — the chip groups WRAP instead of clipping (every chip
  *     stays tappable), and 320x480 — the u floor (0.4).</li>
  * </ul>
+ *
+ * <p>Plus the value-label cache seam (K1/K6): the unconditional reset
+ * above the column threshold (a wider snapshot never inherits the
+ * previous window's labels) and the per-card unit formulas (counts /
+ * rubles / Wh, the web's per-chart fmt).
  */
 public class StatsViewTest {
 
@@ -318,5 +325,57 @@ public class StatsViewTest {
                                 <= grid[0] + EPS);
             }
         }
+    }
+
+    // ------------------------------------------------- value labels
+
+    /**
+     * The value-label cache below the threshold (K6): one row per card,
+     * each cell formatted with the card's own unit formula (the web's
+     * per-chart fmt) — usage counts with space separators, cost in
+     * rubles, energy Wh scaled to kWh. A zero sum carries no label.
+     */
+    @Test
+    public void valueLabelsFollowThePerCardFormula() {
+        double[][] totals = new double[3][3];
+        totals[0][0] = 1234;        // usage: the grouped count
+        totals[1][0] = 150;         // cost: whole rubles + the sign
+        totals[1][1] = 12.5;        // cost under 100: two decimals
+        totals[2][0] = 1500;        // energy: the kWh ladder
+        totals[2][2] = 5;           // energy: the Wh ladder
+        String[][] cache = StatsView.buildValueLabels(3, totals,
+                "Wh", "kWh");
+        assertNotNull(cache);
+        assertEquals(3, cache.length);
+        assertEquals(3, cache[0].length);
+        assertEquals("1 234", cache[0][0]);
+        assertNull(cache[0][1]);            // zero sum: no label
+        assertEquals("150 \u20bd", cache[1][0]);
+        assertEquals("12.50 \u20bd", cache[1][1]);
+        assertEquals("1.50 kWh", cache[2][0]);
+        assertNull(cache[2][1]);
+        assertEquals("5.0 Wh", cache[2][2]);
+    }
+
+    /**
+     * The K1 regression pin: above the threshold the cache is NULL —
+     * the reset is unconditional inside rebuild(), so a wider snapshot
+     * (a drill-down into a day: 24 hourly columns after a 7-column
+     * week) never draws the previous window's sums over its columns.
+     * The boundary itself keeps the labels; an empty bucket set stays
+     * valid.
+     */
+    @Test
+    public void valueLabelsResetAboveTheThreshold() {
+        assertNull(StatsView.buildValueLabels(15, new double[3][15],
+                "Wh", "kWh"));
+        assertNull(StatsView.buildValueLabels(24, new double[3][24],
+                "Wh", "kWh"));
+        String[][] at = StatsView.buildValueLabels(14,
+                new double[3][14], "Wh", "kWh");
+        assertNotNull(at);
+        assertEquals(14, at[0].length);
+        assertNotNull(StatsView.buildValueLabels(0, new double[3][0],
+                "Wh", "kWh"));
     }
 }

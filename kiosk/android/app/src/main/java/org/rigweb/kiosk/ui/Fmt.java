@@ -23,7 +23,9 @@ public final class Fmt {
 
     /** web fmtClock (format.ts): the local wall clock «HH:MM:SS» of an epoch
      *  second. Allocation is fine here: the snapshot path calls this only
-     *  when the boot stamp changes. */
+     *  when the boot stamp changes. Do not confuse with StatsMath.fmtClock
+     *  — the Stats screen's HH:MM in the RIG's zone (a different zone and
+     *  format; similar names, a known collision, not a mirror). */
     public static String fmtClockRu(double epochSec) {
         Calendar c = Calendar.getInstance();
         c.setTimeInMillis((long) (epochSec * 1000.0));
