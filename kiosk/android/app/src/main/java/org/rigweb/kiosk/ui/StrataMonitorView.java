@@ -367,9 +367,10 @@ public class StrataMonitorView extends View implements Chrome {
     // pinch zoom state (user feature 2026-12-27): zoom is the canvas
     // scale applied to the whole drawn content in onDraw; panX and
     // scrollY are the content-space offsets of the viewport top-left,
-    // both clamped by clampPan for the current zoom. At 1x the panX
-    // range collapses to [0, 0] (the content width equals the viewport
-    // width), so the fitted view behaves exactly like before.
+    // both clamped by ZoomMath.clampPan for the current zoom. At 1x
+    // the panX range collapses to [0, 0] (the content width equals
+    // the viewport width), so the fitted view behaves exactly like
+    // before.
     private float zoom = 1f;
     private float panX;
     /** A multi-finger episode owns the gesture (pinch scaling): the
@@ -382,13 +383,10 @@ public class StrataMonitorView extends View implements Chrome {
     private final DoubleTapDetector doubleTap;
     private final ScaleGestureDetector scaleDetector;
 
-    /** Pinch-zoom bounds (user feature 2026-12-27): 1x is the fitted
-     *  layout (no transform), 4x the ceiling where the smallest face
-     *  stays comfortably readable. Pinned by StrataMonitorViewZoomTest. */
-    static final float ZOOM_MIN = 1f;
-    static final float ZOOM_MAX = 4f;
     /** Double-tap window of the zoom reset: the same constant as the
-     *  dashboard quick panel (MonitorView), ViewConfiguration-style. */
+     *  dashboard quick panel (MonitorView), ViewConfiguration-style.
+     *  The zoom bounds themselves live in ZoomMath (shared with the
+     *  Stats screen since 2026-12-28). */
     private static final long DOUBLE_TAP_TIMEOUT_MS = 300L;
 
     // Chart glide ticker (web ticker.ts: the viewport edge rides WALL CLOCK,
@@ -890,7 +888,7 @@ public class StrataMonitorView extends View implements Chrome {
         viewH = h;
         // a resize while zoomed must not strand panX past the new bound
         // (the rotation contract: the zoom survives, the pan re-clamps)
-        panX = clampPan(panX, viewW, viewW, zoom);
+        panX = ZoomMath.clampPan(panX, viewW, viewW, zoom);
         float u = Math.min(w / 1024f, h / 600f);
         if (u < 0.4f) {
             u = 0.4f;
@@ -1634,17 +1632,20 @@ public class StrataMonitorView extends View implements Chrome {
      * pinch is down.
      */
     private void applyPinch(float factor, float focusX, float focusY) {
-        float target = clampZoom(zoom * factor);
+        float target = ZoomMath.clampZoom(zoom * factor);
         if (target == zoom) {
             return;     // at a bound: the spread/pinch changes nothing
         }
-        // focus compensation first (panForFocus), then the band clamp:
-        // the compensated pan may run past the bound at the new zoom
-        // (e.g. a focus near the edge while the content barely exceeds
-        // the viewport), and the clamp is the single source of truth
-        panX = clampPan(panForFocus(panX, zoom, target, focusX),
+        // focus compensation first (ZoomMath.panForFocus), then the
+        // band clamp: the compensated pan may run past the bound at
+        // the new zoom (e.g. a focus near the edge while the content
+        // barely exceeds the viewport), and the clamp is the single
+        // source of truth
+        panX = ZoomMath.clampPan(
+                ZoomMath.panForFocus(panX, zoom, target, focusX),
                 viewW, viewW, target);
-        scrollY = clampPan(panForFocus(scrollY, zoom, target, focusY),
+        scrollY = ZoomMath.clampPan(
+                ZoomMath.panForFocus(scrollY, zoom, target, focusY),
                 viewH, contentH, target);
         zoom = target;
         invalidate();
@@ -1658,61 +1659,13 @@ public class StrataMonitorView extends View implements Chrome {
      * a user who never zoomed.
      */
     private void resetZoom() {
-        if (zoom == ZOOM_MIN && panX == 0f) {
+        if (zoom == ZoomMath.ZOOM_MIN && panX == 0f) {
             return;
         }
-        zoom = ZOOM_MIN;
+        zoom = ZoomMath.ZOOM_MIN;
         panX = 0f;
         clampScroll();
         invalidate();
-    }
-
-    /**
-     * The zoom clamped into [ZOOM_MIN, ZOOM_MAX]; NaN collapses to the
-     * fitted 1x (the bound the whole view assumes). Pure math, pinned by
-     * StrataMonitorViewZoomTest — the same pattern as ScrollClamp.
-     */
-    static float clampZoom(float zoom) {
-        if (Float.isNaN(zoom)) {
-            return ZOOM_MIN;
-        }
-        return zoom < ZOOM_MIN ? ZOOM_MIN : (zoom > ZOOM_MAX ? ZOOM_MAX : zoom);
-    }
-
-    /**
-     * The pan that keeps the content point under {@code focus} (view px)
-     * fixed across a scale change. The transform is screen = (content -
-     * pan) * zoom, so the content point under the focus is
-     * c = focus / zoomFrom + pan; requiring c to map back to focus at
-     * zoomTo gives pan' = pan + focus * (1/zoomFrom - 1/zoomTo). A
-     * spread (zoomTo > zoomFrom) grows the pan toward the focus side.
-     * Both zooms clamp defensively, so the helper stays total.
-     */
-    static float panForFocus(float pan, float zoomFrom, float zoomTo,
-                             float focus) {
-        float z0 = clampZoom(zoomFrom);
-        float z1 = clampZoom(zoomTo);
-        return pan + focus * (1f / z0 - 1f / z1);
-    }
-
-    /**
-     * The pan clamped into [0, max(0, content - viewport / zoom)]: the
-     * visible band is viewport / zoom content px wide, so zooming in
-     * grows the range (a zoomed-in page pans further) — and at 1x an
-     * axis whose content fits the viewport collapses to [0, 0] (the
-     * fitted view cannot pan: the exact pre-zoom behaviour). Mirrors
-     * ScrollClamp.clamp's regimes; pinned by StrataMonitorViewZoomTest.
-     */
-    static float clampPan(float pan, float viewport, float content,
-                          float zoom) {
-        if (pan <= 0f) {
-            return 0f;
-        }
-        float max = content - viewport / clampZoom(zoom);
-        if (max < 0f) {
-            return 0f;
-        }
-        return pan < max ? pan : max;
     }
 
     // --------------------------------------------------------------- touch
@@ -1760,9 +1713,10 @@ public class StrataMonitorView extends View implements Chrome {
                 lastTouchX = e.getX();
                 lastTouchY = e.getY();
                 float inv = 1f / zoom;
-                float nextX = clampPan(panX + dx * inv, viewW, viewW, zoom);
-                float nextY = clampPan(scrollY + dy * inv, viewH, contentH,
-                        zoom);
+                float nextX = ZoomMath.clampPan(panX + dx * inv, viewW,
+                        viewW, zoom);
+                float nextY = ZoomMath.clampPan(scrollY + dy * inv, viewH,
+                        contentH, zoom);
                 if (nextX != panX || nextY != scrollY) {
                     // exact float compare is safe here: both sides are
                     // arithmetic of the same running value (wave E R7)
