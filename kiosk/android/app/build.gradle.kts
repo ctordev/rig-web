@@ -29,11 +29,12 @@ android {
         // exists on the device's API level). Version-specific behaviour
         // differences live in UiCompat only.
         targetSdk = 34
-        // 0.8.0: the Stats screen (usage journal aggregates, GET
-        // /api/stats) — versionCode 50, checked against the rig's
-        // release manifest (16/0.6.2) before the bump.
-        versionCode = 50
-        versionName = "0.8.0"
+        // 0.8.1: the cycle-3 audit fixes — the daemon control plane moved
+        // into the app-private files dir (C3-SEC1) — versionCode 51,
+        // checked against the rig's release manifest (16/0.6.2) before
+        // the bump.
+        versionCode = 51
+        versionName = "0.8.1"
     }
 
     signingConfigs {
