@@ -29,12 +29,12 @@ android {
         // exists on the device's API level). Version-specific behaviour
         // differences live in UiCompat only.
         targetSdk = 34
-        // 0.8.2: the update hand-off gate (C3-K4) and the compact
-        // stats numbers with the measured axis gutter — versionCode 52,
-        // checked against the rig's release manifest (51/0.8.1) before
-        // the bump.
-        versionCode = 52
-        versionName = "0.8.2"
+        // 0.8.3: the stats screen pinch zoom (user feature 2026-12-28,
+        // the Strata page's gesture on the stats screen) —
+        // versionCode 53, checked against the rig's release manifest
+        // (52/0.8.2) before the bump.
+        versionCode = 53
+        versionName = "0.8.3"
     }
 
     signingConfigs {
