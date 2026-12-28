@@ -1090,7 +1090,11 @@ public class ModelsActivity extends Activity {
     private void showConfirm(String title, String message,
                              CharSequence positive, int tone,
                              final Runnable onConfirm) {
-        activeDialog = ThemedDialogs.confirm(this, theme, uRow, title,
+        // K35: the dialog unit must be the density-aware ThemedDialogs.unit,
+        // not the activity's pixel-based row scale (uRow) — SP text and DP
+        // widths would otherwise inflate with density on high-res phones.
+        activeDialog = ThemedDialogs.confirm(this, theme,
+                ThemedDialogs.unit(this), title,
                 message, getString(R.string.models_cancel), positive, tone,
                 new ThemedDialogs.OnConfirm() {
                     @Override

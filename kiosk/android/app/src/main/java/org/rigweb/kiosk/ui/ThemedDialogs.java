@@ -41,12 +41,26 @@ public final class ThemedDialogs {
     /**
      * Resolution unit for programmatic sizing, the same clamp the canvas
      * screens use (REQUIREMENTS 1.5): u = min(w/1024, h/600) in [0.9, 2.4].
+     * K35: measured in dp, not raw pixels. The 1024x600 reference grid is
+     * the SM-T210 at density 1.0 where px == dp; on any other density the
+     * old pixel formula inflated u (a high-res phone in landscape hits the
+     * 2.4 clamp), and because dialog text is SP and widths are DP — both
+     * already density-scaled — the compounding made the panel physically
+     * huge and overflowed the screen (Redmi Note 14 landscape). w/density
+     * IS the dpi-aware px-to-dp conversion (density = dpi/160), so the
+     * physical size stays constant across densities.
      */
     public static float unit(Activity a) {
         android.view.Display display =
                 a.getWindowManager().getDefaultDisplay();
-        float u = Math.min(display.getWidth() / 1024f,
-                display.getHeight() / 600f);
+        float density = a.getResources().getDisplayMetrics().density;
+        return unitFor(display.getWidth(), display.getHeight(), density);
+    }
+
+    /** Pure core of {@link #unit} — see there for the K35 rationale. */
+    static float unitFor(int widthPx, int heightPx, float density) {
+        float u = Math.min(widthPx / density / 1024f,
+                           heightPx / density / 600f);
         if (u < 0.9f) {
             u = 0.9f;
         } else if (u > 2.4f) {
