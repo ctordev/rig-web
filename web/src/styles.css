@@ -3998,6 +3998,76 @@ select.field {
   white-space: pre;
 }
 
+/* «Киоск (APK)» block: the state chip row, the version/link fact rows and
+   the download QR (the QR column reuses the .access-qr classes — the white
+   QR card is view-independent, the same code a phone expects) */
+.settings-kiosk {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-kiosk-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* the refresh button keeps the card-right rhythm of the other toolbars */
+.settings-kiosk-refresh {
+  margin-left: auto;
+}
+
+/* a failed refresh after a successful load: inline muted text, not the
+   raised div.hint surface (the same split as .settings-help) */
+.settings-kiosk-stale {
+  color: var(--text-faint);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.settings-kiosk-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-kiosk-fact {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.settings-kiosk-factlabel {
+  flex: none;
+  min-width: 130px;
+  color: var(--text-dim);
+}
+
+/* the URL wraps instead of widening the card on narrow screens */
+.settings-kiosk-url {
+  overflow-wrap: anywhere;
+}
+
+.settings-kiosk-copyfail {
+  color: var(--err-text);
+}
+
+/* a little air between the fact rows and the QR column */
+.settings-kiosk-qrrow {
+  margin-top: 4px;
+}
+
+/* the title row above the second QR (the «Через хаб» leg) */
+.settings-kiosk-qrtitle {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
 .settings-valcell {
   min-width: 0;
 }

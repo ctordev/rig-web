@@ -23,8 +23,10 @@ pub struct Entry {
     pub method: &'static str,
     /// A path pattern; `{id}` stands for exactly ONE non-empty segment.
     pub pattern: &'static str,
-    /// `false` — the entry is served without the relay token (the
-    /// provisioning code in the request body IS the credential).
+    /// `false` — the entry is served without the relay token: provisioning
+    /// (the code in the request body IS the credential) and the release APK
+    /// (a deliberately public artifact — the rig serves the same GET openly
+    /// on the LAN, so the missing token leaks nothing).
     pub token_required: bool,
 }
 
@@ -40,6 +42,11 @@ pub const ENTRIES: &[Entry] = &[
     Entry { method: "POST", pattern: "/api/power",             token_required: true },
     Entry { method: "POST", pattern: "/api/auth/login",        token_required: true },
     Entry { method: "POST", pattern: "/api/auth/provision",    token_required: false },
+    // the release APK through the hub (user decision 2026-12-28: «гнать
+    // через хаб»): a phone on any network downloads the staged kiosk APK
+    // without adb and without a relay token. The response cap (8 MB by
+    // default) bounds what flows; the current APK is ~1.2 MB.
+    Entry { method: "GET",  pattern: "/api/kiosk/apk",          token_required: false },
 ];
 
 /// Local endpoints: served by the hub itself, never relayed, never need the
@@ -366,7 +373,6 @@ mod tests {
     fn excluded_paths_are_404() {
         // deliberately excluded from the whitelist (plan D3)
         for path in [
-            "/api/kiosk/apk",
             "/api/kiosk/version",
             "/api/state",
             "/ws/log",
@@ -379,6 +385,26 @@ mod tests {
                 "{path} must not be relayed"
             );
         }
+    }
+
+    #[test]
+    fn apk_is_relaid_without_a_token() {
+        // the phone has no relay token and cannot send one: the APK entry
+        // must classify as relay-no-token (user decision 2026-12-28), while
+        // the version manifest stays 404 (the install does not need it —
+        // keeping it off the whitelist shrinks the exposed surface)
+        assert_eq!(
+            classify("GET", "/api/kiosk/apk"),
+            Decision::RelayNoToken {
+                normalized: "/api/kiosk/apk".to_string()
+            }
+        );
+        assert_eq!(classify("GET", "/api/kiosk/version"), Decision::NotFound);
+        // POST is not the download method
+        assert_eq!(
+            classify("POST", "/api/kiosk/apk"),
+            Decision::NotFound
+        );
     }
 
     #[test]

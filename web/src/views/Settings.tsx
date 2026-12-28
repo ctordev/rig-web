@@ -15,22 +15,25 @@
 // the client-side content-width presets — the global default plus optional
 // per-tab overrides (widthPrefs.ts), applied immediately — not part of the
 // server section.
-// Every block of the tab — «Интерфейс», «Доступ», «Хаб (релей)» and each
-// category card — is a collapsible spoiler (SettingsBlock below,
-// sectionPrefs.ts): default collapsed, the open/closed choice persists in
-// localStorage. A collapsed header keeps the changes visible: a category
-// carries its unsaved-edits counter, «Интерфейс» the active global width
-// preset, «Хаб (релей)» the relay state badge; an open header is exactly
-// the plain card head of before. «Доступ» (AccessCard) sits right after
-// «Интерфейс»: the whole block — header included — renders only where
-// authorization is enabled, the same gate the card carries internally.
+// Every block of the tab — «Интерфейс», «Доступ», «Хаб (релей)», «Киоск
+// (APK)» and each category card — is a collapsible spoiler (SettingsBlock
+// below, sectionPrefs.ts): default collapsed, the open/closed choice
+// persists in localStorage. A collapsed header keeps the changes visible: a
+// category carries its unsaved-edits counter, «Интерфейс» the active global
+// width preset, «Хаб (релей)» the relay state badge, «Киоск (APK)» the
+// staged release version; an open header is exactly the plain card head of
+// before. «Доступ» (AccessCard) sits right after «Интерфейс»: the whole
+// block — header included — renders only where authorization is enabled,
+// the same gate the card carries internally.
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   errorText,
+  fetchKioskVersion,
   fetchRelayStatus,
   fetchSettings,
   saveSettings,
+  type KioskRelease,
   type RelayStatus,
   type SettingsItem,
   type SettingsSaveResponse,
@@ -43,6 +46,8 @@ import { useGuardedFetch } from "../components/useGuardedFetch";
 import { t, tPlural, useLang } from "../i18n";
 import { HubSection } from "./HubSection";
 import { hubView } from "./hubStatus";
+import { KioskSection } from "./KioskSection";
+import { releaseView } from "./kioskRelease";
 import {
   collectChanges,
   groupSettings,
@@ -55,6 +60,7 @@ import {
   HUB_SECTION_ID,
   IFACE_SECTION_ID,
   isSectionOpen,
+  KIOSK_SECTION_ID,
   loadSections,
   saveSection,
   type SectionState,
@@ -359,6 +365,12 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
   const [relay, setRelay] = useState<RelayStatus | null>(null);
   const [relayErr, setRelayErr] = useState<string | null>(null);
   const [relayBusy, setRelayBusy] = useState(false);
+  // the «Киоск (APK)» block: the staged release manifest is its own fetch,
+  // same degradation as the relay status above (a failed refresh keeps the
+  // last known manifest; kioskRelease.ts decides what the block shows)
+  const [kioskRelease, setKioskRelease] = useState<KioskRelease | null>(null);
+  const [kioskErr, setKioskErr] = useState<string | null>(null);
+  const [kioskBusy, setKioskBusy] = useState(false);
   // the «Доступ» block follows «Интерфейс» and renders only where
   // authorization is enabled. The gate reads the same shared status store
   // AccessCard itself watches (authStatus.ts), so both see one answer; the
@@ -424,6 +436,29 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
     void loadRelay();
   }, [loadRelay]);
 
+  // skipIfBusy: the refresh button may be pressed while a fetch is in
+  // flight — the second press is dropped instead of overlapping two runs
+  const { load: loadKiosk } = useGuardedFetch(
+    async (signal, isCurrent) => {
+      setKioskBusy(true);
+      try {
+        const r = await fetchKioskVersion({ signal });
+        if (!isCurrent()) return;
+        setKioskRelease(r);
+        setKioskErr(null);
+      } catch (e) {
+        if (isCurrent()) setKioskErr(errorText(e));
+      } finally {
+        setKioskBusy(false);
+      }
+    },
+    { skipIfBusy: true },
+  );
+
+  useEffect(() => {
+    void loadKiosk();
+  }, [loadKiosk]);
+
   const groups = useMemo(() => (items === null ? [] : groupSettings(items)), [items]);
 
   const changes = useMemo(() => (items === null ? {} : collectChanges(items, drafts)), [items, drafts]);
@@ -460,6 +495,10 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
   // the «Хаб» state chip: computed once so the collapsed header note and
   // the body never disagree (both render the same Badge from hubView)
   const hub = hubView(relay, relayErr);
+
+  // the «Киоск» badge: same one-computation rule as the «Хаб» one — the
+  // collapsed header note and the body render the same releaseView result
+  const kiosk = releaseView(kioskRelease, kioskErr);
 
   const setDraft = useCallback((key: string, value: string) => {
     setToast(null);
@@ -591,6 +630,29 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
           loadErr={relayErr}
           busy={relayBusy}
           onRefresh={() => void loadRelay()}
+        />
+      </SettingsBlock>
+      {/* «Киоск (APK)»: the staged release, its download link and QR — the
+          no-adb install path for a new device. Always rendered (the release
+          state is not an auth feature); the collapsed header carries the
+          staged version, so the install path stays visible while closed */}
+      <SettingsBlock
+        id={KIOSK_SECTION_ID}
+        title={t("settings.kioskSection")}
+        open={isSectionOpen(sections, KIOSK_SECTION_ID)}
+        onToggle={(open) => toggleSection(KIOSK_SECTION_ID, open)}
+        note={
+          <Badge tone={kiosk.tone}>
+            {kiosk.text ?? t(kiosk.labelKey ?? "common.loading")}
+          </Badge>
+        }
+      >
+        <KioskSection
+          release={kioskRelease}
+          loadErr={kioskErr}
+          busy={kioskBusy}
+          onRefresh={() => void loadKiosk()}
+          hubPublicUrl={relay?.public_url ?? null}
         />
       </SettingsBlock>
       {loadErr !== null && (

@@ -42,39 +42,12 @@ import { t, useLang } from "../i18n";
 import { Badge, EmptyState, useDialog, type BadgeTone } from "./ui";
 import { useArmConfirm } from "./useArmConfirm";
 import { useGuardedFetch } from "./useGuardedFetch";
+import { copyText } from "./clipboard";
 
 // the provisioning QR pixel size shared by ALL the QRs (creation panel +
 // reveal dialog × LAN + hub); styles.css caps the display size at the
 // container width, so narrow screens never overflow
 const QR_PX = 800;
-
-// clipboard write with the legacy fallback: the async clipboard API needs a
-// secure context (https or localhost), and the rig serves plain http on the
-// LAN before TLS is switched on
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    /* fall through to the legacy path */
-  }
-  try {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.setAttribute("readonly", "");
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(ta);
-    return ok;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * One QR data URL per target: the shared QRCode.toDataURL options, a

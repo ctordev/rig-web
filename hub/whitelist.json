@@ -8,7 +8,8 @@
     {"method": "POST", "path": "/api/models/{id}/stop",  "token": true},
     {"method": "POST", "path": "/api/power",             "token": true},
     {"method": "POST", "path": "/api/auth/login",        "token": true},
-    {"method": "POST", "path": "/api/auth/provision",    "token": false}
+    {"method": "POST", "path": "/api/auth/provision",    "token": false},
+    {"method": "GET",  "path": "/api/kiosk/apk",          "token": false}
   ],
   "local": [
     {"method": "GET", "path": "/healthz"},
@@ -29,7 +30,7 @@
     {"method": "GET",  "path": "/api/kiosk/%2e%2e/state", "expect": "404"},
     {"method": "GET",  "path": "/api/kiosk/state;x=1",    "expect": "404"},
     {"method": "GET",  "path": "/API/KIOSK/STATE",        "expect": "404"},
-    {"method": "GET",  "path": "/api/kiosk/apk",          "expect": "404"},
+    {"method": "GET",  "path": "/api/kiosk/apk",          "expect": "relay-no-token"},
     {"method": "GET",  "path": "/api/kiosk/version",      "expect": "404"},
     {"method": "GET",  "path": "/api/state",              "expect": "404"},
     {"method": "GET",  "path": "/ws/log",                 "expect": "404"},

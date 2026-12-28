@@ -48,7 +48,6 @@ async fn non_whitelisted_paths_are_404_without_a_token() {
     let port = spawn_hub(test_config(0), lim(500, 5000, 1000, 5000, 8)).await;
     for path in [
         "/api/state",
-        "/api/kiosk/apk",
         "/api/kiosk/version",
         "/ws/log",
         "/API/KIOSK/STATE",
@@ -115,6 +114,46 @@ async fn provisioning_is_exempt_from_the_token() {
     // the other whitelisted paths still require the token
     let resp = common::kiosk_request(port, "POST", "/api/power", None, &[], &[]).await;
     assert_eq!(resp.status, 401);
+}
+
+#[tokio::test]
+async fn apk_is_relaid_without_a_token() {
+    // the release APK download carries NO relay token (user decision
+    // 2026-12-28: a phone on any network installs the kiosk without adb):
+    // with the tunnel down the request must reach the dispatch (503 "rig
+    // offline"), never 401 (token gate) and never 404 (whitelist)
+    let port = spawn_hub(test_config(0), lim(500, 5000, 1000, 5000, 8)).await;
+    let resp = common::kiosk_request(port, "GET", "/api/kiosk/apk", None, &[], &[]).await;
+    assert_eq!(resp.status, 503, "body: {}", resp.body_str());
+    assert_eq!(resp.body_str(), r#"{"ok": false, "error": "rig offline"}"#);
+
+    // and with a connected fake rig the body streams straight back: the
+    // normalized path arrives at the rig, the rig's bytes reach the phone
+    let mut rig = FakeRig::connect(port, TUNNEL_TOKEN).await;
+    let kiosk = tokio::spawn(async move {
+        common::kiosk_request(port, "GET", "/api/kiosk/apk", None, &[], &[]).await
+    });
+    let frame = rig.recv_frame().await;
+    let req = match frame {
+        Frame::Req(req) => req,
+        other => panic!("expected a req frame, got {other:?}"),
+    };
+    assert_eq!(req.method, "GET");
+    assert_eq!(req.path, "/api/kiosk/apk");
+    let body = b"PK-fake-apk-bytes".to_vec();
+    rig.send_res(
+        &req.id,
+        200,
+        vec![(
+            "content-type".to_string(),
+            "application/vnd.android.package-archive".to_string(),
+        )],
+        &body,
+    )
+    .await;
+    let resp = kiosk.await.unwrap();
+    assert_eq!(resp.status, 200, "body: {}", resp.body_str());
+    assert_eq!(resp.body, body);
 }
 
 #[tokio::test]

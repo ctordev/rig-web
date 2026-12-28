@@ -86,6 +86,11 @@ ENTRIES = (
     ("POST", "/api/power", True),
     ("POST", "/api/auth/login", True),
     ("POST", "/api/auth/provision", False),
+    # the release APK through the hub (user decision 2026-12-28): a phone
+    # on any network downloads the staged kiosk APK without adb and without
+    # a relay token — the artifact is public by design (the rig serves the
+    # same GET openly on the LAN), the response cap bounds what flows.
+    ("GET", "/api/kiosk/apk", False),
 )
 
 # The hub's refusals keep the reconnect backoff growing: 4400 protocol

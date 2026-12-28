@@ -14,7 +14,7 @@ after(() => {
   delete globalThis.localStorage;
 });
 
-const { IFACE_SECTION_ID, HUB_SECTION_ID, loadSections, saveSection, isSectionOpen } = mod;
+const { IFACE_SECTION_ID, HUB_SECTION_ID, KIOSK_SECTION_ID, loadSections, saveSection, isSectionOpen } = mod;
 
 // a localStorage stub over a plain Map; `broken` makes the accessors throw
 // (private windows, blocked site data — the module must absorb that)
@@ -50,8 +50,12 @@ test("the default state is all collapsed: absent storage reads empty", () => {
   // 2026-12-28: no default-open exceptions) — its collapsed header carries
   // the relay state badge instead
   assert.equal(isSectionOpen(loadSections(), HUB_SECTION_ID), false);
+  // the «Киоск (APK)» block too (the 2026-12-28 user decision: collapsed
+  // by default) — its collapsed header carries the staged version badge
+  assert.equal(isSectionOpen(loadSections(), KIOSK_SECTION_ID), false);
   assert.equal(IFACE_SECTION_ID, "iface");
   assert.equal(HUB_SECTION_ID, "hub");
+  assert.equal(KIOSK_SECTION_ID, "kiosk");
 });
 
 // ---------------------------------------------------------------------------
@@ -144,6 +148,13 @@ test("saveSection merge-writes and round-trips through the flat document", () =>
     { iface: false, engine: true, hub: true },
   );
   assert.deepEqual(loadSections(), { iface: false, engine: true, hub: true });
+  // the «Киоск (APK)» id behaves like any other block id
+  assert.deepEqual(saveSection(KIOSK_SECTION_ID, true), {
+    iface: false,
+    engine: true,
+    hub: true,
+    kiosk: true,
+  });
 });
 
 test("saveSection sanitizes: garbage never accumulates in the document", () => {
