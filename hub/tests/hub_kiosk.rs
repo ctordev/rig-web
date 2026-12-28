@@ -48,7 +48,6 @@ async fn non_whitelisted_paths_are_404_without_a_token() {
     let port = spawn_hub(test_config(0), lim(500, 5000, 1000, 5000, 8)).await;
     for path in [
         "/api/state",
-        "/api/kiosk/version",
         "/ws/log",
         "/API/KIOSK/STATE",
         "/api/kiosk/state;x=1",

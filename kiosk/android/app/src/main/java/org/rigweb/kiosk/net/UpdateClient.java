@@ -608,13 +608,11 @@ public final class UpdateClient {
         if (relayHeader != null) {
             // The hub leg carries the same relay header as RigClient
             // (plan 2026-12-27, rig-web relay via the hub section 8.2).
-            // Self-update stays a LAN operation though: the hub whitelist
-            // deliberately excludes /api/kiosk/version and
-            // /api/kiosk/apk, so through the hub these requests answer
-            // 404 — fetchVersion returns Release(0, "") and the settings
-            // update row shows STATE_FAIL. Cosmetic by design: the check
-            // runs every CHECK_INTERVAL_MS (10 min), the request never
-            // reaches the rig and there is no log noise.
+            // Self-update works through the hub since 2026-12-28 (user
+            // decision, second round): the hub whitelist carries
+            // /api/kiosk/version and /api/kiosk/apk without a relay
+            // token, so a hub-mode kiosk checks and downloads updates
+            // from any network.
             c.setRequestProperty("X-Rigweb-Relay", relayHeader);
         }
         return c;

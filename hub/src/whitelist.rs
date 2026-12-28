@@ -47,6 +47,12 @@ pub const ENTRIES: &[Entry] = &[
     // without adb and without a relay token. The response cap (8 MB by
     // default) bounds what flows; the current APK is ~1.2 MB.
     Entry { method: "GET",  pattern: "/api/kiosk/apk",          token_required: false },
+    // the self-update manifest through the hub (user decision
+    // 2026-12-28, second round): a hub-mode kiosk polls the version at
+    // the hub origin — without this row the update check answers 404
+    // through the hub and only works on the LAN. The manifest is public
+    // information (the rig serves the same GET openly), no token.
+    Entry { method: "GET",  pattern: "/api/kiosk/version",       token_required: false },
 ];
 
 /// Local endpoints: served by the hub itself, never relayed, never need the
@@ -373,7 +379,6 @@ mod tests {
     fn excluded_paths_are_404() {
         // deliberately excluded from the whitelist (plan D3)
         for path in [
-            "/api/kiosk/version",
             "/api/state",
             "/ws/log",
             "/api/tls/ca",
@@ -390,16 +395,22 @@ mod tests {
     #[test]
     fn apk_is_relaid_without_a_token() {
         // the phone has no relay token and cannot send one: the APK entry
-        // must classify as relay-no-token (user decision 2026-12-28), while
-        // the version manifest stays 404 (the install does not need it —
-        // keeping it off the whitelist shrinks the exposed surface)
+        // must classify as relay-no-token (user decision 2026-12-28); the
+        // version manifest rides along (user decision 2026-12-28, second
+        // round) — without it a hub-mode kiosk's update check would
+        // answer 404 through the hub
         assert_eq!(
             classify("GET", "/api/kiosk/apk"),
             Decision::RelayNoToken {
                 normalized: "/api/kiosk/apk".to_string()
             }
         );
-        assert_eq!(classify("GET", "/api/kiosk/version"), Decision::NotFound);
+        assert_eq!(
+            classify("GET", "/api/kiosk/version"),
+            Decision::RelayNoToken {
+                normalized: "/api/kiosk/version".to_string()
+            }
+        );
         // POST is not the download method
         assert_eq!(
             classify("POST", "/api/kiosk/apk"),

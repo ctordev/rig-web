@@ -212,7 +212,7 @@ class WhitelistParityTests(unittest.TestCase):
         cls.fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
 
     def test_fixture_shape(self):
-        self.assertEqual(len(self.fixture["entries"]), 10)
+        self.assertEqual(len(self.fixture["entries"]), 11)
         self.assertEqual(len(self.fixture["local"]), 2)
         self.assertEqual(len(self.fixture["vectors"]), 22)
 
@@ -242,7 +242,7 @@ class WhitelistParityTests(unittest.TestCase):
                     self.assertIsNone(decision, vector)
 
     def test_excluded_paths_are_404(self):
-        for path in ("/api/kiosk/version", "/api/state",
+        for path in ("/api/state",
                      "/ws/log", "/api/tls/ca", "/api/settings",
                      "/healthz", "/ca"):
             with self.subTest(path=path):
@@ -252,13 +252,18 @@ class WhitelistParityTests(unittest.TestCase):
         # the phone downloads the release APK through the hub with no relay
         # token (user decision 2026-12-28): the rig-side mirror must accept
         # it without a token, exactly like provisioning; the version
-        # manifest stays off the table
+        # manifest rides along (second round, same decision) — without it
+        # a hub-mode kiosk's update check would answer 404 through the hub
         decision = relay.classify("GET", "/api/kiosk/apk")
         self.assertIsNotNone(decision)
         normalized, token_required = decision
         self.assertEqual(normalized, "/api/kiosk/apk")
         self.assertFalse(token_required)
         self.assertIsNone(relay.classify("POST", "/api/kiosk/apk"))
+        version = relay.classify("GET", "/api/kiosk/version")
+        self.assertIsNotNone(version)
+        self.assertEqual(version[0], "/api/kiosk/version")
+        self.assertFalse(version[1])
 
     def test_method_must_match_exactly(self):
         # /api/models/x/start — POST only, a GET is a 404 (not a 405)

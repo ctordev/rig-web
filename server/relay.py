@@ -91,6 +91,12 @@ ENTRIES = (
     # a relay token — the artifact is public by design (the rig serves the
     # same GET openly on the LAN), the response cap bounds what flows.
     ("GET", "/api/kiosk/apk", False),
+    # the self-update manifest through the hub (user decision 2026-12-28,
+    # second round): a hub-mode kiosk polls the version at the hub origin —
+    # without it the update check answers 404 through the hub and only
+    # works on the LAN. Public information, no token (mirror of the hub
+    # table above).
+    ("GET", "/api/kiosk/version", False),
 )
 
 # The hub's refusals keep the reconnect backoff growing: 4400 protocol
