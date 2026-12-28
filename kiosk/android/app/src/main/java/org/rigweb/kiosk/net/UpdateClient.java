@@ -52,11 +52,16 @@ import javax.net.ssl.SSLSocketFactory;
  * 26+ gates that behind the one-time "install unknown apps" grant,
  * which the app requests via the settings screen when missing.
  *
- * The check runs only while the tablet is a kiosk (dev/emulator instances
- * stay silent so they never pull APK traffic against a production rig),
- * once at process start and then every {@link #CHECK_INTERVAL_MS}: one
- * interval on every device, aligned to the last check so a resume never
- * pulls an early one (user decision 2026-12-23). The staged file is
+ * The check runs on every device that has a rig or hub origin configured,
+ * kiosk mode or plain app mode alike: the fleet includes standalone-app
+ * phones that must receive releases through the hub. The kiosk-only gate
+ * predates those phones and silently starved them of updates (user report
+ * 2026-12-28); dev instances simply point at their own test origin, and
+ * a check against an origin that serves no manifest answers 0 and stays
+ * silent on ticks. The check runs once at process start and then every
+ * {@link #CHECK_INTERVAL_MS}: one interval on every device, aligned to
+ * the last check so a resume never pulls an early one (user decision
+ * 2026-12-23). The staged file is
  * written under a temporary name and renamed into place, so the daemon
  * only ever sees a complete APK. While the staged file waits for the
  * daemon, the check skips the re-download: a sidecar beside it carries
@@ -200,13 +205,6 @@ public final class UpdateClient {
         if (checking) {
             if (manual) {
                 notifyState(STATE_CHECKING, availName);
-            }
-            return;
-        }
-        // Kiosk tablets only (see the class docstring).
-        if (!Prefs.kioskActive(ctx)) {
-            if (manual) {
-                notifyState(STATE_FAIL, null);
             }
             return;
         }

@@ -156,7 +156,7 @@
     <string name="settings_kiosk_enable">Включить киоск-режим</string>
     <string name="settings_kiosk_exit">Выйти из киоск-режима</string>
     <string name="settings_kiosk_confirm_enable_title">Включить киоск-режим?</string>
-    <string name="settings_kiosk_confirm_enable_message">Приложение включит киоск-режим: затемнение экрана при обрыве связи и автообновление с рига. С правами root (через su) приложение развернёт системные скрипты киоска в /system/etc/init.d и запустит их демон. Отметка хранится на устройстве.</string>
+    <string name="settings_kiosk_confirm_enable_message">Приложение включит киоск-режим: затемнение экрана при обрыве связи. С правами root (через su) приложение развернёт системные скрипты киоска в /system/etc/init.d и запустит их демон. Отметка хранится на устройстве.</string>
     <string name="settings_kiosk_confirm_enable_ok">Включить</string>
     <string name="settings_kiosk_enabled">Киоск-режим включён</string>
     <string name="settings_kiosk_scripts_ok">Системные скрипты киоска установлены</string>
@@ -164,7 +164,7 @@
     <string name="settings_kiosk_scripts_updated">Системные скрипты киоска обновлены</string>
     <string name="settings_kiosk_scripts_ensure_failed">Системные скрипты киоска не обновлены: нужен root или доступ su запрещён</string>
     <string name="settings_kiosk_confirm_exit_title">Выйти из киоск-режима?</string>
-    <string name="settings_kiosk_confirm_exit_message">Приложение выключит киоск-режим: затемнение и автообновление работать не будут.\n\nНа системном уровне приложение запишет одноразовый файл-запрос в свой приватный каталог: root-демон планшета вернёт системный лаунчер на место (включит его и снова назначит HOME) и удалит файл.</string>
+    <string name="settings_kiosk_confirm_exit_message">Приложение выключит киоск-режим: затемнение работать не будет.\n\nНа системном уровне приложение запишет одноразовый файл-запрос в свой приватный каталог: root-демон планшета вернёт системный лаунчер на место (включит его и снова назначит HOME) и удалит файл.</string>
     <string name="settings_kiosk_confirm_exit_ok">Выйти</string>
     <string name="settings_kiosk_exit_manual">На этом устройстве демона нет — оно не переведено в киоск-режим. Отметка выключится, но системный лаунчер верните вручную: на компьютере выполните\n\nadb shell su -c "pm enable %1$s"\n\nзатем нажмите Home и выберите системный лаунчер по умолчанию.</string>
     <string name="settings_kiosk_exit_manual_generic">На этом устройстве демона нет — оно не переведено в киоск-режим. Отметка выключится, но системный лаунчер верните вручную: включите его через adb (pm enable) и снова назначьте HOME.</string>
