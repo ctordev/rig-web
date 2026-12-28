@@ -289,6 +289,52 @@ public class StatsViewTest {
         assertTrue(g.contentH <= 2000f);
     }
 
+    // ------------------------------------------------------ pinch zoom
+
+    /**
+     * The zoom-aware scroll band (user feature 2026-12-28: «зум
+     * свайпом как на странице страта»): at 1x it reduces to the
+     * layout's scrollMax (the exact pre-zoom clamp); zooming in grows
+     * the band because the visible slice is viewport / zoom content
+     * px. Out-of-range and NaN zooms clamp defensively (the ZoomMath
+     * regime).
+     */
+    @Test
+    public void scrollBandMaxRidesTheZoom() {
+        // the tablet reference grid: contentH 951, viewH 600
+        assertEquals(351f, StatsView.scrollBandMax(951f, 600f, 1f), EPS);
+        // 2x: the band is 300 content px -> range 651; 4x: 150 -> 801
+        assertEquals(651f, StatsView.scrollBandMax(951f, 600f, 2f), EPS);
+        assertEquals(801f, StatsView.scrollBandMax(951f, 600f, 4f), EPS);
+        // content shorter than the viewport: nothing to scroll at 1x,
+        // until the zoomed band drops below the content (600/4 = 150)
+        assertEquals(0f, StatsView.scrollBandMax(300f, 600f, 1f), EPS);
+        assertEquals(150f, StatsView.scrollBandMax(300f, 600f, 4f), EPS);
+        // defensive clamps: sub-1x and NaN collapse to the 1x band,
+        // above the ceiling the 4x band
+        assertEquals(351f, StatsView.scrollBandMax(951f, 600f, 0.2f), EPS);
+        assertEquals(351f,
+                StatsView.scrollBandMax(951f, 600f, Float.NaN), EPS);
+        assertEquals(801f, StatsView.scrollBandMax(951f, 600f, 9f), EPS);
+    }
+
+    /** The 1x parity pin: the runtime band equals the layout's
+     *  scrollMax on every grid — the pre-zoom scroll, exactly. */
+    @Test
+    public void scrollBandAtOneXRidesTheLayoutScrollMax() {
+        int[][] grids = {{1024, 600}, {720, 1280}, {320, 480},
+                {2560, 1600}, {1440, 720}};
+        for (int[] grid : grids) {
+            String tag = grid[0] + "x" + grid[1];
+            StatsView.Geom g = StatsView.layout(grid[0], grid[1],
+                    new StatsView.Geom(), 12, new WidthPaint(), CHIPS,
+                    false);
+            assertEquals(tag, g.scrollMax,
+                    StatsView.scrollBandMax(g.contentH, grid[1], 1f),
+                    EPS);
+        }
+    }
+
     // --------------------------------------------------- stack invariants
 
     /** The structural invariants on every grid: cards stacked without
