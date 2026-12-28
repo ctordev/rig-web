@@ -2,6 +2,7 @@ package org.rigweb.kiosk.net;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -293,6 +294,9 @@ public class StatsMathTest {
                 StatsMath.fmtWh(5, "Вт·ч", "кВт·ч"));
         assertEquals("50 Вт·ч",
                 StatsMath.fmtWh(50, "Вт·ч", "кВт·ч"));
+        // above 1000 kWh the value shortens through the compact ladder
+        assertEquals("1.5к кВт·ч",
+                StatsMath.fmtWh(1_500_000, "Вт·ч", "кВт·ч"));
         // non-positive reads DASH (the web hides a zero reading)
         assertEquals(StatsMath.DASH,
                 StatsMath.fmtWh(0, "Вт·ч", "кВт·ч"));
@@ -306,8 +310,32 @@ public class StatsMathTest {
     public void whPartsSplit() {
         assertArrayEquals(new String[]{"1.50", "кВт·ч"},
                 StatsMath.whParts(1500, "Вт·ч", "кВт·ч"));
+        // above 1000 kWh the value shortens (user decision 2026-12-28)
+        assertArrayEquals(new String[]{"1.5к", "кВт·ч"},
+                StatsMath.whParts(1_500_000, "Вт·ч", "кВт·ч"));
         assertArrayEquals(new String[]{StatsMath.DASH, ""},
                 StatsMath.whParts(0, "Вт·ч", "кВт·ч"));
+    }
+
+    /** The compact ladder (user decision 2026-12-28): к/М/Г above
+     *  1000, null below, DASH on non-finite, rounding cascades. */
+    @Test
+    public void compactLadder() {
+        assertNull(StatsMath.compact(999));
+        assertNull(StatsMath.compact(0));
+        assertEquals("1.0к", StatsMath.compact(1000));
+        assertEquals("1.2к", StatsMath.compact(1234));
+        assertEquals("10.0к", StatsMath.compact(10_000));
+        assertEquals("500.0к", StatsMath.compact(500_000));
+        // the cascade: 999 999 reads «1.0М», never «1000.0к»
+        assertEquals("1.0М", StatsMath.compact(999_999));
+        assertEquals("1.2М", StatsMath.compact(1_234_567));
+        assertEquals("1.0Г", StatsMath.compact(1_000_000_000.0));
+        assertEquals("1.5Г", StatsMath.compact(1_500_000_000.0));
+        assertEquals("-1.2к", StatsMath.compact(-1234));
+        assertEquals(StatsMath.DASH, StatsMath.compact(Double.NaN));
+        assertEquals(StatsMath.DASH,
+                StatsMath.compact(Double.POSITIVE_INFINITY));
     }
 
     /** The fmtHours ladder: hours above one, minutes above one,

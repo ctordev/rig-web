@@ -341,12 +341,14 @@ public class StatsViewTest {
      * each cell formatted with the card's own unit formula — the cost
      * in rubles and the energy Wh scaled to kWh mirror the web's
      * per-chart fmt, the usage counts keep the kiosk's grouped
-     * convention with space separators. A zero sum carries no label.
+     * convention with space separators below the ladder (1000) — above
+     * it every number shortens к/М/Г (user decision 2026-12-28). A
+     * zero sum carries no label.
      */
     @Test
     public void valueLabelsFollowThePerCardFormula() {
         double[][] totals = new double[3][3];
-        totals[0][0] = 1234;        // usage: the grouped count
+        totals[0][0] = 1234;        // usage: above the ladder -> «1.2к»
         totals[1][0] = 150;         // cost: whole rubles + the sign
         totals[1][1] = 12.5;        // cost under 100: two decimals
         totals[2][0] = 1500;        // energy: the kWh ladder
@@ -356,7 +358,7 @@ public class StatsViewTest {
         assertNotNull(cache);
         assertEquals(3, cache.length);
         assertEquals(3, cache[0].length);
-        assertEquals("1 234", cache[0][0]);
+        assertEquals("1.2\u043a", cache[0][0]);
         assertNull(cache[0][1]);            // zero sum: no label
         assertEquals("150 \u20bd", cache[1][0]);
         assertEquals("12.50 \u20bd", cache[1][1]);
@@ -385,6 +387,62 @@ public class StatsViewTest {
         assertEquals(14, at[0].length);
         assertNotNull(StatsView.buildValueLabels(0, new double[3][0],
                 "Wh", "kWh"));
+    }
+
+    /**
+     * The compact ladder on the value labels (user decision
+     * 2026-12-28): above 1000 every card shortens к/М/Г — the axis
+     * labels used to run off the screen with grouped counters; the
+     * rounding cascade and the energy kWh step ride StatsMath, the
+     * labels only place it.
+     */
+    @Test
+    public void valueLabelsShortenAboveTheLadder() {
+        double[][] totals = new double[3][4];
+        totals[0][0] = 1_234_567;   // usage: «1.2М»
+        totals[0][1] = 999_999;     // usage: the cascade -> «1.0М»
+        totals[0][2] = 999;         // usage: below -> grouped «999»
+        totals[1][0] = 1_500_000;   // cost: «1.5М ₽»
+        totals[2][0] = 2_500_000;   // energy: 2500 kWh -> «2.5к kWh»
+        totals[2][1] = 999;         // energy: below the kWh step
+        String[][] cache = StatsView.buildValueLabels(4, totals,
+                "Wh", "kWh");
+        assertNotNull(cache);
+        assertEquals("1.2\u041c", cache[0][0]);
+        assertEquals("1.0\u041c", cache[0][1]);
+        assertEquals("999", cache[0][2]);
+        assertNull(cache[0][3]);            // zero sum: no label
+        assertEquals("1.5\u041c \u20bd", cache[1][0]);
+        assertEquals("2.5\u043a kWh", cache[2][0]);
+        assertEquals("999 Wh", cache[2][1]);
+    }
+
+    /**
+     * The measured axis gutter (user report 2026-12-28): the floor
+     * stands while the labels are absent; a wide label widens it by
+     * the drawn right gap plus the left margin. The WidthPaint stub:
+     * 0.62 em per digit, 0.30 per space, 0.50 per other letter.
+     */
+    @Test
+    public void axisGutterFitWidensToTheLabels() {
+        WidthPaint p = new WidthPaint();
+        p.setTextSize(12f);   // fTiny at the reference grid
+        // «1.2М ₽» = (0.62+0.5+0.62+0.5+0.3+0.5) em = 3.04 -> 36.48 px;
+        // u = 1 adds the drawn gap 4 + the left margin 3
+        String[][] labels = new String[][]{{"1.2\u041c \u20bd"}, null, null};
+        String[][] units = new String[][]{{""}, null, null};
+        assertEquals(43.48f, StatsView.axisGutterFit(p, labels, units,
+                38f, 1f), EPS);
+        // the floor path: no labels, no widening
+        assertEquals(38f, StatsView.axisGutterFit(p, new String[3][],
+                null, 38f, 1f), EPS);
+        // the unit line counts on its own: «кВт·ч» = 2.5 em -> 30 px;
+        // u = 0.4 (phone): the gaps are 3 + 2, the floor 30
+        String[][] labels2 = new String[][]{{null}, null, null};
+        String[][] units2 = new String[][]{{
+                "\u043a\u0412\u0442\u00b7\u0447"}, null, null};
+        assertEquals(35f, StatsView.axisGutterFit(p, labels2, units2,
+                30f, 0.4f), EPS);
     }
 
     // ------------------------------------------------- speed join key

@@ -16,9 +16,10 @@ package org.rigweb.kiosk.net;
  * <p>Formatting decisions (kiosk adaptations of the web):
  * <ul>
  * <li>decimals are dots everywhere (the web's toFixed is not localized
- *     either), counts carry space separators — the app-wide
- *     Draw.fmtCount convention lives in the ui layer and the view uses
- *     it for the counters;</li>
+ *     either); numbers above 1000 shorten к/М/Г through {@link
+ *     #compact} (user decision 2026-12-28 — the axis labels used to
+ *     run off the screen), below that the view keeps the grouped
+ *     Draw.fmtCount convention;</li>
  * <li>the unit WORDS (кВт·ч/ч/мин/…) arrive from the caller as strings —
  *     the dictionaries own the localization, this class only places
  *     them;</li>
@@ -232,18 +233,60 @@ public final class StatsMath {
 
     /** The fmtWh ladder split into {value, unit} for the two-line
      *  energy axis labels (a no-data read carries DASH with an empty
-     *  unit, like the web's fmtWhParts). */
+     *  unit, like the web's fmtWhParts). The kWh value shortens
+     *  through the compact ladder above 1000 kWh (user decision
+     *  2026-12-28); the measured axis gutter fits whatever remains. */
     public static String[] whParts(double wh, String unitWh, String unitKwh) {
         if (Double.isNaN(wh) || Double.isInfinite(wh) || wh <= 0) {
             return new String[]{DASH, ""};
         }
         if (wh >= 1000) {
-            return new String[]{fixed(wh / 1000.0, 2), unitKwh};
+            double kwh = wh / 1000.0;
+            String c = compact(kwh);
+            return new String[]{c != null ? c : fixed(kwh, 2), unitKwh};
         }
         if (wh < 10) {
             return new String[]{fixed(wh, 1), unitWh};
         }
         return new String[]{fixed(wh, 0), unitWh};
+    }
+
+    /**
+     * The SI shortening of a very large number (user decision
+     * 2026-12-28): 1000 reads «1.0к», 1 000 000 «1.0М», 1e9 «1.0Г» —
+     * one decimal, dots everywhere (the fixed() convention), the
+     * suffix rides the magnitude. Rounding cascades: 999 999 reads
+     * «1.0М», never «1000.0к». Below 1000 the method answers null —
+     * the caller keeps its precise small-value format; non-finite
+     * reads DASH like the rest of the ladder. Г is the top tier (a
+     * trillion-token journal does not exist on this rig).
+     */
+    public static String compact(double v) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return DASH;
+        }
+        double a = Math.abs(v);
+        if (a < 1000.0) {
+            return null;
+        }
+        double div = 1000.0;
+        char suffix = '\u043a';                     // «к» — thousand
+        if (a >= 1_000_000_000.0) {
+            div = 1_000_000_000.0;
+            suffix = '\u0413';                      // «Г» — billion
+        } else if (a >= 1_000_000.0) {
+            div = 1_000_000.0;
+            suffix = '\u041c';                      // «М» — million
+        }
+        // the rounding cascade: a scaled value that rounds to 1000.0
+        // belongs to the next tier up
+        double s = v / div;
+        if (Math.abs(s) >= 999.95 && suffix != '\u0413') {
+            div *= 1000.0;
+            suffix = suffix == '\u043a' ? '\u041c' : '\u0413';
+            s = v / div;
+        }
+        return fixed(s, 1) + suffix;
     }
 
     /** A duration carried in milliseconds (the decode time): hours

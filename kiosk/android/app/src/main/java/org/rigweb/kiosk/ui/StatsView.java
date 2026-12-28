@@ -498,9 +498,12 @@ public class StatsView extends View {
      * The ONE place the screen geometry is resolved (the computeLayout
      * contract): every number derives from the view size through the
      * canonical unit u = max(0.4, min(w/1024, h/600)) and the typography
-     * floors. Static and Paint-injected so the JVM tests pin it with the
-     * WidthPaint stub (the PopupPanels pattern): the stub's zero font
-     * metrics make the chip heights deterministic there too.
+     * floors. The axis gutter is the one data-dependent number: layout()
+     * resolves its floor, rebuild() may only widen it to the measured
+     * labels (axisGutterFit). Static and Paint-injected so the JVM tests
+     * pin it with the WidthPaint stub (the PopupPanels pattern): the
+     * stub's zero font metrics make the chip heights deterministic there
+     * too.
      *
      * @param chipLabels the toolbar chips in layout order: the four
      *                   period labels, then (when showBack) the «←
@@ -575,7 +578,12 @@ public class StatsView extends View {
         out.xAxisH = out.fTiny + Math.max(3f, 4f * u);
         out.legendH = out.fTiny + Math.max(4f, 6f * u);
         out.readoutH = out.fTiny + Math.max(4f, 6f * u);
+        // The gutter floor: rebuild() widens axisGutterW to the
+        // measured y labels from this floor (axisGutterFit) — the
+        // fixed floor alone let grouped counters run off the screen
+        // (user report 2026-12-28).
         out.axisGutterW = Math.max(30f, 38f * u);
+        out.axisGutterFloor = out.axisGutterW;
         out.chartCardH = 2f * out.innerPad + out.titleH + 2f * out.statRowH
                 + out.plotH + out.xAxisH + out.legendH + out.readoutH;
 
@@ -655,6 +663,57 @@ public class StatsView extends View {
         buildReadouts();
         buildTable();
         buildFittedText();
+        fitAxisGutter();
+    }
+
+    /**
+     * Widen the axis gutter to the measured y labels (user report
+     * 2026-12-28: a grouped counter or a compacted ruble label is
+     * wider than the layout floor and used to run off the screen).
+     * The floor always stands underneath — a fresh relayout resets the
+     * gutter — so a cumulative toggle never leaves a gutter sized for
+     * labels the current data no longer has.
+     */
+    private void fitAxisGutter() {
+        pText.setTextSize(g.fTiny);
+        g.axisGutterW = axisGutterFit(pText, yLabelsCache, yUnitCache,
+                g.axisGutterFloor, g.u);
+    }
+
+    /**
+     * The gutter that fits one label set: the widest of the value and
+     * unit lines plus the right gap the draw path reserves
+     * (labelRight) and a small left margin inside the card. Static
+     * and Paint-injected like {@link #layout} — the WidthPaint stub
+     * pins both the floor and the widening paths in the JVM tests.
+     * The indexed measureText overload: the test stubs override it
+     * (the 1-arg stub measures zero).
+     */
+    static float axisGutterFit(Paint pText, String[][] labels,
+                               String[][] units, float floor, float u) {
+        float gapR = Math.max(3f, 4f * u);
+        float gapL = Math.max(2f, 3f * u);
+        float need = floor;
+        for (int k = 0; k < labels.length; k++) {
+            String[] labs = labels[k];
+            if (labs == null) {
+                continue;
+            }
+            String[] uns = units != null && k < units.length
+                    ? units[k] : null;
+            for (int i = 0; i < labs.length; i++) {
+                if (labs[i] != null) {
+                    need = Math.max(need, pText.measureText(
+                            labs[i], 0, labs[i].length()) + gapR + gapL);
+                }
+                if (uns != null && i < uns.length && uns[i] != null
+                        && uns[i].length() > 0) {
+                    need = Math.max(need, pText.measureText(
+                            uns[i], 0, uns[i].length()) + gapR + gapL);
+                }
+            }
+        }
+        return need;
     }
 
     private void buildSeries(int n) {
@@ -720,7 +779,9 @@ public class StatsView extends View {
     }
 
     /** The stacked totals, the niceScale top and the average per card
-     *  (the web's max/avg rules). */
+     *  (the web's max/avg rules). The y labels read through the
+     *  compact ladder (к/М/Г above 1000, user decision 2026-12-28)
+     *  and the measured gutter fits them (fitAxisGutter). */
     private void buildScales(int n) {
         for (int k = 0; k < 3; k++) {
             double[] totals = new double[n];
@@ -755,10 +816,10 @@ public class StatsView extends View {
             for (int t = 0; t < labs.length; t++) {
                 double v = step * (t + 1);
                 if (k == 0) {
-                    labs[t] = countStr(v);
+                    labs[t] = shortCount(v);
                     units[t] = "";
                 } else if (k == 1) {
-                    labs[t] = StatsMath.fmtRub(v);
+                    labs[t] = shortRub(v);
                     units[t] = "";
                 } else {
                     String[] parts = StatsMath.whParts(v, unitWh, unitKwh);
@@ -786,13 +847,13 @@ public class StatsView extends View {
      * snapshot never inherits a narrower snapshot's cache (the draw
      * path checks only != null — K1). Null above
      * {@link #VALUE_LABEL_MAX_COLUMNS} columns (the web's Bars.tsx
-     * threshold); the per-card formulas (K6) split in their parity:
-     * cost (fmtRub) and energy (fmtWh) mirror the web's per-chart fmt
-     * exactly (format.ts fmtRub/fmtWh), while the usage label keeps
-     * the kiosk convention — grouped counters (countStr) — where the
-     * web prints the compact notation (Stats.tsx compact.format); the
-     * divergence is the documented K6 adaptation, not a parity gap.
-     * A zero sum carries no label.
+     * threshold); the per-card formulas (K6) keep the web's unit
+     * ladders (cost rubles, energy Wh scaled to kWh), but every
+     * number above 1000 shortens к/М/Г through StatsMath.compact
+     * (user decision 2026-12-28 — the web prints a compact notation
+     * too, Stats.tsx compact.format; the suffixes are the Russian SI
+     * letters); below 1000 the usage counter keeps the grouped
+     * Draw.fmtCount convention. A zero sum carries no label.
      */
     static String[][] buildValueLabels(int n, double[][] totals,
                                        String unitWh, String unitKwh) {
@@ -810,13 +871,14 @@ public class StatsView extends View {
     }
 
     /** One card value in the card's own unit (K6, the web's per-chart
-     *  fmt): usage counts, cost rubles, energy Wh scaled to kWh. The
-     *  shared formula of the value labels and the legend average
-     *  caption. */
+     *  fmt): usage counts, cost rubles, energy Wh scaled to kWh —
+     *  every one through the compact ladder above 1000 (user decision
+     *  2026-12-28). The shared formula of the value labels and the
+     *  legend average caption. */
     private static String cardValue(int k, double v,
                                     String unitWh, String unitKwh) {
-        return k == 0 ? countStr(v)
-                : k == 1 ? StatsMath.fmtRub(v)
+        return k == 0 ? shortCount(v)
+                : k == 1 ? shortRub(v)
                 : StatsMath.fmtWh(v, unitWh, unitKwh);
     }
 
@@ -829,21 +891,21 @@ public class StatsView extends View {
                     ? (int) Math.round(t.reused / t.promptTokens * 100)
                     : 0;
             statRow1[0] = String.format(Locale.US, tplUsageRowR,
-                    countStr(t.requests), countStr(t.fresh),
-                    countStr(t.reused), Integer.toString(pct));
+                    shortCount(t.requests), shortCount(t.fresh),
+                    shortCount(t.reused), Integer.toString(pct));
         } else {
             statRow1[0] = String.format(Locale.US, tplUsageRow,
-                    countStr(t.requests), countStr(t.fresh));
+                    shortCount(t.requests), shortCount(t.fresh));
         }
         statRow2[0] = String.format(Locale.US, tplUsageRow2,
-                countStr(t.outputTokens),
+                shortCount(t.outputTokens),
                 StatsMath.fmtHours(t.decodeMs, unitH, unitMin, unitS));
         // cost card
         double usd = costUsd(t.fresh, t.reused, t.outputTokens);
         statRow1[1] = String.format(Locale.US, tplCostRow1,
-                StatsMath.fmtUsd(usd), StatsMath.fmtRub(usd * p.usdRub));
+                StatsMath.fmtUsd(usd), shortRub(usd * p.usdRub));
         statRow2[1] = String.format(Locale.US, tplCostRow2,
-                StatsMath.fmtRub(t.energyRub));
+                shortRub(t.energyRub));
         // energy card: the average power reads only over the measured
         // time (the web's avgW gate)
         double measuredH = t.measuredSec / 3600.0;
@@ -889,19 +951,19 @@ public class StatsView extends View {
         String label = bucketLabels[selected];
         if (reusedOn) {
             readout[0] = String.format(Locale.US, tplReadoutUsageR, label,
-                    countStr(b.requests), countStr(b.reused),
-                    countStr(b.fresh), countStr(b.output),
-                    countStr(b.reused + b.fresh + b.output));
+                    shortCount(b.requests), shortCount(b.reused),
+                    shortCount(b.fresh), shortCount(b.output),
+                    shortCount(b.reused + b.fresh + b.output));
         } else {
             readout[0] = String.format(Locale.US, tplReadoutUsage, label,
-                    countStr(b.requests), countStr(b.fresh),
-                    countStr(b.output), countStr(b.fresh + b.output));
+                    shortCount(b.requests), shortCount(b.fresh),
+                    shortCount(b.output), shortCount(b.fresh + b.output));
         }
         double api = costUsd(b.fresh, b.reused, b.output) * p.usdRub;
         double light = (b.gpuWh + b.cpuWh) / 1000.0 * p.tariffRubKwh;
         readout[1] = String.format(Locale.US, tplReadoutCost, label,
-                StatsMath.fmtRub(api), StatsMath.fmtRub(light),
-                StatsMath.fmtRub(api + light));
+                shortRub(api), shortRub(light),
+                shortRub(api + light));
         readout[2] = String.format(Locale.US, tplReadoutEnergy, label,
                 StatsMath.fmtWh(b.gpuWh, unitWh, unitKwh),
                 StatsMath.fmtWh(b.cpuWh, unitWh, unitKwh),
@@ -1388,11 +1450,11 @@ public class StatsView extends View {
         String last = StatsMath.fmtClock(m.lastTs, stats.tzOffsetSec);
         String gen = StatsMath.fmtHours(m.decodeMs, unitH, unitMin, unitS);
         return reusedOn
-                ? new String[]{countStr(m.requests), countStr(m.fresh),
-                        countStr(m.reused), countStr(m.output), gen, solo,
-                        multi, api, last}
-                : new String[]{countStr(m.requests), countStr(m.fresh),
-                        countStr(m.output), gen, solo, multi, api, last};
+                ? new String[]{shortCount(m.requests), shortCount(m.fresh),
+                        shortCount(m.reused), shortCount(m.output), gen,
+                        solo, multi, api, last}
+                : new String[]{shortCount(m.requests), shortCount(m.fresh),
+                        shortCount(m.output), gen, solo, multi, api, last};
     }
 
     // ------------------------------------------------------ prices strip
@@ -1575,6 +1637,26 @@ public class StatsView extends View {
         return local.toString();
     }
 
+    /**
+     * The counter through the compact ladder (user decision
+     * 2026-12-28): above 1000 the number shortens к/М/Г («1.2М»),
+     * below that the grouped Draw.fmtCount stands. The one seam every
+     * counter on the screen reads through — axis labels, value labels,
+     * stat rows, readouts and table cells — so the same number never
+     * reads two ways.
+     */
+    private static String shortCount(double v) {
+        String c = StatsMath.compact(v);
+        return c != null ? c : countStr(v);
+    }
+
+    /** The ruble amount through the same ladder: «1.2М ₽» above 1000,
+     *  the precise fmtRub below. */
+    private static String shortRub(double v) {
+        String c = StatsMath.compact(v);
+        return c != null ? c + " \u20bd" : StatsMath.fmtRub(v);
+    }
+
     /** Cut a text at the last space that fits {@code maxW}, ending with
      *  the ellipsis glyph (the passive rows never wrap on the kiosk). */
     String ellipsize(String text, float maxW) {
@@ -1633,6 +1715,10 @@ public class StatsView extends View {
         public int nChips;
         public float contentTop;
         public float axisGutterW;
+        /** The floor axisGutterW resolves to in layout(); rebuild()
+         *  widens axisGutterW to the measured labels from this floor
+         *  (axisGutterFit), never the other way round. */
+        public float axisGutterFloor;
         public float titleH;
         public float statRowH;
         public float plotH;
