@@ -12,6 +12,7 @@ the two relay tokens. Stdlib unittest only: run_qa.py runs every file via
 `python -m unittest discover` — a pytest-style file would collect as zero
 tests and the gate would pass empty.
 """
+import anyio
 import asyncio
 import base64
 import json
@@ -644,6 +645,50 @@ class DispatchScopeTests(unittest.TestCase):
         self.assertEqual(res["status"], 502)
         self.assertEqual(json.loads(base64.b64decode(res["body"])),
                          {"ok": False, "error": "response too large"})
+
+    def test_streaming_response_is_not_cut_by_the_relay_receive(self):
+        # regression (prod 2026-12-28): the APK leg through the hub came
+        # back 200-with-an-empty-body. StreamingResponse/FileResponse run
+        # their disconnect listener concurrently with the body: it polls
+        # receive() until http.disconnect, and the relay's one-shot receive
+        # answered http.disconnect immediately — the stream was cancelled
+        # before the first chunk (only http.response.start went out). The
+        # fake app below mirrors that exact shape (anyio task group, the
+        # listener as the main task, the stream in the background).
+        chunks = [b"PK-fake", b"-apk-", b"-bytes"]
+
+        async def streaming(scope, receive, send):
+            async with anyio.create_task_group() as task_group:
+
+                async def wrap(func):
+                    await func()
+                    task_group.cancel_scope.cancel()
+
+                async def stream():
+                    await send({"type": "http.response.start",
+                                "status": 200,
+                                "headers": [(b"content-type",
+                                             b"application/vnd.android."
+                                             b"package-archive")]})
+                    for chunk in chunks:
+                        await send({"type": "http.response.body",
+                                    "body": chunk, "more_body": True})
+                    await send({"type": "http.response.body", "body": b"",
+                                "more_body": False})
+
+                async def listener():
+                    while True:
+                        message = await receive()
+                        if message["type"] == "http.disconnect":
+                            return
+
+                task_group.start_soon(wrap, stream)
+                await wrap(listener)
+
+        res = asyncio.run(relay.dispatch_frame(streaming, self._frame()))
+        self.assertEqual(res["status"], 200)
+        # the whole body arrived: every chunk survived the relay receive
+        self.assertEqual(base64.b64decode(res["body"]), b"".join(chunks))
 
 
 # ------------------------------------------------- tunnel session state

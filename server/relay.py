@@ -351,14 +351,22 @@ async def _call_asgi(asgi_app, method: str, path: str, query: str,
     sent_request = False
 
     async def receive():
-        # one-shot: the single http.request carries the frame body, then
-        # http.disconnect whenever the app asks again
+        # one-shot: the single http.request carries the frame body; after
+        # that there are no more messages, so receive() BLOCKS on an event
+        # that is never set (only the dispatch timeout / scope cancellation
+        # ends it). Answering http.disconnect here would abort a streaming
+        # response mid-flight: StreamingResponse/FileResponse poll receive()
+        # concurrently with the body (their disconnect listener), so an
+        # instant disconnect cancelled the stream before the first chunk —
+        # the relay leg of the APK download came back 200-with-an-empty-body
+        # (prod 2026-12-28, fixed here).
         nonlocal sent_request
         if not sent_request:
             sent_request = True
             return {"type": "http.request", "body": body,
                     "more_body": False}
-        return {"type": "http.disconnect"}
+        await asyncio.Event().wait()
+        raise RuntimeError("unreachable")  # the wait never returns
 
     state = {"status": None, "headers": [], "chunks": [], "total": 0,
              "too_large": False}
