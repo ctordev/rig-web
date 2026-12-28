@@ -361,7 +361,11 @@ echo started
 # --cacert <dir of the cert>/ca.pem (loopback is in the leaf SAN, so the
 # certificate validates); otherwise plain http (dev, fake, old deploys). The
 # env file is read on the RIG side (the deploy never fetches it); the port
-# travels as a positional parameter like every other remote value.
+# travels as a positional parameter like every other remote value. The read
+# goes through sudo -n when the direct read fails: the documented permissions
+# are 0600 root, so the deploy user cannot read the file directly — a refused
+# grep must neither spam stderr nor flip the probe to http (that false
+# negative aborted a deploy of a perfectly healthy service once already).
 _remote_state_curl() {
   _ssh_bash '
 set -euo pipefail
@@ -369,8 +373,14 @@ port=$1
 url="http://127.0.0.1:$port/api/state"
 args=(-sf -m 5)
 envfile=${RIG_WEB_ENV_FILE:-/etc/rig-web.env}
-if [ -f "$envfile" ] && grep -q "^RIG_WEB_TLS_CERT=" "$envfile"; then
-  cert=$(grep "^RIG_WEB_TLS_CERT=" "$envfile" | tail -n1 | cut -d= -f2-)
+# one value out of the env file: direct read first (dev rigs where the file
+# is world-readable), then sudo -n (0600 root). Empty stdout means "absent".
+read_env() {
+  grep "^$1=" "$envfile" 2>/dev/null | tail -n1 | cut -d= -f2- && return 0
+  sudo -n grep "^$1=" "$envfile" 2>/dev/null | tail -n1 | cut -d= -f2-
+}
+cert=$(read_env RIG_WEB_TLS_CERT || true)
+if [ -n "$cert" ]; then
   url="https://127.0.0.1:$port/api/state"
   args+=(--cacert "$(dirname "$cert")/ca.pem")
 fi
