@@ -5,8 +5,9 @@
 // flat map of block id → open (boolean), e.g. {"iface":true,"engine":false}.
 //
 // Block ids are stable: IFACE_SECTION_ID ("iface") for the «Интерфейс» card,
-// ACCESS_SECTION_ID ("access") for the «Доступ» block, plus the raw category
-// ids the settings API groups by (engine, paths, …).
+// ACCESS_SECTION_ID ("access") for the «Доступ» block, HUB_SECTION_ID ("hub")
+// for the «Хаб (релей)» block, plus the raw category ids the settings API
+// groups by (engine, paths, …).
 // A future backend category simply appears as a new id — an id missing from
 // the stored document reads as COLLAPSED (the default is every block closed,
 // the user decision of 2026-12-25), so a new category never breaks stored
@@ -28,6 +29,13 @@ export const IFACE_SECTION_ID = "iface";
 /** the «Доступ» block's id (the AccessCard section of the settings tab):
  *  stored under the same document, same collapse rules as every other block */
 export const ACCESS_SECTION_ID = "access";
+
+/** the «Хаб (релей)» block's id (the relay status + the setup recipe of the
+ *  settings tab): same document, same collapse rules — collapsed until the
+ *  user opens it (the 2026-12-25 default stands); the collapsed header
+ *  carries the relay state as its note badge, so the hub leg stays visible
+ *  without opening the block */
+export const HUB_SECTION_ID = "hub";
 
 /** the storage key: one flat JSON document, block id → open */
 const KEY = "rig-web.sections";

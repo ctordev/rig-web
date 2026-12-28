@@ -14,7 +14,7 @@ after(() => {
   delete globalThis.localStorage;
 });
 
-const { IFACE_SECTION_ID, loadSections, saveSection, isSectionOpen } = mod;
+const { IFACE_SECTION_ID, HUB_SECTION_ID, loadSections, saveSection, isSectionOpen } = mod;
 
 // a localStorage stub over a plain Map; `broken` makes the accessors throw
 // (private windows, blocked site data — the module must absorb that)
@@ -46,7 +46,12 @@ test("the default state is all collapsed: absent storage reads empty", () => {
   // nothing is open: neither a known id nor the «Интерфейс» id
   assert.equal(isSectionOpen(loadSections(), IFACE_SECTION_ID), false);
   assert.equal(isSectionOpen(loadSections(), "engine"), false);
+  // the «Хаб (релей)» block follows the same rule (the user decision of
+  // 2026-12-28: no default-open exceptions) — its collapsed header carries
+  // the relay state badge instead
+  assert.equal(isSectionOpen(loadSections(), HUB_SECTION_ID), false);
   assert.equal(IFACE_SECTION_ID, "iface");
+  assert.equal(HUB_SECTION_ID, "hub");
 });
 
 // ---------------------------------------------------------------------------
@@ -132,11 +137,13 @@ test("saveSection merge-writes and round-trips through the flat document", () =>
   assert.deepEqual(saveSection("engine", true), { iface: true, engine: true });
   // closing a block writes an explicit false (the choice stays visible)
   assert.deepEqual(saveSection("iface", false), { iface: false, engine: true });
+  // the «Хаб» id is an ordinary id: it persists like any other block
+  assert.deepEqual(saveSection(HUB_SECTION_ID, true), { iface: false, engine: true, hub: true });
   assert.deepEqual(
     JSON.parse(store.get("rig-web.sections")),
-    { iface: false, engine: true },
+    { iface: false, engine: true, hub: true },
   );
-  assert.deepEqual(loadSections(), { iface: false, engine: true });
+  assert.deepEqual(loadSections(), { iface: false, engine: true, hub: true });
 });
 
 test("saveSection sanitizes: garbage never accumulates in the document", () => {

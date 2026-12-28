@@ -15,20 +15,23 @@
 // the client-side content-width presets — the global default plus optional
 // per-tab overrides (widthPrefs.ts), applied immediately — not part of the
 // server section.
-// Every block of the tab — «Интерфейс», «Доступ» and each category card — is
-// a collapsible spoiler (SettingsBlock below, sectionPrefs.ts): default
-// collapsed, the open/closed choice persists in localStorage. A collapsed
-// header keeps the changes visible: a category carries its unsaved-edits
-// counter, «Интерфейс» the active global width preset; an open header is
-// exactly the plain card head of before. «Доступ» (AccessCard) sits right
-// after «Интерфейс»: the whole block — header included — renders only where
+// Every block of the tab — «Интерфейс», «Доступ», «Хаб (релей)» and each
+// category card — is a collapsible spoiler (SettingsBlock below,
+// sectionPrefs.ts): default collapsed, the open/closed choice persists in
+// localStorage. A collapsed header keeps the changes visible: a category
+// carries its unsaved-edits counter, «Интерфейс» the active global width
+// preset, «Хаб (релей)» the relay state badge; an open header is exactly
+// the plain card head of before. «Доступ» (AccessCard) sits right after
+// «Интерфейс»: the whole block — header included — renders only where
 // authorization is enabled, the same gate the card carries internally.
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   errorText,
+  fetchRelayStatus,
   fetchSettings,
   saveSettings,
+  type RelayStatus,
   type SettingsItem,
   type SettingsSaveResponse,
   type SettingsSource,
@@ -38,6 +41,8 @@ import { AccessCard } from "../components/AccessCard";
 import { Badge } from "../components/ui";
 import { useGuardedFetch } from "../components/useGuardedFetch";
 import { t, tPlural, useLang } from "../i18n";
+import { HubSection } from "./HubSection";
+import { hubView } from "./hubStatus";
 import {
   collectChanges,
   groupSettings,
@@ -47,6 +52,7 @@ import {
 } from "./settingsLogic";
 import {
   ACCESS_SECTION_ID,
+  HUB_SECTION_ID,
   IFACE_SECTION_ID,
   isSectionOpen,
   loadSections,
@@ -346,6 +352,13 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
   // localStorage (sectionPrefs.ts); a missing entry reads as collapsed, so a
   // never-seen block — including a new server category — starts closed
   const [sections, setSections] = useState<SectionState>(() => loadSections());
+  // the «Хаб (релей)» block: the relay status is its own fetch — a separate
+  // endpoint with its own failure mode. A failed refresh keeps the last known
+  // status (the AccessCard degradation: a flaky poll never blanks the block);
+  // the error surfaces only when nothing arrived yet (hubStatus.ts decides)
+  const [relay, setRelay] = useState<RelayStatus | null>(null);
+  const [relayErr, setRelayErr] = useState<string | null>(null);
+  const [relayBusy, setRelayBusy] = useState(false);
   // the «Доступ» block follows «Интерфейс» and renders only where
   // authorization is enabled. The gate reads the same shared status store
   // AccessCard itself watches (authStatus.ts), so both see one answer; the
@@ -388,6 +401,29 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
     void load();
   }, [load]);
 
+  // skipIfBusy: the refresh button may be pressed while a fetch is in
+  // flight — the second press is dropped instead of overlapping two runs
+  const { load: loadRelay } = useGuardedFetch(
+    async (signal, isCurrent) => {
+      setRelayBusy(true);
+      try {
+        const s = await fetchRelayStatus({ signal });
+        if (!isCurrent()) return;
+        setRelay(s);
+        setRelayErr(null);
+      } catch (e) {
+        if (isCurrent()) setRelayErr(errorText(e));
+      } finally {
+        setRelayBusy(false);
+      }
+    },
+    { skipIfBusy: true },
+  );
+
+  useEffect(() => {
+    void loadRelay();
+  }, [loadRelay]);
+
   const groups = useMemo(() => (items === null ? [] : groupSettings(items)), [items]);
 
   const changes = useMemo(() => (items === null ? {} : collectChanges(items, drafts)), [items, drafts]);
@@ -420,6 +456,10 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
   }, [items, drafts]);
 
   const canSave = items !== null && dirtyCount > 0 && invalidDirtyCount === 0 && !saving;
+
+  // the «Хаб» state chip: computed once so the collapsed header note and
+  // the body never disagree (both render the same Badge from hubView)
+  const hub = hubView(relay, relayErr);
 
   const setDraft = useCallback((key: string, value: string) => {
     setToast(null);
@@ -535,6 +575,24 @@ export function Settings({ activeTab, widthTabs }: SettingsProps) {
           <AccessCard />
         </SettingsBlock>
       )}
+      {/* «Хаб (релей)»: the relay status + the setup recipe while the relay
+          is off. Always rendered — the relay is a deployment-level feature,
+          not an auth one — and its collapsed header carries the state badge,
+          so the hub leg of the product is visible without opening the block */}
+      <SettingsBlock
+        id={HUB_SECTION_ID}
+        title={t("settings.hubSection")}
+        open={isSectionOpen(sections, HUB_SECTION_ID)}
+        onToggle={(open) => toggleSection(HUB_SECTION_ID, open)}
+        note={<Badge tone={hub.tone}>{t(hub.labelKey)}</Badge>}
+      >
+        <HubSection
+          status={relay}
+          loadErr={relayErr}
+          busy={relayBusy}
+          onRefresh={() => void loadRelay()}
+        />
+      </SettingsBlock>
       {loadErr !== null && (
         <div className="alert alert-err settings-loaderr">
           <span>{t("settings.loadFailed", { error: loadErr })}</span>
