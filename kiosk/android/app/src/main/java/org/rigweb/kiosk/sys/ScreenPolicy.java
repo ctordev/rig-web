@@ -3,6 +3,7 @@ package org.rigweb.kiosk.sys;
 import android.app.Activity;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.WindowManager;
 
 import org.rigweb.kiosk.Prefs;
 import org.rigweb.kiosk.UiCompat;
@@ -23,14 +24,21 @@ import java.io.FileOutputStream;
  * (assets/kiosk/99rigweb-kiosk, installed by sys/ScriptDeployer on kiosk
  * mode entry) polls and applies to the sysfs backlight (0). On wake the
  * app restores its own window brightness and writes "on"; the daemon
- * leaves the hardware level to that framework write. On devices without
- * the daemon the control file is invisible and stage 1 dim remains the
- * only effect (graceful fallback). K27 (user bug 2026-12-27) verified
- * this fallback is the honest maximum on non-root phones: no public API
- * turns their display off AND lets the app wake it again when the rig
- * answers — see {@link ScreenOffMechanism} for the evidence and the
- * rejected DevicePolicyManager.lockNow() path. The stage-2 edge logs
- * which mechanism the device actually has.
+ * leaves the hardware level to that framework write.
+ *
+ * On devices WITHOUT the root daemon the control file is invisible and
+ * the OFF edge takes a second path (K33, user decision 2026-12-28): the
+ * policy releases its own FLAG_KEEP_SCREEN_ON, so the phone's built-in
+ * screen timeout powers the panel down after the configured delay — the
+ * app never turns the display off itself (K27: no public API lets a
+ * non-root app do that AND wake it again; see
+ * {@link ScreenOffMechanism}), it only stops keeping the screen awake.
+ * The flag returns on every exit from OFF (a successful poll, user
+ * activity) and on resume; the panel itself wakes the way any phone
+ * does — power button — and a touch on the dimmed dashboard restarts
+ * the idle clock. The rooted path keeps the flag untouched: its control
+ * file already does the real off. The stage-2 edge logs which mechanism
+ * the device actually has.
  *
  * Wake paths: a successful poll, or user activity on the dashboard
  * (touch / key event -> {@link #userWake()}); both restore the window
@@ -135,6 +143,23 @@ public final class ScreenPolicy {
         return null;
     }
 
+    /**
+     * Whether the app holds its own keep-awake lock
+     * (FLAG_KEEP_SCREEN_ON) in the given state (K33, user decision
+     * 2026-12-28): every state holds it EXCEPT the OFF edge on a device
+     * without a true-off mechanism — there releasing the lock lets the
+     * phone's built-in screen timeout power the panel down after the
+     * configured delay (K27: no public API turns a non-root display off
+     * AND wakes it again, so the system timeout is the only honest
+     * "off" and the power button the only wake; see
+     * {@link ScreenOffMechanism}). The rooted-daemon OFF keeps the flag:
+     * its control file already does the real off.
+     */
+    static boolean keepAwakeHeld(int state, int mech) {
+        return !(state == STATE_OFF
+                && mech == ScreenOffMechanism.MECH_NONE);
+    }
+
     // ------------------------------------------------------------- lifecycle
 
     /**
@@ -158,6 +183,9 @@ public final class ScreenPolicy {
             // would otherwise keep the root daemon holding the
             // backlight at 0 while the app runs.
             writeControl("on");
+            // K33: outside kiosk mode the app is a normal one — the
+            // keep-awake lock stays (state is LIT here after the undo)
+            syncKeepAwake();
             return;
         }
         anchorIdleClockIfFresh();
@@ -172,6 +200,11 @@ public final class ScreenPolicy {
             UiCompat.applyBrightness(activity, Prefs.brightness(activity));
         }
         applyState();
+        // K33: re-sync the keep-awake lock on every resume — the
+        // activity's onCreate added the flag unconditionally, and a
+        // resume during OFF (or a recreation) must release it again
+        // when the device has no true-off mechanism
+        syncKeepAwake();
         // Re-sync the daemon file on every resume (idempotent: "off"
         // turns the backlight off, "on" leaves it to the window
         // brightness the activity just applied).
@@ -281,6 +314,9 @@ public final class ScreenPolicy {
         // window dark; LIT restores the user value from Prefs.
         UiCompat.applyBrightness(activity,
                 state == STATE_LIT ? Prefs.brightness(activity) : 0f);
+        // K33: the keep-awake lock follows the state — released at the
+        // OFF edge on a device without a true-off mechanism
+        syncKeepAwake();
         String action = controlActionFor(from, state);
         if (action != null) {
             writeControl(action);
@@ -296,12 +332,34 @@ public final class ScreenPolicy {
     }
 
     /**
+     * Sync the window's keep-awake lock to the current state (K33): the
+     * OFF edge releases FLAG_KEEP_SCREEN_ON on a device without a
+     * true-off mechanism, so the phone's built-in screen timeout can
+     * power the panel down; every other state holds the lock. Idempotent
+     * and probe-cheap, so resume calls it unconditionally: the hosting
+     * activity's onCreate adds the flag without looking at the policy,
+     * and a recreation during OFF needs this to release it again.
+     */
+    private void syncKeepAwake() {
+        int mech = ScreenOffMechanism.mechanismFor(
+                ScreenOffMechanism.rootDaemonAlive(activity),
+                ScreenOffMechanism.dpmOwner(activity));
+        if (keepAwakeHeld(state, mech)) {
+            activity.getWindow().addFlags(
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            activity.getWindow().clearFlags(
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    /**
      * K27 diagnostics for the stage-2 edge: true-off needs the root
      * daemon (the only mechanism with a safe wake path); without it the
-     * log says plainly that the dim is the only effect, so a field
-     * report of a phone that did not go dark is answerable from
-     * logcat. Never blocks anything and never throws (the probes answer
-     * false on a missing capability).
+     * log says plainly that the keep-awake lock was released and the
+     * system timeout takes over, so a field report of a phone that did
+     * not go dark is answerable from logcat. Never blocks anything and
+     * never throws (the probes answer false on a missing capability).
      */
     private void logStage2Capability() {
         boolean daemon = ScreenOffMechanism.rootDaemonAlive(activity);
@@ -312,8 +370,8 @@ public final class ScreenPolicy {
         } else {
             Log.w(TAG, "stage 2: no true-off mechanism (root daemon="
                     + daemon + ", device owner=" + owner
-                    + "), stage-1 dim remains the only effect"
-                    + " (K27 verdict, see ScreenOffMechanism)");
+                    + "), keep-awake released — the system screen "
+                    + "timeout powers the panel off (K33)");
         }
     }
 

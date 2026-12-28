@@ -35,8 +35,8 @@ android {
         // fingerprint compared by hand with the hub deploy print) —
         // versionCode 54, checked against the rig's release manifest
         // (53/0.8.3) before the bump.
-        versionCode = 55
-        versionName = "0.8.5"
+        versionCode = 56
+        versionName = "0.8.6"
     }
 
     signingConfigs {

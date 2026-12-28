@@ -1,15 +1,18 @@
 package org.rigweb.kiosk.sys;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
 /**
- * Pure timing core of ScreenPolicy (stage-2 wave, 2026-12-20): the state
- * machine decisions live in static package-private methods, so they are
- * unit-testable off-device — the Activity-dependent shell around them
- * only applies the decisions made here (window brightness, control file).
+ * Pure timing core of ScreenPolicy (stage-2 wave, 2026-12-20; K33
+ * keep-awake release, 2026-12-28): the state machine decisions live in
+ * static package-private methods, so they are unit-testable off-device —
+ * the Activity-dependent shell around them only applies the decisions
+ * made here (window brightness, control file, keep-awake lock).
  */
 public class ScreenPolicyTest {
 
@@ -94,5 +97,27 @@ public class ScreenPolicyTest {
                 ScreenPolicy.STATE_DIMMED, ScreenPolicy.STATE_LIT));
         assertNull(ScreenPolicy.controlActionFor(
                 ScreenPolicy.STATE_OFF, ScreenPolicy.STATE_OFF));
+    }
+
+    @Test
+    public void keepAwakeHeldEverywhereButTheOffEdgeWithoutAMechanism() {
+        // LIT and DIMMED always hold the lock: the dim must stay a dim
+        // (touch reaches the app, userWake restarts the idle clock)
+        assertTrue(ScreenPolicy.keepAwakeHeld(ScreenPolicy.STATE_LIT,
+                ScreenOffMechanism.MECH_NONE));
+        assertTrue(ScreenPolicy.keepAwakeHeld(ScreenPolicy.STATE_DIMMED,
+                ScreenOffMechanism.MECH_NONE));
+        // the OFF edge on a device without a true-off mechanism releases
+        // it (K33): the system screen timeout powers the panel down
+        assertFalse(ScreenPolicy.keepAwakeHeld(ScreenPolicy.STATE_OFF,
+                ScreenOffMechanism.MECH_NONE));
+        // the rooted-daemon OFF keeps the flag: the control file already
+        // does the real off (the K27 path stays untouched)
+        assertTrue(ScreenPolicy.keepAwakeHeld(ScreenPolicy.STATE_OFF,
+                ScreenOffMechanism.MECH_ROOT_DAEMON));
+        assertTrue(ScreenPolicy.keepAwakeHeld(ScreenPolicy.STATE_LIT,
+                ScreenOffMechanism.MECH_ROOT_DAEMON));
+        assertTrue(ScreenPolicy.keepAwakeHeld(ScreenPolicy.STATE_DIMMED,
+                ScreenOffMechanism.MECH_ROOT_DAEMON));
     }
 }

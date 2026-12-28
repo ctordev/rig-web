@@ -108,7 +108,11 @@ public class KioskActivity extends Activity {
         Lang.apply(this);
         appliedLang = Prefs.language(this);
 
-        // The screen must never dim while the app is in use (REQUIREMENTS 4.3).
+        // The screen must never dim while the app is in use (REQUIREMENTS
+        // 4.3). Exception (K33, user decision 2026-12-28): the screen
+        // policy releases this lock at its OFF edge when the device has
+        // no true-off mechanism, so a phone without root lets its own
+        // screen timeout power the panel down while the rig is away.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // Wake the screen after reboot / BootReceiver autostart.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);

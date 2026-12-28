@@ -68,9 +68,15 @@ import android.os.Build;
  *    a shipped path.
  *
  * Until a true-off mechanism with a safe wake exists, the stage-1 dim
- * (window brightness 0) is the honest maximum on a non-root phone. The
- * probes below never throw: a missing capability answers false and the
- * policy degrades to the dim.
+ * (window brightness 0) is the honest maximum a non-root app can do BY
+ * ITSELF. K33 (user decision 2026-12-28) added the one honest step
+ * beyond it: at the OFF edge the policy releases its own
+ * FLAG_KEEP_SCREEN_ON, so the phone's built-in screen timeout powers
+ * the panel down — the app never turns the display off itself (that is
+ * the rejected lockNow path), it only stops keeping the screen awake;
+ * the power button wakes it and the flag returns when the rig answers.
+ * The probes below never throw: a missing capability answers false and
+ * the policy degrades to the dim.
  */
 public final class ScreenOffMechanism {
 
