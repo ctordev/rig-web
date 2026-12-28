@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.net.ConnectivityManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -271,6 +272,40 @@ public class KioskActivity extends Activity {
                 }
             });
         }
+
+        // K34: devices already in kiosk mode never see the enable-flow
+        // dialog — offer the wake permission once at startup instead.
+        maybePromptWakePermission();
+    }
+
+    /**
+     * K34: the enable-flow dialog never reaches devices that were
+     * already in kiosk mode before the update — offer the permission
+     * once at startup (Prefs flag, once per install). The confirm pill
+     * opens the system «Display over other apps» page; dismissed in
+     * onDestroy like the other dialogs (window-leak guard).
+     */
+    private void maybePromptWakePermission() {
+        if (!Prefs.kioskActive(this)
+                || Build.VERSION.SDK_INT < 29
+                || UiCompat.canDrawOverlays(this)
+                || Prefs.wakePromptShown(this)) {
+            return;
+        }
+        Prefs.setWakePromptShown(this, true);
+        wakeDialog = ThemedDialogs.confirm(this,
+                Theme.get(Prefs.theme(this)), ThemedDialogs.unit(this),
+                getString(R.string.settings_wake_perm_dialog_title),
+                getString(R.string.settings_wake_perm_dialog_message),
+                getString(R.string.settings_cancel),
+                getString(R.string.settings_wake_perm_open),
+                Pill.TONE_ACCENT,
+                new ThemedDialogs.OnConfirm() {
+                    @Override
+                    public void run() {
+                        UiCompat.openOverlaySettings(KioskActivity.this);
+                    }
+                });
     }
 
     @Override
@@ -388,6 +423,10 @@ public class KioskActivity extends Activity {
       *  guard, the urlDialog contract). */
     private Dialog exitDialog;
 
+    /** The K34 one-time wake-permission prompt; dismissed in onDestroy
+      *  (the same window-leak guard). */
+    private Dialog wakeDialog;
+
     @Override
     protected void onDestroy() {
         RigClient.get(this).removeCallback(rigCallback);
@@ -407,6 +446,10 @@ public class KioskActivity extends Activity {
         if (exitDialog != null) {
             exitDialog.dismiss();  // window leak: the dialog holds the activity
             exitDialog = null;
+        }
+        if (wakeDialog != null) {
+            wakeDialog.dismiss();  // window leak: the dialog holds the activity
+            wakeDialog = null;
         }
         super.onDestroy();
     }

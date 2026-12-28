@@ -120,4 +120,16 @@ public class ScreenPolicyTest {
         assertTrue(ScreenPolicy.keepAwakeHeld(ScreenPolicy.STATE_DIMMED,
                 ScreenOffMechanism.MECH_ROOT_DAEMON));
     }
+
+    @Test
+    public void wakeGateOnlyBlocksAndroid10WithoutTheOverlayPermission() {
+        // below Android 10 there are no background-start restrictions
+        assertTrue(ScreenPolicy.wakeAttemptAllowed(28, false));
+        assertTrue(ScreenPolicy.wakeAttemptAllowed(19, false));
+        // Android 10+ needs the overlay exemption
+        assertTrue(ScreenPolicy.wakeAttemptAllowed(29, true));
+        assertFalse(ScreenPolicy.wakeAttemptAllowed(29, false));
+        assertFalse(ScreenPolicy.wakeAttemptAllowed(34, false));
+        assertTrue(ScreenPolicy.wakeAttemptAllowed(34, true));
+    }
 }

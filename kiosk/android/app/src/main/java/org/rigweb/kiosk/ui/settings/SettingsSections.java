@@ -124,7 +124,12 @@ public final class SettingsSections {
      *  prefilled; saved by the same Save pill as the URL and the device
      *  secret, an empty save clears it. */
     public static final int ID_RELAY_TOKEN = 52;
-    public static final int ID_COUNT = 53;
+    /** K34 wake-permission pill (user decision 2026-12-28): the kiosk
+      *  card's second pill — the system «Display over other apps»
+      *  grant the screen wake needs on Android 10+; actionable accent
+      *  while missing, neutral status tone once granted. */
+    public static final int ID_WAKE_PERM = 53;
+    public static final int ID_COUNT = 54;
 
     /** Checkmark prefix of an enabled side pill (the user asked for
      *  checkmarks); measured with the prefix so the pill widths stay
@@ -229,8 +234,17 @@ public final class SettingsSections {
         public CharSequence sUpdateCheck;
         public CharSequence sKioskEnable;
         public CharSequence sKioskExit;
+        /** K34 wake-permission pill labels (user decision 2026-12-28):
+          *  the neutral status line once the overlay grant is held,
+          *  the actionable ask while it is missing. */
+        public CharSequence sWakePermOk;
+        public CharSequence sWakePermNeed;
         public boolean kioskActive;
         public boolean powerVisible;
+        /** K34: the overlay-permission grant answer the wake pill draws
+          *  from (below API 29 the permission is not needed — the
+          *  facade sets it true there). */
+        public boolean wakePermGranted;
         /** K22 A: the transient «connection changed» marker (a
          *  successful QR scan waits for the first Save) — the
          *  connection card grows by one status band while it is
@@ -660,7 +674,10 @@ public final class SettingsSections {
         sliderW = Math.max(40f * u, innerW - labelW - valueW - 24f * u);
 
         // ------------------------------------------------------ kiosk card
-        h = pad + titleH + statusH + rowGap + pillH + pad;
+        // K34: the card carries a second pill row — the wake-permission
+        // entry under the toggle pill (rowGap + pillH taller than the
+        // single-pill card).
+        h = pad + titleH + statusH + rowGap + pillH + rowGap + pillH + pad;
         cardTop[n] = y;
         cardH[n] = h;
         kioskRowY = y + pad + titleH;
@@ -670,6 +687,14 @@ public final class SettingsSections {
         setRect(ID_KIOSK, x0, kioskRowY + statusH + rowGap,
                 pillWidth(pPillTx, in.kioskActive ? in.sKioskExit
                         : in.sKioskEnable), pillH);
+        // K34 wake-permission pill under the toggle pill (user decision
+        // 2026-12-28); its width follows the grant state's label the
+        // same way
+        setRect(ID_WAKE_PERM, x0,
+                kioskRowY + statusH + 2f * rowGap + pillH,
+                pillWidth(pPillTx, in.wakePermGranted ? in.sWakePermOk
+                        : in.sWakePermNeed),
+                pillH);
         n++;
         y += h + gap;
 

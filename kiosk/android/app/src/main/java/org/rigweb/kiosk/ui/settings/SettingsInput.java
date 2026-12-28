@@ -187,6 +187,9 @@ public final class SettingsInput {
             case SettingsSections.ID_KIOSK:
                 listener.onKioskToggle();
                 break;
+            case SettingsSections.ID_WAKE_PERM:
+                listener.onWakePerm();
+                break;
             case SettingsSections.ID_SOFF_0:
                 listener.onScreenOff(0);
                 break;

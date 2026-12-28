@@ -164,6 +164,17 @@
     <string name="settings_kiosk_exit_manual_generic">This device has no daemon — it was never turned into kiosk mode. The flag will turn off, but you will need to restore the system launcher manually: enable it via adb (pm enable) and set it HOME again.</string>
     <string name="settings_kiosk_exit_queued">Kiosk mode off. The launcher-restore request was written.</string>
     <string name="settings_kiosk_exit_not_queued">Kiosk mode off. The request file could not be written — restore the launcher manually (the adb commands were in the dialog).</string>
+    <!-- K34 wake permission (user decision 2026-12-28): a no-root
+         phone lights the panel back up by relaunching the dashboard
+         when the rig answers; on Android 10+ that background start
+         needs the one-time "Display over other apps" grant. The pill
+         shows the allowed state once the grant is held, the ask while
+         it is missing. -->
+    <string name="settings_wake_perm_ok">Screen wake: allowed</string>
+    <string name="settings_wake_perm_need">Allow screen wake</string>
+    <string name="settings_wake_perm_dialog_title">Screen wake needs a permission</string>
+    <string name="settings_wake_perm_dialog_message">When the rig comes back, the kiosk lights the screen up again by relaunching its dashboard. On Android 10 and newer that needs the one-time "Display over other apps" permission.</string>
+    <string name="settings_wake_perm_open">Open settings</string>
 
     <!-- Power section -->
     <string name="settings_sec_power">Power</string>

@@ -1,6 +1,7 @@
 package org.rigweb.kiosk.sys;
 
 import android.app.Activity;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.WindowManager;
@@ -39,6 +40,15 @@ import java.io.FileOutputStream;
  * the idle clock. The rooted path keeps the flag untouched: its control
  * file already does the real off. The stage-2 edge logs which mechanism
  * the device actually has.
+ *
+ * The K34 counterpart (user decision 2026-12-28): on the OFF -> non-OFF
+ * edge a no-daemon device whose panel the system timeout has already
+ * powered down gets the dashboard relaunched — FLAG_TURN_SCREEN_ON in
+ * the fresh onCreate lights it back up. The relaunch is gated on the
+ * absence of the root daemon, a non-interactive screen and, on API 29+,
+ * the «Display over other apps» exemption (SYSTEM_ALERT_WINDOW, the
+ * background-start gate); the daemon path restores the backlight
+ * through the control file and never wakes the screen this way.
  *
  * Wake paths: a successful poll, or user activity on the dashboard
  * (touch / key event -> {@link #userWake()}); both restore the window
@@ -91,6 +101,10 @@ public final class ScreenPolicy {
     private long lastWakeMs;
     /** True while the hosting activity is resumed (dashboard visible). */
     private boolean visible;
+    /** K34: the overlay-permission wake gate logged once per process
+      *  (a blocked wake stays silent afterwards — the settings pill
+      *  carries the actionable state). */
+    private boolean wakeGateLogged;
 
     public ScreenPolicy(Activity activity) {
         this.activity = activity;
@@ -158,6 +172,18 @@ public final class ScreenPolicy {
     static boolean keepAwakeHeld(int state, int mech) {
         return !(state == STATE_OFF
                 && mech == ScreenOffMechanism.MECH_NONE);
+    }
+
+    /**
+     * Pure decision — the K34 wake gate (user decision 2026-12-28):
+     * below Android 10 (API 29) there are no background-start
+     * restrictions, so the wake relaunch is always allowed; on Android
+     * 10+ it needs the «Display over other apps» exemption
+     * (SYSTEM_ALERT_WINDOW granted), the one exemption a non-root app
+     * can get.
+     */
+    static boolean wakeAttemptAllowed(int sdkInt, boolean canDrawOverlays) {
+        return sdkInt < 29 || canDrawOverlays;
     }
 
     // ------------------------------------------------------------- lifecycle
@@ -328,7 +354,38 @@ public final class ScreenPolicy {
             // (level protocol, idempotent) and the stage-1 dim stays the
             // universal floor; see ScreenOffMechanism for the verdict.
             logStage2Capability();
+        } else if (from == STATE_OFF && state != STATE_OFF) {
+            // K34: the rig answered — light the panel back up on the
+            // devices the system timeout has powered down.
+            maybeWakeScreen();
         }
+    }
+
+    /**
+     * K34 — the rig answered (the OFF -> non-OFF edge): on a device
+     * without the root daemon the system timeout may have powered the
+     * panel off (K33 released the keep-awake lock), so relaunch the
+     * dashboard — its onCreate re-adds FLAG_TURN_SCREEN_ON and the
+     * fresh window lights the panel back up. The daemon path restores
+     * the backlight through the control file and never reaches here.
+     */
+    private void maybeWakeScreen() {
+        if (ScreenOffMechanism.rootDaemonAlive(activity)) {
+            return;
+        }
+        if (UiCompat.isScreenInteractive(activity)) {
+            return;   // the user already woke the screen
+        }
+        if (!wakeAttemptAllowed(Build.VERSION.SDK_INT,
+                UiCompat.canDrawOverlays(activity))) {
+            if (!wakeGateLogged) {
+                wakeGateLogged = true;
+                Log.w(TAG, "wake blocked: the overlay permission is "
+                        + "missing (Android 10+ background-start gate)");
+            }
+            return;
+        }
+        UiCompat.tryWakeScreen(activity);
     }
 
     /**

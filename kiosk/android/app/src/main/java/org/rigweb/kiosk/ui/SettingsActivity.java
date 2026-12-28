@@ -11,6 +11,7 @@ import android.content.res.Configuration;
 import android.graphics.drawable.ColorDrawable;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Log;
@@ -91,6 +92,9 @@ public class SettingsActivity extends Activity
     private LinearLayout root;
     private LinearLayout header;
     private Dialog activeDialog;
+    /** The K34 one-time wake-permission prompt; dismissed in onDestroy
+      *  (window-leak guard, the activeDialog contract). */
+    private Dialog wakePermDialog;
     private RigClient.Callback rigCallback;
     private Snapshot lastSnapshot;
     /** Wi-Fi row follow (audit S4): the same monitor the dashboard uses,
@@ -301,6 +305,10 @@ public class SettingsActivity extends Activity
         if (activeDialog != null) {
             activeDialog.dismiss();   // window leak on config change
             activeDialog = null;
+        }
+        if (wakePermDialog != null) {
+            wakePermDialog.dismiss();   // window leak on config change
+            wakePermDialog = null;
         }
         super.onDestroy();
     }
@@ -848,6 +856,21 @@ public class SettingsActivity extends Activity
         }
     }
 
+    /**
+     * K34 wake-permission pill (user decision 2026-12-28): opens the
+     * system «Display over other apps» page — the one-time grant the
+     * screen wake needs on Android 10+.
+     */
+    @Override
+    public void onWakePerm() {
+        // K34: the pill only asks for the permission while it is missing
+        // and only on API 29+ (below it the wake needs no permission)
+        if (Build.VERSION.SDK_INT >= 29
+                && !UiCompat.canDrawOverlays(this)) {
+            UiCompat.openOverlaySettings(this);
+        }
+    }
+
     private void confirmKioskEnable() {
         activeDialog = ThemedDialogs.confirm(this,
                 Theme.get(Prefs.theme(this)), ThemedDialogs.unit(this),
@@ -865,6 +888,38 @@ public class SettingsActivity extends Activity
                                 R.string.settings_kiosk_enabled,
                                 Toast.LENGTH_SHORT).show();
                         deployKioskScripts();
+                        // K34: a phone that enables kiosk mode now is
+                        // the only audience the startup prompt never
+                        // reaches — offer the permission right here
+                        if (Build.VERSION.SDK_INT >= 29
+                                && !UiCompat.canDrawOverlays(
+                                        SettingsActivity.this)
+                                && !Prefs.wakePromptShown(
+                                        SettingsActivity.this)) {
+                            Prefs.setWakePromptShown(
+                                    SettingsActivity.this, true);
+                            wakePermDialog = ThemedDialogs.confirm(
+                                    SettingsActivity.this,
+                                    Theme.get(Prefs.theme(
+                                            SettingsActivity.this)),
+                                    ThemedDialogs.unit(
+                                            SettingsActivity.this),
+                                    getString(R.string
+                                            .settings_wake_perm_dialog_title),
+                                    getString(R.string
+                                            .settings_wake_perm_dialog_message),
+                                    getString(R.string.settings_cancel),
+                                    getString(R.string
+                                            .settings_wake_perm_open),
+                                    Pill.TONE_ACCENT,
+                                    new ThemedDialogs.OnConfirm() {
+                                        @Override
+                                        public void run() {
+                                            UiCompat.openOverlaySettings(
+                                                    SettingsActivity.this);
+                                        }
+                                    });
+                        }
                     }
                 });
     }

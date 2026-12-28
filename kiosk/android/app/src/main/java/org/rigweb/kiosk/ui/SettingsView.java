@@ -3,6 +3,7 @@ package org.rigweb.kiosk.ui;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.os.Build;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -14,6 +15,7 @@ import android.widget.FrameLayout;
 
 import org.rigweb.kiosk.Prefs;
 import org.rigweb.kiosk.R;
+import org.rigweb.kiosk.UiCompat;
 import org.rigweb.kiosk.ui.settings.SettingsChrome;
 import org.rigweb.kiosk.ui.settings.SettingsInput;
 import org.rigweb.kiosk.ui.settings.SettingsSections;
@@ -73,6 +75,10 @@ public class SettingsView extends FrameLayout
 
         /** Kiosk card pill: enable (flag off) or exit (flag on). */
         void onKioskToggle();
+
+        /** Kiosk card pill (K34): open the system overlay-permission
+         *  settings (Android 10+ background-start exemption). */
+        void onWakePerm();
 
         /** Display card pill: screen-off delay index into
          *  Prefs.SCREEN_OFF_CHOICES_MS (0 = Off, stage 2 disabled). */
@@ -209,6 +215,12 @@ public class SettingsView extends FrameLayout
     private boolean kioskActive;
     private boolean kioskKnown;
     private boolean powerVisible;
+    /** K34: the «Display over other apps» grant answer the wake pill
+      *  draws from — below API 29 the permission is not needed, so the
+      *  allowed state shows; above it the system answer decides.
+      *  Re-read whenever the activity pushes the kiosk row (the user
+      *  returns from the system settings screen after granting). */
+    private boolean wakePermGranted;
 
     // ------------------------------------------------------------- inputs
 
@@ -242,6 +254,13 @@ public class SettingsView extends FrameLayout
         seriesMode = Prefs.seriesMode(ctx);
         safeIdx = Prefs.safeMarginIndex(Prefs.safeMarginDp(ctx));
         sidesMask = Prefs.safeSides(ctx);
+        // K34: the wake pill shows the allowed state below API 29 (the
+        // permission is not needed there); above it the system grant
+        // decides. The activity pushes the kiosk row on every resume,
+        // which re-reads the grant then (setKioskStatus).
+        wakePermGranted = Build.VERSION.SDK_INT < 29
+                || UiCompat.canDrawOverlays(ctx);
+        in.wakePermGranted = wakePermGranted;
         readStrings();
 
         chrome = new SettingsChrome(pBg, pCard, pBorder, pSlot, pPillBg,
@@ -338,6 +357,8 @@ public class SettingsView extends FrameLayout
         sKiosk = ctx.getString(R.string.settings_kiosk_status_inactive);
         in.sKioskEnable = ctx.getString(R.string.settings_kiosk_enable);
         in.sKioskExit = ctx.getString(R.string.settings_kiosk_exit);
+        in.sWakePermOk = ctx.getString(R.string.settings_wake_perm_ok);
+        in.sWakePermNeed = ctx.getString(R.string.settings_wake_perm_need);
         in.sScreenOffLabel = ctx.getString(R.string.settings_screen_off);
         in.sSoff0 = ctx.getString(R.string.settings_screenoff_disabled);
         in.sSoff1 = ctx.getString(R.string.settings_screenoff_30s);
@@ -599,6 +620,18 @@ public class SettingsView extends FrameLayout
         boolean flip = active != kioskActive;
         kioskActive = active;
         in.kioskActive = active;
+        // K34: the wake pill lives in this card and the grant may have
+        // changed while the screen was away (the user returns from the
+        // system overlay-settings page) — the activity pushes this row
+        // on every resume, so re-read the grant here; the pill label
+        // (and width) follows the new state.
+        boolean granted = Build.VERSION.SDK_INT < 29
+                || UiCompat.canDrawOverlays(getContext());
+        if (granted != wakePermGranted) {
+            wakePermGranted = granted;
+            in.wakePermGranted = granted;
+            flip = true;
+        }
         kioskKnown = true;
         sKiosk = text;
         if (flip) {
@@ -1089,6 +1122,13 @@ public class SettingsView extends FrameLayout
             chrome.drawPill(canvas, theme, SettingsSections.ID_KIOSK,
                     in.sKioskEnable, theme.accentTint, theme.accentText);
         }
+        // K34 wake-permission pill under the toggle pill: the
+        // actionable accent tone while the permission is missing, the
+        // neutral status tone once granted
+        chrome.drawPill(canvas, theme, SettingsSections.ID_WAKE_PERM,
+                wakePermGranted ? in.sWakePermOk : in.sWakePermNeed,
+                wakePermGranted ? theme.card2 : theme.accentTint,
+                wakePermGranted ? theme.textDim : theme.accentText);
 
         // card order: connection 0, display 1, kiosk 2, optional power 3,
         // then navigation and about shift right when the power card shows

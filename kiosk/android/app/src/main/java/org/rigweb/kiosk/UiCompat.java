@@ -10,6 +10,7 @@ import android.graphics.Rect;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.DisplayCutout;
@@ -169,6 +170,87 @@ public final class UiCompat {
             context.startActivity(i);
         } catch (Exception failure) {
             Log.w("UiCompat", "unknown-sources settings unavailable: "
+                    + failure);
+        }
+    }
+
+    /**
+     * Whether the screen is currently interactive (K34, user decision
+     * 2026-12-28): the OFF edge on a no-daemon phone lets the system
+     * timeout power the panel down (K33 released the keep-awake lock),
+     * so the OFF -> LIT wake path must know whether the user already
+     * woke it. API 23+ reads PowerManager.isInteractive; below it the
+     * deprecated isScreenOn is the only gauge (minSdk 19).
+     */
+    public static boolean isScreenInteractive(Activity activity) {
+        PowerManager pm = (PowerManager) activity.getSystemService(
+                Context.POWER_SERVICE);
+        if (Build.VERSION.SDK_INT >= 23) {
+            return pm.isInteractive();
+        }
+        return pm.isScreenOn();
+    }
+
+    /**
+     * Whether this app holds the «Display over other apps» exemption
+     * (SYSTEM_ALERT_WINDOW; K34, user decision 2026-12-28). On Android
+     * 10+ (API 29) a background activity start — the screen-wake
+     * relaunch of the dashboard — is blocked without this grant, the
+     * one exemption a non-root app can get. Below API 23 the setting
+     * does not exist; the callers gate on the SDK level anyway
+     * (below API 29 the background start is unrestricted).
+     */
+    public static boolean canDrawOverlays(Context ctx) {
+        if (Build.VERSION.SDK_INT >= 23) {
+            return Settings.canDrawOverlays(ctx);
+        }
+        return false;
+    }
+
+    /**
+     * The K34 wake attempt (user decision 2026-12-28): relaunch the
+     * dashboard so its onCreate re-adds FLAG_TURN_SCREEN_ON and the
+     * fresh window lights the panel back up. CLEAR_TOP WITHOUT
+     * SINGLE_TOP is deliberate — it destroys and recreates the
+     * instance, so the wake flag reliably lands in a fresh window
+     * (SINGLE_TOP would reuse the existing one); NO_ANIMATION keeps
+     * the relaunch invisible. Never throws: a failed start is logged
+     * and the screen stays as it is (the power button remains the
+     * user's way).
+     */
+    public static void tryWakeScreen(Activity activity) {
+        try {
+            Intent i = new Intent(activity, KioskActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            activity.startActivity(i);
+        } catch (Exception failure) {
+            Log.w("UiCompat", "screen wake relaunch failed: "
+                    + failure);
+        }
+    }
+
+    /**
+     * Opens this app's «Display over other apps» settings page (K34):
+     * the one-time grant a no-root phone needs before the wake
+     * relaunch can start an activity in the background on Android 10+.
+     * A no-op below API 23, where the setting does not exist. Best
+     * effort: a missing system page is logged, never thrown (the
+     * openUnknownSourcesSettings pattern).
+     */
+    public static void openOverlaySettings(Activity activity) {
+        if (Build.VERSION.SDK_INT < 23) {
+            return;
+        }
+        try {
+            Intent i = new Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + activity.getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(i);
+        } catch (Exception failure) {
+            Log.w("UiCompat", "overlay-permission settings unavailable: "
                     + failure);
         }
     }

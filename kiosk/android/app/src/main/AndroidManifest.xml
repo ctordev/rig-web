@@ -7,6 +7,12 @@
     <!-- WifiMonitor.currentSsid reads the SSID via WifiManager.getConnectionInfo;
          without this normal permission the call throws SecurityException. -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Special-appop permission (K34, user decision 2026-12-28):
+         granted once by the user (or adb), it is the exemption the
+         screen wake needs — on Android 10+ (API 29) a background
+         activity start is blocked without it, and the wake relaunches
+         KioskActivity to turn the panel back on. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Self-update stages the rig's release APK on external storage; the
          root boot script installs it. The app runs su only to deploy the
          scripts shipped in assets/kiosk when kiosk mode is entered. -->

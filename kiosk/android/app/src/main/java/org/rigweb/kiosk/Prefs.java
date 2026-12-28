@@ -950,4 +950,23 @@ public final class Prefs {
     public static void setKioskActive(Context ctx, boolean active) {
         get(ctx).edit().putBoolean(KEY_KIOSK_ACTIVE, active).apply();
     }
+
+    // ------------------------------------------------ wake permission prompt
+
+    /** K34 one-time startup prompt flag (user decision 2026-12-28):
+      *  devices already in kiosk mode never see the enable-flow
+      *  dialog, so the wake-permission offer runs once at startup —
+      *  this key records that it happened (once per install). */
+    public static final String KEY_WAKE_PROMPT_SHOWN =
+            "wake_prompt_shown";
+
+    /** True once the K34 wake-permission startup prompt has been
+      *  offered (default false — a fresh install still owes it). */
+    public static boolean wakePromptShown(Context ctx) {
+        return get(ctx).getBoolean(KEY_WAKE_PROMPT_SHOWN, false);
+    }
+
+    public static void setWakePromptShown(Context ctx, boolean shown) {
+        get(ctx).edit().putBoolean(KEY_WAKE_PROMPT_SHOWN, shown).apply();
+    }
 }

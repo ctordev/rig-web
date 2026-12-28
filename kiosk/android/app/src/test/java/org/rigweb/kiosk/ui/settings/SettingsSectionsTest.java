@@ -210,7 +210,10 @@ public class SettingsSectionsTest {
         in.sUpdateCheck = "Проверить обновления";
         in.sKioskEnable = "Включить режим киоска";
         in.sKioskExit = "Выйти из режима киоска";
+        in.sWakePermOk = "Можно";
+        in.sWakePermNeed = "Разрешить";
         in.kioskActive = false;
+        in.wakePermGranted = false;
         in.powerVisible = false;
         return in;
     }
@@ -241,8 +244,11 @@ public class SettingsSectionsTest {
      * inputH + rowGap = 42 (cardH(0) 272 -> 314) and the «Режим» row
      * (K22, user requirement 2026-12-26) added statusH + rowGap = 32
      * (cardH(0) 314 -> 346), so everything below shifts by 74 against
-     * the K13b pins. contentH = the accumulation 12 + (346+10) +
-     * (494+10) + (108+10) + (76+10) + (140+10) - 10 + 12 = 1228.
+     * the K13b pins; the K34 wake-permission pill added rowGap + pillH
+     * = 38 to the kiosk card (cardH(2) 108 -> 146, 2026-12-28), so
+     * everything below it shifts by 38 against the K22 pins. contentH =
+     * the accumulation 12 + (346+10) + (494+10) + (146+10) + (76+10) +
+     * (140+10) - 10 + 12 = 1266.
      */
     @Test
     public void tabletReferenceGridIdentity() {
@@ -283,26 +289,27 @@ public class SettingsSectionsTest {
         // card carries the device-secret row since batch V1 (+42), the
         // QR provisioning pill since K13b (+38), the relay token row
         // since the hub relay plan (+42) and the «Режим» row since K22
-        // (+32))
+        // (+32); the kiosk card carries the wake-permission pill since
+        // K34 (+38))
         assertEquals(5, s.sectionCount);
         assertEquals(12f, s.cardTop(0), EPS);
         assertEquals(368f, s.cardTop(1), EPS);
         assertEquals(872f, s.cardTop(2), EPS);
-        assertEquals(990f, s.cardTop(3), EPS);
-        assertEquals(1076f, s.cardTop(4), EPS);
+        assertEquals(1028f, s.cardTop(3), EPS);
+        assertEquals(1114f, s.cardTop(4), EPS);
         assertEquals(346f, s.cardH(0), EPS);
         assertEquals(494f, s.cardH(1), EPS);
-        assertEquals(108f, s.cardH(2), EPS);
+        assertEquals(146f, s.cardH(2), EPS);
         assertEquals(76f, s.cardH(3), EPS);
         assertEquals(140f, s.cardH(4), EPS);
-        assertEquals(1228, s.contentH);
+        assertEquals(1266, s.contentH);
 
         // row anchors and the slider span
         assertEquals(284f, s.wifiRowY, EPS);
         assertEquals(906f, s.kioskRowY, EPS);
-        assertEquals(1110f, s.buildRowY, EPS);
-        assertEquals(1142f, s.verRowY, EPS);
-        assertEquals(1174f, s.updRowY, EPS);
+        assertEquals(1148f, s.buildRowY, EPS);
+        assertEquals(1180f, s.verRowY, EPS);
+        assertEquals(1212f, s.updRowY, EPS);
         assertEquals(417f, s.sliderCy, EPS);
         // stub widths: «Яркость» 3.5 em, «87 %» 2.04 em, «Сохранить»
         // 4.5 em, «Тёмная»/«Светлая» 3/3.5 em, «1 мин» 2.42 em
@@ -403,7 +410,7 @@ public class SettingsSectionsTest {
         // the card and everything below it grew by one band
         assertEquals(378f, s.cardH(0), EPS);
         assertEquals(400f, s.cardTop(1), EPS);
-        assertEquals(1260, s.contentH);
+        assertEquals(1298, s.contentH);
         // the marker band sits right under the URL row (46 + 34 + 8),
         // the secret slot moved down by the band
         assertEquals(88f, s.connMarkerRowY, EPS);
