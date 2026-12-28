@@ -89,6 +89,21 @@ RIGWEB_HUB_TLS_CERT=${RIGWEB_HUB_TLS_CERT:-$CERTS_DIR/cert.pem}
 RIGWEB_HUB_TLS_KEY=${RIGWEB_HUB_TLS_KEY:-$CERTS_DIR/key.pem}
 RIGWEB_HUB_CA_FILE=${RIGWEB_HUB_CA_FILE:-$CERTS_DIR/ca.pem}
 
+# RIGWEB_HUB_HOST may carry the ssh user (user@host — the shape
+# deploy.conf.example documents): split it off here so the certificate SAN
+# (gen-ca.sh does NOT strip the prefix), the rendered VPS env file and the
+# operator hints all see the bare address, while the ssh/rsync targets keep
+# the user through RIGWEB_HUB_DEPLOY_USER. An explicit DEPLOY_USER wins over
+# an embedded one; when neither is set the VPS-contact section resolves the
+# user once via ssh whoami (the previous behaviour).
+case "$RIGWEB_HUB_HOST" in
+  *@*)
+    _hub_embedded_user=${RIGWEB_HUB_HOST%%@*}
+    RIGWEB_HUB_HOST=${RIGWEB_HUB_HOST#*@}
+    [ -n "$RIGWEB_HUB_DEPLOY_USER" ] || RIGWEB_HUB_DEPLOY_USER=$_hub_embedded_user
+    ;;
+esac
+
 # BatchMode: without it ssh hangs on an interactive password prompt
 # (ConnectTimeout covers the connection only) and the deploy stalls silently.
 SSH_OPTS=${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4}
@@ -131,6 +146,17 @@ fi
 # |, &) — keep that equivalence when editing either side.
 _sh_quote() { printf '%q' "$1"; }
 
+# the ssh/rsync destination: the user only once it is resolved (the whoami
+# fallback runs with RIGWEB_HUB_DEPLOY_USER empty — bare host, the previous
+# behaviour); _ssh_bash_stdin and the rsync below share it
+_ssh_target() {
+  if [ -n "$RIGWEB_HUB_DEPLOY_USER" ]; then
+    printf '%s@%s' "$RIGWEB_HUB_DEPLOY_USER" "$RIGWEB_HUB_HOST"
+  else
+    printf '%s' "$RIGWEB_HUB_HOST"
+  fi
+}
+
 # Run a bash script on the VPS, passing the values as positional parameters:
 # the local shell never interpolates them into the script text. The script's
 # stdin comes from the caller (the unit and the env file travel over stdin —
@@ -143,7 +169,7 @@ _ssh_bash_stdin() {
   for arg in "$@"; do
     cmd+=" $(_sh_quote "$arg")"
   done
-  ssh "${SSH_ARGV[@]}" "$RIGWEB_HUB_HOST" "$cmd"
+  ssh "${SSH_ARGV[@]}" "$(_ssh_target)" "$cmd"
 }
 _ssh_bash() {
   _ssh_bash_stdin "$@" </dev/null
@@ -341,14 +367,12 @@ done
 # ---------------------------------------------------------------------------
 
 _step "VPS contact"
+# the user is already resolved above (embedded user@host split, conf or
+# environment); only the whoami fallback is left — it sshes to the bare host
+# with the default user, the previous behaviour
 if [ -z "$RIGWEB_HUB_DEPLOY_USER" ]; then
-  case "$RIGWEB_HUB_HOST" in
-    *@*) RIGWEB_HUB_DEPLOY_USER=${RIGWEB_HUB_HOST%%@*} ;;
-    *)
-      RIGWEB_HUB_DEPLOY_USER=$(_ssh_bash 'whoami') ||
-        _fail "ssh to $RIGWEB_HUB_HOST failed and RIGWEB_HUB_DEPLOY_USER is empty — set it in hub/deploy.conf"
-      ;;
-  esac
+  RIGWEB_HUB_DEPLOY_USER=$(_ssh_bash 'whoami') ||
+    _fail "ssh to $RIGWEB_HUB_HOST failed and RIGWEB_HUB_DEPLOY_USER is empty — set it in hub/deploy.conf"
 fi
 echo "OK: deploy user $RIGWEB_HUB_DEPLOY_USER, target $RIGWEB_HUB_DEPLOY_DIR"
 
@@ -496,10 +520,10 @@ chmod 600 "$STAGING/rig-web-hub.env"
 REMOTE_HOME=$(_ssh_bash 'printf %s "$HOME"') ||
   _fail "cannot determine the home directory of $RIGWEB_HUB_DEPLOY_USER@$RIGWEB_HUB_HOST"
 REMOTE_STAGING="$REMOTE_HOME/.cache/rig-web-hub-deploy"
-_step "rsync to $RIGWEB_HUB_HOST:$REMOTE_STAGING"
+_step "rsync to $(_ssh_target):$REMOTE_STAGING"
 _ssh_bash 'mkdir -p "$1"' "$REMOTE_STAGING"
 rsync -az --delete -e "$_rsync_ssh_cmd" \
-  "$STAGING/" "$RIGWEB_HUB_HOST:$REMOTE_STAGING/"
+  "$STAGING/" "$(_ssh_target):$REMOTE_STAGING/"
 
 # ---------------------------------------------------------------------------
 # remote install (sudo -n, like deploy/deploy.sh): service user, directories,
