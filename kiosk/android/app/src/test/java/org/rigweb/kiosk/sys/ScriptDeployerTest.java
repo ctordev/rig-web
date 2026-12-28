@@ -149,6 +149,37 @@ public class ScriptDeployerTest {
                 beatsWritten);
     }
 
+    // ------------------------------------------- C3-K4 update hand-off
+
+    @Test
+    public void bootScriptPathsAreTheDocumentedDeviceLocations() {
+        // The update hand-off gate (C3-K4) decides by these two
+        // paths; a rename on either side would silently reroute the
+        // rooted devices to the user-mode installer.
+        File[] paths = ScriptDeployer.bootScriptFiles();
+        assertEquals(2, paths.length);
+        assertEquals("/system/etc/init.d/99rigweb-kiosk",
+                paths[0].getPath());
+        assertEquals("/data/adb/service.d/99rigweb-kiosk.sh",
+                paths[1].getPath());
+    }
+
+    @Test
+    public void bootScriptInstalledTracksPresence() throws Exception {
+        File script = File.createTempFile("boot-script", ".sh");
+        script.deleteOnExit();
+        File missing = new File(script.getParentFile(),
+                "boot-script-missing-9f2.tmp");
+        // null and missing entries are skipped; a plain file counts
+        assertFalse(ScriptDeployer.bootScriptInstalled(
+                new File[]{null, missing}));
+        assertTrue(ScriptDeployer.bootScriptInstalled(
+                new File[]{missing, script}));
+        // a directory is not a script
+        assertFalse(ScriptDeployer.bootScriptInstalled(
+                new File[]{script.getParentFile()}));
+    }
+
     // ------------------------------------------------ K30 install target
 
     @Test

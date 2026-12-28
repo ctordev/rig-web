@@ -542,6 +542,56 @@ public final class ScriptDeployer {
         return false;
     }
 
+    /**
+     * The on-device locations of the daemon boot scripts (K30): the
+     * legacy init.d script and the Magisk service.d launcher. The app
+     * can stat the legacy path directly (/system/etc is world-
+     * readable); the Magisk path lives under root-only /data/adb and
+     * is invisible to the app, so {@link #rootDaemonInstalled} mirrors
+     * it with the local install record.
+     */
+    static File[] bootScriptFiles() {
+        return new File[]{new File(INITD_DIR, DAEMON_SCRIPT),
+                new File(SERVICE_D_DIR, SERVICE_D_LAUNCHER)};
+    }
+
+    /**
+     * Pure presence check over candidate boot-script paths: null and
+     * missing entries are skipped, a directory does not count as a
+     * script. Pinned by the tests.
+     */
+    static boolean bootScriptInstalled(File[] candidates) {
+        for (int i = 0; i < candidates.length; i++) {
+            File f = candidates[i];
+            if (f != null && f.isFile()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when the root daemon is installed on this device: a boot
+     * script is in place. Decides the update hand-off (C3-K4): the
+     * private files dir is writable on every device, so a writability
+     * test alone sent the phones down a path no daemon would ever
+     * read — the staged APK waited forever and no installer opened.
+     * The legacy init.d script is app-statable; the Magisk launcher
+     * is mirrored by the install record the app writes after every
+     * successful modern install (K30, self-healing). Public: the
+     * update hand-off gate lives in {@code net.UpdateClient}, which
+     * asks sys where the daemon lives — the one seam, no path
+     * duplication on the caller side.
+     */
+    public static boolean rootDaemonInstalled(Context app) {
+        if (bootScriptInstalled(bootScriptFiles())) {
+            return true;
+        }
+        String[] recorded =
+                new File(app.getFilesDir(), INSTALL_RECORD_DIR).list();
+        return recorded != null && recorded.length > 0;
+    }
+
     /** Regular script names only: no hidden entries, no path separators. */
     static boolean isScriptName(String name) {
         if (name == null || name.length() == 0 || name.charAt(0) == '.') {

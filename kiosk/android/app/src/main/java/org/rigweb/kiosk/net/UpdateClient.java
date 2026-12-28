@@ -11,6 +11,7 @@ import android.util.Log;
 import org.json.JSONObject;
 import org.rigweb.kiosk.Prefs;
 import org.rigweb.kiosk.UiCompat;
+import org.rigweb.kiosk.sys.ScriptDeployer;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -37,13 +38,19 @@ import javax.net.ssl.SSLSocketFactory;
  * and brings the app back. The install privilege lives in the boot script,
  * not here.
  *
- * User mode (user request 2026-12-23, POCO C51): when the private-dir
- * hand-off is unavailable, the downloaded APK stays in the app-private
- * cache and is handed to the system package installer through {@link
- * UpdateApkProvider} — one user tap on the installer screen instead of a
- * silent install. API 26+ gates that behind the one-time "install unknown
- * apps" grant, which the app requests via the settings screen when
- * missing.
+ * User mode (user request 2026-12-23, POCO C51; gate fixed by C3-K4
+ * 2026-12-28): the root hand-off is taken only when the root daemon
+ * is actually installed — a boot script in place (the legacy init.d
+ * script is app-statable; the Magisk launcher under root-only
+ * /data/adb is mirrored by the local install record). A writable
+ * private dir alone says nothing about a daemon existing to read
+ * what lands there, and a files-dir copy on a phone would wait
+ * forever with no installer ever opening. Without the daemon the
+ * downloaded APK stays in the app-private cache and is handed to the
+ * system package installer through {@link UpdateApkProvider} — one
+ * user tap on the installer screen instead of a silent install. API
+ * 26+ gates that behind the one-time "install unknown apps" grant,
+ * which the app requests via the settings screen when missing.
  *
  * The check runs only while the tablet is a kiosk (dev/emulator instances
  * stay silent so they never pull APK traffic against a production rig),
@@ -276,9 +283,12 @@ public final class UpdateClient {
         // reach the user-mode installer and a files-dir copy must never
         // open it. Fresh staging decides by the path stageApk returned;
         // its sidecar is written last, so stagedIn(...) agrees on the
-        // next tick.
+        // next tick. The already-staged branch additionally requires
+        // the daemon to be installed (C3-K4): a files-dir copy left
+        // by a pre-fix build on a phone is not a root hand-off.
         boolean rootPath = already
-                ? stagedIn(ctx.getFilesDir(), release.code, base)
+                ? ScriptDeployer.rootDaemonInstalled(ctx)
+                        && stagedIn(ctx.getFilesDir(), release.code, base)
                 : staged.getAbsolutePath().startsWith(
                         ctx.getFilesDir().getAbsolutePath());
         if (!rootPath && (startup || manual)) {
@@ -381,14 +391,16 @@ public final class UpdateClient {
             // only the app writes it and the root daemon reads it, so
             // the hand-off no longer depends on shared storage (any
             // app could forge a request there on API 19, and scoped
-            // storage blocks it on modern platforms). The dir is the
-            // app's own storage, so the hand-off is unconditional in
-            // practice; the guard keeps the user-mode fallback below
-            // reachable for the pathological case of an unusable dir.
-            // Temporary name first, rename into place, sidecar last —
-            // the daemon only ever sees a complete APK.
+            // storage blocks it on modern platforms). The gate is the
+            // daemon's presence, not the dir's writability (C3-K4):
+            // the private dir is writable on every device, so a
+            // writability test alone staged the phones' APKs where no
+            // daemon would ever read them. Temporary name first,
+            // rename into place, sidecar last — the daemon only ever
+            // sees a complete APK.
             File dir = ctx.getFilesDir();
-            if (dir != null && dir.canWrite()) {
+            if (dir != null && dir.canWrite()
+                    && ScriptDeployer.rootDaemonInstalled(ctx)) {
                 File tmpInDir = new File(dir, STAGED_APK_NAME + ".tmp");
                 if (!tmp.renameTo(tmpInDir)) {
                     // cross-device rename: copy then delete the cache copy
@@ -447,7 +459,12 @@ public final class UpdateClient {
      */
     private boolean alreadyStaged(int versionCode, String baseUrl) {
         File dir = ctx.getFilesDir();
-        if (dir != null && stagedIn(dir, versionCode, baseUrl)) {
+        // C3-K4: a files-dir copy only counts while a daemon could
+        // still consume it — on a device without one the stale copy
+        // (staged by a pre-fix build) must not block the user-mode
+        // re-stage and its installer.
+        if (dir != null && ScriptDeployer.rootDaemonInstalled(ctx)
+                && stagedIn(dir, versionCode, baseUrl)) {
             return true;
         }
         return stagedIn(cacheDir(), versionCode, baseUrl);
