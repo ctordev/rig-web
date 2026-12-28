@@ -4,7 +4,6 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
-import android.content.pm.ActivityInfo;
 import android.hardware.Camera;
 
 import org.junit.Test;
@@ -28,12 +27,14 @@ import java.util.Collections;
  *     wide-angle look); letterboxSize is the centered rectangle the
  *     SurfaceView is fitted to, so the camera scaling never stretches.</li>
  * <li>PREVIEW ORIENTATION (#3) — previewRotationDeg is the
- *     setDisplayOrientation table from the live observations (K18,
- *     corrected after the install 2026-12-26): forced landscape reads
- *     0 (the POCO showed «камера верх ногами» at the forced 180),
- *     forced reverse landscape reads 180 (Huawei DUA-L22), portrait
- *     reads 0; the auto branch reads 180 at display rotation 90/270
- *     (the SM-T210). Back camera assumed (comment on the helper).</li>
+ *     setDisplayOrientation angle derived from the platform model
+ *     (K32, user report 2026-12-28 — the fourth phone showed the
+ *     preview rotated 90° in portrait): back camera
+ *     (sensorDeg - displayDeg) mod 360, front camera the mirror
+ *     compensation. The K18 observation rows reproduce exactly
+ *     (POCO forced landscape 0, Huawei reverse landscape 180,
+ *     SM-T210 auto landscape hold 180), and the standard portrait
+ *     phone held upright now reads 90 instead of the table's wrong 0.</li>
  * </ul>
  *
  * The android.jar in unit tests is stubbed (isReturnDefaultValues);
@@ -161,53 +162,64 @@ public class ScanActivityTest {
                 ScanActivity.letterboxSize(1080, 1920, 0, 480));
     }
 
-    // ------------------------------------------------- rotation table (#3)
+    // ------------------------------------------------- rotation fix (#3)
 
     @Test
-    public void landscapeReads0ReverseLandscapeReads180() {
+    public void backCameraFollowsTheCanonicalFormula() {
         // POCO 2305EPCC4G post-K18 observation 2026-12-26: forced
         // landscape with the pre-K18 implicit 0 was upright (the old
         // complaint was only «сплюснуто» — the stretched frame); the
-        // forced 180 showed «камера верх ногами» ⇒ 0
+        // forced 180 showed «камера верх ногами» ⇒ sensor 90,
+        // display 90 reads 0
         assertEquals(0, ScanActivity.previewRotationDeg(
-                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, 90));
-        // the forced landscape reads 0 whatever the buffer rotation
-        assertEquals(0, ScanActivity.previewRotationDeg(
-                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, 0));
+                Camera.CameraInfo.CAMERA_FACING_BACK, 90, 90));
         // Huawei DUA-L22 post-K18 observation 2026-12-26: forced
         // reverse landscape is normal with 180 — the two forced
         // landscape windows are rotated 180° apart, so their
         // compensations differ by exactly 180°
         assertEquals(180, ScanActivity.previewRotationDeg(
-                ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, 270));
+                Camera.CameraInfo.CAMERA_FACING_BACK, 90, 270));
+        // SM-T210 auto landscape hold: the tablet reports sensor 180,
+        // display 0 ⇒ 180
+        assertEquals(180, ScanActivity.previewRotationDeg(
+                Camera.CameraInfo.CAMERA_FACING_BACK, 180, 0));
     }
 
     @Test
-    public void portraitOrientationReads0() {
-        // POCO observation 2026-12-26: natural-portrait phone held
-        // upright, no flip reported
-        assertEquals(0, ScanActivity.previewRotationDeg(
-                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, 0));
-        assertEquals(0, ScanActivity.previewRotationDeg(
-                ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT, 180));
+    public void portraitHoldOfASensor90PhoneReads90() {
+        // the fourth phone (user report 2026-12-28): the standard
+        // portrait phone, sensor mounted 90°, held upright (display 0)
+        // — the K18 table read 0 and showed the preview rotated 90°
+        assertEquals(90, ScanActivity.previewRotationDeg(
+                Camera.CameraInfo.CAMERA_FACING_BACK, 90, 0));
+        // the upside-down portrait hold: display 180 ⇒ 270
+        assertEquals(270, ScanActivity.previewRotationDeg(
+                Camera.CameraInfo.CAMERA_FACING_BACK, 90, 180));
     }
 
     @Test
-    public void autoOrientationFollowsTheDisplayRotation() {
-        // UNSPECIFIED ("auto"): 0/180 are portrait holds, 90/270 are
-        // landscape holds; anything unexpected reads as natural
-        assertEquals(0, ScanActivity.previewRotationDeg(
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, 0));
-        assertEquals(0, ScanActivity.previewRotationDeg(
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, 180));
+    public void frontCameraCompensatesTheMirror() {
+        // front sensors mount the same way but the image is mirrored:
+        // the angle folds the other way
+        assertEquals(270, ScanActivity.previewRotationDeg(
+                Camera.CameraInfo.CAMERA_FACING_FRONT, 90, 0));
         assertEquals(180, ScanActivity.previewRotationDeg(
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, 90));
-        assertEquals(180, ScanActivity.previewRotationDeg(
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, 270));
+                Camera.CameraInfo.CAMERA_FACING_FRONT, 90, 90));
+        assertEquals(90, ScanActivity.previewRotationDeg(
+                Camera.CameraInfo.CAMERA_FACING_FRONT, 90, 180));
         assertEquals(0, ScanActivity.previewRotationDeg(
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, -720));
-        // the sensor constant behaves like auto
-        assertEquals(180, ScanActivity.previewRotationDeg(
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR, 90));
+                Camera.CameraInfo.CAMERA_FACING_FRONT, 90, 270));
+    }
+
+    @Test
+    public void anglesNormalizeIntoTheZeroTo359Band() {
+        assertEquals(90, ScanActivity.previewRotationDeg(
+                Camera.CameraInfo.CAMERA_FACING_BACK, 90, 360));
+        assertEquals(90, ScanActivity.previewRotationDeg(
+                Camera.CameraInfo.CAMERA_FACING_BACK, 90, -720));
+        assertEquals(90, ScanActivity.previewRotationDeg(
+                Camera.CameraInfo.CAMERA_FACING_BACK, 450, 0));
+        assertEquals(0, ScanActivity.previewRotationDeg(
+                Camera.CameraInfo.CAMERA_FACING_FRONT, 90, 360 + 270));
     }
 }

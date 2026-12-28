@@ -3,7 +3,6 @@ package org.rigweb.kiosk.ui;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
-import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
@@ -73,13 +72,18 @@ import java.util.Map;
  * copies the Y plane and hands it over, so the UI thread never decodes.
  * QR detection is rotation-invariant (the three finder patterns), so
  * DETECTION needs no orientation correction — the PREVIEW DISPLAY does
- * (K18, live reports 2026-12-26): setDisplayOrientation corrects the
- * sensor orientation for the effective orientation (the SM-T210 showed
- * it 180°-flipped), the SurfaceView is letterboxed to the chosen
- * frame's aspect instead of stretched over the body (the POCO showed a
- * squashed frame), the focus mode is picked continuous-first instead
- * of the fixed-lens default, and the window brightness stays on the
- * system auto instead of a pinned override.
+ * (K18, live reports 2026-12-26; K32, user report 2026-12-28): the
+ * correction angle comes from the platform's own model —
+ * CameraInfo.facing + CameraInfo.orientation + the display rotation
+ * (previewRotationDeg) — instead of a per-device observation table;
+ * the BACK camera is opened by explicit id (Camera.open() takes the
+ * device default, which on some phones is the front one); the
+ * SurfaceView is letterboxed to the displayed frame's aspect instead
+ * of stretched over the body (the POCO showed a squashed frame; the
+ * aspect swaps when the correction turns the frame), the focus mode is
+ * picked continuous-first instead of the fixed-lens default, and the
+ * window brightness stays on the system auto instead of a pinned
+ * override.
  *
  * <p>Permission handling: CAMERA is a normal (install-time) permission;
  * API 23+ additionally gates it behind a runtime request, made when the
@@ -138,6 +142,16 @@ public class ScanActivity extends Activity {
     /** The camera handle; null whenever it is not open. Every Camera
      *  API call happens on the main thread (the lifecycle thread). */
     private Camera camera;
+    /** Facing and sensor orientation of the OPENED camera (K32), read
+     *  from CameraInfo at open time: the rotation correction is derived
+     *  from them, never from a per-device table. Defaults describe the
+     *  common back sensor; applyPreviewRotation only runs with a camera. */
+    private int cameraFacing = Camera.CameraInfo.CAMERA_FACING_BACK;
+    private int cameraSensorDeg = 90;
+    /** The angle currently applied via setDisplayOrientation (K32): the
+     *  letterbox fits the SWAPPED aspect when it is 90/270, because the
+     *  correction turns the frame for the screen. */
+    private int previewRotDeg;
     private boolean previewStarted;
     private boolean surfaceReady;
     private int camW = 640;
@@ -531,7 +545,7 @@ public class ScanActivity extends Activity {
             return;
         }
         try {
-            camera = Camera.open();
+            openBackCamera();
         } catch (RuntimeException unavailable) {
             // another app holds the camera, or the device has none
             camera = null;
@@ -556,6 +570,45 @@ public class ScanActivity extends Activity {
         tryStartPreview();
         if (camera != null) {
             setState(ST_SCANNING, getString(R.string.scan_hint));
+        }
+    }
+
+    /**
+     * Opens the BACK camera by explicit id (K32, user report
+     * 2026-12-28): Camera.open() takes the device DEFAULT camera, which
+     * on some phones is the front one (a mirrored preview). The
+     * enumeration also records the facing and the sensor orientation
+     * the rotation correction reads (previewRotationDeg). A device that
+     * refuses the enumeration (or has none: the count reads 0 and
+     * Camera.open() throws) falls back to the plain default open, and
+     * the caller's catch lands on the error state.
+     */
+    @SuppressWarnings("deprecation")
+    private void openBackCamera() {
+        int id = -1;
+        try {
+            int count = Camera.getNumberOfCameras();
+            for (int i = 0; i < count; i++) {
+                Camera.CameraInfo info = new Camera.CameraInfo();
+                Camera.getCameraInfo(i, info);
+                if (info.facing == Camera.CameraInfo.CAMERA_FACING_BACK) {
+                    id = i;
+                    break;
+                }
+            }
+        } catch (RuntimeException refused) {
+            Log.i(TAG, "camera enumeration refused", refused);
+        }
+        if (id >= 0) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(id, info);
+            cameraFacing = info.facing;
+            cameraSensorDeg = info.orientation;
+            camera = Camera.open(id);
+        } else {
+            cameraFacing = Camera.CameraInfo.CAMERA_FACING_BACK;
+            cameraSensorDeg = 90;
+            camera = Camera.open();
         }
     }
 
@@ -765,73 +818,41 @@ public class ScanActivity extends Activity {
     }
 
     /**
-     * Pure preview rotation correction (K18, live reports 2026-12-26;
-     * corrected after the K18 install — live feedback 2026-12-26):
-     * the angle for camera.setDisplayOrientation for the effective
-     * orientation of the screen.
-     *
-     * <p>Table from the observations (BACK CAMERA assumed — a
-     * front-camera device would need its own row, a one-line change
-     * here):
+     * Pure preview rotation correction (K32, user report 2026-12-28 —
+     * the fourth phone showed the preview rotated 90° in portrait):
+     * the angle for camera.setDisplayOrientation, derived from the
+     * platform's own model instead of the K18 per-device observation
+     * table (the table was right only on the two devices its rows came
+     * from — every other sensor mounting fell into a gap; the fourth
+     * phone's portrait hold is exactly such a gap):
      * <ul>
-     * <li>forced LANDSCAPE — POCO 2305EPCC4G (API 33), Prefs
-     *     orientation=landscape: before K18 the code never called
-     *     setDisplayOrientation (implicit 0) and the preview was
-     *     upright (the old complaint was only «сплюснуто», the
-     *     stretched 4:3 frame); with the K18 forced 180 the preview
-     *     showed «камера верх ногами» ⇒ 0;</li>
-     * <li>forced REVERSE_LANDSCAPE — Huawei DUA-L22 (API 27), Prefs
-     *     orientation=landscape_rev: the preview is normal with 180
-     *     ⇒ 180;</li>
-     * <li>effective PORTRAIT — POCO (natural portrait), held upright:
-     *     no flip reported ⇒ 0;</li>
-     * <li>auto — SM-T210 (API 19), no orientation key (the auto
-     *     setting), physically landscape: the old code (implicit 0)
-     *     was flipped, 180 fixed it — validated post-K18.</li>
+     * <li>back camera: (sensorDeg - displayDeg) mod 360 — the
+     *     canonical formula the platform camera examples use;</li>
+     * <li>front camera: the mirror compensation,
+     *     (360 - (sensorDeg + displayDeg) mod 360) mod 360.</li>
      * </ul>
+     * The K18 observations reproduce exactly: POCO forced landscape
+     * (sensor 90, display 90) reads 0, Huawei forced reverse landscape
+     * (sensor 90, display 270) reads 180, SM-T210 auto landscape hold
+     * (sensor 180, display 0) reads 180 — and a portrait phone with
+     * the standard sensor 90 held upright (display 0) now reads 90
+     * instead of the table's wrong 0.
      *
-     * <p>The forced landscape and the forced reverse landscape windows
-     * are rotated 180° apart, so their preview compensations differ by
-     * exactly 180° too — the K18 table first lumped both holds at
-     * 180, misattributing the tablet's auto-case flip onto the forced
-     * landscape.
-     *
-     * <p>The forced landscape/portrait constants decide regardless of
-     * the buffer rotation; anything that forces none ("auto") follows
-     * the display surface rotation (0/180 = portrait holds, 90/270 =
-     * landscape holds; anything unexpected reads as 0).
-     *
-     * @param orientationConst   the forced orientation as an
-     *                           ActivityInfo constant (the value
-     *                           UiCompat.orientationValue returns)
-     * @param displayRotationDeg the display surface rotation in
-     *                           degrees (Display.getRotation * 90)
+     * @param facing     Camera.CameraInfo.CAMERA_FACING_BACK or
+     *                   _FRONT (compile-time int constants, so the JVM
+     *                   tests exercise this directly)
+     * @param sensorDeg  CameraInfo.orientation of the opened camera
+     * @param displayDeg the display surface rotation in degrees
+     *                   (Display.getRotation * 90)
      */
-    static int previewRotationDeg(int orientationConst,
-                                  int displayRotationDeg) {
-        if (orientationConst == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) {
-            // forced landscape: the implicit 0 (no call before K18)
-            // was already upright on the POCO — no compensation
-            return 0;
+    static int previewRotationDeg(int facing, int sensorDeg,
+                                  int displayDeg) {
+        int s = ((sensorDeg % 360) + 360) % 360;
+        int d = ((displayDeg % 360) + 360) % 360;
+        if (facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+            return (360 - (s + d) % 360) % 360;
         }
-        if (orientationConst
-                == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE) {
-            // forced reverse landscape: the window sits 180° from the
-            // forced-landscape window, so the compensation differs by
-            // exactly 180° (the Huawei reads normal at 180)
-            return 180;
-        }
-        if (orientationConst == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                || orientationConst
-                == ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT) {
-            // forced portrait holds: upright, no flip reported
-            return 0;
-        }
-        // anything that forces none ("auto") follows the display
-        // surface rotation: 90/270 = landscape holds ⇒ 180 (the
-        // SM-T210), 0/180 = portrait holds; anything unexpected ⇒ 0
-        int r = ((displayRotationDeg % 360) + 360) % 360;
-        return (r == 90 || r == 270) ? 180 : 0;
+        return (s - d + 360) % 360;
     }
 
     /** Starts the preview once the camera AND the surface are both up
@@ -911,13 +932,20 @@ public class ScanActivity extends Activity {
         if (cam == null) {
             return;
         }
+        int angle = previewRotationDeg(cameraFacing, cameraSensorDeg,
+                displayRotationDeg());
         try {
-            cam.setDisplayOrientation(previewRotationDeg(
-                    UiCompat.orientationValue(Prefs.orientation(this)),
-                    displayRotationDeg()));
+            cam.setDisplayOrientation(angle);
         } catch (RuntimeException refused) {
             Log.w(TAG, "setDisplayOrientation refused", refused);
+            // the preview keeps its current angle: remember that one,
+            // not the refused one, so the letterbox stays honest
+            return;
         }
+        previewRotDeg = angle;
+        // the correction turns the frame for the screen: refit the
+        // letterbox to the displayed (possibly swapped) aspect
+        letterboxPreview();
     }
 
     /** Current display surface rotation in degrees (0 when unknown) —
@@ -945,8 +973,12 @@ public class ScanActivity extends Activity {
         if (body == null) {
             return;
         }
+        // the correction turns the frame for the screen (K32): at
+        // 90/270 a landscape buffer displays as a portrait rectangle,
+        // so the letterbox fits the SWAPPED aspect
+        boolean turned = previewRotDeg % 180 != 0;
         int[] rect = letterboxSize(body.getWidth(), body.getHeight(),
-                camW, camH);
+                turned ? camH : camW, turned ? camW : camH);
         if (rect[0] <= 0 || rect[1] <= 0) {
             return;   // not laid out yet: keep match-parent
         }
