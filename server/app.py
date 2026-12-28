@@ -260,14 +260,40 @@ def api_kiosk_version():
     return JSONResponse({"versionCode": version, "versionName": name})
 
 
+def _kiosk_apk_filename():
+    """The download filename (user decision 2026-12-28): the staged
+    manifest names it rig-web-kiosk-<version>.apk, so a browser or a phone
+    save lands a human-readable name instead of kiosk-release.apk. The
+    version part (versionName, else versionCode) is restricted to
+    filename-safe characters: the manifest is staged by the deploy scripts,
+    but a hand-edited or broken one must never inject header content. A
+    missing or junk manifest falls back to the bare name."""
+    version = ""
+    try:
+        data = json.loads((config.KIOSK_RELEASE_DIR
+                           / config.KIOSK_MANIFEST_NAME).read_text())
+        version = str(data.get("versionName")
+                      or data.get("versionCode") or "")
+    except Exception:
+        pass
+    version = "".join(c for c in version if c.isalnum() or c in "._-")
+    return (f"rig-web-kiosk-{version}.apk" if version
+            else "rig-web-kiosk.apk")
+
+
 @api.get("/api/kiosk/apk")
 def api_kiosk_apk():
-    """The staged release APK; 404 while no release is staged."""
+    """The staged release APK; 404 while no release is staged. The download
+    carries a Content-Disposition name (rig-web-kiosk-<version>.apk); the
+    hub relays this header through — its response allowlist carries it."""
     apk = config.KIOSK_RELEASE_DIR / config.KIOSK_APK_NAME
     if not apk.is_file():
         return JSONResponse({"error": "no release staged"}, status_code=404)
     return FileResponse(apk,
-                        media_type="application/vnd.android.package-archive")
+                        media_type="application/vnd.android.package-archive",
+                        headers={"Content-Disposition":
+                                 f'attachment; '
+                                 f'filename="{_kiosk_apk_filename()}"'})
 
 
 # ------------------------------------------------------------------ history

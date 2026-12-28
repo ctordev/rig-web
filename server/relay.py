@@ -403,7 +403,8 @@ async def _call_asgi(asgi_app, method: str, path: str, query: str,
 
 # hop-by-hop and framing headers never travel in a res frame: the hub
 # computes Content-Length itself and takes only its response allowlist
-# (Content-Type, Set-Cookie) anyway (hub/src/kiosk.rs).
+# (Content-Type, Set-Cookie, Content-Disposition — the kiosk APK download
+# name) anyway (hub/src/kiosk.rs).
 _HOP_BY_HOP_HEADERS = frozenset({
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailer", "transfer-encoding", "upgrade", "content-length",

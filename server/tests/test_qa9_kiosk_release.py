@@ -76,6 +76,66 @@ class ReleaseEndpointTests(unittest.TestCase):
         self.assertIn("application/vnd.android.package-archive",
                       headers.get("content-type", ""))
 
+    def test_apk_download_filename_names_the_release(self):
+        # user decision 2026-12-28: the download carries a readable name,
+        # the version from the staged manifest (versionName wins)
+        payload = b"PK\x03\x04-fake-apk-bytes"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / config.KIOSK_APK_NAME).write_bytes(payload)
+            (root / config.KIOSK_MANIFEST_NAME).write_text(json.dumps({
+                "versionCode": 55, "versionName": "0.8.5"}))
+            with mock.patch.object(config, "KIOSK_RELEASE_DIR", root):
+                status, headers, _body = self._get("/api/kiosk/apk")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("content-disposition"),
+                         'attachment; filename="rig-web-kiosk-0.8.5.apk"')
+
+    def test_apk_download_filename_falls_back_to_the_version_code(self):
+        payload = b"PK\x03\x04-fake-apk-bytes"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / config.KIOSK_APK_NAME).write_bytes(payload)
+            (root / config.KIOSK_MANIFEST_NAME).write_text(json.dumps({
+                "versionCode": 55}))
+            with mock.patch.object(config, "KIOSK_RELEASE_DIR", root):
+                _status, headers, _body = self._get("/api/kiosk/apk")
+        self.assertEqual(headers.get("content-disposition"),
+                         'attachment; filename="rig-web-kiosk-55.apk"')
+
+    def test_apk_download_filename_falls_back_without_a_manifest(self):
+        # the APK still serves under the bare name — never a 500
+        payload = b"PK\x03\x04-fake-apk-bytes"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / config.KIOSK_APK_NAME).write_bytes(payload)
+            (root / config.KIOSK_MANIFEST_NAME).write_text("{not json")
+            with mock.patch.object(config, "KIOSK_RELEASE_DIR", root):
+                status, headers, body = self._get("/api/kiosk/apk")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, payload)
+        self.assertEqual(headers.get("content-disposition"),
+                         'attachment; filename="rig-web-kiosk.apk"')
+
+    def test_apk_download_filename_strips_header_breaking_characters(self):
+        # a hand-edited manifest must not inject into the header: the
+        # version part keeps only filename-safe characters
+        payload = b"PK\x03\x04-fake-apk-bytes"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / config.KIOSK_APK_NAME).write_bytes(payload)
+            (root / config.KIOSK_MANIFEST_NAME).write_text(
+                '{"versionName": "0.8.5\\r\\nInjected: yes"}')
+            with mock.patch.object(config, "KIOSK_RELEASE_DIR", root):
+                status, headers, _body = self._get("/api/kiosk/apk")
+        self.assertEqual(status, 200)
+        value = headers.get("content-disposition")
+        self.assertNotIn("\r", value)
+        self.assertNotIn("\n", value)
+        self.assertEqual(value.count('"'), 2,
+                         "only the two delimiters: %r" % value)
+        self.assertTrue(value.endswith('.apk"'), value)
+
     def test_routes_are_registered_read_only(self):
         routes = {r.path: r for r in app_module.api.routes
                   if getattr(r, "path", None) in ("/api/kiosk/version",

@@ -292,9 +292,10 @@ async fn request_headers_allowlist_and_normalized_path() {
 
 #[tokio::test]
 async fn response_headers_allowlist_and_status_passthrough() {
-    // the rig's status passes through as-is; only Content-Type and a single
-    // Set-Cookie go out; hop-by-hop and everything else is dropped;
-    // Content-Length is computed from the body we write (plan §5.4 step 6)
+    // the rig's status passes through as-is; only Content-Type, a single
+    // Set-Cookie and the APK download's Content-Disposition go out;
+    // hop-by-hop and everything else is dropped; Content-Length is computed
+    // from the body we write (plan §5.4 step 6)
     let port = spawn_hub(test_config(0), lim(500, 10_000, 1000, 10_000, 8)).await;
     let mut rig = FakeRig::connect(port, TUNNEL_TOKEN).await;
 
@@ -334,6 +335,10 @@ async fn response_headers_allowlist_and_status_passthrough() {
                 "set-cookie".to_string(),
                 "rigweb_session=xyz; Path=/; HttpOnly".to_string(),
             ),
+            (
+                "content-disposition".to_string(),
+                "attachment; filename=\"rig-web-kiosk-0.8.5.apk\"".to_string(),
+            ),
             // everything below must NOT reach the kiosk
             ("connection".to_string(), "keep-alive".to_string()),
             ("keep-alive".to_string(), "timeout=5".to_string()),
@@ -354,6 +359,11 @@ async fn response_headers_allowlist_and_status_passthrough() {
     assert_eq!(
         resp.header("set-cookie"),
         Some("rigweb_session=xyz; Path=/; HttpOnly")
+    );
+    // the APK download name rides through (user decision 2026-12-28)
+    assert_eq!(
+        resp.header("content-disposition"),
+        Some("attachment; filename=\"rig-web-kiosk-0.8.5.apk\"")
     );
     // OUR Connection: close — not the rig's keep-alive
     assert_eq!(resp.header("connection"), Some("close"));

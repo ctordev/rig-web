@@ -528,6 +528,25 @@ class DispatchScopeTests(unittest.TestCase):
         self.assertEqual(res["status"], 200)
         json.loads(base64.b64decode(res["body"]))  # a real JSON payload
 
+    def test_apk_dispatch_carries_the_download_filename(self):
+        # user decision 2026-12-28: the rig side of the relay forwards
+        # Content-Disposition into the res frame (the hub allowlist carries
+        # it to the client); a staged fake release under a temp dir keeps
+        # the production data/ out of the test
+        payload = b"PK\x03\x04-fake-apk"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / config.KIOSK_APK_NAME).write_bytes(payload)
+            (root / config.KIOSK_MANIFEST_NAME).write_text(json.dumps({
+                "versionCode": 55, "versionName": "0.8.5"}))
+            with mock.patch.object(config, "KIOSK_RELEASE_DIR", root):
+                res = asyncio.run(relay.dispatch_frame(
+                    app_module.app, self._frame(path="/api/kiosk/apk")))
+        self.assertEqual(res["status"], 200)
+        self.assertEqual(base64.b64decode(res["body"]), payload)
+        self.assertEqual(res["headers"].get("content-disposition"),
+                         'attachment; filename="rig-web-kiosk-0.8.5.apk"')
+
     def test_mutation_without_cookie_is_401(self):
         # authorization is intact: RequireAuth refuses before the handler
         with mock.patch.object(config, "AUTH_ADMIN_TOKEN", ADMIN):

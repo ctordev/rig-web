@@ -701,7 +701,11 @@ JSONException, как на другие ошибки сервера; «пуст�
   обновления»), а не 500.
 - `GET /api/kiosk/apk` → релизный APK
   (`application/vnd.android.package-archive`); пока релиз не выложен —
-  404 `{"error": "no release staged"}`.
+  404 `{"error": "no release staged"}`. Ответ несёт
+  `Content-Disposition: attachment; filename="rig-web-kiosk-<версия>.apk"`
+  (версия из манифеста релиза, решение пользователя 2026-12-28) — хаб
+  ретранслирует этот заголовок, имя файла доезжает до клиента и по
+  LAN, и через хаб.
 
 Цикл клиента (только в активном киоск-режиме, не чаще раза в
 `CHECK_INTERVAL_MS` = 10 мин): versionCode рига больше локального →

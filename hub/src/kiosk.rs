@@ -15,9 +15,10 @@
 //!    Content-Type and Accept pass through. The real kiosk IP travels in
 //!    the frame's `peer_ip` field (plan D9) — no XFF header is used;
 //! 6. the `res` frame becomes the HTTP answer: the rig's status passes
-//!    through as-is, only allowlisted response headers go out (Content-Type
-//!    and a single Set-Cookie; Content-Length is computed from the body we
-//!    actually write), hop-by-hop headers are dropped by construction.
+//!    through as-is, only allowlisted response headers go out (Content-Type,
+//!    a single Set-Cookie and the APK download's Content-Disposition;
+//!    Content-Length is computed from the body we actually write),
+//!    hop-by-hop headers are dropped by construction.
 //!
 //! Every answer closes the connection (`Connection: close`): the kiosk
 //! clients are short-lived polls, keep-alive would only add state.
@@ -50,7 +51,11 @@ const PASSTHROUGH_REQUEST_HEADERS: &[&str] = &["cookie", "content-type", "accept
 
 /// The response headers taken from the rig's `res` frame (lowercased names;
 /// everything else — hop-by-hop included — is dropped by construction).
-const PASSTHROUGH_RESPONSE_HEADERS: &[&str] = &["content-type", "set-cookie"];
+/// Content-Disposition rides along since 2026-12-28 (user decision): the
+/// kiosk APK download names itself rig-web-kiosk-<version>.apk and the
+/// value comes from the rig's own staged manifest, not from the client.
+const PASSTHROUGH_RESPONSE_HEADERS: &[&str] = &["content-type", "set-cookie",
+                                                "content-disposition"];
 
 /// Everything the kiosk leg needs that is not per-connection.
 #[derive(Clone)]
