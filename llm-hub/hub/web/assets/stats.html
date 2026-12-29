@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>llm-hub — статистика</title>
 <link rel="stylesheet" href="/css/style.css">
+<script src="/js/theme.js"></script>
 </head>
 <body data-page="stats">
 <nav class="nav">
@@ -14,6 +15,7 @@
   <a href="/stats.html" data-nav="stats">Статистика</a>
   <a href="/state.html" data-nav="state">Состояние</a>
   <span class="spacer"></span>
+  <button id="theme-toggle" class="btn btn-ghost theme-toggle" type="button">Тема</button>
   <button id="logout" class="btn btn-ghost" type="button">Выход</button>
 </nav>
 <main>
@@ -51,8 +53,8 @@
   <section>
     <h2>По шлюзам</h2>
     <div class="table-wrap"><table id="stats-by-gateway">
-      <thead><tr><th>Шлюз</th><th>Запросы</th><th>Ошибки</th><th>Токены</th>
-        <th>Ток/с (сред.)</th><th>TTFT, мс (сред.)</th><th>Стоимость, $</th><th>Признаки</th></tr></thead>
+      <thead><tr><th>Шлюз</th><th class="num">Запросы</th><th class="num">Ошибки</th><th class="num">Токены</th>
+        <th class="num">Ток/с (сред.)</th><th class="num">TTFT, мс (сред.)</th><th class="num">Стоимость, $</th><th>Признаки</th></tr></thead>
       <tbody></tbody>
     </table></div>
     <p id="stats-by-gateway-empty" class="empty" hidden>Нет данных</p>
@@ -61,8 +63,8 @@
   <section>
     <h2>По моделям</h2>
     <div class="table-wrap"><table id="stats-by-model">
-      <thead><tr><th>Модель</th><th>Запросы</th><th>Ошибки</th><th>Токены</th>
-        <th>Ток/с (сред.)</th><th>TTFT, мс (сред.)</th><th>Стоимость, $</th></tr></thead>
+      <thead><tr><th>Модель</th><th class="num">Запросы</th><th class="num">Ошибки</th><th class="num">Токены</th>
+        <th class="num">Ток/с (сред.)</th><th class="num">TTFT, мс (сред.)</th><th class="num">Стоимость, $</th></tr></thead>
       <tbody></tbody>
     </table></div>
     <p id="stats-by-model-empty" class="empty" hidden>Нет данных</p>
@@ -71,7 +73,7 @@
   <section>
     <h2>По классам агентов</h2>
     <div class="table-wrap"><table id="stats-by-class">
-      <thead><tr><th>Класс</th><th>Запросы</th><th>Токены</th><th>Ток/с (сред.)</th><th>Стоимость, $</th></tr></thead>
+      <thead><tr><th>Класс</th><th class="num">Запросы</th><th class="num">Токены</th><th class="num">Ток/с (сред.)</th><th class="num">Стоимость, $</th></tr></thead>
       <tbody></tbody>
     </table></div>
     <p id="stats-by-class-empty" class="empty" hidden>Нет данных</p>
@@ -82,19 +84,19 @@
     <div id="tool-totals" class="cards"></div>
     <h3>Вызовы по инструментам</h3>
     <div class="table-wrap"><table id="tools-by-tool">
-      <thead><tr><th>Инструмент</th><th>Вызовы</th><th>Заблокировано</th></tr></thead>
+      <thead><tr><th>Инструмент</th><th class="num">Вызовы</th><th class="num">Заблокировано</th></tr></thead>
       <tbody></tbody>
     </table></div>
     <p id="tools-by-tool-empty" class="empty" hidden>Нет данных</p>
     <h3>Топ</h3>
     <div class="table-wrap"><table id="tools-top">
-      <thead><tr><th>Инструмент</th><th>Вызовы</th><th>Заблокировано</th></tr></thead>
+      <thead><tr><th>Инструмент</th><th class="num">Вызовы</th><th class="num">Заблокировано</th></tr></thead>
       <tbody></tbody>
     </table></div>
     <p id="tools-top-empty" class="empty" hidden>Нет данных</p>
     <h3>Блокировки</h3>
     <div class="table-wrap"><table id="tools-blocks">
-      <thead><tr><th>Инструмент</th><th>Количество</th><th>Правило</th><th>Причина</th></tr></thead>
+      <thead><tr><th>Инструмент</th><th class="num">Количество</th><th>Правило</th><th>Причина</th></tr></thead>
       <tbody></tbody>
     </table></div>
     <p id="tools-blocks-empty" class="empty" hidden>Нет данных</p>

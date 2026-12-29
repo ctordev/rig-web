@@ -164,9 +164,41 @@
 
   // --- shared controls ----------------------------------------------------
 
+  // The nav theme toggle: switches dark/light, persists under the neutral
+  // key "llmhub.theme" (theme.js applied the stored choice pre-paint) and
+  // tells the chart pipeline to re-resolve its palette — canvas colors
+  // are not reachable from the CSS variables alone.
+  var THEME_KEY = "llmhub.theme";
+
+  function wireThemeToggle() {
+    var btn = $("theme-toggle");
+    if (!btn) return;
+    function relabel() {
+      var light = document.documentElement.getAttribute("data-theme") === "light";
+      // the label names the theme the click switches to
+      btn.textContent = light ? "Тёмная тема" : "Светлая тема";
+      btn.setAttribute("aria-label", btn.textContent);
+      btn.title = btn.textContent;
+    }
+    btn.addEventListener("click", function () {
+      var next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", next);
+      document.documentElement.style.colorScheme = next;
+      try {
+        localStorage.setItem(THEME_KEY, next);
+      } catch (e) {
+        // storage blocked: the switch still applies for this page
+      }
+      relabel();
+      if (window.Charts && window.Charts.invalidateTheme) window.Charts.invalidateTheme();
+    });
+    relabel();
+  }
+
   function wireCommon(page) {
     var nav = document.querySelector('a[data-nav="' + page + '"]');
     if (nav) nav.classList.add("active");
+    wireThemeToggle();
     var out = $("logout");
     if (out) {
       out.addEventListener("click", function () {
@@ -320,7 +352,8 @@
       var block = h("div", { class: "chart-block" }, h("h3", { text: modelId }), canvas);
       $("chart-blocks").appendChild(block);
       var chart = window.Charts.createChart(canvas, {
-        series: [{ key: modelId, color: themeColor(chartOrder.length) }],
+        // the palette slot, not a fixed hex: the chart follows the theme
+        series: [{ key: modelId, seriesIndex: chartOrder.length }],
         windowS: windowS,
         y1: { min: 0 }
       });
@@ -328,11 +361,6 @@
       chartOrder.push(modelId);
       $("charts-empty").hidden = true;
       return chart;
-    }
-
-    var CHART_COLORS = ["#4f8ef7", "#22c55e", "#f59e0b", "#a78bfa", "#2dd4bf", "#f472b6", "#38bdf8", "#fb923c"];
-    function themeColor(i) {
-      return CHART_COLORS[i % CHART_COLORS.length];
     }
 
     function seedHistory() {
@@ -417,9 +445,9 @@
           h("td", { text: g.name }),
           h("td", { text: g.kind }),
           h("td", {}, statusBadge(g.status)),
-          h("td", { text: fmtInt(g.inflight) }),
-          h("td", { text: fmtNum(g.tok_s, 1) }),
-          h("td", { text: fmtNum(g.ttft_ms, 0) }),
+          h("td", { class: "num", text: fmtInt(g.inflight) }),
+          h("td", { class: "num", text: fmtNum(g.tok_s, 1) }),
+          h("td", { class: "num", text: fmtNum(g.ttft_ms, 0) }),
           h("td", { text: flags.join(", ") || "—" }));
       });
       fillTable("#state-models tbody", "state-models-empty", st.models || [], function (m) {
@@ -427,9 +455,9 @@
           h("td", { text: m.id }),
           h("td", { text: m.gateway }),
           h("td", {}, statusBadge(m.status)),
-          h("td", { text: fmtInt(m.inflight) }),
-          h("td", { text: fmtInt(m.active_sessions) }),
-          h("td", { text: fmtNum(m.tok_s_agg, 1) }));
+          h("td", { class: "num", text: fmtInt(m.inflight) }),
+          h("td", { class: "num", text: fmtInt(m.active_sessions) }),
+          h("td", { class: "num", text: fmtNum(m.tok_s_agg, 1) }));
       });
       fillTable("#state-routes tbody", "state-routes-empty", st.routes || [], function (r) {
         return h("tr", {},
@@ -489,13 +517,13 @@
       if (charts) return charts;
       charts = {
         requests: window.Charts.createChart($("chart-requests"), {
-          series: [{ key: "requests", label: "запросы" }], windowS: 3600, y1: { min: 0 }
+          series: [{ key: "requests", label: "запросы", seriesIndex: 0 }], windowS: 3600, y1: { min: 0 }
         }),
         toks: window.Charts.createChart($("chart-toks"), {
-          series: [{ key: "tok_s", label: "ток/с" }], windowS: 3600, y1: { min: 0 }
+          series: [{ key: "tok_s", label: "ток/с", seriesIndex: 1 }], windowS: 3600, y1: { min: 0 }
         }),
         ttft: window.Charts.createChart($("chart-ttft"), {
-          series: [{ key: "ttft_ms", label: "TTFT, мс" }], windowS: 3600, y1: { min: 0 }
+          series: [{ key: "ttft_ms", label: "TTFT, мс", seriesIndex: 2 }], windowS: 3600, y1: { min: 0 }
         })
       };
       return charts;
@@ -536,31 +564,31 @@
         if (g.paid) flags.push("платный");
         return h("tr", {},
           h("td", { text: g.gateway }),
-          h("td", { text: fmtInt(g.requests) }),
-          h("td", { text: fmtInt(g.errors) }),
-          h("td", { text: fmtInt(g.tokens) }),
-          h("td", { text: fmtNum(g.tok_s_avg, 1) }),
-          h("td", { text: fmtNum(g.ttft_ms_avg, 0) }),
-          h("td", { text: fmtNum(g.cost_usd, 2) }),
+          h("td", { class: "num", text: fmtInt(g.requests) }),
+          h("td", { class: "num", text: fmtInt(g.errors) }),
+          h("td", { class: "num", text: fmtInt(g.tokens) }),
+          h("td", { class: "num", text: fmtNum(g.tok_s_avg, 1) }),
+          h("td", { class: "num", text: fmtNum(g.ttft_ms_avg, 0) }),
+          h("td", { class: "num", text: fmtNum(g.cost_usd, 2) }),
           h("td", { text: flags.join(", ") || "—" }));
       });
       fillTable("#stats-by-model tbody", "stats-by-model-empty", st.by_model, function (m) {
         return h("tr", {},
           h("td", { text: m.model }),
-          h("td", { text: fmtInt(m.requests) }),
-          h("td", { text: fmtInt(m.errors) }),
-          h("td", { text: fmtInt(m.tokens) }),
-          h("td", { text: fmtNum(m.tok_s_avg, 1) }),
-          h("td", { text: fmtNum(m.ttft_ms_avg, 0) }),
-          h("td", { text: fmtNum(m.cost_usd, 2) }));
+          h("td", { class: "num", text: fmtInt(m.requests) }),
+          h("td", { class: "num", text: fmtInt(m.errors) }),
+          h("td", { class: "num", text: fmtInt(m.tokens) }),
+          h("td", { class: "num", text: fmtNum(m.tok_s_avg, 1) }),
+          h("td", { class: "num", text: fmtNum(m.ttft_ms_avg, 0) }),
+          h("td", { class: "num", text: fmtNum(m.cost_usd, 2) }));
       });
       fillTable("#stats-by-class tbody", "stats-by-class-empty", st.by_class, function (c) {
         return h("tr", {},
           h("td", { text: c.agent_class || "(без класса)" }),
-          h("td", { text: fmtInt(c.requests) }),
-          h("td", { text: fmtInt(c.tokens) }),
-          h("td", { text: fmtNum(c.tok_s_avg, 1) }),
-          h("td", { text: fmtNum(c.cost_usd, 2) }));
+          h("td", { class: "num", text: fmtInt(c.requests) }),
+          h("td", { class: "num", text: fmtInt(c.tokens) }),
+          h("td", { class: "num", text: fmtNum(c.tok_s_avg, 1) }),
+          h("td", { class: "num", text: fmtNum(c.cost_usd, 2) }));
       });
 
       // Series charts (B.11: ts is RFC3339, unix seconds on the wire of
@@ -599,19 +627,19 @@
       fillTable("#tools-by-tool tbody", "tools-by-tool-empty", tc.by_tool, function (r) {
         return h("tr", {},
           h("td", { text: r.tool }),
-          h("td", { text: fmtInt(r.calls) }),
-          h("td", { text: fmtInt(r.blocked) }));
+          h("td", { class: "num", text: fmtInt(r.calls) }),
+          h("td", { class: "num", text: fmtInt(r.blocked) }));
       });
       fillTable("#tools-top tbody", "tools-top-empty", tc.top, function (r) {
         return h("tr", {},
           h("td", { text: r.tool }),
-          h("td", { text: fmtInt(r.calls) }),
-          h("td", { text: fmtInt(r.blocked) }));
+          h("td", { class: "num", text: fmtInt(r.calls) }),
+          h("td", { class: "num", text: fmtInt(r.blocked) }));
       });
       fillTable("#tools-blocks tbody", "tools-blocks-empty", tc.blocks, function (b) {
         return h("tr", {},
           h("td", { text: b.tool }),
-          h("td", { text: fmtInt(b.count) }),
+          h("td", { class: "num", text: fmtInt(b.count) }),
           h("td", { text: b.rule || "—" }),
           h("td", { text: b.reason || "—" }));
       });
@@ -973,8 +1001,8 @@
             h("td", { text: s.gateway || "—" }),
             h("td", { text: s.model || "—" }),
             h("td", { text: s.agent_class || "—" }),
-            h("td", { text: fmtInt(s.requests) }),
-            h("td", { text: fmtInt(s.tokens) }),
+            h("td", { class: "num", text: fmtInt(s.requests) }),
+            h("td", { class: "num", text: fmtInt(s.tokens) }),
             h("td", { text: fmtTime(s.last_ts) }),
             h("td", {},
               h("button", { class: "btn btn-danger", type: "button", text: "Сбросить",

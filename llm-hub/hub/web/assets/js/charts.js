@@ -1,9 +1,11 @@
 // charts.js — the live chart pipeline (plan §12.2): one rAF loop for
 // all charts on the page, ~10 Hz per-chart throttle, a viewport clock
 // with VIEW_DELAY 1.2 s, causal moving average + per-segment decimation
-// + quadratic spline + ~22% alpha fills, gaps breaking the line, a heat
-// ramp, an optional y2 axis, layer caches keyed by the data revision
-// and a localized empty state. Canvas only, no libraries.
+// + quadratic spline + soft alpha fills (0.22 dark / 0.10 light), gaps
+// breaking the line, a theme-aware heat ramp, an optional y2 axis, layer
+// caches keyed by the data revision and a localized empty state. Canvas
+// only, no libraries. The palette is resolved from the CSS variables
+// (readTheme) and re-resolved on a theme switch (invalidateTheme).
 
 window.Charts = (function () {
   "use strict";
@@ -14,7 +16,6 @@ window.Charts = (function () {
   var TICK_MS = 100; // ~10 Hz per-chart throttle
   var MAX_STEP_S = 0.5; // the edge advances at most 0.5 s per step
   var GAP_REANCHOR_S = 5; // a data gap longer than this re-anchors the edge
-  var FILL_ALPHA = 0.22; // fill opacity
   var QUIET_S = 5; // no data for this long: the edge parks (no frames)
 
   // --- theme ----------------------------------------------------------
@@ -27,25 +28,55 @@ window.Charts = (function () {
 
   var theme = null;
   function readTheme() {
+    var light = document.documentElement.getAttribute("data-theme") === "light";
     theme = {
-      grid: cssVar("--grid", "#232d45"),
-      text: cssVar("--text-muted", "#8b97b0"),
-      card: cssVar("--bg-card", "#171e2e"),
+      light: light,
+      // the fallbacks below mirror the :root values of style.css in
+      // lockstep — keep the two files in sync
+      grid: cssVar("--chart-grid", "#22272c"),
+      text: cssVar("--chart-axis", "#7c8698"),
+      card: cssVar("--bg-card", "#161a1d"),
+      // area-fill opacity: 0.22 on the dark surfaces, 0.10 on white
+      fillAlpha: light ? 0.1 : 0.22,
       colors: [
-        cssVar("--chart-1", "#4f8ef7"),
-        cssVar("--chart-2", "#22c55e"),
-        cssVar("--chart-3", "#f59e0b"),
+        cssVar("--chart-1", "#3aa9ff"),
+        cssVar("--chart-2", "#34d399"),
+        cssVar("--chart-3", "#f5b53d"),
         cssVar("--chart-4", "#a78bfa"),
-        cssVar("--chart-5", "#2dd4bf"),
+        cssVar("--chart-5", "#22d3ee"),
         cssVar("--chart-6", "#f472b6")
       ]
     };
   }
 
+  // Re-resolve the palette after a theme switch: every chart rebuilds
+  // its cached layers with the new colors on the next tick (canvas colors
+  // are not reachable from the CSS variables alone).
+  function invalidateTheme() {
+    readTheme();
+    for (var i = 0; i < registry.length; i++) {
+      registry[i]._rebuild = true;
+      registry[i]._emptyDrawn = false;
+    }
+  }
+
   // The heat ramp: green → amber (~55%) → red (occupancy and errors).
-  var HEAT_GREEN = [34, 197, 94];
-  var HEAT_AMBER = [245, 158, 11];
-  var HEAT_RED = [239, 68, 68];
+  // Dark stops are pale pastels; light swaps in deeper stops of the same
+  // hue family so a thin line keeps its contrast on a light surface.
+  var HEAT_STOPS_DARK = {
+    green: [74, 222, 128], // #4ade80 — idle
+    amber: [251, 191, 36], // #fbbf24 — busy
+    red: [248, 113, 113] // #f87171 — hot
+  };
+  var HEAT_STOPS_LIGHT = {
+    green: [21, 128, 61], // #15803d — idle
+    amber: [180, 83, 9], // #b45309 — busy
+    red: [185, 28, 28] // #b91c1c — hot
+  };
+
+  function heatStops() {
+    return theme && theme.light ? HEAT_STOPS_LIGHT : HEAT_STOPS_DARK;
+  }
 
   function lerpColor(a, b, t) {
     return [
@@ -56,16 +87,18 @@ window.Charts = (function () {
   }
 
   function heatColor(ratio) {
+    var stops = heatStops();
     var r = Math.max(0, Math.min(1, ratio));
-    var c = r < 0.55 ? lerpColor(HEAT_GREEN, HEAT_AMBER, r / 0.55)
-                     : lerpColor(HEAT_AMBER, HEAT_RED, (r - 0.55) / 0.45);
+    var c = r < 0.55 ? lerpColor(stops.green, stops.amber, r / 0.55)
+                     : lerpColor(stops.amber, stops.red, (r - 0.55) / 0.45);
     return "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
   }
 
   function heatColorAlpha(ratio, alpha) {
+    var stops = heatStops();
     var r = Math.max(0, Math.min(1, ratio));
-    var c = r < 0.55 ? lerpColor(HEAT_GREEN, HEAT_AMBER, r / 0.55)
-                     : lerpColor(HEAT_AMBER, HEAT_RED, (r - 0.55) / 0.45);
+    var c = r < 0.55 ? lerpColor(stops.green, stops.amber, r / 0.55)
+                     : lerpColor(stops.amber, stops.red, (r - 0.55) / 0.45);
     return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + alpha + ")";
   }
 
@@ -518,7 +551,9 @@ window.Charts = (function () {
     var key = def.key;
     var scale = (def.axis === 2 && y2) ? y2 : y1;
     var runs = splitRuns(rows, key, breakS);
-    var color = def.color || theme.colors[0];
+    // A series may pick a palette slot (seriesIndex) instead of a fixed
+    // hex, so a theme switch re-colors it from the resolved palette.
+    var color = def.color || theme.colors[(def.seriesIndex || 0) % theme.colors.length];
     var xOf = function (t) { return (t - layerFrom) * pxPerSec + plot.x; };
     var yOf = function (v) {
       var frac = (v - scale.lo) / (scale.hi - scale.lo);
@@ -547,12 +582,12 @@ window.Charts = (function () {
         // The heat ramp also colors the fill (vertical gradient, low
         // alpha): green at the floor, red at the top of the scale.
         var grad = ctx.createLinearGradient(0, floorY, 0, plot.y);
-        grad.addColorStop(0, heatColorAlpha(0, FILL_ALPHA));
-        grad.addColorStop(0.55, heatColorAlpha(0.55, FILL_ALPHA));
-        grad.addColorStop(1, heatColorAlpha(1, FILL_ALPHA));
+        grad.addColorStop(0, heatColorAlpha(0, theme.fillAlpha));
+        grad.addColorStop(0.55, heatColorAlpha(0.55, theme.fillAlpha));
+        grad.addColorStop(1, heatColorAlpha(1, theme.fillAlpha));
         ctx.fillStyle = grad;
       } else {
-        ctx.fillStyle = withAlpha(color, FILL_ALPHA);
+        ctx.fillStyle = withAlpha(color, theme.fillAlpha);
       }
       ctx.fill();
 
@@ -701,6 +736,9 @@ window.Charts = (function () {
     VIEW_DELAY: VIEW_DELAY,
     MAX_STEP_S: MAX_STEP_S,
     GAP_REANCHOR_S: GAP_REANCHOR_S,
-    heatColor: heatColor
+    heatColor: heatColor,
+    // called by the nav theme toggle (app.js) so the canvas palette
+    // follows the CSS variables after a theme switch
+    invalidateTheme: invalidateTheme
   };
 })();

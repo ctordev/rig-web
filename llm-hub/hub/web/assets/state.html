@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>llm-hub — состояние</title>
 <link rel="stylesheet" href="/css/style.css">
+<script src="/js/theme.js"></script>
 </head>
 <body data-page="state">
 <nav class="nav">
@@ -14,6 +15,7 @@
   <a href="/stats.html" data-nav="stats">Статистика</a>
   <a href="/state.html" data-nav="state">Состояние</a>
   <span class="spacer"></span>
+  <button id="theme-toggle" class="btn btn-ghost theme-toggle" type="button">Тема</button>
   <button id="logout" class="btn btn-ghost" type="button">Выход</button>
 </nav>
 <main>
@@ -28,7 +30,7 @@
     <h2>Шлюзы</h2>
     <div class="table-wrap"><table id="state-gateways">
       <thead><tr><th>Идентификатор</th><th>Название</th><th>Тип</th><th>Статус</th>
-        <th>В работе</th><th>Ток/с</th><th>TTFT, мс</th><th>Признаки</th></tr></thead>
+        <th class="num">В работе</th><th class="num">Ток/с</th><th class="num">TTFT, мс</th><th>Признаки</th></tr></thead>
       <tbody></tbody>
     </table></div>
     <p id="state-gateways-empty" class="empty" hidden>Нет данных</p>
@@ -38,7 +40,7 @@
     <h2>Модели</h2>
     <div class="table-wrap"><table id="state-models">
       <thead><tr><th>Идентификатор</th><th>Шлюз</th><th>Статус</th>
-        <th>В работе</th><th>Активные сессии</th><th>Ток/с (агрегат)</th></tr></thead>
+        <th class="num">В работе</th><th class="num">Активные сессии</th><th class="num">Ток/с (агрегат)</th></tr></thead>
       <tbody></tbody>
     </table></div>
     <p id="state-models-empty" class="empty" hidden>Нет данных</p>
