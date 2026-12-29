@@ -1,0 +1,181 @@
+// status.go — GET /api/status (§10.4, B.6): the assembled state
+// snapshot of the whole hub.
+
+package api
+
+import (
+	"net/http"
+	"runtime"
+	"time"
+
+	"llm-hub/internal/router"
+	"llm-hub/internal/usage"
+)
+
+// statusResponse is the B.6 wire form.
+type statusResponse struct {
+	ServerTime string               `json:"server_time"`
+	Gateways   []statusGateway      `json:"gateways"`
+	Models     []router.ModelStatus `json:"models"`
+	Routes     []router.RouteInfo   `json:"routes"`
+	Switches   []SwitchJSON         `json:"switches"`
+	Runtime    statusRuntime        `json:"runtime"`
+	Relay      statusRelaySummary   `json:"relay"`
+}
+
+// statusGateway is one gateway row of B.6.
+type statusGateway struct {
+	ID             string             `json:"id"`
+	Name           string             `json:"name"`
+	Kind           string             `json:"kind"`
+	Status         router.Status      `json:"status"`
+	Inflight       int64              `json:"inflight"`
+	TokS           float64            `json:"tok_s"`
+	TTFTMs         float64            `json:"ttft_ms"`
+	Paid           bool               `json:"paid"`
+	External       bool               `json:"external"`
+	DiscoveryStale bool               `json:"discovery_stale"`
+	Budget         usage.BudgetStatus `json:"budget"`
+}
+
+// statusRuntime is the runtime metrics block of B.6.
+type statusRuntime struct {
+	Goroutines    int     `json:"goroutines"`
+	HeapBytes     uint64  `json:"heap_bytes"`
+	GCPauseMsAvg  float64 `json:"gc_pause_ms_avg"`
+	OverheadP50Ms float64 `json:"hub_overhead_ms_p50"`
+	OverheadP99Ms float64 `json:"hub_overhead_ms_p99"`
+}
+
+// statusRelaySummary is the relay summary of B.6.
+type statusRelaySummary struct {
+	Enabled   bool `json:"enabled"`
+	Connected bool `json:"connected"`
+}
+
+// handleStatus answers GET /api/status.
+func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.assembleStatus())
+}
+
+// assembleStatus builds the B.6 body from the router snapshot, the
+// usage speeds/budgets, the discovery staleness, the routes and
+// switches, the latest ring point per model, the runtime metrics and
+// the relay summary (§17.9 step 5).
+func (s *Server) assembleStatus() statusResponse {
+	now := time.Now()
+	snapR := s.deps.Router.Snapshot()
+
+	speeds := map[string]usage.GatewaySpeed{}
+	for _, sp := range s.deps.Usage.GatewaySpeeds() {
+		speeds[sp.Gateway] = sp
+	}
+	budgets := map[string]usage.BudgetStatus{}
+	for _, b := range s.deps.Usage.Budgets() {
+		budgets[b.Scope] = b
+	}
+	tokSAgg := s.latestTokSAgg()
+
+	resp := statusResponse{
+		ServerTime: now.Format(time.RFC3339),
+		Gateways:   make([]statusGateway, 0, len(snapR.Gateways)),
+		Models:     snapR.Models,
+		Routes:     s.deps.Router.Routes(),
+		Switches:   s.switchesJSON(),
+		Relay:      statusRelaySummary{},
+	}
+	if resp.Models == nil {
+		resp.Models = []router.ModelStatus{}
+	}
+	for i := range resp.Models {
+		resp.Models[i].TokSAgg = tokSAgg[resp.Models[i].ID]
+	}
+
+	for _, gw := range snapR.Gateways {
+		row := statusGateway{
+			ID:       gw.ID,
+			Name:     gw.Name,
+			Kind:     gw.Kind,
+			Status:   gw.Status,
+			Inflight: gw.Inflight,
+			Paid:     gw.Paid,
+			External: gw.External,
+			// A gateway without a budget entry is unlimited (§7.5):
+			// the wire carries the -1 remainders (B.6).
+			Budget:         budgets[gw.ID],
+			DiscoveryStale: s.discoveryStale(gw.ID),
+		}
+		if row.Budget.Scope == "" {
+			row.Budget = usage.BudgetStatus{
+				Scope:               gw.ID,
+				DailyTokensLimit:    -1,
+				MonthlyCostLimitUSD: -1,
+			}
+		}
+		if sp, ok := speeds[gw.ID]; ok {
+			row.TokS = sp.TokS
+			row.TTFTMs = sp.TTFTMs
+		}
+		resp.Gateways = append(resp.Gateways, row)
+	}
+
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	overhead := s.deps.Proxy.Overhead()
+	gcPauseAvg := 0.0
+	if ms.NumGC > 0 {
+		gcPauseAvg = float64(ms.PauseTotalNs) / float64(ms.NumGC) / 1e6
+	}
+	resp.Runtime = statusRuntime{
+		Goroutines:    runtime.NumGoroutine(),
+		HeapBytes:     ms.HeapAlloc,
+		GCPauseMsAvg:  gcPauseAvg,
+		OverheadP50Ms: overhead.P50Ms,
+		OverheadP99Ms: overhead.P99Ms,
+	}
+	st := s.deps.Relay.Status()
+	resp.Relay.Enabled = st.Enabled
+	resp.Relay.Connected = st.Connected
+	return resp
+}
+
+// switchesJSON maps the router switch events through the wire DTO
+// (§10.4: RFC3339 on the wire).
+func (s *Server) switchesJSON() []SwitchJSON {
+	events := s.deps.Router.Switches()
+	out := make([]SwitchJSON, 0, len(events))
+	for _, ev := range events {
+		out = append(out, SwitchJSONFrom(ev))
+	}
+	return out
+}
+
+// latestTokSAgg returns the per-model aggregate generation speed of
+// the latest ring point (§9.2, §17.9 step 5: the api layer fills
+// ModelStatus.TokSAgg from the ring tail).
+func (s *Server) latestTokSAgg() map[string]float64 {
+	out := map[string]float64{}
+	if s.deps.History == nil {
+		return out
+	}
+	pts := s.deps.History.Points(0)
+	if len(pts) == 0 {
+		return out
+	}
+	last := pts[len(pts)-1]
+	for _, m := range last.Models {
+		out[m.ID] = m.TokSAgg
+	}
+	return out
+}
+
+// discoveryStale reports the §8.1 staleness flag of one gateway: the
+// cached list exists and its last poll failed. A gateway never polled
+// reports stale=false (no failed poll yet).
+func (s *Server) discoveryStale(gwID string) bool {
+	if s.deps.Discovery == nil {
+		return false
+	}
+	ml, ok := s.deps.Discovery.List(gwID)
+	return ok && ml.Stale
+}

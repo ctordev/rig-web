@@ -1,0 +1,276 @@
+// middleware.go — the §10.1–§10.2 auth pipeline (plan §17.9 step 2):
+// header strip, body cap, throttle, scope split, admin_ips, CSRF.
+// Every route of the tree runs through Server.wrap; the scope is
+// derived from the request path.
+
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/pprof"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"llm-hub/internal/auth"
+)
+
+// clientIPHeader is the relay-reported client IP header. The hub never
+// reads it from the network: the middleware strips it on every listener
+// (§10.1, §17.9 step 2); only the tunnel context value carries it.
+const clientIPHeader = "X-Hub-Client-Ip"
+
+// sessionCookieName is the web session cookie (§10.2).
+const sessionCookieName = "hub_session"
+
+// wrap applies the full §10.1 pipeline to one route handler:
+//
+//  1. strip the relay client header (never trusted from the network);
+//  2. cap the request body at limits.max_body_bytes (§10.4: exceeded →
+//     the handler's read fails with 413 body_too_large);
+//  3. resolve the client IP (tunnel context value, else TCP peer);
+//  4. throttle check first — a blocked source answers 429 with
+//     Retry-After before anything else;
+//  5. scope split: /api/monitor/* → monitor token, /api/login → public
+//     (fail-closed + admin_ips), /debug/pprof/* → admin Bearer only,
+//     /v1/* → proxy scope, everything else → admin scope.
+func (s *Server) wrap(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del(clientIPHeader)
+		r.Body = http.MaxBytesReader(w, r.Body, s.maxBodyBytes())
+
+		ip := clientIP(r)
+		r = r.WithContext(context.WithValue(r.Context(), ctxKeyIP, ip))
+
+		if s.deps.Throttle.Blocked(ip, time.Now()) {
+			s.writeRetryAfter(w)
+			writeError(w, http.StatusTooManyRequests, "auth_throttled",
+				"too many failed authentication attempts")
+			return
+		}
+
+		var ok bool
+		p := r.URL.Path
+		switch {
+		case strings.HasPrefix(p, "/api/monitor/"):
+			r, ok = s.monitorScope(w, r)
+		case p == "/api/login":
+			r, ok = s.loginScope(w, r)
+		case p == "/debug/pprof" || strings.HasPrefix(p, "/debug/pprof/"):
+			r, ok = s.pprofScope(w, r)
+		case p == "/v1" || strings.HasPrefix(p, "/v1/"):
+			r, ok = s.proxyScope(w, r)
+		default:
+			r, ok = s.adminScope(w, r)
+		}
+		if !ok {
+			return
+		}
+		h(w, r)
+	}
+}
+
+// monitorScope authorizes the read-only monitor contract (§10.6):
+// the monitor Bearer token only — no accounts, no cookies, no
+// mutations. Fail-closed: no monitor token configured → 503.
+func (s *Server) monitorScope(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	if !s.deps.Auth.HasMonitor() {
+		writeError(w, http.StatusServiceUnavailable, "no_monitor_token",
+			"no monitor token configured; the monitor API is disabled")
+		return nil, false
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed",
+			"mutations are not allowed on the monitor namespace")
+		return nil, false
+	}
+	if bearer := bearerToken(r); bearer != "" && s.deps.Auth.VerifyMonitor(bearer) {
+		return r, true
+	}
+	s.failAuth(w, r)
+	return nil, false
+}
+
+// loginScope is the public web login entry (§10.2): no credential is
+// required to reach the handler (the body carries the admin token),
+// but the fail-closed mode and admin_ips apply — login issues admin
+// credentials (§10.1).
+func (s *Server) loginScope(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	if !s.deps.Auth.HasAdmin() {
+		writeError(w, http.StatusServiceUnavailable, "no_admin_token",
+			"no admin token configured; mutations are disabled")
+		return nil, false
+	}
+	if !s.deps.Auth.AdminIPAllowed(ipFrom(r.Context())) {
+		writeError(w, http.StatusForbidden, "forbidden",
+			"credential not allowed from this address")
+		return nil, false
+	}
+	return r, true
+}
+
+// pprofScope accepts the admin Bearer token only — never the web
+// session cookie (§10.1).
+func (s *Server) pprofScope(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	if !s.deps.Auth.AdminIPAllowed(ipFrom(r.Context())) {
+		writeError(w, http.StatusForbidden, "forbidden",
+			"credential not allowed from this address")
+		return nil, false
+	}
+	if bearer := bearerToken(r); bearer != "" && s.deps.Auth.VerifyAdmin(bearer) {
+		ctx := context.WithValue(r.Context(), ctxKeyActor, "admin")
+		return r.WithContext(ctx), true
+	}
+	s.failAuth(w, r)
+	return nil, false
+}
+
+// proxyScope authorizes /v1/* (§6.1, §10.1): any configured proxy
+// token or the admin token. When no token is configured at all (no
+// admin token file/env and no proxy_tokens) the surface answers
+// without authentication — the documented local mode. The resolved
+// identity travels on the request context (auth.WithIdentity); the
+// proxy reads it.
+func (s *Server) proxyScope(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	if bearer := bearerToken(r); bearer != "" {
+		if id, class, ok := s.deps.Auth.VerifyProxy(bearer); ok {
+			return r.WithContext(auth.WithIdentity(r.Context(), id, class)), true
+		}
+		if s.deps.Auth.VerifyAdmin(bearer) {
+			if !s.deps.Auth.AdminIPAllowed(ipFrom(r.Context())) {
+				writeError(w, http.StatusForbidden, "forbidden",
+					"credential not allowed from this address")
+				return nil, false
+			}
+			return r.WithContext(auth.WithIdentity(r.Context(), "", "")), true
+		}
+		s.failAuth(w, r)
+		return nil, false
+	}
+	snap := s.deps.Cfg.Snapshot()
+	if snap != nil && len(snap.ProxyTokens) == 0 && !s.deps.Auth.HasAdmin() {
+		// Documented local mode (§6.1): nothing is configured, the
+		// proxy answers without authentication.
+		return r, true
+	}
+	s.failAuth(w, r)
+	return nil, false
+}
+
+// adminScope authorizes everything else under the management API
+// (§10.1, §10.2): a valid hub_session cookie or the admin Bearer
+// token. Fail-closed: with no admin token configured every mutation
+// answers 503 no_admin_token. admin_ips applies to every admin
+// surface. Cookie mutations additionally require the §10.2 CSRF
+// triple; Bearer mutations skip it (CLI use).
+func (s *Server) adminScope(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	mutation := r.Method != http.MethodGet && r.Method != http.MethodHead
+
+	if mutation && !s.deps.Auth.HasAdmin() {
+		writeError(w, http.StatusServiceUnavailable, "no_admin_token",
+			"no admin token configured; mutations are disabled")
+		return nil, false
+	}
+	if !s.deps.Auth.AdminIPAllowed(ipFrom(r.Context())) {
+		writeError(w, http.StatusForbidden, "forbidden",
+			"credential not allowed from this address")
+		return nil, false
+	}
+
+	if bearer := bearerToken(r); bearer != "" {
+		if s.deps.Auth.VerifyAdmin(bearer) {
+			ctx := context.WithValue(r.Context(), ctxKeyActor, "admin")
+			return r.WithContext(ctx), true
+		}
+		s.failAuth(w, r)
+		return nil, false
+	}
+
+	if cookie, err := r.Cookie(sessionCookieName); err == nil && cookie.Value != "" {
+		if s.deps.Sessions.Valid(cookie.Value) {
+			if mutation && !csrfOK(r) {
+				writeError(w, http.StatusForbidden, "csrf_rejected",
+					"mutation requires the session cookie, X-Hub-UI and a matching Origin")
+				return nil, false
+			}
+			ctx := context.WithValue(r.Context(), ctxKeyActor, "web")
+			return r.WithContext(ctx), true
+		}
+	}
+	s.failAuth(w, r)
+	return nil, false
+}
+
+// failAuth records one failed authentication attempt (§10.1: 401
+// outcomes feed the throttle) and answers the scope envelope.
+func (s *Server) failAuth(w http.ResponseWriter, r *http.Request) {
+	s.deps.Throttle.Fail(ipFrom(r.Context()), time.Now())
+	writeError(w, http.StatusUnauthorized, "unauthorized",
+		"missing or wrong credential for this scope")
+}
+
+// csrfOK checks the §10.2 mutation triple for cookie-authenticated
+// requests: the X-Hub-UI: 1 header AND an Origin (or Referer) whose
+// host matches the request host.
+func csrfOK(r *http.Request) bool {
+	if r.Header.Get("X-Hub-UI") != "1" {
+		return false
+	}
+	for _, header := range []string{"Origin", "Referer"} {
+		v := r.Header.Get(header)
+		if v == "" {
+			continue
+		}
+		u, err := url.Parse(v)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		if strings.EqualFold(u.Host, r.Host) {
+			return true
+		}
+	}
+	return false
+}
+
+// writeRetryAfter sets the §10.1 Retry-After of the auth throttle.
+func (s *Server) writeRetryAfter(w http.ResponseWriter) {
+	seconds := 60 // §5.2 default
+	if snap := s.deps.Cfg.Snapshot(); snap != nil && snap.Limits.AuthThrottle.RetryAfterS > 0 {
+		seconds = snap.Limits.AuthThrottle.RetryAfterS
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+}
+
+// maxBodyBytes returns the request body cap (§10.4); a non-positive
+// configured value falls back to the §5.2 default of 10 MiB.
+func (s *Server) maxBodyBytes() int64 {
+	const defaultMaxBody = 10 * 1024 * 1024
+	if snap := s.deps.Cfg.Snapshot(); snap != nil && snap.Limits.MaxBodyBytes > 0 {
+		return snap.Limits.MaxBodyBytes
+	}
+	return defaultMaxBody
+}
+
+// handlePProf serves the pprof surface (§10.1: admin Bearer only —
+// the scope check already ran in the middleware).
+func (s *Server) handlePProf(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/debug/pprof/")
+	if name == "" {
+		pprof.Index(w, r)
+		return
+	}
+	pprof.Handler(name).ServeHTTP(w, r)
+}
+
+// handleV1 forwards to the injected proxy handler (the proxy scope
+// auth and the identity already ran in the middleware).
+func (s *Server) handleV1(w http.ResponseWriter, r *http.Request) {
+	s.deps.V1.ServeHTTP(w, r)
+}
+
+// handleNotFound answers unknown /api paths with the B.20 envelope.
+func (s *Server) handleNotFound(w http.ResponseWriter, _ *http.Request) {
+	writeError(w, http.StatusNotFound, "not_found", "unknown API path")
+}

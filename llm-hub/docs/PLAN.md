@@ -2846,6 +2846,11 @@ handovers inside one file: `cmd/llm-hub/main.go` (0 → 3A), the three
   `internal/api/*_test.go` (one per endpoint group),
   `cmd/llm-hub/main.go` (REPLACES the batch-0 stub),
   `docs/API.md`.
+- **Batch 3A sanctioned extension.** `internal/usage/readers.go` adds
+  exactly two exported methods — `Prices() map[string]config.Price` and
+  `AuditRows(limit int) []AuditEntry` — the read side of the two stores
+  batch 1C shipped with a write side only (GET /api/stats/prices and
+  GET /api/audit); every batch-1 usage file stays byte-identical.
 - **Contracts.** Appendix A A.12 (the `api` types: `ErrorBody`,
   `WebPages`, `EventsHubs`, `HistorySource`, `RelayStatusSource`,
   `ProxySource`) and A.13 (the entry point); Appendix B (every

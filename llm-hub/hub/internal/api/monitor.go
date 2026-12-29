@@ -1,0 +1,208 @@
+// monitor.go — the monitor contract (§10.6, B.18): the compact state
+// snapshot, the history seed, the SSE stream, the self-update manifest
+// and the APK. Read-only, monitor token only (the scope check ran in
+// the middleware). The contract is self-contained: it depends on no
+// hub-internal type beyond the wire forms (§1.3).
+
+package api
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"time"
+
+	"llm-hub/internal/router"
+	"llm-hub/internal/usage"
+)
+
+// monitorState is the B.18 wire form.
+type monitorState struct {
+	ServerTime string               `json:"server_time"`
+	Gateways   []monitorGateway     `json:"gateways"`
+	Models     []router.ModelStatus `json:"models"`
+	Routes     []router.RouteInfo   `json:"routes"`
+	Switches   []SwitchJSON         `json:"switches"`
+	StatsBrief usage.DayBrief       `json:"stats_brief"`
+}
+
+// monitorGateway is one gateway row of the B.18 state.
+type monitorGateway struct {
+	ID       string        `json:"id"`
+	Name     string        `json:"name"`
+	Kind     string        `json:"kind"`
+	Status   router.Status `json:"status"`
+	Paid     bool          `json:"paid"`
+	External bool          `json:"external"`
+	Inflight int64         `json:"inflight"`
+	TokS     float64       `json:"tok_s"`
+	TTFTMs   float64       `json:"ttft_ms"`
+}
+
+// apkManifest is the sidecar JSON that names the served APK version
+// (§13.8: the manifest fields; the file location is monitor.apk_path,
+// the sidecar sits next to it with the ".json" suffix).
+type apkManifest struct {
+	VersionCode int    `json:"version_code"`
+	VersionName string `json:"version_name"`
+}
+
+// handleMonitorState answers GET /api/monitor/state: the compact
+// snapshot of §10.6 (§17.9 step 8).
+func (s *Server) handleMonitorState(w http.ResponseWriter, _ *http.Request) {
+	snapR := s.deps.Router.Snapshot()
+
+	speeds := map[string]usage.GatewaySpeed{}
+	for _, sp := range s.deps.Usage.GatewaySpeeds() {
+		speeds[sp.Gateway] = sp
+	}
+	tokSAgg := s.latestTokSAgg()
+
+	state := monitorState{
+		ServerTime: time.Now().Format(time.RFC3339),
+		Gateways:   make([]monitorGateway, 0, len(snapR.Gateways)),
+		Models:     snapR.Models,
+		Routes:     s.deps.Router.Routes(),
+		Switches:   s.switchesJSON(),
+		StatsBrief: s.deps.Usage.DayBrief(),
+	}
+	if state.Models == nil {
+		state.Models = []router.ModelStatus{}
+	}
+	for i := range state.Models {
+		state.Models[i].TokSAgg = tokSAgg[state.Models[i].ID]
+	}
+	for _, gw := range snapR.Gateways {
+		row := monitorGateway{
+			ID:       gw.ID,
+			Name:     gw.Name,
+			Kind:     gw.Kind,
+			Status:   gw.Status,
+			Paid:     gw.Paid,
+			External: gw.External,
+			Inflight: gw.Inflight,
+		}
+		if sp, ok := speeds[gw.ID]; ok {
+			row.TokS = sp.TokS
+			row.TTFTMs = sp.TTFTMs
+		}
+		state.Gateways = append(state.Gateways, row)
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+// sseMonitor serves the monitor SSE stream (§10.5): the injected hub
+// handler under the monitor scope auth (already applied by the
+// middleware).
+func (s *Server) sseMonitor(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Hub == nil {
+		writeError(w, http.StatusServiceUnavailable, "sse_clients_max",
+			"too many concurrent SSE clients")
+		return
+	}
+	s.deps.Hub.MonitorHandler().ServeHTTP(w, r)
+}
+
+// sseWeb serves the web SSE stream (§10.5): the injected hub handler
+// under the admin scope auth.
+func (s *Server) sseWeb(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Hub == nil {
+		writeError(w, http.StatusServiceUnavailable, "sse_clients_max",
+			"too many concurrent SSE clients")
+		return
+	}
+	s.deps.Hub.WebHandler().ServeHTTP(w, r)
+}
+
+// handleMonitorVersion answers GET /api/monitor/version with the
+// self-update manifest (§13.8, B.18): version_code and version_name
+// come from the sidecar JSON next to the APK, sha256 and size_bytes
+// are computed from the APK bytes at request time. A missing or
+// unreadable configuration answers 404 with an explanatory body (§5.4:
+// no startup failure).
+func (s *Server) handleMonitorVersion(w http.ResponseWriter, _ *http.Request) {
+	apkPath, manifest, err := s.loadAPK()
+	if err != nil {
+		writeErrorf(w, http.StatusNotFound, "not_found", "%v", err)
+		return
+	}
+	f, err := os.Open(apkPath)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found",
+			"the monitor APK is not readable; reinstall monitor.apk_path")
+		return
+	}
+	defer f.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "reading the monitor APK failed")
+		return
+	}
+	info, err := f.Stat()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "stat of the monitor APK failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version_code": manifest.VersionCode,
+		"version_name": manifest.VersionName,
+		"sha256":       hex.EncodeToString(sum.Sum(nil)),
+		"size_bytes":   info.Size(),
+	})
+}
+
+// handleMonitorAPK answers GET /api/monitor/apk: the APK bytes as
+// application/octet-stream (§13.8); 404 when not configured or not
+// readable.
+func (s *Server) handleMonitorAPK(w http.ResponseWriter, _ *http.Request) {
+	apkPath, _, err := s.loadAPK()
+	if err != nil {
+		writeErrorf(w, http.StatusNotFound, "not_found", "%v", err)
+		return
+	}
+	f, err := os.Open(apkPath)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found",
+			"the monitor APK is not readable; reinstall monitor.apk_path")
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "stat of the monitor APK failed")
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", info.Size()))
+	if _, err := io.Copy(w, f); err != nil {
+		// The headers are already out: the stream simply ends.
+		log.Printf("api: monitor APK stream: %v", err)
+	}
+}
+
+// loadAPK resolves monitor.apk_path and its sidecar manifest. The
+// errors carry the explanatory body of the 404 (§5.4).
+func (s *Server) loadAPK() (apkPath string, manifest apkManifest, err error) {
+	snap := s.deps.Cfg.Snapshot()
+	if snap.Monitor.APKPath == nil || *snap.Monitor.APKPath == "" {
+		return "", apkManifest{}, errors.New("monitor.apk_path is not configured")
+	}
+	apkPath = *snap.Monitor.APKPath
+	if _, err := os.Stat(apkPath); err != nil {
+		return "", apkManifest{}, errors.New("the monitor APK is not readable; reinstall monitor.apk_path")
+	}
+	data, err := os.ReadFile(apkPath + ".json")
+	if err != nil {
+		return "", apkManifest{}, errors.New("the monitor APK manifest (apk_path + \".json\") is missing or unreadable")
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return "", apkManifest{}, errors.New("the monitor APK manifest is not valid JSON")
+	}
+	return apkPath, manifest, nil
+}
