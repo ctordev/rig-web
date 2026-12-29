@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strconv"
@@ -182,42 +183,82 @@ func (j *Journal) sumProbeTokens(gatewayID string, from, to int64) (int64, error
 
 // SpendProbeTokens accounts probe token spend against the daily cap
 // (§8.2): the `meta` probe counters reset by local date.
+//
+// The spend runs inside a BEGIN IMMEDIATE transaction on a pinned
+// connection: the SQLite write lock is taken BEFORE the probe day is
+// read. A deferred transaction cannot be used here — its read snapshot
+// is established by the day read, and any concurrent commit (a worker
+// batch flush, another spend, an audit or meta write) before the spend's
+// own write makes the snapshot stale: SQLite then refuses the write
+// immediately — SQLITE_BUSY (5) while another writer holds the lock,
+// SQLITE_BUSY_SNAPSHOT (517) once the WAL has advanced past the
+// snapshot. busy_timeout does not help (waiting cannot refresh a stale
+// snapshot) and the refusal used to drop the spend silently,
+// under-counting the daily probe cap. Under BEGIN IMMEDIATE the busy
+// timeout covers the lock wait (the journal's longest transaction is one
+// batch, ≤256 rows) and no writer can commit between the read and the
+// write.
+//
+// The failure path stays log-only: the spend is dropped only when the
+// write lock stays unavailable for the whole busy_timeout (5 s, set in
+// the DSN) — practically unreachable given the journal's transaction
+// sizes.
 func (j *Journal) SpendProbeTokens(n int64) {
 	if n <= 0 {
 		return
 	}
 	today := localDayKey(time.Now())
-	tx, err := j.db.Begin()
-	if err != nil {
-		logf("usage: probe spend begin: %v", err)
-		return
+	if err := j.spendProbeTokens(n, today); err != nil {
+		logf("usage: %v", err)
 	}
-	defer tx.Rollback()
+}
+
+// spendProbeTokens runs one spend inside a BEGIN IMMEDIATE transaction on
+// a pinned connection (see SpendProbeTokens for why the write lock must
+// precede the day read). The transaction is managed manually (no
+// *sql.Tx): database/sql always begins deferred transactions, and a
+// deferred BEGIN would reopen the stale-snapshot window.
+func (j *Journal) spendProbeTokens(n int64, today string) error {
+	ctx := context.Background()
+	conn, err := j.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("probe spend pin connection: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("probe spend begin immediate: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(ctx, "ROLLBACK")
+		}
+	}()
+
 	var day string
-	err = tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, metaProbeDay).Scan(&day)
+	err = conn.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, metaProbeDay).Scan(&day)
 	if err != nil && err != sql.ErrNoRows {
-		logf("usage: probe spend read day: %v", err)
-		return
+		return fmt.Errorf("probe spend read day: %w", err)
 	}
 	if err == sql.ErrNoRows || day != today {
 		// New local day: restart the counter (§8.2).
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, metaProbeDay, today); err != nil {
-			logf("usage: probe spend set day: %v", err)
-			return
+		if _, err := conn.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, metaProbeDay, today); err != nil {
+			return fmt.Errorf("probe spend set day: %w", err)
 		}
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, metaProbeSpent, strconv.FormatInt(n, 10)); err != nil {
-			logf("usage: probe spend set spent: %v", err)
-			return
+		if _, err := conn.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, metaProbeSpent, strconv.FormatInt(n, 10)); err != nil {
+			return fmt.Errorf("probe spend set spent: %w", err)
 		}
 	} else {
-		if _, err := tx.Exec(`UPDATE meta SET value = CAST(value AS INTEGER) + ? WHERE key = ?`, n, metaProbeSpent); err != nil {
-			logf("usage: probe spend add: %v", err)
-			return
+		if _, err := conn.ExecContext(ctx, `UPDATE meta SET value = CAST(value AS INTEGER) + ? WHERE key = ?`, n, metaProbeSpent); err != nil {
+			return fmt.Errorf("probe spend add: %w", err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		logf("usage: probe spend commit: %v", err)
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("probe spend commit: %w", err)
 	}
+	committed = true
+	return nil
 }
 
 // ProbeBudgetLeft returns the probe tokens left for the current local
