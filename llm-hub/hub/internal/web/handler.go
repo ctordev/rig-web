@@ -27,7 +27,10 @@ const cspHeader = "default-src 'self'; img-src 'self' data:; connect-src 'self'"
 
 // notFoundPage is the 404 document (§17.10 step 3: a 404 page, not the
 // bare default). It is an inline literal because the sanctioned asset
-// set carries no 404.html. Russian stays a product UI string.
+// set carries no 404.html. Russian stays a product UI string. The theme
+// script (the same blocking file the pages load) applies the stored
+// theme pre-paint, so a light-theme user's 404 follows the theme (#263);
+// it is a same-origin script, compliant with the CSP below.
 const notFoundPage = `<!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -35,6 +38,7 @@ const notFoundPage = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>llm-hub — страница не найдена</title>
 <link rel="stylesheet" href="/css/style.css">
+<script src="/js/theme.js"></script>
 </head>
 <body data-page="404">
 <nav class="nav">

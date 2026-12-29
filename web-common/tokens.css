@@ -1,0 +1,179 @@
+/* ============================================================================
+   web-common — canonical design tokens.
+
+   `:root` carries the dark theme (the default); the `[data-theme="light"]`
+   block overrides the same variable names on <html> for the light theme.
+   Every app in the monorepo consumes this file through its Vite build
+   (imported before its own stylesheet) — one palette, one naming scheme.
+
+   Naming rules: canonical names only, NO aliases (owner decision Q36).
+   Semantic states use the colour names (--green/--amber/--red), surfaces
+   use --card/--card-2, chart series use named hues (--blue/--cyan/...).
+   Values are byte-equal to the rig-web token block they were extracted
+   from; the app-specific tokens (view padding, slot-read hue, chart value
+   halo, logo ink) stay in the app that owns them.
+   ========================================================================== */
+
+:root {
+  /* surfaces — neutral charcoal, not blue-tinted */
+  --bg: #0e1113;
+  --bg-soft: #0a0c0e;
+  --card: #161a1d;
+  --card-2: #1d2226;
+  --border: #2a3036;
+  --border-soft: #22272c;
+
+  /* text — faint must read fainter than dim */
+  --text: #eef1f3;
+  --text-dim: #c7cdd3;
+  --text-faint: #8e979f;
+
+  /* accents */
+  --accent: #34d399;
+  --accent-rgb: 52, 211, 153;
+  --accent-hover: #4ade80;
+  --accent-ink: #052e20;
+  --accent-soft: rgba(var(--accent-rgb), 0.12);
+  --accent-deep: #10b981;
+
+  /* status — the -soft tints feed the badge/pill recipe (tint bg + hue
+     text + rgba(hue, .25) border), the -border tints are that border;
+     the -rgb triplets feed translucent fills in canvas and CSS */
+  --green: #34d399;
+  --green-rgb: 52, 211, 153;
+  --green-soft: rgba(52, 211, 153, 0.13);
+  --green-border: rgba(52, 211, 153, 0.25);
+  --amber: #f5b53d;
+  --amber-rgb: 245, 181, 61;
+  --amber-soft: rgba(245, 181, 61, 0.13);
+  --amber-border: rgba(245, 181, 61, 0.25);
+  --red: #ff5a6e;
+  --red-rgb: 255, 90, 110;
+  --red-soft: rgba(255, 90, 110, 0.12);
+  --red-border: rgba(255, 90, 110, 0.25);
+  /* solid status hues for text-on-tint use */
+  --warn-solid: #e5c07b;
+  --danger-solid: #e06c75;
+  --ok-text: #6ee7b7;
+  --err-text: #ff8a98;
+
+  /* series hues (named, not numbered): the chart palette of both apps */
+  --blue: #3aa9ff;
+  --blue-rgb: 58, 169, 255;
+  --blue-soft: rgba(58, 169, 255, 0.13);
+  --cyan: #22d3ee;
+  --cyan-rgb: 34, 211, 238;
+  --cyan-soft: rgba(34, 211, 238, 0.13);
+  --violet: #a78bfa;
+  --violet-rgb: 167, 139, 250;
+  --violet-soft: rgba(167, 139, 250, 0.13);
+  --violet-border: rgba(167, 139, 250, 0.25);
+  --pink: #f472b6;
+  --pink-rgb: 244, 114, 182;
+  --pink-soft: rgba(244, 114, 182, 0.13);
+  --dim: #7c8698;
+
+  /* shape & type */
+  --radius: 14px;
+  --radius-sm: 9px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* charts */
+  --chart-grid: #22272c;
+  --chart-axis: #7c8698;
+  --chart-cursor: #39424a;
+
+  /* neutral chrome & solid hues that are not the main accents */
+  --scrollbar-thumb: #39424a;
+  --hover-bg: rgba(255, 255, 255, 0.02);
+  --track-bg: rgba(255, 255, 255, 0.08);
+  --backdrop: rgba(4, 7, 12, 0.66);
+  --btn-hover: #1c2333;
+
+  /* the QR boxes keep a white background in both themes (scan correctness),
+     so their error red is fixed, not themed */
+  --qr-error: #b91c1c;
+
+  /* the dark default for the UA chrome (form controls, scrollbars); the
+     theme runtime also sets this inline on <html>, which wins over the
+     stylesheet either way */
+  color-scheme: dark;
+}
+
+/* Light theme — the same variable names, deepened for 4.5:1 contrast on
+   white; dark stays the default. */
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* surfaces */
+  --bg: #f9fafb;
+  --bg-soft: #eef1f4;
+  --card: #ffffff;
+  --card-2: #f4f6f8;
+  --border: #dee5ee;
+  --border-soft: #e8ecf1;
+
+  /* text — primary near-black, then a readable ramp */
+  --text: #221e1f;
+  --text-dim: #454e59;
+  --text-faint: #6f6f6f;
+
+  /* accents — the same emerald identity, deepened for white backgrounds */
+  --accent: #10b981;
+  --accent-rgb: 16, 185, 129;
+  --accent-hover: #0c8a60;
+  --accent-ink: #ffffff;
+  /* the active tab's emerald text is too light on white; deep emerald,
+     and both control states (tabs, window chips) a step darker still */
+  --ctl-active-ink: #0a6e4d;
+  --ctl-ink: #3a434e;
+  --accent-soft: rgba(var(--accent-rgb), 0.12);
+  --accent-deep: #0c8a60;
+  --green: #10b981;
+  --green-rgb: 16, 185, 129;
+  --green-soft: rgba(16, 185, 129, 0.14);
+  --green-border: rgba(16, 185, 129, 0.25);
+  --amber: #d97706;
+  --amber-rgb: 217, 119, 6;
+  --amber-soft: rgba(217, 119, 6, 0.14);
+  --amber-border: rgba(217, 119, 6, 0.25);
+  --red: #dc2626;
+  --red-rgb: 220, 38, 38;
+  --red-soft: rgba(220, 38, 38, 0.12);
+  --red-border: rgba(220, 38, 38, 0.25);
+  --violet: #7c3aed;
+  --violet-rgb: 124, 58, 237;
+  --violet-soft: rgba(124, 58, 237, 0.13);
+  --violet-border: rgba(124, 58, 237, 0.25);
+  --cyan: #0891b2;
+  --cyan-rgb: 8, 145, 178;
+  --cyan-soft: rgba(8, 145, 178, 0.13);
+  --blue: #0284c7;
+  --blue-rgb: 2, 132, 199;
+  --blue-soft: rgba(2, 132, 199, 0.13);
+  --pink: #db2777;
+  --pink-rgb: 219, 39, 119;
+  --pink-soft: rgba(219, 39, 119, 0.13);
+  --dim: #6b7280;
+
+  /* shape & type */
+  --shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+
+  /* charts */
+  --chart-grid: #e6eaf0;
+  --chart-axis: #6b7280;
+  --chart-cursor: #94a3b8;
+
+  /* neutral chrome & solid status hues */
+  --scrollbar-thumb: #b6bec9;
+  --hover-bg: rgba(15, 23, 42, 0.05);
+  --track-bg: rgba(15, 23, 42, 0.09);
+  --backdrop: rgba(15, 23, 42, 0.4);
+  --btn-hover: #e8ecf1;
+  --warn-solid: #b45309;
+  --danger-solid: #dc2626;
+  --ok-text: #0c8a60;
+  --err-text: #b01a2e;
+}
