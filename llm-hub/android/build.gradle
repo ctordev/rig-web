@@ -1,0 +1,7 @@
+// Root build file — pins the Android Gradle Plugin for all modules.
+// AGP 8.4.2 requires Gradle 8.6+ (the wrapper pins 8.7) and JDK 17
+// (the devcontainer ships openjdk-17); plan §17.12 step 1.
+
+plugins {
+    id 'com.android.application' version '8.4.2' apply false
+}

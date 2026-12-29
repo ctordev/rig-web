@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- String resources — batch 4A: the app name only (plan §17.12).
+     The localization dictionaries (English default, Russian) come with
+     batch 4B (ui/). -->
+<resources>
+    <string name="app_name">LLM Hub Monitor</string>
+</resources>

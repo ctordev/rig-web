@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AndroidManifest — batch 4A (plan §17.12 step 2).
+
+     Permissions per §13.2: INTERNET and ACCESS_NETWORK_STATE (monitor
+     traffic and connectivity-aware screen policy), CAMERA (QR
+     provisioning only), RECEIVE_BOOT_COMPLETED (autostart) and
+     REQUEST_INSTALL_PACKAGES (self-update install intents).
+
+     NO components in this batch: the activities and views come with
+     batch 4B (ui/), the boot receiver and the install-intent helper
+     process with batch 4C (shell/). The application element exists so
+     the later batches only add components to it.
+
+     The package attribute is absent on purpose: AGP 8 takes the package
+     name from the `namespace` in app/build.gradle. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- CAMERA is only for QR provisioning: the app still installs and
+         works on devices without a camera, so the implied camera feature
+         is declared optional (lint PermissionImpliesUnsupportedChromeOsHardware). -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:usesCleartextTraffic="false">
+        <!-- Components are added by batches 4B (ui/) and 4C (shell/). -->
+    </application>
+
+</manifest>

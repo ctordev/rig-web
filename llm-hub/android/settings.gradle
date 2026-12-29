@@ -1,0 +1,24 @@
+// settings.gradle — the llm-hub Android monitor project (plan §17.12).
+//
+// Separate Gradle build (own root, own wrapper): the monitor is a
+// self-contained contract separable from the hub (plan §1.3).
+
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    // Project build files must not declare their own repositories.
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "llm-hub-monitor"
+include ':app'
