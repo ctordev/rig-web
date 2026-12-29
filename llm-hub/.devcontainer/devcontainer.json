@@ -1,0 +1,15 @@
+{
+  "name": "llm-hub-dev",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "workspaceFolder": "/workspace",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+  "remoteUser": "root",
+  "containerEnv": {
+    "ANDROID_HOME": "/opt/android-sdk"
+  },
+  "mounts": [
+    "source=llm-hub-gradle,target=/root/.gradle,type=volume"
+  ]
+}

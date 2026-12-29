@@ -4236,11 +4236,16 @@ func (j *Journal) StartSampler(ctx context.Context, src LoadSource, pub events.P
 ```go
 // Package auth holds credential verification (admin, monitor,
 // proxy/class tokens), web sessions, auth throttling, masking and the
-// request-context identity helpers (plan §10.1, §10.2).
+// request-context identity helpers (plan §10.1, §10.2). The batch-0
+// file carries the package clause only: the three identity/masking
+// functions belong to the implementing batch (the batch-1D listing
+// below and §17.5), because a Go function declaration requires a body.
 package auth
+```
 
-import "context"
+Implemented by batch 1D (`checker.go`, `sessions.go`, `throttle.go`):
 
+```go
 // WithIdentity stores the resolved proxy-token identity (token id and
 // agent class; "" when none) in the request context. Set by the api
 // middleware, read by the proxy.
@@ -4252,11 +4257,7 @@ func IdentityFrom(ctx context.Context) (tokenID string, class string)
 // Mask returns the masked form of a secret: "<first 3>…<last 4>";
 // secrets shorter than 8 characters mask to "…".
 func Mask(secret string) string
-```
 
-Implemented by batch 1D (`checker.go`, `sessions.go`, `throttle.go`):
-
-```go
 type Checker struct{ /* batch 1D */ }
 
 // NewChecker resolves credentials from the config (files) with env
