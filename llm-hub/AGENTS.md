@@ -25,6 +25,8 @@ part can be extracted and embedded into another project later (plan §1.3).
   `modernc.org/sqlite` (no cgo), embedded web via `embed`, hub port 8095,
   systemd unit `llm-hub.service` only — the shared relay is external
   infrastructure outside this repository, never built or deployed from it.
+  The Go module root is `hub/` (module path `llm-hub`); the Android
+  project is `android/` (batch 4A).
 - **Performance**: the proxy hot path makes no allocations per chunk
   (`sync.Pool`, incremental JSON scanner, asynchronous journal); there are no
   mutexes on the request path; the latency budget is §6 of the plan
@@ -66,13 +68,16 @@ part can be extracted and embedded into another project later (plan §1.3).
 ```
 .devcontainer/    devcontainer (Go, make, git, Android SDK)
 Makefile          targets dev/build|test|test-relay|lint|vuln|fmt|
-                   android-test|android-lint|apk|shell
-cmd/llm-hub/      hub entry point
-internal/         config, upstream, router, proxy, usage, probes, api, auth,
-                   events, web, relay (relay/: tunnel client + the
-                   relaytest in-process reference relay for tests)
-web/              static asset sources + web/embed.go (embedded into the binary)
-android/          separate Gradle monitor project (io.llmhub.monitor)
+                  android-test|android-lint|apk|shell (Go targets run
+                  from the module root hub/)
+docs/             PLAN.md, API.md, agents.md
 deploy/           llm-hub.service, config example, CA scripts, deploy README
-docs/             PLAN.md, API.md (monitor contract), agents.md
+README.md         project README
+hub/              the Go hub — module root (module llm-hub):
+  cmd/llm-hub/      hub entry point
+  internal/         config, upstream, router, proxy, usage, probes, api,
+                    auth, events, web, relay (relay/: tunnel client + the
+                    relaytest in-process reference relay)
+  web/              static asset sources + web/embed.go (embedded into the binary)
+android/          separate Gradle monitor project (io.llmhub.monitor)
 ```

@@ -3,8 +3,11 @@
 # Every target runs its command INSIDE the llm-hub-dev devcontainer via
 # docker exec; nothing is built, tested or linted on the host. The first
 # invocation builds the image (several minutes: apt + Android SDK +
-# govulncheck) and creates the container with the repository bind-mounted
-# at /workspace plus a named volume for the Gradle cache.
+# govulncheck) and creates the container with the llm-hub/ root (both
+# subprojects: hub/ and android/) bind-mounted at /workspace plus a
+# named volume for the Gradle cache. The Go module root is /workspace/hub;
+# the Go targets run with that working directory, the Android targets
+# from the workspace root.
 #
 # Non-interactive invocation from an agent (docker exec -it needs a pty):
 #   script -qec "make dev/<target>" /dev/null
@@ -42,25 +45,25 @@ _bootstrap:
 	fi
 
 dev/build: _bootstrap
-	docker exec -it -w /workspace $(CONTAINER) \
+	docker exec -it -w /workspace/hub $(CONTAINER) \
 		bash -c 'CGO_ENABLED=0 go build -trimpath -o bin/llm-hub ./cmd/llm-hub'
 
 dev/test: _bootstrap
-	docker exec -it -w /workspace $(CONTAINER) go test -race ./...
+	docker exec -it -w /workspace/hub $(CONTAINER) go test -race ./...
 
 dev/test-relay: _bootstrap
-	docker exec -it -w /workspace $(CONTAINER) \
+	docker exec -it -w /workspace/hub $(CONTAINER) \
 		go test -race -run 'TestRelayE2E' ./internal/relay/
 
 dev/lint: _bootstrap
-	docker exec -it -w /workspace $(CONTAINER) bash -c \
+	docker exec -it -w /workspace/hub $(CONTAINER) bash -c \
 		'out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt -l printed (files need formatting):"; echo "$$out"; exit 1; fi; go vet ./...'
 
 dev/vuln: _bootstrap
-	docker exec -it -w /workspace $(CONTAINER) govulncheck ./...
+	docker exec -it -w /workspace/hub $(CONTAINER) govulncheck ./...
 
 dev/fmt: _bootstrap
-	docker exec -it -w /workspace $(CONTAINER) gofmt -w .
+	docker exec -it -w /workspace/hub $(CONTAINER) gofmt -w .
 
 # Android targets — require android/ (exists from batch 4A; until then
 # these cannot succeed, which is expected).

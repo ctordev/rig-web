@@ -1,5 +1,5 @@
 # build artifacts
-/bin/
+hub/bin/
 *.exe
 *.test
 *.out

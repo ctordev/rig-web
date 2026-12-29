@@ -199,23 +199,37 @@ llm-hub/
   Makefile                  targets: dev/build, dev/test, dev/test-relay,
                             dev/lint, dev/vuln, dev/fmt, dev/android-test, dev/android-lint,
                             dev/apk, dev/shell
-  cmd/llm-hub/main.go       hub entry point
-  internal/
-    config/    upstream/   router/
-    proxy/     usage/      probes/
-    api/       auth/       events/
-    web/       relay/      (relay/: tunnel client + relaytest reference relay)
-  web/                     static asset sources + web/embed.go (package web,
-                            //go:embed over the built assets, §12)
-  android/                 separate Gradle monitor project (exact layout in §13)
-  deploy/                   llm-hub.service, config example,
-                            CA/certificate scripts, deploy README (§14)
   docs/                     PLAN.md (this file), API.md (monitor contract,
                             created in batch 3A), agents.md (agent map, batch 5A)
+  deploy/                   llm-hub.service, config example,
+                            CA/certificate scripts, deploy README (§14)
   README.md                 root README — a separate file, not inside docs/
+  hub/                      the Go hub — the module root (module llm-hub);
+                            every cmd/, internal/ and web/ path in this plan
+                            is relative to it
+    go.mod  go.sum          pinned dependencies (§17.1)
+    cmd/llm-hub/main.go     hub entry point
+    internal/
+      config/    upstream/   router/
+      proxy/     usage/      probes/
+      api/       auth/       events/
+      web/       relay/      (relay/: tunnel client + relaytest reference relay)
+    web/                    static asset sources + web/embed.go (package web,
+                            //go:embed over the built assets, §12)
+  android/                  separate Gradle monitor project (exact layout in §13)
 ```
 
 Notes:
+- Two code subdirectories (owner decision 2026-12-29, Q32): the Go hub
+  lives entirely under `hub/` (its module root — the Go module path stays
+  `llm-hub`, so import strings such as `llm-hub/internal/config` are
+  unaffected by the move) and the Android monitor lives entirely under
+  `android/` (§13, created in batch 4A). The Makefile, `.devcontainer/`,
+  `docs/`, `deploy/` and the README stay at the `llm-hub/` root; the
+  devcontainer bind-mounts the whole `llm-hub/` directory, so both
+  subprojects build in the same container (Android SDK included, §4.3).
+  All `cmd/`, `internal/` and `web/` paths elsewhere in this plan are
+  relative to the `hub/` module root.
 - `internal/events/` appears both here and in the layer list (§3.2); the two
   lists are identical and must stay identical.
 - The embed layout is fixed: `web/embed.go` is a Go file with `package web`
@@ -231,7 +245,7 @@ Notes:
 
 ### 4.2 Makefile targets
 
-All targets run inside the devcontainer. Exact commands:
+All targets run inside the devcontainer. The Go targets (`dev/build`, `dev/test`, `dev/test-relay`, `dev/lint`, `dev/vuln`, `dev/fmt`) run with the working directory at the module root (`/workspace/hub`); the Android targets run from the workspace root and address the project with `-p android`. Exact commands (relative to each target's working directory):
 
 | Target | Command | Purpose |
 |---|---|---|
