@@ -46,14 +46,20 @@ func TestMonitorHistory(t *testing.T) {
 	}
 }
 
-func TestMonitorEventsStubAnswers503(t *testing.T) {
+// TestMonitorEventsSSEStream checks the monitor SSE mount (§10.6): a
+// valid monitor token passes the monitor scope and reaches the live hub,
+// which opens the stream (200 + text/event-stream) and holds it until
+// the client closes. The body is never read — an SSE stream has no EOF.
+func TestMonitorEventsSSEStream(t *testing.T) {
 	ts := newStack(t, baseConfig(nil))
-	// The batch-0 events stub answers 503 on both SSE handlers; the
-	// api layer mounts them behind the monitor scope.
-	resp := ts.do("GET", "/api/monitor/events", nil, ts.monitorHdr())
-	if resp.status != http.StatusServiceUnavailable {
-		t.Fatalf("monitor events = %d, want 503 (stub)", resp.status)
+	resp := ts.sseStream("/api/monitor/events", ts.monitorHdr())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("monitor events = %d, want 200", resp.StatusCode)
 	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("monitor events Content-Type = %q, want text/event-stream", ct)
+	}
+	_ = resp.Body.Close()
 }
 
 func TestMonitorScopeRejectsMutations(t *testing.T) {

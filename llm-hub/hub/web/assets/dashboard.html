@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llm-hub — дашборд</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body data-page="dashboard">
+<nav class="nav">
+  <a class="brand" href="/">llm-hub</a>
+  <a href="/dashboard.html" data-nav="dashboard">Дашборд</a>
+  <a href="/settings.html" data-nav="settings">Настройки</a>
+  <a href="/stats.html" data-nav="stats">Статистика</a>
+  <a href="/state.html" data-nav="state">Состояние</a>
+  <span class="spacer"></span>
+  <button id="logout" class="btn btn-ghost" type="button">Выход</button>
+</nav>
+<main>
+  <div class="page-head">
+    <h1>Дашборд</h1>
+    <div class="controls">
+      <label for="win">Окно графиков</label>
+      <select id="win">
+        <option value="60">1 мин</option>
+        <option value="300" selected>5 мин</option>
+        <option value="900">15 мин</option>
+      </select>
+      <span id="sse-state" class="pill" title="Состояние потока событий">события: …</span>
+    </div>
+  </div>
+
+  <section>
+    <h2>Шлюзы</h2>
+    <div id="gateway-blocks" class="cards"></div>
+    <p id="gateways-empty" class="empty" hidden>Нет данных</p>
+  </section>
+
+  <section>
+    <h2>Модели</h2>
+    <div id="model-blocks" class="cards"></div>
+    <p id="models-empty" class="empty" hidden>Нет данных</p>
+  </section>
+
+  <section>
+    <h2>Скорость генерации по моделям (токенов/с)</h2>
+    <div id="chart-blocks" class="chart-grid"></div>
+    <p id="charts-empty" class="empty" hidden>Нет данных</p>
+  </section>
+</main>
+<script src="/js/app.js"></script>
+<script src="/js/sse.js"></script>
+<script src="/js/charts.js"></script>
+</body>
+</html>

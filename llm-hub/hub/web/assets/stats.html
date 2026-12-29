@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llm-hub — статистика</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body data-page="stats">
+<nav class="nav">
+  <a class="brand" href="/">llm-hub</a>
+  <a href="/dashboard.html" data-nav="dashboard">Дашборд</a>
+  <a href="/settings.html" data-nav="settings">Настройки</a>
+  <a href="/stats.html" data-nav="stats">Статистика</a>
+  <a href="/state.html" data-nav="state">Состояние</a>
+  <span class="spacer"></span>
+  <button id="logout" class="btn btn-ghost" type="button">Выход</button>
+</nav>
+<main>
+  <div class="page-head">
+    <h1>Статистика</h1>
+    <div class="controls">
+      <label for="stats-window">Окно</label>
+      <select id="stats-window">
+        <option value="today" selected>Сегодня</option>
+        <option value="yesterday">Вчера</option>
+        <option value="week">Неделя</option>
+        <option value="month">Месяц</option>
+        <option value="all">Всё время</option>
+      </select>
+    </div>
+  </div>
+
+  <section>
+    <h2>Итоги</h2>
+    <div id="stats-totals" class="cards"></div>
+    <div id="stats-external" class="cards"></div>
+    <div id="stats-cost" class="cards"></div>
+  </section>
+
+  <section>
+    <h2>Графики</h2>
+    <div class="chart-grid">
+      <div class="chart-block"><h3>Запросы</h3><canvas id="chart-requests"></canvas></div>
+      <div class="chart-block"><h3>Скорость, ток/с</h3><canvas id="chart-toks"></canvas></div>
+      <div class="chart-block"><h3>TTFT, мс</h3><canvas id="chart-ttft"></canvas></div>
+    </div>
+    <p id="stats-charts-empty" class="empty" hidden>Нет данных</p>
+  </section>
+
+  <section>
+    <h2>По шлюзам</h2>
+    <div class="table-wrap"><table id="stats-by-gateway">
+      <thead><tr><th>Шлюз</th><th>Запросы</th><th>Ошибки</th><th>Токены</th>
+        <th>Ток/с (сред.)</th><th>TTFT, мс (сред.)</th><th>Стоимость, $</th><th>Признаки</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <p id="stats-by-gateway-empty" class="empty" hidden>Нет данных</p>
+  </section>
+
+  <section>
+    <h2>По моделям</h2>
+    <div class="table-wrap"><table id="stats-by-model">
+      <thead><tr><th>Модель</th><th>Запросы</th><th>Ошибки</th><th>Токены</th>
+        <th>Ток/с (сред.)</th><th>TTFT, мс (сред.)</th><th>Стоимость, $</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <p id="stats-by-model-empty" class="empty" hidden>Нет данных</p>
+  </section>
+
+  <section>
+    <h2>По классам агентов</h2>
+    <div class="table-wrap"><table id="stats-by-class">
+      <thead><tr><th>Класс</th><th>Запросы</th><th>Токены</th><th>Ток/с (сред.)</th><th>Стоимость, $</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <p id="stats-by-class-empty" class="empty" hidden>Нет данных</p>
+  </section>
+
+  <section>
+    <h2>Инструменты</h2>
+    <div id="tool-totals" class="cards"></div>
+    <h3>Вызовы по инструментам</h3>
+    <div class="table-wrap"><table id="tools-by-tool">
+      <thead><tr><th>Инструмент</th><th>Вызовы</th><th>Заблокировано</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <p id="tools-by-tool-empty" class="empty" hidden>Нет данных</p>
+    <h3>Топ</h3>
+    <div class="table-wrap"><table id="tools-top">
+      <thead><tr><th>Инструмент</th><th>Вызовы</th><th>Заблокировано</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <p id="tools-top-empty" class="empty" hidden>Нет данных</p>
+    <h3>Блокировки</h3>
+    <div class="table-wrap"><table id="tools-blocks">
+      <thead><tr><th>Инструмент</th><th>Количество</th><th>Правило</th><th>Причина</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <p id="tools-blocks-empty" class="empty" hidden>Нет данных</p>
+  </section>
+</main>
+<script src="/js/app.js"></script>
+<script src="/js/charts.js"></script>
+</body>
+</html>

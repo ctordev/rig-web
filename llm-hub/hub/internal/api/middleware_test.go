@@ -5,12 +5,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"llm-hub/internal/config"
 )
@@ -199,6 +201,41 @@ func loginCookie(t *testing.T, ts *testStack) string {
 	return ""
 }
 
+// sseStream opens a real HTTP connection to one of the server's SSE
+// endpoints and returns the response as soon as its headers arrive. The
+// body is deliberately left unread: an SSE stream never reaches EOF, so
+// serving it through a recorder (which buffers) or reading it to
+// completion would block the test forever. The caller asserts the status
+// and the Content-Type, then closes the body — closing the connection
+// cancels the server-side request context and the hub drops the
+// subscriber. (A testStack method defined here because the shared
+// helpers in server_test.go sit outside this batch's file set.)
+func (ts *testStack) sseStream(target string, hdr map[string]string) *http.Response {
+	ts.t.Helper()
+	srv := httptest.NewServer(ts.srv.Handler())
+	ts.t.Cleanup(srv.Close)
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL+target, nil)
+	if err != nil {
+		ts.t.Fatalf("build SSE request: %v", err)
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	// A generous timeout is a backstop only: the normal exit is the
+	// caller closing the response body, which cancels the server-side
+	// request context and drops the hub subscriber.
+	ctx, cancel := context.WithTimeout(req.Context(), 10*time.Second)
+	req = req.WithContext(ctx)
+	ts.t.Cleanup(cancel)
+
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		ts.t.Fatalf("open SSE stream %s: %v", target, err)
+	}
+	return resp
+}
+
 func TestCSRFTriple(t *testing.T) {
 	ts := newStack(t, stackOpts{})
 	cookie := loginCookie(t, ts)
@@ -322,8 +359,9 @@ func TestClientIPHeaderStrippedThrottleKeysOnPeer(t *testing.T) {
 
 // TestWebEventsCookieAuth covers the SSE /api/events mount (§15.2 via
 // §17.9 step 11): the admin scope guards it — anonymous and monitor
-// credentials answer 401, a valid session passes the scope (the stub
-// hub then answers 503, which proves the passage).
+// credentials answer 401, while a valid session cookie and the admin
+// Bearer token pass the scope and reach the live hub, which opens the
+// stream (200 + text/event-stream) and holds it until the client closes.
 func TestWebEventsCookieAuth(t *testing.T) {
 	ts := newStack(t, baseConfig(nil))
 	if r := ts.do("GET", "/api/events", nil, nil); r.status != http.StatusUnauthorized {
@@ -332,15 +370,29 @@ func TestWebEventsCookieAuth(t *testing.T) {
 	if r := ts.do("GET", "/api/events", nil, ts.monitorHdr()); r.status != http.StatusUnauthorized {
 		t.Fatalf("monitor token on /api/events = %d, want 401 (wrong scope)", r.status)
 	}
+	// A valid session cookie passes the admin scope: the live hub opens
+	// the SSE stream. The body is never read — the stream stays open
+	// until the response is closed.
 	cookie := loginCookie(t, ts)
 	hdr := map[string]string{"Cookie": "hub_session=" + cookie}
-	if r := ts.do("GET", "/api/events", nil, hdr); r.status != http.StatusServiceUnavailable {
-		t.Fatalf("session cookie on /api/events = %d, want 503 (stub hub past the scope)", r.status)
+	resp := ts.sseStream("/api/events", hdr)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("session cookie on /api/events = %d, want 200 (past the scope)", resp.StatusCode)
 	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("session cookie Content-Type = %q, want text/event-stream", ct)
+	}
+	_ = resp.Body.Close()
+
 	// The admin Bearer passes the scope too.
-	if r := ts.do("GET", "/api/events", nil, ts.adminHdr()); r.status != http.StatusServiceUnavailable {
-		t.Fatalf("admin bearer on /api/events = %d, want 503", r.status)
+	resp = ts.sseStream("/api/events", ts.adminHdr())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin bearer on /api/events = %d, want 200", resp.StatusCode)
 	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("admin bearer Content-Type = %q, want text/event-stream", ct)
+	}
+	_ = resp.Body.Close()
 }
 
 // TestProxyScopeWithTokensRequiresCredential is the other side of the

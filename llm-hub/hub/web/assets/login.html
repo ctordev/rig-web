@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llm-hub — вход</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body data-page="login">
+<nav class="nav">
+  <a class="brand" href="/">llm-hub</a>
+  <span class="spacer"></span>
+</nav>
+<main class="login-wrap">
+  <form id="login-form" class="card login-card">
+    <h1>Вход</h1>
+    <label for="admin-token">Токен администратора</label>
+    <input id="admin-token" type="password" autocomplete="current-password" required>
+    <button class="btn btn-primary" type="submit">Войти</button>
+    <p id="login-error" class="error" hidden></p>
+  </form>
+</main>
+<script src="/js/app.js"></script>
+</body>
+</html>

@@ -112,10 +112,10 @@ func run() error {
 	// 9. probes scheduler.
 	scheduler := probes.New(mgr, clients, discovery, rt, journal, pub)
 
-	// 10. relay tunnel client (stub until batch 3C).
+	// 10. relay tunnel client (the real outbound tunnel, plan §17.11).
 	relayClient := relay.New(mgr, logger)
 
-	// 11. web pages (stub until batch 3B).
+	// 11. web pages (the embedded monitor web UI, plan §17.10).
 	var pages api.WebPages = web.New()
 
 	// 12. api server + the composition mux.
