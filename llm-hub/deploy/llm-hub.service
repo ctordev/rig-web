@@ -1,0 +1,23 @@
+[Unit]
+Description=llm-hub — local LLM hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=llm-hub
+Group=llm-hub
+Environment=LLM_HUB_DATA_DIR=/var/lib/llm-hub
+ExecStart=/usr/local/bin/llm-hub -config /etc/llm-hub/config.json
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/llm-hub
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

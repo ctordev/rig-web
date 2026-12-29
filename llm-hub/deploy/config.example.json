@@ -1,0 +1,185 @@
+{
+  "listen": "0.0.0.0:8095",
+  "admin_token_file": "/etc/llm-hub/keys/admin.token",
+  "monitor_token_file": "/etc/llm-hub/keys/monitor.token",
+  "sessions_max": 10000,
+  "max_concurrent_requests": 256,
+  "admin_ips": [],
+  "tls": {
+    "enabled": true,
+    "cert_file": "/etc/llm-hub/tls/server.crt",
+    "key_file": "/etc/llm-hub/tls/server.key",
+    "min_version": "1.2",
+    "plain_listen": null
+  },
+  "gateways": [
+    {
+      "id": "gateway-a",
+      "name": "Gateway A",
+      "kind": "openai",
+      "base_url": "https://gateway-a.example.invalid/v1",
+      "api_key_file": "/etc/llm-hub/keys/gateway-a.key",
+      "paid": true,
+      "external": true,
+      "enabled": true,
+      "timeout_s": 120,
+      "connect_timeout_s": 5,
+      "max_inflight": 8,
+      "weight": 100
+    },
+    {
+      "id": "gateway-b",
+      "name": "Gateway B",
+      "kind": "openai",
+      "base_url": "https://gateway-b.example.invalid/v1",
+      "api_key_file": "/etc/llm-hub/keys/gateway-b.key",
+      "paid": true,
+      "external": true,
+      "enabled": true,
+      "timeout_s": 120,
+      "connect_timeout_s": 5,
+      "max_inflight": 8,
+      "weight": 50
+    },
+    {
+      "id": "local-rig",
+      "name": "Local rig",
+      "kind": "rig",
+      "base_url": "http://192.0.2.10:8080/v1",
+      "api_key_file": "/etc/llm-hub/keys/local-rig.key",
+      "enabled": true,
+      "timeout_s": 120,
+      "connect_timeout_s": 5,
+      "max_inflight": 2,
+      "weight": 1
+    }
+  ],
+  "aliases": [
+    {
+      "id": "smart",
+      "chain": ["gateway-a/model-pro", "gateway-b/model-pro"],
+      "primary_gateway": "gateway-a"
+    },
+    {
+      "id": "balanced",
+      "chain": ["gateway-a/model-flash", "gateway-b/model-flash"]
+    },
+    {
+      "id": "fast",
+      "chain": ["local-rig/model-small"]
+    },
+    {
+      "id": "flash-2",
+      "strategy": "priority",
+      "chain": [
+        "gateway-a/model-flash-2",
+        "gateway-b/model-flash-2-alt"
+      ],
+      "session": {
+        "affinity": "auto",
+        "ttl_idle_s": 1800,
+        "ttl_max_s": 86400
+      }
+    }
+  ],
+  "agent_routing": {
+    "resolvers": ["header_class", "header_tier", "token_class", "user_agent"],
+    "class_default_alias": {
+      "scout": "smart",
+      "rework": "balanced",
+      "verify": "balanced",
+      "release": "fast"
+    },
+    "agent_registry": {
+      "explore": "smart",
+      "general": "balanced"
+    }
+  },
+  "proxy_tokens": [
+    {
+      "id": "default",
+      "token_file": "/etc/llm-hub/keys/proxy.token",
+      "class": null
+    },
+    {
+      "id": "scout",
+      "token_file": "/etc/llm-hub/keys/scout.token",
+      "class": "scout"
+    }
+  ],
+  "policy": {
+    "external_enabled": true,
+    "on_exhausted": "fallback",
+    "budgets": [
+      {
+        "scope": "gateway-a",
+        "daily_tokens": 2000000,
+        "monthly_cost_usd": 50.0
+      }
+    ],
+    "allow_classes": {
+      "gateway-a": ["scout"]
+    }
+  },
+  "tool_policy": {
+    "mode": "enforce",
+    "on_blocked": "abort",
+    "unknown_tool": "deny",
+    "limits": {
+      "per_request": 50,
+      "per_session_hour": 500,
+      "repeat_streak": 5
+    },
+    "rules": [
+      {"scope": "gateway:gateway-a", "tools": ["*"], "action": "filter_request"},
+      {"scope": "class:scout", "tools": ["tracker_*", "ssh_*", "browser_*"], "action": "deny"},
+      {"scope": "*", "tools": ["delete*", "*delete", "rm*"], "action": "deny"}
+    ]
+  },
+  "health": {
+    "probes_enabled": true,
+    "probe_interval_s": 60,
+    "probe_max_tokens": 16,
+    "probe_daily_token_cap": 20000,
+    "fail_threshold": 2,
+    "recover_threshold": 2,
+    "retry_statuses": [429, 500, 502, 503, 504],
+    "models_refresh_s": 60,
+    "degraded_error_rate_pct": 25,
+    "degraded_window_s": 300
+  },
+  "prices": {
+    "gateway-a/model-pro": {"in_per_m": 3.0, "out_per_m": 15.0, "cache_per_m": 0.3},
+    "gateway-a/model-flash": {"in_per_m": 0.35, "out_per_m": 1.4, "cache_per_m": 0.03},
+    "gateway-a/model-flash-2": {"in_per_m": 0.27, "out_per_m": 1.1, "cache_per_m": 0.02},
+    "gateway-b/model-pro": {"in_per_m": 2.5, "out_per_m": 12.0, "cache_per_m": 0.25},
+    "gateway-b/model-flash": {"in_per_m": 0.3, "out_per_m": 1.2, "cache_per_m": 0.03},
+    "gateway-b/model-flash-2-alt": {"in_per_m": 0.27, "out_per_m": 1.1, "cache_per_m": 0.02},
+    "local-rig/model-small": {"in_per_m": 0.0, "out_per_m": 0.0, "cache_per_m": 0.0}
+  },
+  "monitor": {
+    "apk_path": "/var/lib/llm-hub/llm-hub-monitor.apk"
+  },
+  "limits": {
+    "max_body_bytes": 10485760,
+    "read_header_timeout_s": 10,
+    "idle_timeout_s": 120,
+    "stream_max_duration_s": 1800,
+    "stream_max_bytes": 268435456,
+    "sse_clients_max": 64,
+    "auth_throttle": {
+      "attempts_per_minute": 10,
+      "retry_after_s": 60
+    }
+  },
+  "relay": {
+    "enabled": false,
+    "url": "wss://relay.example.invalid/tunnel",
+    "tunnel_token_file": "/etc/llm-hub/keys/relay-tunnel.key",
+    "ca_file": "/etc/llm-hub/keys/relay-ca.pem",
+    "heartbeat_s": 15,
+    "backoff_min_s": 1,
+    "backoff_max_s": 60,
+    "client_header": "X-Hub-Relay"
+  }
+}
