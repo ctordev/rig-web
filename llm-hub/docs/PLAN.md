@@ -586,7 +586,7 @@ defined above it, every alias id appears once, and the `/v1/models` example in
     "rules": [
       {"scope": "gateway:gateway-a", "tools": ["*"], "action": "filter_request"},
       {"scope": "class:scout", "tools": ["tracker_*", "ssh_*", "browser_*"], "action": "deny"},
-      {"scope": "*", "tools": ["*_delete*", "rm*"], "action": "deny"}
+      {"scope": "*", "tools": ["delete*", "*delete", "rm*"], "action": "deny"}
     ]
   },
   "health": {
@@ -879,8 +879,8 @@ Scenarios (acceptance material for §15):
    money budget burns.
 5. Learning: a week in `observe` — statistics only; the tool top list builds
    an allowlist; then `enforce` is switched on.
-6. Hybrid: dangerous patterns (`*_delete*`, `rm*`) are always `deny`; the rest
-   is `allow`.
+6. Hybrid: dangerous patterns (`delete*`, `*delete`, `rm*`) are always
+   `deny`; the rest is `allow`.
 7. Emergency stop: `enforce` + `deny *` kills all tool calls with one
    settings change.
 
@@ -1155,17 +1155,29 @@ Transitions:
 
 SQLite at `DATA_DIR/usage.db` (mode 0600 inside the 0700 `DATA_DIR`). Tables:
 
-- `requests` — one row per request attempt: `ts`, `gateway`, `model`,
-  `alias`, `source` (`real` | `probe`), `status`, `error`, `prompt_tokens`,
-  `completion_tokens`, `cached_tokens`, `tokens_estimated` (INTEGER 0/1:
-  the token counts came from chunk estimation, not the upstream `usage`,
-  §6.1), `ttft_ms`, `total_ms`, `tok_s`,
-  `failover_from`, `session` (masked hash prefix), `reason` (`affinity` |
-  `strategy:<name>` | `failover`), `agent_class` (nullable), `paid`,
-  `external` (boolean gateway marks), `tool_calls` (tool names),
-  `tool_blocked` (rule/reason when blocked).
+- `requests` — one row per request attempt: surrogate `id`
+  (`INTEGER PRIMARY KEY`, opaque row identification), `ts`, `gateway`,
+  `model`, `alias`, `source` (`real` | `probe`), `status`, `error`,
+  `prompt_tokens`, `completion_tokens`, `cached_tokens`,
+  `tokens_estimated` (INTEGER 0/1: the token counts came from chunk
+  estimation, not the upstream `usage`, §6.1), `ttft_ms`, `total_ms`,
+  `tok_s`, `failover_from`, `session` (masked hash prefix), `reason`
+  (`affinity` | `strategy:<name>` | `failover`), `agent_class`
+  (nullable), `paid`, `external` (boolean gateway marks),
+  `tool_calls` (tool names), `tool_blocked` (stored as
+  `tool|rule|reason`, split on the first two pipes: §6.4/B.12 require
+  name+rule+reason; batch 2B follows this format — parser
+  `parseToolBlocked` in `record.go`).
 - `agg_hour`, `agg_day` — aggregates per (gateway, model, hour/day):
-  requests, errors, tokens, summed/averaged TTFT and tok/s.
+  requests, errors, summed/averaged TTFT and tok/s. The token measure
+  is kept as its three components (`prompt_tokens`, `completion_tokens`,
+  `cached_tokens`) because prices differ per component — a single
+  summed column could not reproduce the per-type cost; `tokens` on the
+  wire is prompt+completion (cached is a subset of prompt, counted
+  once). Aggregates cover `source=real` records only — the fixed
+  aggregate column set has no source dimension, so `include_probes=1`
+  merges the bounded raw probe rows (§8.2 caps the probe volume) from
+  `requests` directly at query time.
 - `prices` — per million tokens: input, output, cache.
 - `audit_log` — one row per mutation: `ts`, `actor`, `ip`, `method`, `path`,
   `diff` (§10.3). `actor` is a credential identifier, never a token value.
@@ -5465,7 +5477,7 @@ block; an absent block answers `200` with `null`):
   "rules": [
     {"scope": "gateway:gateway-a", "tools": ["*"], "action": "filter_request"},
     {"scope": "class:scout", "tools": ["tracker_*", "ssh_*", "browser_*"], "action": "deny"},
-    {"scope": "*", "tools": ["*_delete*", "rm*"], "action": "deny"}
+    {"scope": "*", "tools": ["delete*", "*delete", "rm*"], "action": "deny"}
   ]
 }
 ```
