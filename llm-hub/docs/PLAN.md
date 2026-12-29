@@ -2330,14 +2330,14 @@ handovers inside one file: `cmd/llm-hub/main.go` (0 → 3A), the three
   (A.1–A.12); the three stub files are copied verbatim from A.8, A.9 and
   A.10; the entry-point stub is A.13; the module path is `llm-hub`.
 - **Steps.**
-  1. Create `.devcontainer/`: base image `golang:1.24-bookworm`; install
+  1. Create `.devcontainer/`: base image `golang:1.26-bookworm`; install
      `make`, `git`, `openjdk-17-jdk-headless`, `unzip`, `wget`; install
      the Android SDK cmdline-tools under `/opt/android-sdk`, accept the
      licenses (`sdkmanager --licenses`) and install
      `platforms;android-34` and `build-tools;34.0.0`;
      `devcontainer.json` registers the workspace and sets
      `ANDROID_HOME=/opt/android-sdk`.
-  2. Create `go.mod` (`module llm-hub`, `go 1.24`) and pin BOTH runtime
+  2. Create `go.mod` (`module llm-hub`, `go 1.26`) and pin BOTH runtime
      dependencies now — `modernc.org/sqlite` and
      `github.com/gorilla/websocket` — via `go mod tidy` and
      `go mod download` in the container. No later batch edits `go.mod`:

@@ -1,7 +1,7 @@
 # Devcontainer image for llm-hub: Go toolchain, Android SDK, govulncheck.
 # All builds, tests, lint, the vulnerability scan and the APK build happen
 # inside this container — never on the host.
-FROM golang:1.24-bookworm
+FROM golang:1.26-bookworm
 
 # Base tooling: make, git, JDK 17 (Android/Gradle), unzip, wget, CA certs.
 RUN apt-get update \
@@ -31,13 +31,9 @@ RUN mkdir -p /opt/android-sdk/cmdline-tools \
         "platforms;android-34" \
         "build-tools;34.0.0"
 
-# govulncheck — the dev/vuln gate requires it (plan §4.2). govulncheck
-# v1.11.0 requires go >= 1.26 while the image toolchain is go 1.24
-# (GOTOOLCHAIN=local), so the install step switches the toolchain
-# temporarily; the downloaded toolchain is removed from the module cache
-# afterwards to keep the image lean (the project itself stays on go 1.24).
-RUN GOTOOLCHAIN=auto go install golang.org/x/vuln/cmd/govulncheck@v1.11.0 \
-    && rm -rf "$(go env GOMODCACHE)"/golang.org/toolchain*
+# govulncheck — the dev/vuln gate requires it (plan §4.2). v1.11.0
+# requires go >= 1.26, which this image provides.
+RUN go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 ENV PATH="/go/bin:${PATH}"
 
 # The repository is bind-mounted at /workspace owned by a different uid on
