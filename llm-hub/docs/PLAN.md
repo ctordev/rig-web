@@ -949,9 +949,10 @@ between models. The session key is computed in priority order:
 1. `X-Session-Id` header — explicit. Normalization: trim ASCII whitespace,
    truncate to 128 bytes without splitting a UTF-8 sequence, case preserved.
 2. The `user` field of the request body (OpenAI-compatible), when set.
-3. Prefix heuristic: SHA-256 of the alias id plus a serialization of all
-   messages except the last user message (role + text, at most 16 KiB total) —
-   consecutive requests of one dialog share the prefix.
+3. Prefix heuristic: SHA-256 of the alias id plus a serialization of the
+   first message of all messages except the last user message (role +
+   text, at most 16 KiB) — consecutive requests of one dialog share the
+   opener, so they derive the same key.
 4. No prefix (a single message) — the key is taken from the full body; the
    session is marked `ephemeral`: a statistics-only record with no pin, that
    expires 600 s after its last request.
@@ -4459,9 +4460,10 @@ func New(cfg config.Source, budgets BudgetSource, pub events.Publisher) *Router
 
 // SessionKey computes the §7.1 chain: X-Session-Id (trim, 128-byte
 // UTF-8-safe truncation, case preserved) → user field → prefix hash
-// (SHA-256 of alias id + all messages except the last user message,
-// role+text, 16 KiB cap) → ephemeral full-body hash; "off" when the
-// alias sets affinity off.
+// (SHA-256 of alias id + the first message of all messages except the
+// last user message, role+text, 16 KiB cap — consecutive requests of
+// one dialog share the opener) → ephemeral full-body hash; "off" when
+// the alias sets affinity off.
 func (r *Router) SessionKey(aliasID string, hdr http.Header, user string, msgs []DialogMessage) SessionKeyResult
 
 // Resolve applies the §7.4 resolvers in configured order: an explicit
@@ -4479,8 +4481,22 @@ func (r *Router) Select(aliasID string, key SessionKeyResult) (Decision, error)
 // failure and moves the pin (§6.2).
 func (r *Router) Failover(aliasID string, key SessionKeyResult, failed Decision, reason string) (Decision, error)
 
-func (r *Router) InflightStart(variant string)
-func (r *Router) InflightDone(variant string)
+// InflightStart/InflightDone maintain the per-gateway and per-model
+// counters (§7.4); the session key feeds the distinct active-session
+// counts of §9.2.
+func (r *Router) InflightStart(key SessionKeyResult, variant string)
+func (r *Router) InflightDone(key SessionKeyResult, variant string)
+
+// NoteResolvedClass carries the resolved agent class on the session
+// (§7.4): Select reads it for allow_classes admission, Sessions()
+// reports it as AgentClass. The proxy calls it after Resolve and
+// before Select.
+func (r *Router) NoteResolvedClass(key SessionKeyResult, class string)
+
+// ReportSpeed feeds the fastest strategy (§7.3) with the observed
+// generation speed (tok/s) of a completed request — real (proxy) or
+// probe (probes). EWMA per gateway with a 60 s half-life.
+func (r *Router) ReportSpeed(gatewayID string, tokS float64)
 
 // NoteRequest updates the pin/ephemeral counters after a completed
 // request.

@@ -1,0 +1,858 @@
+// chat.go — POST /v1/chat/completions (§6.1, §6.2, §17.7 step 2): the
+// streaming proxy with the pre-first-token failover, the TTFT/usage/
+// tok-s measurements, the tool-policy enforcement and the journal hand-
+// off. The request body is read into memory ONCE (§6.5: session hash +
+// failover retries reuse it); the upstream answer is proxied unchanged
+// (SSE included) with an immediate Flush per chunk; failover happens
+// only before the first token (§6.2).
+
+package proxy
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"llm-hub/internal/auth"
+	"llm-hub/internal/config"
+	"llm-hub/internal/router"
+	"llm-hub/internal/usage"
+)
+
+// chatBody is the parsed chat request: the structure checks of §6.1
+// ran, the session-key inputs and the tool names are extracted.
+type chatBody struct {
+	Model       string
+	User        string
+	Messages    []router.DialogMessage
+	ToolNames   []string
+	PromptChars int64 // the estimate base of the prompt tokens
+}
+
+// chatCtx carries everything one chat request needs across the pipeline
+// stages.
+type chatCtx struct {
+	w            http.ResponseWriter
+	req          *http.Request
+	start        time.Time // the client-first-byte anchor (§6.5)
+	snap         *config.Config
+	target       string // the resolved target (alias id or "gateway/model")
+	key          router.SessionKeyResult
+	agentClass   string
+	insp         *inspector
+	promptChars  int64
+	firstFailure string // the first failed variant of this request ("" none)
+}
+
+// streamResult is the outcome of one proxied upstream answer.
+type streamResult struct {
+	status     int           // the client-visible status
+	networkErr bool          // a transport failure (the §8.3 health feed)
+	errText    string        // the journal error text ("" when clean)
+	ttft       time.Duration // first upstream byte − handler entry
+	total      time.Duration // handler entry − answer complete
+	prompt     int64
+	completion int64
+	cached     int64
+	estimated  bool // the token counts came from the chunk estimate
+}
+
+// serveChat runs the §6.1 request flow.
+func (h *Handler) serveChat(w http.ResponseWriter, req *http.Request) {
+	start := time.Now()
+	snap := h.deps.Cfg.Snapshot()
+	if snap == nil {
+		writeV1Error(w, http.StatusBadGateway, "upstream_error",
+			"no configuration snapshot is available")
+		return
+	}
+
+	// 1. The body is read once (§6.1): the size limit answers 413.
+	maxBody := snap.Limits.MaxBodyBytes
+	if maxBody <= 0 {
+		maxBody = defaultMaxBodyBytes
+	}
+	if req.ContentLength > maxBody {
+		writeV1Error(w, http.StatusRequestEntityTooLarge, "body_too_large",
+			"request body exceeds the configured limit")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(req.Body, maxBody+1))
+	if err != nil {
+		writeV1Error(w, http.StatusBadRequest, "malformed_request",
+			"body is not a valid chat request: "+err.Error())
+		return
+	}
+	if int64(len(body)) > maxBody {
+		writeV1Error(w, http.StatusRequestEntityTooLarge, "body_too_large",
+			"request body exceeds the configured limit")
+		return
+	}
+
+	// 2. Structure check + extraction (§6.1: malformed → 400).
+	parsed, bad := parseChatBody(body)
+	if bad != "" {
+		writeV1Error(w, http.StatusBadRequest, "malformed_request", bad)
+		return
+	}
+
+	// 3. Resolve the target (§7.4): an explicit model always wins, the
+	// resolvers substitute tier aliases, the class travels separately.
+	_, tokenClass := auth.IdentityFrom(req.Context())
+	target, agentClass := h.deps.Router.Resolve(parsed.Model, req.Header, parsed.User, tokenClass)
+
+	c := &chatCtx{
+		w:           w,
+		req:         req,
+		start:       start,
+		snap:        snap,
+		target:      target,
+		agentClass:  agentClass,
+		promptChars: parsed.PromptChars,
+	}
+
+	// 4. Classify the target: an alias, or an explicit gateway/model.
+	var dec router.Decision
+	explicit := false
+	if findAliasByID(snap, target) == nil {
+		gwID, model, ok := splitVariantStr(target)
+		gw := findGatewayByID(snap, gwID)
+		// An unknown, disabled or kill-switched gateway is not routable:
+		// its models are hidden from /v1/models too, so the honest answer
+		// is unknown_model (§6.1).
+		if !ok || gw == nil || !gw.Enabled || (gw.External && !snap.Policy.ExternalEnabled) {
+			writeV1Error(w, http.StatusNotFound, "unknown_model",
+				fmt.Sprintf("model %q is not configured", parsed.Model))
+			return
+		}
+		// allow_classes admission (§7.4) with no eligible variant left:
+		// the honest refusal of §7.3 step 7.
+		if !gatewayClassAllowed(gw, snap, agentClass) {
+			writeRetryAfter(w)
+			writeV1Error(w, http.StatusTooManyRequests, "saturated",
+				"all eligible gateways are saturated; retry later")
+			return
+		}
+		dec = router.Decision{Gateway: gwID, Model: model, Variant: target}
+		explicit = true
+	}
+
+	// 5. The session key (§7.1) and the resolved class (§7.4): the class
+	// is stashed after Resolve and before Select (admission reads it).
+	c.key = h.deps.Router.SessionKey(target, req.Header, parsed.User, parsed.Messages)
+	h.deps.Router.NoteResolvedClass(c.key, agentClass)
+
+	// 6. The global semaphore (§6.5): exceeded → 429 saturated with
+	// Retry-After: 1 (no internal queue, §7.3 step 7).
+	if !h.acquire() {
+		writeRetryAfter(w)
+		writeV1Error(w, http.StatusTooManyRequests, "saturated",
+			"all eligible gateways are saturated; retry later")
+		return
+	}
+	defer h.release()
+
+	// 7. Selection (alias path, §7.3). The explicit decision is final.
+	if !explicit {
+		d, err := h.deps.Router.Select(target, c.key)
+		if err != nil {
+			h.writeSelectError(w, err)
+			return
+		}
+		dec = d
+	}
+
+	// 8. The tool-policy inspector (§6.4) and the filter_request rebuild
+	// (§6.1): the body is rebuilt ONCE before the first send, only when
+	// a rule actually matches; Content-Length is recalculated by the
+	// upstream client from the new body.
+	mode := snap.EffectiveToolMode()
+	if mode != "off" {
+		gwID, modelName, _ := splitVariantStr(dec.Variant)
+		c.insp = newInspector(snap, mode, toolCtx{
+			gateway:    gwID,
+			model:      modelName,
+			variant:    dec.Variant,
+			alias:      dec.Alias,
+			class:      agentClass,
+			sessionKey: c.key.Key,
+		}, parsed.ToolNames, h.deps.Pub, h.sessTool)
+		if mode == "enforce" && len(parsed.ToolNames) > 0 {
+			if dropped := c.insp.filterRequestTools(parsed.ToolNames); len(dropped) > 0 {
+				if rebuilt, ok := removeToolsFromBody(body, dropped); ok {
+					body = rebuilt
+				}
+			}
+		}
+	}
+
+	// 9. The attempt loop (§6.2): send, and failover only while nothing
+	// of the answer reached the client.
+	for {
+		client, ok := h.deps.Clients.Client(dec.Gateway)
+		if !ok {
+			h.deps.Router.ReportRealRequest(dec.Gateway, 0, true)
+			c.firstFailure = firstFailureOr(c.firstFailure, dec.Variant)
+			next, continued := h.nextVariant(c, dec, explicit,
+				"gateway "+dec.Gateway+" is not configured")
+			if !continued {
+				return
+			}
+			dec = next
+			continue
+		}
+
+		h.deps.Router.InflightStart(c.key, dec.Variant)
+		resp, cerr := client.Chat(req.Context(), body)
+		if cerr != nil {
+			// A pre-first-token failure (§6.2): failover along the chain.
+			h.deps.Router.InflightDone(c.key, dec.Variant)
+			h.deps.Router.ReportRealRequest(dec.Gateway, 0, true)
+			c.firstFailure = firstFailureOr(c.firstFailure, dec.Variant)
+			next, continued := h.nextVariant(c, dec, explicit, cerr.Error())
+			if !continued {
+				return
+			}
+			dec = next
+			continue
+		}
+		if isRetryStatus(snap, resp.StatusCode) {
+			// The status counts as a failure (§6.2): drop the answer and
+			// failover while nothing reached the client.
+			resp.Body.Close()
+			h.deps.Router.InflightDone(c.key, dec.Variant)
+			h.deps.Router.ReportRealRequest(dec.Gateway, resp.StatusCode, false)
+			c.firstFailure = firstFailureOr(c.firstFailure, dec.Variant)
+			next, continued := h.nextVariant(c, dec, explicit,
+				fmt.Sprintf("upstream status %d", resp.StatusCode))
+			if !continued {
+				return
+			}
+			dec = next
+			continue
+		}
+
+		// The answer: proxied unchanged (§6.1) — no failover afterwards.
+		h.answerUpstream(c, dec, resp)
+		return
+	}
+}
+
+// firstFailureOr records the first failed variant of the request (the
+// journal failover_from).
+func firstFailureOr(first, variant string) string {
+	if first == "" {
+		return variant
+	}
+	return first
+}
+
+// nextVariant tries the failover of §6.2/§7.3 step 5. On success it
+// returns the next decision and true; when the chain is exhausted (or
+// the model is explicit — no chain exists) it journals the failed
+// request, writes the rejection envelope and returns false. The chain
+// is exhausted only after at least one attempt, so the plan §6.2
+// answer is 502 upstream_error (a budget rejection stays a 429); the
+// Select-time fence errors keep their own mapping in writeSelectError.
+func (h *Handler) nextVariant(c *chatCtx, dec router.Decision, explicit bool, errText string) (router.Decision, bool) {
+	if explicit {
+		h.finishFailed(c, dec, c.firstFailure, errText, http.StatusBadGateway)
+		writeV1Error(c.w, http.StatusBadGateway, "upstream_error",
+			"every eligible variant failed before the first token")
+		return router.Decision{}, false
+	}
+	next, ferr := h.deps.Router.Failover(c.target, c.key, dec, errText)
+	if ferr == nil {
+		return next, true
+	}
+	if errors.Is(ferr, router.ErrBudgetExhausted) {
+		h.finishFailed(c, dec, c.firstFailure, errText, http.StatusTooManyRequests)
+		writeV1Error(c.w, http.StatusTooManyRequests, "budget_exhausted",
+			"paid gateway budget exhausted; no eligible variant")
+		return router.Decision{}, false
+	}
+	h.finishFailed(c, dec, c.firstFailure, errText, http.StatusBadGateway)
+	writeV1Error(c.w, http.StatusBadGateway, "upstream_error",
+		"every eligible variant failed before the first token")
+	return router.Decision{}, false
+}
+
+// finishFailed journals one fully failed request; the callers write the
+// rejection envelope (they know the code and the Retry-After rule).
+func (h *Handler) finishFailed(c *chatCtx, dec router.Decision, firstFailure, errText string, status int) {
+	rec := usage.Record{
+		TS:           c.start.Unix(),
+		Gateway:      dec.Gateway,
+		Model:        dec.Model,
+		Alias:        dec.Alias,
+		Source:       "real",
+		Status:       status,
+		Error:        errText,
+		TotalMs:      float64(time.Since(c.start).Nanoseconds()) / 1e6,
+		FailoverFrom: firstFailure,
+		Session:      maskSessionKey(c.key.Key),
+		Reason:       dec.Reason,
+		AgentClass:   c.agentClass,
+	}
+	if gw := findGatewayByID(c.snap, dec.Gateway); gw != nil {
+		rec.Paid = gw.Paid
+		rec.External = gw.External
+	}
+	if h.deps.Journal != nil {
+		h.deps.Journal.Record(rec)
+	}
+}
+
+// answerUpstream proxies one upstream answer (§6.1) and runs the
+// post-stream hand-offs (§8.3, §9.1, §7.4).
+func (h *Handler) answerUpstream(c *chatCtx, dec router.Decision, resp *http.Response) {
+	defer resp.Body.Close()
+	var res streamResult
+	if isSSEResponse(resp) {
+		copyResponseHeaders(c.w.Header(), resp.Header)
+		c.w.WriteHeader(resp.StatusCode)
+		res = h.streamSSE(c, resp)
+	} else {
+		res = h.streamBuffered(c, resp)
+	}
+	h.finalize(c, dec, res)
+}
+
+// streamSSE forwards one SSE answer with an immediate Flush per chunk
+// (§6.1): the scanner runs ahead of the forwarder so a verdict lands
+// before the bytes of its line reach the client.
+func (h *Handler) streamSSE(c *chatCtx, resp *http.Response) (res streamResult) {
+	res.status = resp.StatusCode
+
+	st := getStreamScan()
+	defer putStreamScan(st)
+	st.reset(c.insp, c.promptChars)
+	// The metrics fill runs BEFORE putStreamScan (LIFO): every exit
+	// path (clean end, verdict kill, limit cut) journals the upstream
+	// usage when present, else the chunk estimate (§6.1).
+	defer func() {
+		res.cached = st.cachedTokens
+		cTok, cEst := st.completionTokenCount()
+		pTok, pEst := st.promptTokenCount()
+		res.completion = cTok
+		res.prompt = pTok
+		res.estimated = cEst || pEst
+	}()
+
+	maxBytes := c.snap.Limits.StreamMaxBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultStreamMaxBytes
+	}
+	maxDuration := time.Duration(c.snap.Limits.StreamMaxDurationS * float64(time.Second))
+	flusher, _ := c.w.(http.Flusher)
+
+	fw := &lineForwarder{w: c.w, st: st}
+	buf := getReadBuf()
+	defer putReadBuf(buf)
+
+	forwarded := int64(0)
+	for {
+		n, rerr := resp.Body.Read(buf.b)
+		if n > 0 {
+			if !st.gotFirst {
+				st.gotFirst = true
+				res.ttft = time.Since(c.start)
+				h.overhead.add(float64(res.ttft.Nanoseconds()) / 1e6)
+			}
+			st.feed(buf.b[:n], fw)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			forwarded += int64(n)
+
+			switch st.op {
+			case opAbort:
+				h.writeSSEAbort(c, st)
+				res.errText = blockedErrorText(st.blockedTool, st.blockedRule, st.blockedReason)
+				res.total = time.Since(c.start)
+				return res
+			case opFinish:
+				h.writeSSEFinish(c, st)
+				res.total = time.Since(c.start)
+				return res
+			}
+			if maxBytes > 0 && forwarded > maxBytes {
+				// §6.1 limits: cancel upstream, close the client stream.
+				res.errText = "response exceeds the configured stream limit"
+				res.total = time.Since(c.start)
+				return res
+			}
+			if maxDuration > 0 && time.Since(c.start) > maxDuration {
+				res.errText = "stream exceeded the configured duration limit"
+				res.total = time.Since(c.start)
+				return res
+			}
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				res.errText = "stream interrupted: " + rerr.Error()
+			}
+			break
+		}
+	}
+	st.flushTail(fw)
+	if flusher != nil {
+		flusher.Flush()
+	}
+	res.total = time.Since(c.start)
+	return res
+}
+
+// writeSSEAbort breaks the stream with a clear error (§6.4 abort): one
+// in-band error event, then the end marker.
+func (h *Handler) writeSSEAbort(c *chatCtx, st *streamScan) {
+	msg := struct {
+		Error struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+		} `json:"error"`
+	}{}
+	msg.Error.Message = blockedErrorText(st.blockedTool, st.blockedRule, st.blockedReason)
+	msg.Error.Type = "tool_policy_blocked"
+	body := getJSONBuf()
+	_ = json.NewEncoder(body).Encode(msg)
+	writeSSEData(c.w, bytes.TrimSuffix(body.Bytes(), []byte("\n")))
+	putJSONBuf(body)
+	writeSSEData(c.w, doneMarker)
+	if flusher, ok := c.w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+// writeSSEFinish ends the stream with finish_reason: stop and a textual
+// note (§6.4 finish).
+func (h *Handler) writeSSEFinish(c *chatCtx, st *streamScan) {
+	note := blockedNote(st.blockedTool, st.blockedRule, st.blockedReason)
+	noteJSON := getJSONBuf()
+	_ = json.NewEncoder(noteJSON).Encode(note)
+	chunk := getJSONBuf()
+	chunk.WriteString(`{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":`)
+	chunk.Write(bytes.TrimSuffix(noteJSON.Bytes(), []byte("\n")))
+	chunk.WriteString(`},"finish_reason":"stop"}]}`)
+	putJSONBuf(noteJSON)
+	writeSSEData(c.w, chunk.Bytes())
+	putJSONBuf(chunk)
+	writeSSEData(c.w, doneMarker)
+	if flusher, ok := c.w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+// writeSSEData writes one SSE data frame.
+func writeSSEData(w io.Writer, payload []byte) {
+	_, _ = w.Write(dataPrefix)
+	_, _ = w.Write(payload)
+	_, _ = w.Write(sseFrameEnd)
+}
+
+// sseFrameEnd is the blank line that terminates one SSE frame.
+var sseFrameEnd = []byte("\n\n")
+
+// lineForwarder forwards the scanned SSE lines to the client (the strip
+// action rewrites the lines carrying stripped tool calls).
+type lineForwarder struct {
+	w  io.Writer
+	st *streamScan
+}
+
+func (f *lineForwarder) writeLine(line []byte) {
+	if len(f.st.stripped) > 0 && bytes.Contains(line, markerToolCalls) {
+		line = rewriteStrip(line, f.st.stripped)
+	}
+	_, _ = f.w.Write(line)
+}
+
+func (f *lineForwarder) writeTail(b []byte) { _, _ = f.w.Write(b) }
+
+// streamBuffered handles one non-SSE answer: the body is read whole
+// (bounded by stream_max_bytes), the tool policy runs over the parsed
+// answer and the result is written once (§6.1: proxied unchanged unless
+// a rule matched).
+func (h *Handler) streamBuffered(c *chatCtx, resp *http.Response) streamResult {
+	var res streamResult
+	res.status = resp.StatusCode
+
+	maxBytes := c.snap.Limits.StreamMaxBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultStreamMaxBytes
+	}
+	data, rerr := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	res.ttft = time.Since(c.start)
+	h.overhead.add(float64(res.ttft.Nanoseconds()) / 1e6)
+	if int64(len(data)) > maxBytes {
+		res.errText = "response exceeds the configured stream limit"
+		res.total = time.Since(c.start)
+		res.status = http.StatusBadGateway
+		writeV1Error(c.w, http.StatusBadGateway, "upstream_error",
+			"upstream response exceeds the configured stream limit")
+		return res
+	}
+	if rerr != nil {
+		res.errText = "upstream read failed: " + rerr.Error()
+		res.networkErr = true
+		res.total = time.Since(c.start)
+		res.status = http.StatusBadGateway
+		writeV1Error(c.w, http.StatusBadGateway, "upstream_error",
+			"upstream response read failed")
+		return res
+	}
+
+	out, aborted, abortText := enforceBuffered(c, data, &res)
+	if aborted {
+		res.status = http.StatusBadGateway
+		res.errText = abortText
+		res.total = time.Since(c.start)
+		writeV1Error(c.w, http.StatusBadGateway, "upstream_error", abortText)
+		return res
+	}
+	copyResponseHeaders(c.w.Header(), resp.Header)
+	c.w.WriteHeader(res.status)
+	_, _ = c.w.Write(out)
+	if flusher, ok := c.w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	res.total = time.Since(c.start)
+	return res
+}
+
+// finalize runs the post-stream hand-offs (§17.7 step 2): the journal
+// row (§9.1), the session counters, the health feed (§8.3) and the
+// fastest-strategy speed feed (Q33).
+func (h *Handler) finalize(c *chatCtx, dec router.Decision, res streamResult) {
+	tokS := 0.0
+	if res.completion > 0 && res.total > 0 {
+		gen := res.total - res.ttft
+		if gen <= 0 {
+			gen = res.total
+		}
+		if secs := gen.Seconds(); secs > 0 {
+			tokS = float64(res.completion) / secs
+		}
+	}
+	rec := usage.Record{
+		TS:               c.start.Unix(),
+		Gateway:          dec.Gateway,
+		Model:            dec.Model,
+		Alias:            dec.Alias,
+		Source:           "real",
+		Status:           res.status,
+		Error:            res.errText,
+		PromptTokens:     res.prompt,
+		CompletionTokens: res.completion,
+		CachedTokens:     res.cached,
+		TokensEstimated:  res.estimated,
+		TTFTMs:           float64(res.ttft.Nanoseconds()) / 1e6,
+		TotalMs:          float64(res.total.Nanoseconds()) / 1e6,
+		TokS:             tokS,
+		FailoverFrom:     c.firstFailure,
+		Session:          maskSessionKey(c.key.Key),
+		Reason:           dec.Reason,
+		AgentClass:       c.agentClass,
+	}
+	if gw := findGatewayByID(c.snap, dec.Gateway); gw != nil {
+		rec.Paid = gw.Paid
+		rec.External = gw.External
+	}
+	if c.insp != nil {
+		rec.ToolCalls = c.insp.calls
+		rec.ToolBlocked = toolBlockedField(c.insp.blockedTool, c.insp.blockedRule, c.insp.blockedReason)
+	}
+	if h.deps.Journal != nil {
+		h.deps.Journal.Record(rec)
+	}
+	h.deps.Router.NoteRequest(c.key, dec.Variant, res.prompt+res.completion)
+	h.deps.Router.InflightDone(c.key, dec.Variant)
+	h.deps.Router.ReportRealRequest(dec.Gateway, res.status, res.networkErr)
+	if tokS > 0 {
+		h.deps.Router.ReportSpeed(dec.Gateway, tokS)
+	}
+}
+
+// writeSelectError maps a Select/Failover fence error to the B.20
+// rejection (§7.3 step 7, §7.5).
+func (h *Handler) writeSelectError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, router.ErrSaturated):
+		writeRetryAfter(w)
+		writeV1Error(w, http.StatusTooManyRequests, "saturated",
+			"all eligible gateways are saturated; retry later")
+	case errors.Is(err, router.ErrBudgetExhausted):
+		writeV1Error(w, http.StatusTooManyRequests, "budget_exhausted",
+			"paid gateway budget exhausted; no eligible variant")
+	default:
+		writeV1Error(w, http.StatusBadGateway, "upstream_error",
+			"every eligible variant failed before the first token")
+	}
+}
+
+// isSSEResponse reports whether the answer is an SSE stream (§6.1).
+func isSSEResponse(resp *http.Response) bool {
+	return strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream")
+}
+
+// hopResponseHeaders are the response headers never copied (§6.1:
+// hop-by-hop per HTTP semantics; Content-Length/Content-Encoding are
+// managed by the local transport, which already decompressed the body).
+var hopResponseHeaders = map[string]bool{
+	"Connection":          true,
+	"Keep-Alive":          true,
+	"Proxy-Connection":    true,
+	"Proxy-Authenticate":  true,
+	"Proxy-Authorization": true,
+	"Te":                  true,
+	"Trailer":             true,
+	"Transfer-Encoding":   true,
+	"Upgrade":             true,
+	"Content-Length":      true,
+	"Content-Encoding":    true,
+}
+
+// copyResponseHeaders copies the upstream answer headers to the client
+// except the hop-by-hop and transport-managed ones.
+func copyResponseHeaders(dst, src http.Header) {
+	for name, vals := range src {
+		if hopResponseHeaders[name] {
+			continue
+		}
+		for _, v := range vals {
+			dst.Add(name, v)
+		}
+	}
+}
+
+// isRetryStatus reports whether the status counts as a failure for the
+// failover (§6.2: health.retry_statuses).
+func isRetryStatus(snap *config.Config, status int) bool {
+	for _, s := range snap.Health.RetryStatuses {
+		if s == status {
+			return true
+		}
+	}
+	return false
+}
+
+// findAliasByID returns the alias with the given id, or nil.
+func findAliasByID(cfg *config.Config, id string) *config.Alias {
+	for i := range cfg.Aliases {
+		if cfg.Aliases[i].ID == id {
+			return &cfg.Aliases[i]
+		}
+	}
+	return nil
+}
+
+// findGatewayByID returns the gateway with the given id, or nil.
+func findGatewayByID(cfg *config.Config, id string) *config.Gateway {
+	for i := range cfg.Gateways {
+		if cfg.Gateways[i].ID == id {
+			return &cfg.Gateways[i]
+		}
+	}
+	return nil
+}
+
+// splitVariantStr splits a "gateway/model" id at the first "/".
+func splitVariantStr(v string) (gwID, model string, ok bool) {
+	gwID, model, ok = strings.Cut(v, "/")
+	if !ok || gwID == "" || model == "" {
+		return "", "", false
+	}
+	return gwID, model, true
+}
+
+// parseChatBody validates the chat structure (§6.1: "not valid JSON for
+// the OpenAI chat shape, missing model, messages not a list" → 400) and
+// extracts the session-key inputs and the tool names. The returned
+// string is the malformed message ("" when the body is valid).
+func parseChatBody(body []byte) (*chatBody, string) {
+	var raw struct {
+		Model    json.RawMessage `json:"model"`
+		User     json.RawMessage `json:"user"`
+		Messages json.RawMessage `json:"messages"`
+		Tools    json.RawMessage `json:"tools"`
+		Stream   json.RawMessage `json:"stream"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, "body is not a valid chat request"
+	}
+	if len(raw.Model) == 0 || isJSONNull(raw.Model) {
+		return nil, "malformed request: model is missing"
+	}
+	var model string
+	if err := json.Unmarshal(raw.Model, &model); err != nil {
+		return nil, "malformed request: model is not a string"
+	}
+	if len(raw.Messages) == 0 || isJSONNull(raw.Messages) {
+		return nil, "malformed request: messages is missing"
+	}
+	var msgsRaw []json.RawMessage
+	if err := json.Unmarshal(raw.Messages, &msgsRaw); err != nil {
+		return nil, "malformed request: messages is not a list"
+	}
+	msgs := make([]router.DialogMessage, 0, len(msgsRaw))
+	var promptChars int64
+	for _, m := range msgsRaw {
+		var msg struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if err := json.Unmarshal(m, &msg); err != nil {
+			return nil, "malformed request: a message is not an object"
+		}
+		if msg.Role == "" {
+			return nil, "malformed request: a message has no role"
+		}
+		text, err := contentText(msg.Content)
+		if err != nil {
+			return nil, "malformed request: a message content is neither a string nor a list"
+		}
+		msgs = append(msgs, router.DialogMessage{Role: msg.Role, Text: text})
+		promptChars += int64(len(msg.Role)) + int64(len(text))
+	}
+
+	var toolNames []string
+	if len(raw.Tools) > 0 && !isJSONNull(raw.Tools) {
+		var toolsRaw []json.RawMessage
+		if err := json.Unmarshal(raw.Tools, &toolsRaw); err != nil {
+			return nil, "malformed request: tools is not a list"
+		}
+		for _, t := range toolsRaw {
+			name := toolEntryName(t)
+			if name != "" {
+				toolNames = append(toolNames, name)
+			}
+		}
+	}
+
+	if len(raw.Stream) > 0 && !isJSONNull(raw.Stream) {
+		var stream bool
+		if err := json.Unmarshal(raw.Stream, &stream); err != nil {
+			return nil, "malformed request: stream is not a boolean"
+		}
+	}
+
+	user := ""
+	if len(raw.User) > 0 && !isJSONNull(raw.User) {
+		// A non-string user degrades to "" (the session key falls through
+		// to the next link of the §7.1 chain).
+		_ = json.Unmarshal(raw.User, &user)
+	}
+
+	return &chatBody{
+		Model:       model,
+		User:        user,
+		Messages:    msgs,
+		ToolNames:   toolNames,
+		PromptChars: promptChars,
+	}, ""
+}
+
+// toolEntryName extracts the tool name of one request tools[] entry
+// (the OpenAI shape function.name, tolerating a top-level name).
+func toolEntryName(t json.RawMessage) string {
+	var tool struct {
+		Name     string `json:"name"`
+		Function *struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if err := json.Unmarshal(t, &tool); err != nil {
+		return ""
+	}
+	if tool.Function != nil && tool.Function.Name != "" {
+		return tool.Function.Name
+	}
+	return tool.Name
+}
+
+// contentText extracts the text of one message content: a plain string
+// or the concatenation of the "text" parts of a content list.
+func contentText(content json.RawMessage) (string, error) {
+	if len(content) == 0 || isJSONNull(content) {
+		return "", nil
+	}
+	if content[0] == '"' {
+		var s string
+		if err := json.Unmarshal(content, &s); err != nil {
+			return "", err
+		}
+		return s, nil
+	}
+	if content[0] == '[' {
+		var parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(content, &parts); err != nil {
+			return "", err
+		}
+		var b strings.Builder
+		for _, p := range parts {
+			if p.Type == "text" {
+				b.WriteString(p.Text)
+			}
+		}
+		return b.String(), nil
+	}
+	return "", errors.New("content is neither a string nor a list")
+}
+
+// isJSONNull reports whether the raw JSON value is null.
+func isJSONNull(raw json.RawMessage) bool {
+	return len(raw) == 4 && string(raw) == "null"
+}
+
+// removeToolsFromBody rebuilds the request body without the dropped
+// tools (§6.1 filter_request: the rebuild happens once, before the
+// upstream call, and only when a rule actually matches). The upstream
+// client sets Content-Length from the rebuilt body. ok is false when
+// the body cannot be rebuilt or nothing was dropped — the original body
+// stays.
+func removeToolsFromBody(body []byte, dropped []string) ([]byte, bool) {
+	drop := make(map[string]bool, len(dropped))
+	for _, n := range dropped {
+		drop[n] = true
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(body, &obj); err != nil {
+		return nil, false
+	}
+	toolsRaw, ok := obj["tools"]
+	if !ok {
+		return nil, false
+	}
+	var tools []json.RawMessage
+	if err := json.Unmarshal(toolsRaw, &tools); err != nil {
+		return nil, false
+	}
+	kept := make([]json.RawMessage, 0, len(tools))
+	for _, t := range tools {
+		if name := toolEntryName(t); name != "" && drop[name] {
+			continue
+		}
+		kept = append(kept, t)
+	}
+	if len(kept) == len(tools) {
+		return nil, false // nothing matched: no rebuild (§6.1)
+	}
+	rebuilt, err := json.Marshal(kept)
+	if err != nil {
+		return nil, false
+	}
+	obj["tools"] = rebuilt
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
