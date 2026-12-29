@@ -34,3 +34,6 @@ deploy/deploy.conf
 /kiosk/android/app/build/
 /kiosk/android/.gradle/
 /kiosk/android/bin/
+# llm-hub subproject: the local LLM hub runs on the workstation, not on the
+# rig — none of it ever travels with the rig deployment.
+/llm-hub/

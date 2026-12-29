@@ -1,0 +1,36 @@
+# build artifacts
+/bin/
+*.exe
+*.test
+*.out
+*.apk
+
+# secrets and keys — never commit
+*.key
+*.pem
+*.keystore
+*.jks
+.env
+
+# local data (SQLite journal, test data dirs)
+/data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Go
+vendor/
+
+# IDE / tooling
+.idea/
+*.iml
+.vscode/
+
+# Android / Gradle
+.gradle/
+build/
+local.properties
+android/.gradle/
+android/app/build/
+android/build/
