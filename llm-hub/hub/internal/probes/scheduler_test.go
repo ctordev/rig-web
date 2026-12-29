@@ -371,7 +371,15 @@ func TestStaggerOffsets(t *testing.T) {
 // §17.8 step 2): every model of the enabled gateway receives exactly the
 // minimal probe body per cycle, health receives one report per attempt,
 // the token spend reaches the daily budget, and the attempts land in the
-// journal as source=probe records.
+// journal as source=probe records. The cycles are driven synchronously
+// through runCycle — the same function Start calls. Cancelling a
+// background Start on a wall-clock sleep cannot be deterministic: a
+// cancel landing while a staggered probe is in flight aborts its
+// client.Chat, and the aborted attempt is still reported (§8.3: one
+// report per attempt) while spending no budget, breaking the happy-path
+// assertions below. The Start loop itself is covered by
+// TestStartStopLifecycle; the background stagger timing by
+// TestCycleStaggerSpacing.
 func TestCycleProbesEveryModelOnce(t *testing.T) {
 	gw := newFakeGateway(t, []string{"model-a", "model-b"}, usageBody50)
 	cfg := testConfig([]config.Gateway{testGateway("gateway-a", gw.server.URL+"/v1")}, 20000)
@@ -381,32 +389,29 @@ func TestCycleProbesEveryModelOnce(t *testing.T) {
 	j := newTestJournal(t, cfg)
 	s := New(src, m, d, h, j, nopPublisher())
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { s.Start(ctx); close(done) }()
-
-	// A few cycles at the 20 ms test interval.
-	time.Sleep(120 * time.Millisecond)
-	cancel()
-	<-done
+	// Two full cycles at the 20 ms test interval, driven synchronously:
+	// each cycle probes every model exactly once, in config order.
+	s.runCycle(context.Background(), 20*time.Millisecond)
+	// Drain the journal worker between the cycles: its record batch is a
+	// write transaction, and a spend transaction whose read lands before
+	// the worker's commit is refused with SQLITE_BUSY afterwards (WAL
+	// stale snapshot — the busy timeout does not apply to it), which
+	// would silently drop the spend. Once both records are visible the
+	// worker holds nothing, so the next cycle's spends cannot contend.
+	waitForProbeRequests(t, j, 2)
+	s.runCycle(context.Background(), 20*time.Millisecond)
 
 	probes, _ := h.snapshot()
-	if len(probes) == 0 {
-		t.Fatal("no probe reports recorded")
+	want := []string{"model-a", "model-b", "model-a", "model-b"}
+	if len(probes) != len(want) {
+		t.Fatalf("health reports = %d (%+v), want %d (one per model per cycle)",
+			len(probes), probes, len(want))
 	}
-	bodies := gw.chatBodies()
-	if len(bodies) != len(probes) {
-		t.Errorf("chat requests = %d, health reports = %d, want equal",
-			len(bodies), len(probes))
-	}
-	for _, body := range bodies {
-		if body != wantBody("model-a") && body != wantBody("model-b") {
-			t.Errorf("unexpected probe body: %s", body)
+	for i, p := range probes {
+		if p.Model != want[i] {
+			t.Errorf("report %d for model %q, want %q (exactly once per cycle, in config order)",
+				i, p.Model, want[i])
 		}
-	}
-	seen := map[string]bool{}
-	for _, p := range probes {
-		seen[p.Model] = true
 		if p.GatewayID != "gateway-a" {
 			t.Errorf("probe reported for gateway %q, want gateway-a", p.GatewayID)
 		}
@@ -417,8 +422,15 @@ func TestCycleProbesEveryModelOnce(t *testing.T) {
 			t.Errorf("probe latency = %v, want > 0", p.LatencyMs)
 		}
 	}
-	if !seen["model-a"] || !seen["model-b"] {
-		t.Errorf("models probed = %v, want both model-a and model-b", seen)
+	bodies := gw.chatBodies()
+	if len(bodies) != len(probes) {
+		t.Errorf("chat requests = %d, health reports = %d, want equal",
+			len(bodies), len(probes))
+	}
+	for _, body := range bodies {
+		if body != wantBody("model-a") && body != wantBody("model-b") {
+			t.Errorf("unexpected probe body: %s", body)
+		}
 	}
 	// Every attempt spent its usage tokens against the daily cap:
 	// 40 + 10 per probe, counted exactly once.
