@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themes — batch 4B (ui/, plan §13.2: two themes, dark default).
+     Base file for API 19–20: the platform Holo parents (no external
+     dependencies — interpretation in the batch report). The API 21+
+     variants with the Material parents live in values-v21/themes.xml;
+     the resource qualifier picks the right one at build time.
+
+     The styles carry the window chrome and the text attributes (both
+     themes): the palette tokens live in values/colors.xml and the
+     theme-scoped extras (faint text tier, soft border) in attrs.xml. -->
+<resources>
+    <style name="Theme.LlmHub" parent="@android:style/Theme.Holo">
+        <item name="android:windowBackground">@color/llmhub_window_dark</item>
+        <item name="android:colorBackground">@color/llmhub_window_dark</item>
+        <item name="android:textColorPrimary">@color/llmhub_text_dark</item>
+        <item name="android:textColorSecondary">@color/llmhub_text2_dark</item>
+        <item name="llmhubTextFaint">@color/llmhub_text3_dark</item>
+        <item name="llmhubBorderSoft">@color/llmhub_border_soft_dark</item>
+    </style>
+
+    <style name="Theme.LlmHub.Light" parent="@android:style/Theme.Holo.Light">
+        <item name="android:windowBackground">@color/llmhub_window_light</item>
+        <item name="android:colorBackground">@color/llmhub_window_light</item>
+        <item name="android:textColorPrimary">@color/llmhub_text_light</item>
+        <item name="android:textColorSecondary">@color/llmhub_text2_light</item>
+        <item name="llmhubTextFaint">@color/llmhub_text3_light</item>
+        <item name="llmhubBorderSoft">@color/llmhub_border_soft_light</item>
+    </style>
+</resources>

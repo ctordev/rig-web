@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dimensions — batch 4B (ui/). Chart-internal geometry is computed
+     from the base unit u = min(w/1024, h/600) in ChartView; these are
+     the layout dimensions. -->
+<resources>
+    <dimen name="screen_padding">16dp</dimen>
+    <dimen name="card_padding">12dp</dimen>
+    <dimen name="card_gap">8dp</dimen>
+    <dimen name="row_padding_v">4dp</dimen>
+    <dimen name="badge_padding_h">6dp</dimen>
+    <dimen name="badge_padding_v">2dp</dimen>
+    <dimen name="section_padding_top">16dp</dimen>
+    <dimen name="section_padding_bottom">6dp</dimen>
+</resources>

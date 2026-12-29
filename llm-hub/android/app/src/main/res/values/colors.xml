@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Colors — batch 4B (ui/), the kiosk visual language: two theme
+     token sets (dark default, light) with the same token names; the
+     themes pick them per theme (values/themes.xml and
+     values-v21/themes.xml). Health statuses and the gateway badge
+     tints are shared; the badge ink and the chart series have a
+     per-theme variant. -->
+<resources>
+    <!-- window backgrounds -->
+    <color name="llmhub_window_dark">#FF000000</color>
+    <color name="llmhub_window_light">#FFF9FAFB</color>
+
+    <!-- panel surfaces: raised cards on the window background -->
+    <color name="llmhub_panel_dark">#FF161A1D</color>
+    <color name="llmhub_panel_light">#FFFFFFFF</color>
+    <!-- secondary surface: bar tracks idle, badge-dim backgrounds -->
+    <color name="llmhub_card2_dark">#FF1D2226</color>
+    <color name="llmhub_card2_light">#FFF4F6F8</color>
+
+    <!-- borders: 1px card border + soft border (chart grid/hairlines) -->
+    <color name="llmhub_border_dark">#FF2A3036</color>
+    <color name="llmhub_border_light">#FFDEE5EE</color>
+    <color name="llmhub_border_soft_dark">#FF22272C</color>
+    <color name="llmhub_border_soft_light">#FFE8ECF1</color>
+
+    <!-- bar tracks: one grey per theme (all bars, idle state) -->
+    <color name="llmhub_track_bg_dark">#FF24282C</color>
+    <color name="llmhub_track_bg_light">#FFEBEDEF</color>
+
+    <!-- text, three tiers: text / dim labels / faint captions+ticks -->
+    <color name="llmhub_text_dark">#FFEEF1F3</color>
+    <color name="llmhub_text2_dark">#FFC7CDD3</color>
+    <color name="llmhub_text3_dark">#FF8E979F</color>
+    <color name="llmhub_text_light">#FF221E1F</color>
+    <color name="llmhub_text2_light">#FF454E59</color>
+    <color name="llmhub_text3_light">#FF6F6F6F</color>
+
+    <!-- accent: hue, readable text on a tint, tint background -->
+    <color name="llmhub_accent_dark">#FF34D399</color>
+    <color name="llmhub_accent_light">#FF10B981</color>
+    <color name="llmhub_accent_text_dark">#FF4ADE80</color>
+    <color name="llmhub_accent_text_light">#FF0C8A60</color>
+    <color name="llmhub_accent_tint_dark">#1F34D399</color>
+    <color name="llmhub_accent_tint_light">#FFECFDF5</color>
+
+    <!-- system status bar (API 21+) -->
+    <color name="llmhub_status_bar_dark">#FF0D1015</color>
+    <color name="llmhub_status_bar_light">#FFE0E3E8</color>
+
+    <!-- health statuses (§8.3 vocabulary of the monitor contract);
+         one shared set + soft tints (~12–13 % of the hue) -->
+    <color name="llmhub_status_up">#FF34D399</color>
+    <color name="llmhub_status_up_tint">#1F34D399</color>
+    <color name="llmhub_status_degraded">#FFF5B53D</color>
+    <color name="llmhub_status_degraded_tint">#21F5B53D</color>
+    <color name="llmhub_status_down">#FFFF5A6E</color>
+    <color name="llmhub_status_down_tint">#1FFF5A6E</color>
+    <color name="llmhub_status_misconfigured">#FF7C8698</color>
+
+    <!-- solid status hues for bar fills (warn / crit levels) -->
+    <color name="llmhub_warn_solid_dark">#FFE5C07B</color>
+    <color name="llmhub_warn_solid_light">#FFB45309</color>
+    <color name="llmhub_err_solid_dark">#FFE06C75</color>
+    <color name="llmhub_err_solid_light">#FFDC2626</color>
+
+    <!-- gateway badges (§13.3): hue ink (per theme) + chip recipe
+         (tint fill ~13 % + tint border ~25 % of the hue) -->
+    <color name="llmhub_badge_paid">#FFF5B53D</color>
+    <color name="llmhub_badge_paid_light">#FFB45309</color>
+    <color name="llmhub_badge_paid_tint">#21F5B53D</color>
+    <color name="llmhub_badge_paid_border">#40F5B53D</color>
+    <color name="llmhub_badge_external">#FFA78BFA</color>
+    <color name="llmhub_badge_external_light">#FF7C3AED</color>
+    <color name="llmhub_badge_external_tint">#21A78BFA</color>
+    <color name="llmhub_badge_external_border">#40A78BFA</color>
+
+    <!-- chart series palette (§13.4): the standard eight, dark set +
+         the deeper light-theme variants of the same hues -->
+    <color name="llmhub_chart_1">#FF3AA9FF</color>
+    <color name="llmhub_chart_2">#FF22D3EE</color>
+    <color name="llmhub_chart_3">#FFA78BFA</color>
+    <color name="llmhub_chart_4">#FFF472B6</color>
+    <color name="llmhub_chart_5">#FF34D399</color>
+    <color name="llmhub_chart_6">#FFF5B53D</color>
+    <color name="llmhub_chart_7">#FFFF5A6E</color>
+    <color name="llmhub_chart_8">#FF7C8698</color>
+    <color name="llmhub_chart_1_light">#FF0284C7</color>
+    <color name="llmhub_chart_2_light">#FF0891B2</color>
+    <color name="llmhub_chart_3_light">#FF7C3AED</color>
+    <color name="llmhub_chart_4_light">#FFDB2777</color>
+    <color name="llmhub_chart_5_light">#FF10B981</color>
+    <color name="llmhub_chart_6_light">#FFD97706</color>
+    <color name="llmhub_chart_7_light">#FFDC2626</color>
+    <color name="llmhub_chart_8_light">#FF6B7280</color>
+
+    <!-- ink for the theme-invariant QR overlay plate (translucent
+         black over the camera preview in both themes) -->
+    <color name="llmhub_overlay_ink">#FFFFFFFF</color>
+</resources>

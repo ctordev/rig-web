@@ -30,9 +30,49 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:usesCleartextTraffic="false">
         <!-- Components are added by batches 4B (ui/) and 4C (shell/). -->
+
+        <!-- Batch 4B (ui/, plan §13.3): the launcher routes to the
+             dashboard once provisioned, otherwise shows the provisioning
+             entry. Theme per activity (Themes.apply sets the window
+             theme from the stored preference; this is the fallback for
+             the launch frame). -->
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:theme="@style/Theme.LlmHub">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".ui.DashboardActivity"
+            android:exported="false"
+            android:theme="@style/Theme.LlmHub" />
+        <activity
+            android:name=".ui.StatisticsActivity"
+            android:exported="false"
+            android:theme="@style/Theme.LlmHub" />
+        <activity
+            android:name=".ui.SwitchHistoryActivity"
+            android:exported="false"
+            android:theme="@style/Theme.LlmHub" />
+        <activity
+            android:name=".ui.ModelListActivity"
+            android:exported="false"
+            android:theme="@style/Theme.LlmHub" />
+        <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="false"
+            android:theme="@style/Theme.LlmHub" />
+        <activity
+            android:name=".ui.ScanQrActivity"
+            android:exported="false"
+            android:theme="@style/Theme.LlmHub" />
     </application>
 
 </manifest>

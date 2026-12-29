@@ -1,7 +1,160 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- String resources — batch 4A: the app name only (plan §17.12).
-     The localization dictionaries (English default, Russian) come with
-     batch 4B (ui/). -->
+<!-- String resources — the English dictionary (the default).
+     The Russian localization lives in values-ru/strings.xml; the two
+     dictionaries are the only place where the localized user-facing
+     texts exist (plan §13.2). Batch 4B (ui/). -->
 <resources>
     <string name="app_name">LLM Hub Monitor</string>
+
+    <!-- common -->
+    <string name="loading">Loading…</string>
+    <string name="btn_refresh">Refresh</string>
+    <string name="btn_close">Close</string>
+    <string name="btn_manual_entry">Enter manually</string>
+    <string name="btn_scan_qr">Scan QR code</string>
+    <string name="empty_no_data">No data</string>
+    <string name="empty_none">None</string>
+    <string name="unknown">unknown</string>
+    <string name="err_no_token">No monitor token stored — provision this device first</string>
+    <string name="transport_error_generic">Connection error</string>
+    <string name="transport_error">Error: %1$s</string>
+
+    <!-- dashboard -->
+    <string name="nav_stats">Stats</string>
+    <string name="nav_switches">Switches</string>
+    <string name="nav_models">Models</string>
+    <string name="section_gateways">Gateways</string>
+    <string name="section_models">Models</string>
+    <string name="section_routes">Routes</string>
+    <string name="section_charts">Live charts</string>
+    <string name="section_recent_switches">Recent switches</string>
+    <string name="btn_all_switches">All switches</string>
+    <string name="empty_no_gateways">No gateways configured</string>
+    <string name="empty_no_models">No models known</string>
+    <string name="empty_no_switches">No route switches yet</string>
+    <string name="badge_paid">paid</string>
+    <string name="badge_external">external</string>
+    <string name="gw_stats_line">in-flight %1$s · %2$s tok/s · TTFT %3$s ms</string>
+    <string name="model_status_line">%1$s · %2$s</string>
+    <string name="model_load_line">in-flight %1$s · sessions %2$s · %3$s tok/s</string>
+    <string name="route_line">%1$s → %2$s/%3$s · %4$s</string>
+    <string name="switch_route">%1$s → %2$s</string>
+    <string name="switch_reason">alias %1$s · reason %2$s</string>
+    <string name="switch_line">%1$s · %2$s · %3$s · %4$s</string>
+    <string name="first_switch">first route</string>
+    <string name="status_line">Profile %1$s · mode %2$s · %3$s</string>
+    <string name="status_live">live (SSE)</string>
+    <string name="status_poll_fallback">polling fallback</string>
+    <string name="profile_direct">direct</string>
+    <string name="profile_relay">relay</string>
+    <string name="mode_direct">direct</string>
+    <string name="mode_relay">relay</string>
+    <string name="mode_auto">auto</string>
+    <string name="status_up">up</string>
+    <string name="status_degraded">degraded</string>
+    <string name="status_down">down</string>
+    <string name="status_misconfigured">misconfigured</string>
+
+    <!-- chart windows -->
+    <string name="chart_window_label">Window</string>
+    <string name="win_60">1m</string>
+    <string name="win_300">5m</string>
+    <string name="win_900">15m</string>
+    <string name="win_3600">1h</string>
+    <string name="chart_gateway_title">Gateways · tok/s</string>
+    <string name="chart_models_title">Models · tok/s</string>
+    <string name="chart_model_title">%1$s · tok/s + in-flight</string>
+    <string name="series_inflight">in-flight</string>
+
+    <!-- provisioning entry (MainActivity) -->
+    <string name="not_provisioned_title">LLM Hub Monitor</string>
+    <string name="not_provisioned_hint">This device is not provisioned yet.\nScan the provisioning QR shown in the hub web settings, or enter the profile manually.</string>
+
+    <!-- statistics -->
+    <string name="stats_title">Statistics</string>
+    <string name="stats_window_label">Window</string>
+    <string name="win_today">Today</string>
+    <string name="win_week">Week</string>
+    <string name="win_month">Month</string>
+    <string name="stats_totals">Totals (current day)</string>
+    <string name="totals_requests">Requests: %1$s</string>
+    <string name="totals_tokens">Tokens: %1$s</string>
+    <string name="totals_errors">Errors: %1$s</string>
+    <string name="totals_external">External share: %1$s</string>
+    <string name="totals_today_note">Totals cover the current local day (the monitor contract reports the day brief only).</string>
+    <string name="table_gateways">Gateways</string>
+    <string name="table_models">Models</string>
+    <string name="table_classes">Agent classes</string>
+    <string name="table_tools">Tools</string>
+    <string name="table_header_gateway">id · status · in-flight · tok/s · TTFT ms · flags</string>
+    <string name="table_gw_row">%1$s · %2$s · %3$s · %4$s · %5$s · %6$s</string>
+    <string name="table_header_model">id · gateway · status · in-flight · sessions · tok/s</string>
+    <string name="table_model_row">%1$s · %2$s · %3$s · %4$s · %5$s · %6$s</string>
+    <string name="table_header_class">class · calls · blocks</string>
+    <string name="table_header_tool">tool · calls · blocks</string>
+    <string name="table_count_row">%1$s · %2$s · %3$s</string>
+    <string name="tools_no_events">No tool calls observed in this session</string>
+    <string name="cost_title">Cost</string>
+    <string name="cost_line">External share: %1$s · paid gateways: %2$s</string>
+    <string name="cost_note">Prices, budgets and the per-window cost breakdown are not part of the monitor contract; the hub web UI shows them.</string>
+
+    <!-- switch history / model list -->
+    <string name="switches_title">Switch history</string>
+    <string name="models_title">Models</string>
+
+    <!-- settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_connection">Connection</string>
+    <string name="settings_profile_mode">Profile mode</string>
+    <string name="settings_server_address">Server address (direct profile)</string>
+    <string name="settings_relay_origin">Relay origin</string>
+    <string name="settings_header_name">Relay client header name</string>
+    <string name="settings_token">Monitor token</string>
+    <string name="settings_token_hint">stored encrypted — type to replace</string>
+    <string name="settings_save_connection">Save connection</string>
+    <string name="settings_saved">Saved</string>
+    <string name="settings_invalid">Invalid: %1$s</string>
+    <string name="settings_storage_failed">Storage failed</string>
+    <string name="settings_manual_profile">Add profile manually</string>
+    <string name="settings_manual_profile_hint">The same fields a provisioning QR carries (origin/server, token, header name) — the fallback for devices without a camera.</string>
+    <string name="settings_profile_kind">Profile kind</string>
+    <string name="settings_kind_direct">LAN (direct)</string>
+    <string name="settings_kind_relay">Relay</string>
+    <string name="settings_origin">Origin / server</string>
+    <string name="settings_add_profile">Add profile</string>
+    <string name="settings_profile_added">Profile stored</string>
+    <string name="settings_tls">TLS</string>
+    <string name="settings_import_ca">Import CA (PEM file)</string>
+    <string name="settings_ca_status_none">No CA imported — the direct profile cannot connect over TLS yet</string>
+    <string name="settings_ca_status_set">CA imported — the direct profile trusts it</string>
+    <string name="settings_ca_saved">CA stored</string>
+    <string name="settings_ca_invalid">Invalid CA file: %1$s</string>
+    <string name="settings_ca_invalid_0">Cannot read the selected file</string>
+    <string name="settings_no_picker">No file picker available</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_theme">Theme</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_lang_en">English</string>
+    <string name="settings_lang_ru">Russian</string>
+    <string name="settings_orientation">Orientation</string>
+    <string name="settings_orient_system">System</string>
+    <string name="settings_orient_landscape">Landscape</string>
+    <string name="settings_orient_portrait">Portrait</string>
+    <string name="settings_behavior">Behavior</string>
+    <string name="settings_poll_seconds">Poll period, seconds</string>
+    <string name="settings_poll_invalid">Poll period must be 2–300 seconds</string>
+    <string name="settings_brightness">Brightness</string>
+    <string name="settings_token_stored">Monitor token stored</string>
+    <string name="settings_token_missing">No monitor token stored</string>
+
+    <!-- QR scan -->
+    <string name="qr_scanning">Point the camera at the provisioning QR</string>
+    <string name="qr_saved_direct">LAN (direct) profile stored</string>
+    <string name="qr_saved_relay">Relay profile stored</string>
+    <string name="qr_invalid">Invalid QR payload: %1$s</string>
+    <string name="qr_no_camera">No camera available — use the manual entry</string>
+    <string name="qr_permission_denied">Camera permission denied — use the manual entry</string>
+    <string name="qr_camera_unsupported">Camera provisioning needs Android 5.0+ — use the manual entry</string>
 </resources>

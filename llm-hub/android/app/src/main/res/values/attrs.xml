@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Theme-scoped tokens without a platform attribute equivalent
+     (batch 4B, ui/): the faintest text tier (captions, axis ticks)
+     and the soft border (chart grid / hairlines). Set per theme in
+     values/themes.xml and values-v21/themes.xml; consumed by the
+     CaptionLabel style and by ChartView. -->
+<resources>
+    <attr name="llmhubTextFaint" format="color" />
+    <attr name="llmhubBorderSoft" format="color" />
+</resources>
