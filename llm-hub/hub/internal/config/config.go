@@ -228,7 +228,9 @@ func decodeStrict(data []byte, v any) error {
 // §5.4 checklist (bullet → check function → test):
 //
 //   - uniqueness of gateway ids, alias ids and proxy-token ids (required
-//     and unique, §5.2) → checkUniqueIDs → TestCheckUniqueIDs
+//     and unique, §5.2); gateway ids must additionally not contain "/"
+//     (the qualified price key and the /api/gateways/{id} addressing) →
+//     checkUniqueIDs → TestCheckUniqueIDs
 //   - base_url scheme http/https, non-empty host → checkGatewayBaseURLs
 //     → TestCheckGatewayBaseURLs
 //   - key and token files exist and are readable when set (admin token,
@@ -252,6 +254,9 @@ func decodeStrict(data []byte, v any) error {
 //   - policy: budget scopes reference existing gateways; allow_classes
 //     keys reference existing gateways; on_exhausted ∈ fallback|reject
 //     → checkPolicy → TestCheckPolicy
+//   - prices: no component of any entry may be negative — a negative
+//     price would make costUSD negative and silently disable the monthly
+//     budget cap → checkPrices → TestCheckPrices
 //   - tool_policy: mode/on_blocked/unknown_tool enums; rule scopes
 //     (gateway:, model:, alias:, class:) reference existing entities;
 //     tool patterns parse (exact, prefix*, *suffix, *) → checkToolPolicy
@@ -275,6 +280,7 @@ func (c *Config) Validate() error {
 	errs = append(errs, c.checkPrimaryGateways()...)
 	errs = append(errs, c.checkAgentRouting()...)
 	errs = append(errs, c.checkPolicy()...)
+	errs = append(errs, c.checkPrices()...)
 	errs = append(errs, c.checkToolPolicy()...)
 	errs = append(errs, c.checkRelay()...)
 	errs = append(errs, c.checkAdminIPs()...)
@@ -374,6 +380,22 @@ func (c *Config) checkUniqueIDs() []error {
 		gwIDs[i] = gw.ID
 	}
 	check("gateways", gwIDs)
+	// Gateway ids must not contain "/". Two independent reasons:
+	// (1) the qualified price key is gateway+"/"+model (usage priceFor),
+	//     so an id carrying "/" collides with a different (gateway,
+	//     model) pair — gateway "a" serving model "b/c" produces the
+	//     same key "a/b/c" as gateway "a/b" serving model "c", silently
+	//     mispricing one of them and corrupting the budget math;
+	// (2) /api/gateways/{id} addressing treats the id as a single path
+	//     segment, so an id with "/" could never be addressed anyway.
+	// Alias and proxy-token ids take no part in the pair key and stay
+	// unrestricted; model ids come from remote catalogs and stay
+	// unrestricted too.
+	for i, gw := range c.Gateways {
+		if strings.Contains(gw.ID, "/") {
+			errs = append(errs, fmt.Errorf("gateways[%d]: id %q must not contain \"/\" (it would collide qualified \"gateway/model\" price keys and cannot be addressed via /api/gateways/{id})", i, gw.ID))
+		}
+	}
 	alIDs := make([]string, len(c.Aliases))
 	for i, al := range c.Aliases {
 		alIDs[i] = al.ID
@@ -574,6 +596,33 @@ func (c *Config) checkPolicy() []error {
 	}
 	if c.Policy.OnExhausted != "" && !enumContains(onExhaustedValues, c.Policy.OnExhausted) {
 		errs = append(errs, fmt.Errorf("policy.on_exhausted %q: must be one of %s", c.Policy.OnExhausted, strings.Join(onExhaustedValues, ", ")))
+	}
+	return errs
+}
+
+// checkPrices covers the prices block: no component of any price entry
+// may be negative. A negative InPerM/CachePerM/OutPerM makes costUSD
+// negative (usage prices), which lowers monthlyCost — the budget
+// admission test u.monthlyCost >= *b.MonthlyCostUSD (usage budgets)
+// would then never fire and the monthly spend cap would be silently
+// disabled. Validate is the single choke point — both the
+// PUT /api/stats/prices write path (api mutate) and file reloads (Load)
+// run it — so no handler needs its own check.
+func (c *Config) checkPrices() []error {
+	var errs []error
+	for key, p := range c.Prices {
+		for _, comp := range []struct {
+			name  string
+			value float64
+		}{
+			{"in_per_m", p.InPerM},
+			{"out_per_m", p.OutPerM},
+			{"cache_per_m", p.CachePerM},
+		} {
+			if comp.value < 0 {
+				errs = append(errs, fmt.Errorf("prices[%q]: negative %s — negative prices would silently disable the monthly budget cap", key, comp.name))
+			}
+		}
 	}
 	return errs
 }

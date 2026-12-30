@@ -360,6 +360,35 @@ func TestCheckUniqueIDs(t *testing.T) {
 		c.ProxyTokens = []ProxyToken{{ID: "t", TokenFile: ""}, {ID: "t", TokenFile: ""}}
 		expectErr(t, c.Validate(), "duplicate id")
 	})
+	// N131: the qualified price key is gateway+"/"+model (usage
+	// priceFor) — a gateway id carrying "/" collides with another
+	// (gateway, model) pair and could never be addressed via
+	// /api/gateways/{id} anyway.
+	t.Run("gateway id with slash rejected", func(t *testing.T) {
+		c := base()
+		c.Gateways = []Gateway{{ID: "a/b", BaseURL: "https://a.invalid/v1"}}
+		expectErr(t, c.Validate(), `gateways[0]: id "a/b" must not contain "/"`)
+	})
+	t.Run("gateway ids without slash accepted", func(t *testing.T) {
+		for _, id := range []string{"a-b", "a.b", "a_b", "a1"} {
+			c := base()
+			c.Gateways = []Gateway{{ID: id, BaseURL: "https://a.invalid/v1"}}
+			expectNoErr(t, c.Validate())
+		}
+	})
+	// The slash ban applies to gateway ids only: alias and proxy-token
+	// ids take no part in the price pair key. Pinned as-is.
+	t.Run("alias id with slash stays accepted", func(t *testing.T) {
+		c := base()
+		c.Gateways = []Gateway{{ID: "gateway-a", BaseURL: "https://a.invalid/v1"}}
+		c.Aliases = []Alias{{ID: "smart/v2", Chain: []string{"gateway-a/m"}}}
+		expectNoErr(t, c.Validate())
+	})
+	t.Run("proxy token id with slash stays accepted", func(t *testing.T) {
+		c := base()
+		c.ProxyTokens = []ProxyToken{{ID: "tok/v1"}}
+		expectNoErr(t, c.Validate())
+	})
 	t.Run("clean config passes", func(t *testing.T) {
 		expectNoErr(t, base().Validate())
 	})
@@ -636,6 +665,58 @@ func TestCheckPolicy(t *testing.T) {
 		c := base()
 		c.Gateways = []Gateway{gw}
 		c.Policy.OnExhausted = ""
+		expectNoErr(t, c.Validate())
+	})
+}
+
+// TestCheckPrices covers the prices bullet (N130): negative components
+// are rejected on both bare and qualified keys — a negative price would
+// make costUSD negative, lower monthlyCost and silently disable the
+// monthly budget cap. Zero, positive and an empty map pass.
+func TestCheckPrices(t *testing.T) {
+	t.Run("negative components rejected on bare and qualified keys", func(t *testing.T) {
+		cases := []struct {
+			key   string
+			price Price
+			want  string
+		}{
+			{"model-pro", Price{InPerM: -1, OutPerM: 15, CachePerM: 0.3}, `prices["model-pro"]: negative in_per_m`},
+			{"model-pro", Price{InPerM: 3, OutPerM: -15, CachePerM: 0.3}, `prices["model-pro"]: negative out_per_m`},
+			{"model-pro", Price{InPerM: 3, OutPerM: 15, CachePerM: -0.3}, `prices["model-pro"]: negative cache_per_m`},
+			{"gateway-a/model-pro", Price{InPerM: -1, OutPerM: 15, CachePerM: 0.3}, `prices["gateway-a/model-pro"]: negative in_per_m`},
+			{"gateway-a/model-pro", Price{InPerM: 3, OutPerM: -15, CachePerM: 0.3}, `prices["gateway-a/model-pro"]: negative out_per_m`},
+			{"gateway-a/model-pro", Price{InPerM: 3, OutPerM: 15, CachePerM: -0.3}, `prices["gateway-a/model-pro"]: negative cache_per_m`},
+		}
+		for _, tc := range cases {
+			c := base()
+			c.Prices = map[string]Price{tc.key: tc.price}
+			expectErr(t, c.Validate(), tc.want)
+		}
+	})
+	t.Run("error names the budget-cap consequence", func(t *testing.T) {
+		c := base()
+		c.Prices = map[string]Price{"gateway-a/model-pro": {InPerM: -1}}
+		expectErr(t, c.Validate(), "negative prices would silently disable the monthly budget cap")
+	})
+	t.Run("multiple negative components all reported", func(t *testing.T) {
+		c := base()
+		c.Prices = map[string]Price{"gateway-a/model-pro": {InPerM: -1, OutPerM: -2, CachePerM: 0.3}}
+		err := c.Validate()
+		expectErr(t, err, `prices["gateway-a/model-pro"]: negative in_per_m`)
+		expectErr(t, err, `prices["gateway-a/model-pro"]: negative out_per_m`)
+	})
+	t.Run("zero and positive accepted", func(t *testing.T) {
+		c := base()
+		c.Prices = map[string]Price{
+			"gateway-a/model-pro":  {InPerM: 3, OutPerM: 15, CachePerM: 0.3},
+			"gateway-b/model-free": {InPerM: 0, OutPerM: 0, CachePerM: 0},
+			"model-small":          {InPerM: 0.05, OutPerM: 0.2},
+		}
+		expectNoErr(t, c.Validate())
+	})
+	t.Run("empty price map accepted", func(t *testing.T) {
+		c := base()
+		c.Prices = map[string]Price{}
 		expectNoErr(t, c.Validate())
 	})
 }
