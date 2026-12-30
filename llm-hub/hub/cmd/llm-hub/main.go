@@ -68,13 +68,15 @@ func run() error {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
-	// 3. auth: checker (file + env resolution), sessions (12 h TTL),
-	// throttle (failed attempts per minute).
+	// 3. auth: checker (file + env resolution) and throttle (failed
+	// attempts per minute). The session store is built with the data
+	// dir below (step 4): it persists to SQLite (§10.2).
 	checker := auth.NewChecker(mgr, os.Getenv)
-	sessions := auth.NewSessions(12 * time.Hour)
 	throttle := auth.NewThrottle(snap.Limits.AuthThrottle.AttemptsPerMinute)
 
-	// 4. DATA_DIR (0700) + the usage journal.
+	// 4. DATA_DIR (0700) + the usage journal + the persisted web
+	// session store: sessions.db (0600) keeps login cookies alive
+	// across restarts; sessions_max bounds the store (§10.2, §5.2).
 	dataDir := os.Getenv("LLM_HUB_DATA_DIR")
 	if dataDir == "" {
 		dataDir = defaultDataDir
@@ -83,6 +85,11 @@ func run() error {
 		return fmt.Errorf("data dir %s: %w", dataDir, err)
 	}
 	journal, err := usage.Open(filepath.Join(dataDir, "usage.db"), mgr)
+	if err != nil {
+		return err
+	}
+	sessions, err := auth.OpenSessions(12*time.Hour,
+		filepath.Join(dataDir, "sessions.db"), snap.SessionsMax)
 	if err != nil {
 		return err
 	}
@@ -261,6 +268,9 @@ func run() error {
 		}
 	}
 	relayClient.Stop()
+	if err := sessions.Close(); err != nil {
+		logger.Error("sessions close", "err", err)
+	}
 	if err := journal.Close(); err != nil {
 		logger.Error("journal close", "err", err)
 	}
