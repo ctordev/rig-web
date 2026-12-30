@@ -195,8 +195,8 @@ export function Models({ snapshot }: { snapshot: StateSnapshot | null }) {
   useEffect(() => {
     if (!pending && !serverLoadingId) return;
     setNow(Date.now());
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(t);
+    const tid = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(tid);
   }, [pending, serverLoadingId]);
 
   const finishPending = useCallback(

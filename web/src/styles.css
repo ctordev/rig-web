@@ -91,14 +91,6 @@ body {
   scrollbar-width: none;
 }
 
-/* gentle breathing of the connection dot; the model row's stronger blink is
-   a separate @keyframes pulse — a shared name would shadow this one (only
-   the last definition wins) */
-@keyframes pulse-soft {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.45; }
-}
-
 /* the deploy-replace nudge: shown only while the served bundle differs from
    the one this page loaded */
 .ver-chip {

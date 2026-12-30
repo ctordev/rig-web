@@ -359,19 +359,13 @@ export function fetchModelLog(
   id: string,
   offset: number,
   ident?: string,
-  tokenOrOpts?: string | RequestOptions,
+  token?: string,
   opts?: RequestOptions,
 ): Promise<ModelLogChunk> {
-  // Backward-compatible call shapes: the 4th argument used to be `opts`.
-  // New callers pass the content token there and opts as the 5th argument.
-  const token = typeof tokenOrOpts === "string" ? tokenOrOpts : undefined;
-  const options = tokenOrOpts !== null && typeof tokenOrOpts === "object"
-    ? tokenOrOpts
-    : opts;
   const q = ident ? `&ident=${encodeURIComponent(ident)}` : "";
   const t = token ? `&token=${encodeURIComponent(token)}` : "";
   return request<ModelLogChunk>(
-    `/api/models/${encodeURIComponent(id)}/log?offset=${offset}${q}${t}`, {}, options);
+    `/api/models/${encodeURIComponent(id)}/log?offset=${offset}${q}${t}`, {}, opts);
 }
 
 export function fetchTermSessions(opts?: RequestOptions): Promise<{ sessions: TermSessionInfo[] }> {
