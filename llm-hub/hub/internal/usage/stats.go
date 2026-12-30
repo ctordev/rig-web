@@ -246,7 +246,7 @@ func (b *statsBuilder) foldMeasures(hour int64, gateway, model string,
 	ttftSum float64, ttftN int64, toksSum float64, toksN int64,
 ) {
 	key := gateway + "/" + model
-	cost := costUSD(prompt, cached, completion, b.j.priceFor(key))
+	cost := costUSD(prompt, cached, completion, b.j.priceFor(gateway, model))
 	tokens := prompt + completion
 
 	b.totals.Requests += requests
@@ -306,11 +306,10 @@ func (b *statsBuilder) foldMeasures(hour int64, gateway, model string,
 func (b *statsBuilder) foldDims(gateway, model, class string, external, paid bool,
 	requests, prompt, completion, cached int64, toksSum float64, toksN int64, failovers int64,
 ) {
-	key := gateway + "/" + model
 	b.totals.Failovers += failovers
 
 	if external {
-		cost := costUSD(prompt, cached, completion, b.j.priceFor(key))
+		cost := costUSD(prompt, cached, completion, b.j.priceFor(gateway, model))
 		b.ext.Requests += requests
 		b.ext.Tokens += prompt + completion
 		b.ext.CostUSD += cost
@@ -322,7 +321,7 @@ func (b *statsBuilder) foldDims(gateway, model, class string, external, paid boo
 	}
 
 	if class != "" {
-		cost := costUSD(prompt, cached, completion, b.j.priceFor(key))
+		cost := costUSD(prompt, cached, completion, b.j.priceFor(gateway, model))
 		c := b.class[class]
 		if c == nil {
 			c = &classAcc{row: ClassBreakdown{AgentClass: class}}

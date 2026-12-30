@@ -67,7 +67,7 @@ func (j *Journal) SessionAggregates(q StatsQuery) []SessionAggregate {
 		}
 		a.sa.Requests += count
 		a.sa.Tokens += prompt + completion
-		a.sa.CostUSD += costUSD(prompt, cached, completion, j.priceFor(gateway+"/"+model))
+		a.sa.CostUSD += costUSD(prompt, cached, completion, j.priceFor(gateway, model))
 		if lastTS >= a.lastTS {
 			a.lastTS = lastTS
 			a.sa.Alias = alias

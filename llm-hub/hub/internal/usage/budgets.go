@@ -164,7 +164,7 @@ func (j *Journal) budgetUsage(gatewayID string, now time.Time) budgetUsage {
 		prows.Close()
 	}
 	for model, t := range sums {
-		u.monthlyCost += costUSD(t.prompt, t.cached, t.completion, j.priceFor(gatewayID+"/"+model))
+		u.monthlyCost += costUSD(t.prompt, t.cached, t.completion, j.priceFor(gatewayID, model))
 	}
 	return u
 }

@@ -185,7 +185,7 @@ func TestOpenWithoutConfigSource(t *testing.T) {
 	}
 	j.Record(Record{TS: time.Now().Unix(), Gateway: "gateway-a", Model: "model-pro", Source: "real", Status: 200})
 	waitForRecords(t, j, 1)
-	if p := j.priceFor("gateway-a/model-pro"); p != (config.Price{}) {
+	if p := j.priceFor("gateway-a", "model-pro"); p != (config.Price{}) {
 		t.Errorf("price without config = %v, want zero", p)
 	}
 }
@@ -376,7 +376,7 @@ func TestPricesRoundTrip(t *testing.T) {
 		t.Errorf("prices table = %v, want [gateway-a/model-pro]", keys)
 	}
 	// A model without a price entry costs 0 (§5.2).
-	if p := j.priceFor("gateway-b/model-x"); p != (config.Price{}) {
+	if p := j.priceFor("gateway-b", "model-x"); p != (config.Price{}) {
 		t.Errorf("missing price = %v, want zero", p)
 	}
 }

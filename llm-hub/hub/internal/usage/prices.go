@@ -85,12 +85,18 @@ func writePricesTable(tx *sql.Tx, prices map[string]config.Price) error {
 	return nil
 }
 
-// priceFor returns the price entry of one "gateway/model" key; missing
-// entries are the zero price (§5.2: missing entry = 0).
-func (j *Journal) priceFor(modelKey string) config.Price {
+// priceFor returns the price entry of one (gateway, model) pair
+// (owner decision 2026-12-30: prices are set per model of each gateway,
+// not one per model name): the qualified "gateway/model" key wins; a
+// bare model key is the default for gateways without their own price; a
+// missing entry is the zero price (§5.2: missing entry = 0).
+func (j *Journal) priceFor(gateway, model string) config.Price {
 	j.pricesMu.RLock()
 	defer j.pricesMu.RUnlock()
-	return j.prices[modelKey]
+	if p, ok := j.prices[gateway+"/"+model]; ok {
+		return p
+	}
+	return j.prices[model]
 }
 
 // costUSD computes the USD cost of one token triple at the given price

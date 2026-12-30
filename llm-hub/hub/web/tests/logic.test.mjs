@@ -22,6 +22,11 @@ const {
   relayStatusLine,
   qrErrorText,
   gatewayTestText,
+  splitPriceKey,
+  joinPriceKey,
+  normalizeHidden,
+  qualifyHidden,
+  hiddenModelRows,
 } = mod;
 
 test("csvToList trims and drops empty items", () => {
@@ -120,6 +125,18 @@ test("buildGatewayBody: create keeps the id, trims, rounds and drops empties", (
 test("buildGatewayBody: edit drops the id (the PUT path value wins)", () => {
   const body = buildGatewayBody(GW_FORM, "gw1");
   assert.equal("id" in body, false);
+});
+
+test("buildGatewayBody: the hidden_models list rides through a modal edit", () => {
+  // the gateway modal has no control for the hidden list — it preserves
+  // the stored one verbatim so editing a gateway never drops it (the
+  // «Скрытые модели» section is the only editor)
+  const body = buildGatewayBody({ ...GW_FORM, hiddenModels: ["gw1/model-b", " gw1/model-c "] }, "gw1");
+  assert.deepEqual(body.hidden_models, ["gw1/model-b", "gw1/model-c"]); // trimmed
+  // an empty hidden list is omitted (the create form and gateways
+  // without hidden models keep their objects clean)
+  assert.equal("hidden_models" in buildGatewayBody(GW_FORM, null), false);
+  assert.equal("hidden_models" in buildGatewayBody({ ...GW_FORM, hiddenModels: [] }, "gw1"), false);
 });
 
 const ALIAS_FORM = {
@@ -302,4 +319,83 @@ test("gatewayTestText: the vanilla toast forms", () => {
   assert.equal(gatewayTestText("gw1", { ok: false, error: "таймаут" }), "Шлюз gw1: таймаут");
   assert.equal(gatewayTestText("gw1", { ok: false }), "Шлюз gw1: ошибка проверки");
   assert.equal(gatewayTestText("gw1", null), "Шлюз gw1: ошибка проверки");
+});
+
+// --------------------------------------------- per-gateway prices + hidden models
+
+test("splitPriceKey: a qualified key splits at the first slash, a bare key stays the default", () => {
+  assert.deepEqual(splitPriceKey("gateway-a/model-pro"), { gateway: "gateway-a", model: "model-pro" });
+  // a model id carrying its own slash keeps everything after the FIRST "/"
+  assert.deepEqual(splitPriceKey("gateway-a/ns/model"), { gateway: "gateway-a", model: "ns/model" });
+  assert.deepEqual(splitPriceKey("model-pro"), { gateway: "", model: "model-pro" });
+  // a leading slash means an empty gateway id (defensive, never produced)
+  assert.deepEqual(splitPriceKey("/model-pro"), { gateway: "", model: "model-pro" });
+});
+
+test("joinPriceKey: the gateway selector serializes to the same flat map", () => {
+  assert.equal(joinPriceKey("gateway-a", "model-pro"), "gateway-a/model-pro");
+  // the empty selector keeps the bare key — the default for all gateways
+  assert.equal(joinPriceKey("", "model-pro"), "model-pro");
+  assert.equal(joinPriceKey("  ", " model-pro "), "model-pro");
+  assert.equal(joinPriceKey(" gateway-a ", " model-pro "), "gateway-a/model-pro");
+});
+
+test("splitPriceKey and joinPriceKey round-trip both key forms", () => {
+  for (const key of ["gateway-a/model-pro", "model-pro", "gateway-a/ns/model"]) {
+    const p = splitPriceKey(key);
+    assert.equal(joinPriceKey(p.gateway, p.model), key);
+  }
+});
+
+test("normalizeHidden: trims, drops empties, deduplicates and sorts", () => {
+  assert.deepEqual(normalizeHidden([" b ", "a", "", " b "]), ["a", "b"]);
+  assert.deepEqual(normalizeHidden(null), []);
+  assert.deepEqual(normalizeHidden(undefined), []);
+  assert.deepEqual(normalizeHidden([]), []);
+});
+
+test("qualifyHidden: bare entries take their own gateway, the rest keeps its form", () => {
+  assert.deepEqual(qualifyHidden("gw", ["model-b", "gw/model-c", " other/model-d ", ""]), [
+    "gw/model-b",
+    "gw/model-c",
+    "other/model-d",
+  ]);
+  assert.deepEqual(qualifyHidden("gw", null), []);
+  // deduplicated after qualification: the two forms of one model collapse
+  assert.deepEqual(qualifyHidden("gw", ["model-b", "gw/model-b"]), ["gw/model-b"]);
+});
+
+test("hiddenModelRows: the inventory groups plus the stored entries they no longer carry", () => {
+  const groups = buildChainGroups(
+    [{ id: "gw-a", enabled: true }, { id: "gw-b", enabled: true }],
+    [
+      { id: "gw-a/model-1", gateway: "gw-a" },
+      { id: "gw-b/model-2", gateway: "gw-b" },
+    ],
+  );
+  const rows = hiddenModelRows(
+    [
+      { id: "gw-a", hidden_models: ["model-1", "model-gone"] }, // bare + stale stored entries
+      { id: "gw-b" }, // inventory only, nothing hidden
+      { id: "gw-empty", hidden_models: ["only-stale"] }, // no inventory at all
+    ],
+    groups,
+  );
+  // groups follow the gateway list order
+  assert.deepEqual(rows, [
+    {
+      gateway: "gw-a",
+      entries: [
+        { entry: "gw-a/model-1", inCatalog: true },
+        { entry: "gw-a/model-gone", inCatalog: false },
+      ],
+    },
+    { gateway: "gw-b", entries: [{ entry: "gw-b/model-2", inCatalog: true }] },
+    { gateway: "gw-empty", entries: [{ entry: "gw-empty/only-stale", inCatalog: false }] },
+  ]);
+});
+
+test("hiddenModelRows: a gateway without inventory and without hidden entries is omitted", () => {
+  const rows = hiddenModelRows([{ id: "gw-a" }, { id: "gw-b" }], []);
+  assert.deepEqual(rows, []);
 });

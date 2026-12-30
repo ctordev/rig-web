@@ -8,19 +8,72 @@
 // class rules stay untouched: they are per-request admission decisions
 // applied by the callers (proxy.serveModels, the status projection),
 // never by this projection.
+//
+// The hidden-models filter (owner decision 2026-12-30) sits on top of
+// the projection: the models listed in the gateway's hidden_models
+// config disappear from the listing (a gateway may carry several
+// aliases of the same physical model). Hiding is a listing filter, NOT
+// an admission rule — routing keeps working for hidden ids; see
+// ModelHidden.
 
 package upstream
 
 import (
+	"strings"
+
 	"llm-hub/internal/config"
 )
 
+// ModelHidden reports whether one model id of the gateway is in the
+// gateway's hidden_models list. Entries match either the bare model id
+// or the qualified «gateway/model» id — both forms hide the same model
+// on this gateway. Exported for the listing consumers: hiding removes
+// a model from GET /v1/models and from the dashboard projection, never
+// from the routing admission (a hidden model keeps working when
+// requested by its exact id).
+func ModelHidden(gw config.Gateway, modelID string) bool {
+	if len(gw.HiddenModels) == 0 || modelID == "" {
+		return false
+	}
+	qualified := gw.ID + "/" + modelID
+	for _, h := range gw.HiddenModels {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		if h == modelID || h == qualified {
+			return true
+		}
+	}
+	return false
+}
+
+// dropHidden applies the hidden_models filter to a projection result:
+// the hidden models disappear, everything else keeps its order and
+// shape. A gateway without a hidden list returns the slice untouched —
+// the no-configuration path neither allocates nor changes anything.
+func dropHidden(gw config.Gateway, models []ModelInfo) []ModelInfo {
+	if len(gw.HiddenModels) == 0 {
+		return models
+	}
+	out := make([]ModelInfo, 0, len(models))
+	for _, m := range models {
+		if ModelHidden(gw, m.ID) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 // ProjectActive returns the models of one gateway as the hub lists
-// them. A nil Discovery lists nothing (the feature degrades silently,
-// like every other discovery consumer).
+// them: the active-only projection below minus the gateway's hidden
+// models (owner decision 2026-12-30). A nil Discovery lists nothing
+// (the feature degrades silently, like every other discovery consumer).
 //
 // Non-rig gateways (including the external ones) keep the full
-// discovered catalog, unchanged: the §8.1 cache as it stands.
+// discovered catalog, unchanged: the §8.1 cache as it stands — minus
+// the hidden models.
 //
 // A rig gateway keeps exactly one model, selected in this order
 // (owner decision 2026-12-30):
@@ -37,7 +90,16 @@ import (
 //  3. a discovered list with several models keeps the one probes last
 //     saw healthy (facts.LastHealthy); when no probe of the gateway
 //     ever succeeded it keeps the first model.
+//
+// The hidden filter applies to the projected result, never as a
+// substitute: when the single projected rig model is hidden the
+// projection lists ZERO models (the rig holds it — it stays routable,
+// it is only not listed).
 func (d *Discovery) ProjectActive(gw config.Gateway, facts ProjectionFacts) []ModelInfo {
+	return dropHidden(gw, d.projectActive(gw, facts))
+}
+
+func (d *Discovery) projectActive(gw config.Gateway, facts ProjectionFacts) []ModelInfo {
 	if d == nil {
 		return nil
 	}

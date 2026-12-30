@@ -68,9 +68,14 @@ import {
   buildGatewayBody,
   csvToList,
   gatewayTestText,
+  hiddenModelRows,
+  joinPriceKey,
+  normalizeHidden,
   numOrNull,
+  qualifyHidden,
   qrErrorText,
   relayStatusLine,
+  splitPriceKey,
   type AliasFormValues,
   type GatewayFormValues,
 } from "../logic";
@@ -130,6 +135,7 @@ export function SettingsView() {
         <AliasesSection />
         <HealthSection />
         <PricesSection />
+        <HiddenModelsSection />
         <SessionsSection />
         <RoutingSection />
         <PolicySection />
@@ -195,6 +201,7 @@ const EMPTY_GW: GatewayFormValues = {
   maxInflight: "",
   weight: "",
   allowClasses: "",
+  hiddenModels: [],
 };
 
 function GatewaysSection() {
@@ -246,6 +253,10 @@ function GatewaysSection() {
         g.max_inflight !== undefined && g.max_inflight !== null ? String(g.max_inflight) : "",
       weight: g.weight !== undefined && g.weight !== null ? String(g.weight) : "",
       allowClasses: (g.allow_classes || []).join(", "),
+      // the hidden_models list rides through a modal edit verbatim (the
+      // PUT replaces the whole object): the «Скрытые модели» section is
+      // its only visible editor
+      hiddenModels: [...(g.hidden_models || [])],
     });
     setEditing(g.id);
     setModalError(null);
@@ -968,6 +979,10 @@ function HealthSection() {
 // ------------------------------------------------------------------ prices
 
 interface PriceRow {
+  /** the gateway the price belongs to; "" = the default that applies to
+   *  every gateway without a price of its own (owner decision
+   *  2026-12-30: prices are set per model of each gateway) */
+  gateway: string;
   model: string;
   inPerM: string;
   outPerM: string;
@@ -976,28 +991,48 @@ interface PriceRow {
 
 function PricesSection() {
   const [rows, setRows] = useState<PriceRow[]>([]);
+  const [gwIds, setGwIds] = useState<string[]>([]);
   const [loaded, setLoaded] = useState(false);
 
   const reload = useCallback(() => {
     getPrices()
       .then((map: PricesMap) => {
-        const next = Object.keys(map ?? {}).map((model) => ({
-          model,
-          inPerM: map[model]?.in_per_m !== undefined ? String(map[model].in_per_m) : "",
-          outPerM: map[model]?.out_per_m !== undefined ? String(map[model].out_per_m) : "",
-          cachePerM: map[model]?.cache_per_m !== undefined ? String(map[model].cache_per_m) : "",
-        }));
+        // the stored keys split into (gateway, model): a qualified
+        // «шлюз/модель» key fills the gateway selector, a bare key stays
+        // the default row (the empty selector)
+        const next = Object.keys(map ?? {}).map((key) => {
+          const pair = splitPriceKey(key);
+          return {
+            gateway: pair.gateway,
+            model: pair.model,
+            inPerM: map[key]?.in_per_m !== undefined ? String(map[key].in_per_m) : "",
+            outPerM: map[key]?.out_per_m !== undefined ? String(map[key].out_per_m) : "",
+            cachePerM: map[key]?.cache_per_m !== undefined ? String(map[key].cache_per_m) : "",
+          };
+        });
         setRows(next);
         setLoaded(true);
       })
       .catch((err) => {
         if (!isUnauthorizedError(err)) toastErr(err);
       });
+    // the gateway selector options: the configured gateways
+    getGateways()
+      .then((gws) => setGwIds((gws ?? []).map((g) => g.id).filter((id) => id)))
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
     reload();
   }, [reload]);
+
+  // the selector options: the configured gateways plus a gateway a row
+  // references but the list no longer carries (its option stays visible)
+  const gwOptions = useMemo(() => {
+    const seen = new Set(gwIds);
+    for (const r of rows) if (r.gateway) seen.add(r.gateway);
+    return [...seen].sort();
+  }, [gwIds, rows]);
 
   function setRow(i: number, patch: Partial<PriceRow>) {
     setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -1008,7 +1043,9 @@ function PricesSection() {
     for (const r of rows) {
       const model = r.model.trim();
       if (!model) continue;
-      map[model] = {
+      // the qualified «шлюз/модель» key wins on the server; the empty
+      // selector serializes the bare model key (the default)
+      map[joinPriceKey(r.gateway, model)] = {
         in_per_m: Number(r.inPerM) || 0,
         out_per_m: Number(r.outPerM) || 0,
         cache_per_m: Number(r.cachePerM) || 0,
@@ -1025,18 +1062,35 @@ function PricesSection() {
   return (
     <Section
       title="Цены (USD за миллион токенов)"
-      hint="Цены, по которым хаб считает стоимость запросов и бюджет: отдельно входные (prompt), выходные (completion) и кэш-токены. Ключ строки — «шлюз/модель»."
+      hint="Цены, по которым хаб считает стоимость запросов и бюджет: отдельно входные (prompt), выходные (completion) и кэш-токены. Строка задаёт цену для пары «шлюз/модель» — под каждую модель каждого шлюза своя; шлюз «все шлюзы» — цена по умолчанию для шлюзов без собственной цены."
     >
       <div className="editor-list">
         {rows.map((r, i) => (
           <div className="row-editor" key={i}>
             <label>
               <span className="field-head">
+                Шлюз
+                <Hint text="Шлюз, для которого задаётся цена. Пусто — цена по умолчанию: действует для всех шлюзов, у которых нет собственной цены; своя цена «шлюз/модель» всегда приоритетнее." />
+              </span>
+              <select
+                value={r.gateway}
+                onChange={(ev) => setRow(i, { gateway: ev.target.value })}
+              >
+                <option value="">все шлюзы (умолчание)</option>
+                {gwOptions.map((id) => (
+                  <option key={id} value={id}>
+                    {id}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span className="field-head">
                 Модель
-                <Hint text="Модель в формате «шлюз/модель» — как в цепочках псевдонимов." />
+                <Hint text="Идентификатор модели на выбранном шлюзе. Цена пары «шлюз/модель» приоритетнее цены по умолчанию." />
               </span>
               <input
-                placeholder="шлюз/модель"
+                placeholder="модель"
                 value={r.model}
                 onChange={(ev) => setRow(i, { model: ev.target.value })}
               />
@@ -1097,12 +1151,129 @@ function PricesSection() {
         <button
           type="button"
           className="btn"
-          onClick={() => setRows((rs) => [...rs, { model: "", inPerM: "", outPerM: "", cachePerM: "" }])}
+          onClick={() =>
+            setRows((rs) => [...rs, { gateway: "", model: "", inPerM: "", outPerM: "", cachePerM: "" }])
+          }
         >
           Добавить строку
         </button>
         <button type="button" className="btn btn-primary" onClick={save}>
           Сохранить цены
+        </button>
+      </div>
+    </Section>
+  );
+}
+
+// ------------------------------------------------------- hidden models
+
+/** the «Скрытые модели» control (owner decision 2026-12-30): a gateway
+ *  may carry several aliases of the same physical model — the checked
+ *  models disappear from GET /v1/models and from the dashboard model
+ *  cards, while a direct request by the exact id keeps routing. The
+ *  list saves through the existing gateway write path: every changed
+ *  gateway is PUT as the full object from GET /api/gateways with the
+ *  hidden_models list replaced — no dedicated endpoint. */
+function HiddenModelsSection() {
+  const [gatewayList, setGatewayList] = useState<GatewayConfig[]>([]);
+  const [models, setModels] = useState<ModelStatus[]>([]);
+  // gateway id -> the checked hidden entries, qualified «шлюз/модель»
+  const [hidden, setHidden] = useState<Record<string, string[]>>({});
+  const [loaded, setLoaded] = useState(false);
+
+  const reload = useCallback(() => {
+    getGateways()
+      .then((gws) => {
+        const list = gws ?? [];
+        setGatewayList(list);
+        // the checked state initializes from the stored lists: bare
+        // entries qualify to «шлюз/модель» so every checkbox edits one
+        // stable identity
+        const next: Record<string, string[]> = {};
+        for (const g of list) next[g.id] = qualifyHidden(g.id, g.hidden_models);
+        setHidden(next);
+        setLoaded(true);
+      })
+      .catch((err) => {
+        if (!isUnauthorizedError(err)) toastErr(err);
+      });
+    // the current inventory: the model rows of the live status
+    getStatus()
+      .then((st) => setModels(st?.models ?? []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  const groups = useMemo(
+    () =>
+      hiddenModelRows(
+        gatewayList.filter((g) => g.enabled !== false),
+        buildChainGroups(gatewayList, models),
+      ),
+    [gatewayList, models],
+  );
+
+  function toggle(gwId: string, entry: string, checked: boolean) {
+    setHidden((h) => {
+      const cur = h[gwId] ?? [];
+      return { ...h, [gwId]: checked ? [...cur, entry] : cur.filter((e) => e !== entry) };
+    });
+  }
+
+  function save() {
+    // PUT only the gateways whose checked set actually changed; the
+    // comparison runs on the normalized form, so an untouched gateway
+    // never rewrites its config object.
+    const changed = gatewayList.filter((g) => {
+      const next = normalizeHidden(hidden[g.id] ?? []);
+      const prev = normalizeHidden(qualifyHidden(g.id, g.hidden_models));
+      return next.length !== prev.length || next.some((v, i) => v !== prev[i]);
+    });
+    let chain: Promise<unknown> = Promise.resolve();
+    for (const g of changed) {
+      const body = { ...g, hidden_models: normalizeHidden(hidden[g.id] ?? []) };
+      chain = chain.then(() => updateGateway(g.id, body));
+    }
+    chain
+      .then(() => {
+        toast("Скрытые модели сохранены", "ok");
+        reload();
+      })
+      .catch(toastErr);
+  }
+
+  return (
+    <Section
+      title="Скрытые модели"
+      hint="Отмеченные модели исчезают из списка /v1/models и из карточек моделей на дашборде — удобно, когда шлюз предлагает несколько алиасов одной и той же физической модели. Скрытие убирает модель только из списков: запрос по точному имени продолжает работать."
+    >
+      {groups.map((g) => (
+        <div className="chain-group" key={g.gateway}>
+          <div className="block-title chain-group-title">{g.gateway}</div>
+          {g.entries.map((e) => (
+            <label className="check chain-entry" key={e.entry}>
+              <input
+                type="checkbox"
+                checked={(hidden[g.gateway] ?? []).includes(e.entry)}
+                onChange={(ev) => toggle(g.gateway, e.entry, ev.target.checked)}
+              />{" "}
+              {e.entry.startsWith(g.gateway + "/") ? e.entry.slice(g.gateway.length + 1) : e.entry}
+              {!e.inCatalog && (
+                <Hint text="Запись в конфигурации: модели нет в текущем списке шлюза. Снятие галочки удалит запись при сохранении." />
+              )}
+            </label>
+          ))}
+        </div>
+      ))}
+      {loaded && groups.length === 0 && (
+        <p className="empty">Нет данных: включённые шлюзы ещё не показали список моделей.</p>
+      )}
+      <div className="form-actions">
+        <button type="button" className="btn btn-primary" onClick={save}>
+          Сохранить
         </button>
       </div>
     </Section>

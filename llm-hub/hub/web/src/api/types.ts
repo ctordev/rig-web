@@ -233,6 +233,10 @@ export interface GatewayConfig {
   max_inflight?: number;
   weight?: number;
   allow_classes?: string[];
+  /** the models to hide from the listings (owner decision 2026-12-30):
+   *  bare model ids or qualified «шлюз/модель» ids; a hidden model keeps
+   *  routing when requested by its exact id */
+  hidden_models?: string[];
 }
 
 export interface AliasConfig {

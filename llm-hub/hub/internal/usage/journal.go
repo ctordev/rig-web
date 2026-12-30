@@ -33,7 +33,7 @@ type Journal struct {
 	closed   atomic.Bool // set by Close before the worker stops
 
 	pricesMu sync.RWMutex
-	prices   map[string]config.Price // "gateway/model" → price, loaded at Open, rewritten by SetPrices
+	prices   map[string]config.Price // "gateway/model" or bare "model" → price; the pair key wins, the bare key is the default (loaded at Open, rewritten by SetPrices)
 
 	win  *windowSet // internal per-gateway/per-model sliding windows (ring.go)
 	ring *ring      // the fixed-capacity history ring (§9.2)

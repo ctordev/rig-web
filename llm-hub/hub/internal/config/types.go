@@ -68,6 +68,17 @@ type Gateway struct {
 	Weight          int      `json:"weight"`
 	AllowClasses    []string `json:"allow_classes"`
 	AllowModelStart bool     `json:"allow_model_start"`
+	// HiddenModels lists the models of this gateway to hide from the
+	// model listings (owner decision 2026-12-30: a gateway may carry
+	// several aliases of the same physical model). The projection
+	// (upstream.Discovery.ProjectActive) drops them, so they disappear
+	// from GET /v1/models and from the dashboard model rows; hiding is
+	// a listing filter, NOT an admission rule — a hidden model keeps
+	// routing when requested by its exact id. Entries are bare model
+	// ids or qualified «gateway/model» ids; both forms hide the same
+	// model on this gateway. The list lives in the config snapshot, so
+	// a SIGHUP reload applies it with no restart and no code change.
+	HiddenModels []string `json:"hidden_models"`
 }
 
 // Alias is one `aliases[]` entry (§5.2).

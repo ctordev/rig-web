@@ -201,6 +201,95 @@ func TestProjectActiveNilDiscovery(t *testing.T) {
 	}
 }
 
+// TestModelHiddenEntryForms: the hidden_models entry matching — a bare
+// model id and the qualified «gateway/model» id hide the same model,
+// the wrong gateway or the wrong model never hides, empty entries and
+// empty model ids never hide.
+func TestModelHiddenEntryForms(t *testing.T) {
+	gw := testGateway("gateway-a", "http://127.0.0.1:9/v1")
+	gw.HiddenModels = []string{" model-b ", "", "gateway-a/model-c"}
+	if !ModelHidden(gw, "model-b") {
+		t.Error("bare entry (padded) must hide the model")
+	}
+	if !ModelHidden(gw, "model-c") {
+		t.Error("qualified entry must hide the model")
+	}
+	if ModelHidden(gw, "model-d") {
+		t.Error("an unlisted model must not be hidden")
+	}
+	if ModelHidden(gw, "") {
+		t.Error("an empty model id is never hidden")
+	}
+	// A qualified entry of ANOTHER gateway does not hide on this one.
+	if ModelHidden(gw, "gateway-b/model-b") {
+		t.Error("another gateway's qualified entry must not hide")
+	}
+	// The empty-list gateway hides nothing (the no-configuration path).
+	if ModelHidden(testGateway("gateway-a", "http://127.0.0.1:9/v1"), "model-b") {
+		t.Error("a gateway without hidden_models hides nothing")
+	}
+}
+
+// TestProjectActiveHiddenExternalCatalog: the hidden models disappear
+// from the external full catalog (owner decision 2026-12-30: a gateway
+// may carry several aliases of the same physical model); the visible
+// models keep their order and shape.
+func TestProjectActiveHiddenExternalCatalog(t *testing.T) {
+	models := []ModelInfo{{ID: "model-a", ContextLength: 4096}, {ID: "model-b"}, {ID: "model-c"}}
+	d := inventoryDiscovery("gateway-ext", models, nil)
+	gw := testGateway("gateway-ext", "http://127.0.0.1:9/v1")
+	gw.External = true
+	gw.HiddenModels = []string{"model-b", "gateway-ext/model-c"}
+	got := d.ProjectActive(gw, ProjectionFacts{})
+	if len(got) != 1 || got[0].ID != "model-a" || got[0].ContextLength != 4096 {
+		t.Fatalf("ProjectActive = %+v, want only model-a with its context_length", got)
+	}
+}
+
+// TestProjectActiveHiddenRigActive: hiding the model the rig holds
+// lists ZERO rig models — the projection never substitutes another
+// model for a hidden one (hiding is a listing filter, not a
+// re-selection).
+func TestProjectActiveHiddenRigActive(t *testing.T) {
+	models := []ModelInfo{{ID: "model-a"}, {ID: "model-b"}}
+	d := inventoryDiscovery("local-rig", models, &RigActive{Resolved: true, Model: "model-b", FetchedAt: time.Now()})
+
+	gw := rigGateway("https://rig.example.invalid/api/state")
+	gw.HiddenModels = []string{"model-b"}
+	if got := d.ProjectActive(gw, ProjectionFacts{}); len(got) != 0 {
+		t.Fatalf("ProjectActive = %+v, want zero models (the active model is hidden)", got)
+	}
+	// Unhidden: the projection lists the model again — hiding is a
+	// listing filter, nothing else changes.
+	gw2 := rigGateway("https://rig.example.invalid/api/state")
+	if got := d.ProjectActive(gw2, ProjectionFacts{}); len(got) != 1 || got[0].ID != "model-b" {
+		t.Fatalf("ProjectActive = %+v, want model-b (nothing hidden)", got)
+	}
+}
+
+// TestProjectActiveHiddenRigFallback: in the health-gated fallback the
+// hidden models leave the discovered list before the single-model
+// selection: a hidden last-healthy model lists ZERO models (no
+// substitute), a hidden first model lets the last-healthy pick win.
+func TestProjectActiveHiddenRigFallback(t *testing.T) {
+	models := []ModelInfo{{ID: "model-a"}, {ID: "model-b"}, {ID: "model-c"}}
+
+	// The last-healthy model is hidden: zero models, no substitution.
+	d := inventoryDiscovery("local-rig", models, nil)
+	gw := rigGateway("")
+	gw.HiddenModels = []string{"model-b"}
+	if got := d.ProjectActive(gw, ProjectionFacts{LastHealthy: "model-b"}); len(got) != 0 {
+		t.Fatalf("ProjectActive = %+v, want zero models (last-healthy is hidden)", got)
+	}
+
+	// The first model is hidden: the last-healthy pick wins over it.
+	gw2 := rigGateway("")
+	gw2.HiddenModels = []string{"model-a"}
+	if got := d.ProjectActive(gw2, ProjectionFacts{LastHealthy: "model-c"}); len(got) != 1 || got[0].ID != "model-c" {
+		t.Fatalf("ProjectActive = %+v, want model-c (the last-healthy pick)", got)
+	}
+}
+
 // TestDiscoveryPollsRigStateOnCadence: the active-model poll runs on
 // the discovery cycle (owner decision 2026-12-30): a rig gateway with
 // state_url resolves its active model on every Refresh; a failing

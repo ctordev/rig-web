@@ -76,7 +76,11 @@ export function buildModelSeries(points: Point[] | null | undefined): Map<string
 
 /** the gateway editor's request body (the vanilla readForm): the optional
  *  knobs are omitted when empty, the integer knobs are rounded. When
- *  `editing` is set the id is dropped (the PUT path value wins). */
+ *  `editing` is set the id is dropped (the PUT path value wins). The
+ *  hidden_models list is preserved verbatim when set — the PUT replaces
+ *  the whole gateway object, so a modal edit must not drop the hidden
+ *  list the «Скрытые модели» section maintains (the modal shows no
+ *  control for it; the section is the only editor). */
 export interface GatewayFormValues {
   id: string;
   name: string;
@@ -92,6 +96,7 @@ export interface GatewayFormValues {
   maxInflight: string;
   weight: string;
   allowClasses: string;
+  hiddenModels: string[];
 }
 
 export function buildGatewayBody(f: GatewayFormValues, editing: string | null): Record<string, unknown> {
@@ -118,6 +123,8 @@ export function buildGatewayBody(f: GatewayFormValues, editing: string | null): 
   if (weight !== null) body.weight = Math.round(weight);
   const classes = csvToList(f.allowClasses);
   if (classes.length) body.allow_classes = classes;
+  const hidden = (f.hiddenModels ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
+  if (hidden.length) body.hidden_models = hidden;
   return body;
 }
 
@@ -236,6 +243,107 @@ export function gatewayFlags(g: {
   if (g.discovery_stale) flags.push("модели устарели");
   if (g.budget && g.budget.exhausted) flags.push("бюджет исчерпан");
   return flags;
+}
+
+/** split one prices-map key into its (gateway, model) pair (owner
+ *  decision 2026-12-30: prices are set per model of each gateway): the
+ *  qualified «шлюз/модель» form splits at the FIRST "/" — the chain
+ *  element convention (the router's splitVariant); a bare key carries an
+ *  empty gateway, the default that applies to every gateway without its
+ *  own price. */
+export function splitPriceKey(key: string): { gateway: string; model: string } {
+  const i = key.indexOf("/");
+  if (i < 0) return { gateway: "", model: key };
+  return { gateway: key.slice(0, i), model: key.slice(i + 1) };
+}
+
+/** the prices-map key of one editor row: qualified «шлюз/модель» when a
+ *  gateway is selected, the bare model (the default for all gateways)
+ *  when the gateway selector is empty. Both forms serialize into the
+ *  same flat string → {…} map the API carries. */
+export function joinPriceKey(gateway: string, model: string): string {
+  const g = gateway.trim();
+  const m = model.trim();
+  return g ? g + "/" + m : m;
+}
+
+/** normalize one hidden_models list: trim, drop the empty entries,
+ *  deduplicate and sort — the stable form the comparison and the save
+ *  payload run on. */
+export function normalizeHidden(list: string[] | null | undefined): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const h of list ?? []) {
+    const v = h.trim();
+    if (!v || seen.has(v)) continue;
+    seen.add(v);
+    out.push(v);
+  }
+  return out.sort();
+}
+
+/** the stored hidden_models entries of one gateway qualified to
+ *  «шлюз/модель» form (a bare entry belongs to its own gateway),
+ *  deduplicated and sorted — the stable identity every checkbox of the
+ *  hidden-models control edits. */
+export function qualifyHidden(gwId: string, list: string[] | null | undefined): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const h of list ?? []) {
+    const v = h.trim();
+    if (!v) continue;
+    const q = v.includes("/") ? v : gwId + "/" + v;
+    if (seen.has(q)) continue;
+    seen.add(q);
+    out.push(q);
+  }
+  return out.sort();
+}
+
+/** one row of the hidden-models control */
+export interface HiddenEntry {
+  /** the qualified «шлюз/модель» id */
+  entry: string;
+  /** false = a stored hidden entry the current inventory no longer lists */
+  inCatalog: boolean;
+}
+
+/** one gateway group of the hidden-models control */
+export interface HiddenGroup {
+  gateway: string;
+  entries: HiddenEntry[];
+}
+
+/** the hidden-models control rows (owner decision 2026-12-30): the
+ *  current inventory of every gateway — the chain builder's groups —
+ *  plus the stored hidden entries the inventory no longer lists, so
+ *  saving never silently drops them. Groups follow the gateway list
+ *  order; a group without entries is omitted. */
+export function hiddenModelRows(
+  gateways: Array<{ id: string; hidden_models?: string[] }>,
+  groups: ChainGroup[],
+): HiddenGroup[] {
+  const byGw = new Map<string, ChainGroup>();
+  for (const g of groups) byGw.set(g.gateway, g);
+  const out: HiddenGroup[] = [];
+  for (const gw of gateways) {
+    const entries: HiddenEntry[] = [];
+    const seen = new Set<string>();
+    const group = byGw.get(gw.id);
+    if (group) {
+      for (const e of group.entries) {
+        entries.push({ entry: e, inCatalog: true });
+        seen.add(e);
+      }
+    }
+    for (const q of qualifyHidden(gw.id, gw.hidden_models)) {
+      if (seen.has(q)) continue; // the inventory row already carries it
+      entries.push({ entry: q, inCatalog: false });
+      seen.add(q);
+    }
+    if (entries.length > 0) out.push({ gateway: gw.id, entries });
+  }
+  return out;
 }
 
 /** fold one SSE point into the status snapshot (the dashboard's live card

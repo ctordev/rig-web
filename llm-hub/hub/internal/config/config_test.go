@@ -894,6 +894,9 @@ func richConfig(t *testing.T) *Config {
 		Paid:       true, External: true, Enabled: true,
 		TimeoutS: 30, ConnectTimeoutS: 3, MaxInflight: intPtr(8), Weight: 100,
 		AllowClasses: []string{"scout"},
+		// The hidden-models list (owner decision 2026-12-30) rides the
+		// config snapshot: the round-trip tests below cover it verbatim.
+		HiddenModels: []string{"gateway-a/model-alias-2", "model-alias-3"},
 	}}
 	c.Aliases = []Alias{{
 		ID: "smart", Strategy: "weighted", Chain: []string{"gateway-a/model-pro"},
