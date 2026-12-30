@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -901,24 +902,56 @@ public final class RigClient {
      *  ring-refresh worker delivers every due ring refresh to all of them
      *  on the main thread. CopyOnWrite like the snapshot callbacks:
      *  add/remove from the main thread, iteration on the worker. No
-     *  listener = no refresh requests at all (the dashboard keeps its own
-     *  buffers). */
+     *  listener = no refresh requests at all. */
     private final CopyOnWriteArrayList<HistoryListener> ringListeners =
             new CopyOnWriteArrayList<HistoryListener>();
+
+    /** The fetch window each registered listener declares (batch-K2,
+     *  charts unification remainder): the dashboard declares its chart
+     *  window + viewport lead (the refresh must fill the widest visible
+     *  window), plain registrations keep the default 60 s. The worker
+     *  fetches the MAX over the registered listeners. */
+    private final ConcurrentHashMap<HistoryListener, Integer> ringWindows =
+            new ConcurrentHashMap<HistoryListener, Integer>();
 
     /** Register a ring refresh listener (main thread): every due refresh
      *  delivers onHistory/onHistoryError to it on the main thread while
      *  it stays registered. */
     public void addHistoryListener(HistoryListener l) {
+        addHistoryListener(l, HISTORY_REFRESH_WINDOW_S);
+    }
+
+    /** Register a ring refresh listener with an explicit fetch window
+     *  (batch-K2): the window is clamped to [1, HISTORY_WINDOW_S] and
+     *  re-registration updates it in place (a screen whose chart window
+     *  changed simply registers again). */
+    public void addHistoryListener(HistoryListener l, int windowS) {
         if (l != null) {
             ringListeners.addIfAbsent(l);
+            ringWindows.put(l, Math.max(1,
+                    Math.min(windowS, HISTORY_WINDOW_S)));
         }
     }
 
-    /** Unregister a ring refresh listener (the Strata screen's onPause):
+    /** Unregister a ring refresh listener (a screen's onPause):
      *  no further refresh deliveries until it registers again. */
     public void removeHistoryListener(HistoryListener l) {
         ringListeners.remove(l);
+        ringWindows.remove(l);
+    }
+
+    /** The window the next ring refresh fetches: the max over the
+     *  registered listeners (the default for a listener without an
+     *  explicit declaration). Package-private: the worker reads it. */
+    int ringWindowS() {
+        int w = HISTORY_REFRESH_WINDOW_S;
+        for (HistoryListener l : ringListeners) {
+            Integer lw = ringWindows.get(l);
+            if (lw != null && lw > w) {
+                w = lw;
+            }
+        }
+        return w;
     }
 
     /** The fan-out delivery target the ring-refresh worker feeds with
@@ -1087,17 +1120,20 @@ public final class RigClient {
 
     /**
      * ONE ring refresh on the poll worker (C1, charts unification
-     * 2026-12-30): GET the drawn 60 s window and fan the parsed ring out
-     * to every registered ring listener (main thread). The fetch reuses
-     * the proven streaming worker with the refresh path and the
-     * diagnostic logging off — the 1 s cadence would flood logcat
-     * otherwise. A failure delivers onHistoryError; the listeners keep
-     * the last good ring (the charts freeze behind the stale banner —
-     * there is NO local accumulation fallback for these series anymore).
+     * 2026-12-30): GET the drawn window and fan the parsed ring out to
+     * every registered ring listener (main thread). The fetch window is
+     * the max over the registered listeners ({@link #ringWindowS()},
+     * batch-K2): the dashboard declares its chart window + viewport lead
+     * so the replace never under-fills the widest visible window, the
+     * Strata screen keeps the default 60 s. The fetch reuses the proven
+     * streaming worker with the refresh path and the diagnostic logging
+     * off — the 1 s cadence would flood logcat otherwise. A failure
+     * delivers onHistoryError; the listeners keep the last good ring (the
+     * charts freeze behind the stale banner — there is NO local
+     * accumulation fallback for these series anymore).
      */
     private void refreshHistoryRing() {
-        fetchHistoryStream(historyPath(HISTORY_REFRESH_WINDOW_S),
-                ringFan, false);
+        fetchHistoryStream(historyPath(ringWindowS()), ringFan, false);
     }
 
     // ----------------------------------------------------------- poll loop

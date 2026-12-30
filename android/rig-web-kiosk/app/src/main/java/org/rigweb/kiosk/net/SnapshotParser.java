@@ -775,6 +775,7 @@ public final class SnapshotParser {
         // charts unification C1 (2026-12-30): the active mini chart reads
         // the ring's work.active instead of the live poll's queue.active
         JSONObject work = monitor == null ? null : monitor.optJSONObject("work");
+        JSONArray workSlots = work == null ? null : arr(work, "slots");
         // speedHist zero-fill inputs (derive.ts): a point is only
         // zero-fillable when the engine is CONFIRMED up AND the monitor is
         // present; both flags travel with the point.
@@ -789,6 +790,12 @@ public final class SnapshotParser {
         double[] util = new double[n];
         double[] temp = new double[n];
         double[] pcie = new double[n];
+        double[] pcieRx = new double[n];
+        double[] pcieTx = new double[n];
+        double[] memUsed = new double[n];
+        double[] memTotal = new double[n];
+        double[] powerW = new double[n];
+        double[] powerLimit = new double[n];
         int[] idx = new int[n];
         for (int i = 0; i < n; i++) {
             JSONObject g = gpus.optJSONObject(i);
@@ -796,6 +803,12 @@ public final class SnapshotParser {
                 util[i] = Double.NaN;
                 temp[i] = Double.NaN;
                 pcie[i] = Double.NaN;
+                pcieRx[i] = Double.NaN;
+                pcieTx[i] = Double.NaN;
+                memUsed[i] = Double.NaN;
+                memTotal[i] = Double.NaN;
+                powerW[i] = Double.NaN;
+                powerLimit[i] = Double.NaN;
                 idx[i] = -1;
                 continue;
             }
@@ -805,8 +818,43 @@ public final class SnapshotParser {
             double tx = dbl(g, "pcie_tx_mib_s");
             pcie[i] = Double.isNaN(rx) || Double.isNaN(tx)
                     ? Double.NaN : rx + tx;
+            // raw sides for the web-mapped overall PCIe sum (batch-K2)
+            pcieRx[i] = rx;
+            pcieTx[i] = tx;
+            // GPU card side-bar feeds (batch-K2): the ring carries the same
+            // counters the live poll's gpus[] entries carry
+            memUsed[i] = dbl(g, "mem_used_mib");
+            memTotal[i] = dbl(g, "mem_total_mib");
+            powerW[i] = dbl(g, "power_w");
+            powerLimit[i] = dbl(g, "power_limit");
             double hostIdx = dbl(g, "idx");
             idx[i] = Double.isNaN(hostIdx) ? -1 : (int) hostIdx;
+        }
+
+        // batch-K2 header mapping: the state chips / badge read the ring's
+        // newest point instead of the device's own poll phase. work.slots[]
+        // carries the busy-slot states ("idle" | "reading" | "decoding",
+        // defensively any string); queued and error have no counterpart on
+        // the compact wire and stay poll-fed.
+        int wn = workSlots == null ? 0 : workSlots.length();
+        int read = 0;
+        int gen = 0;
+        int think = 0;
+        int busy = 0;
+        for (int i = 0; i < wn; i++) {
+            JSONObject sl = workSlots.optJSONObject(i);
+            String st = sl == null ? null : str(sl, "state");
+            if (st == null || "idle".equals(st)) {
+                continue;
+            }
+            busy++;
+            if ("reading".equals(st)) {
+                read++;
+            } else if ("decoding".equals(st) || "generating".equals(st)) {
+                gen++;
+            } else if ("thinking".equals(st)) {
+                think++;
+            }
         }
 
         return new HistoryPoint(
@@ -820,11 +868,23 @@ public final class SnapshotParser {
                 temp,
                 pcie,
                 idx,
+                pcieRx,
+                pcieTx,
+                memUsed,
+                memTotal,
+                powerW,
+                powerLimit,
                 dbl(rates, "answer_tok_s"),
                 dbl(rates, "prefill_tok_s"),
                 dbl(rates, "answer_mean_30s"),
                 dbl(rates, "pcie_mean_30s"),
                 dbl(work, "active"),
+                engine != null && engine.optBoolean("known", false),
+                dbl(engine, "context"),
+                read,
+                gen,
+                think,
+                busy,
                 ints(monitor == null ? null : arr(monitor, "engine_devs")),
                 engineUp,
                 hasMonitor,
@@ -848,9 +908,14 @@ public final class SnapshotParser {
                 new float[0],
                 new double[0], new double[0], new double[0],
                 new int[0],
+                new double[0], new double[0],
+                new double[0], new double[0],
+                new double[0], new double[0],
                 Double.NaN, Double.NaN,
                 Double.NaN, Double.NaN,
                 Double.NaN,
+                false, Double.NaN,
+                0, 0, 0, 0,
                 new int[0],
                 false, false,
                 Double.NaN, Double.NaN, Double.NaN, Double.NaN,

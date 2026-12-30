@@ -5,6 +5,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 
+import org.rigweb.kiosk.net.HistoryPoint;
 import org.rigweb.kiosk.net.Snapshot;
 import org.rigweb.android.common.Draw;
 import org.rigweb.android.common.ScreenFonts;
@@ -410,7 +411,13 @@ public final class SpeedPanel {
         // kiosk contract loses by coercing null counters to 0 — without
         // them a slot whose counters are still null counted as 0 (the bar
         // emptied and the live fallback never ran; web shows the fill).
-        double max = s.engine.context;
+        // batch-K2 (charts unification): the context TOTAL rides the
+        // server ring (engine.context — identical across devices); the
+        // USED side stays poll-fed (the compact wire carries no prompt
+        // counters), the documented remaining per-device item.
+        HistoryPoint ring = ctx.ringLatest();
+        double max = ring != null && !Double.isNaN(ring.ctxTokens)
+                ? ring.ctxTokens : s.engine.context;
         double used = Double.NaN;
         Snapshot.Slot[] slots = s.slots;
         for (int i = 0; i < slots.length; i++) {
@@ -484,45 +491,67 @@ public final class SpeedPanel {
                                long nowMs) {
         Theme theme = ctx.theme();
         StringBuilder sb1 = ctx.sb1();
-        // effective states (effRequestState): queued keeps its own state; the
-        // slot-less live state is lent only to the tracked (newest admitted)
-        // request
+        // batch-K2 (charts unification): once the server ring has answered,
+        // the state counts ride its newest point (work.slots[] states —
+        // identical across devices for the same ring point). The queued
+        // and Error lamps, the idle decision and the think hold keep their
+        // poll inputs: the compact wire carries no queue table and no
+        // recent rows (documented remaining per-device items). Before the
+        // first ring answer everything falls back to the poll (the old
+        // effRequestState path, verbatim).
+        HistoryPoint ring = ctx.ringLatest();
         int reading = 0;
         int generating = 0;
         int thinking = 0;
-        double newestAdmitted = -1;   // admittedAt is a double epoch second
-        int newestIdx = -1;
-        Snapshot.RequestRow[] reqs = s.requests;
-        for (int i = 0; i < reqs.length; i++) {
-            if (reqs[i].admittedAt > newestAdmitted) {
-                newestAdmitted = reqs[i].admittedAt;
-                newestIdx = i;
+        if (ring != null) {
+            reading = ring.slotReadCount;
+            generating = ring.slotGenCount;
+            thinking = ring.slotThinkCount;
+        } else {
+            // effective states (effRequestState): queued keeps its own state; the
+            // slot-less live state is lent only to the tracked (newest admitted)
+            // request
+            double newestAdmitted = -1;   // admittedAt is a double epoch second
+            int newestIdx = -1;
+            Snapshot.RequestRow[] reqs = s.requests;
+            for (int i = 0; i < reqs.length; i++) {
+                if (reqs[i].admittedAt > newestAdmitted) {
+                    newestAdmitted = reqs[i].admittedAt;
+                    newestIdx = i;
+                }
+            }
+            boolean opActive0 = liveActive(s.live);
+            for (int i = 0; i < reqs.length; i++) {
+                Snapshot.RequestRow r = reqs[i];
+                String eff = r.state;
+                if ("queued".equals(eff)) {
+                    // keeps its own state
+                } else if (i == newestIdx && r.slot < 0 && opActive0
+                        && s.live != null) {
+                    eff = s.live.state;
+                }
+                if ("reading".equals(eff)) {
+                    reading++;
+                } else if ("decoding".equals(eff) || "generating".equals(eff)) {
+                    generating++;
+                } else if ("thinking".equals(eff)) {
+                    thinking++;
+                }
+            }
+            if (thinking == 0 && reqs.length == 0 && opActive0
+                    && s.live != null && "thinking".equals(s.live.phase)) {
+                thinking = 1;   // the slot-less solo path names its phase in live
             }
         }
         boolean opActive = liveActive(s.live);
-        for (int i = 0; i < reqs.length; i++) {
-            Snapshot.RequestRow r = reqs[i];
-            String eff = r.state;
-            if ("queued".equals(eff)) {
-                // keeps its own state
-            } else if (i == newestIdx && r.slot < 0 && opActive && s.live != null) {
-                eff = s.live.state;
-            }
-            if ("reading".equals(eff)) {
-                reading++;
-            } else if ("decoding".equals(eff) || "generating".equals(eff)) {
-                generating++;
-            } else if ("thinking".equals(eff)) {
-                thinking++;
-            }
-        }
-        if (thinking == 0 && reqs.length == 0 && opActive && s.live != null
-                && "thinking".equals(s.live.phase)) {
-            thinking = 1;   // the slot-less solo path names its phase in live
-        }
-        boolean idle = s.engine.up && !opActive && reqs.length == 0
+        boolean idle = s.engine.up && !opActive && s.requests.length == 0
                 && s.queue.queued == 0;
-        int inflight = s.queue.active > 0 ? s.queue.active : reqs.length;
+        int inflight;
+        if (ring != null && !Double.isNaN(ring.activeNow)) {
+            inflight = (int) ring.activeNow;
+        } else {
+            inflight = s.queue.active > 0 ? s.queue.active : s.requests.length;
+        }
         int slotCount = s.queue.slotsEffective > 0 ? s.queue.slotsEffective
                 : (s.engine.parallel > 0 ? s.engine.parallel : s.slots.length);
         boolean solo = slotCount <= 1;

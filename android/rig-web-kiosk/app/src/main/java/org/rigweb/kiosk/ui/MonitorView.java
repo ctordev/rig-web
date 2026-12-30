@@ -27,6 +27,7 @@ import org.rigweb.kiosk.sys.IdleDimPolicy;
 import org.rigweb.kiosk.sys.PerfProbe;
 import org.rigweb.kiosk.ui.dash.CardHead;
 import org.rigweb.kiosk.ui.dash.ChartLayer;
+import org.rigweb.kiosk.ui.dash.DashRingChart;
 import org.rigweb.kiosk.ui.dash.DashState;
 import org.rigweb.kiosk.ui.dash.CpuPanel;
 import org.rigweb.kiosk.ui.dash.DebugClockHook;
@@ -142,8 +143,8 @@ public class MonitorView extends View implements PanelCtx {
     private static final double LAG_CATCHUP_SEC = 0.25;
     private static final double LEAD_SEC = 6.0;         // Dashboard.tsx LEAD_SEC
     private static final int MAX_GPU_SERIES = 8;
-    private static final double TEMP_YMIN = 20.0;       // Chart yLowerAt=20
-    private static final double TEMP_YMAX_AT_LEAST = 75.0; // Chart yMaxAtLeast=75
+    private static final double TEMP_YMIN = DashRingChart.TEMP_YMIN; // Chart yLowerAt=20
+    private static final double TEMP_YMAX_AT_LEAST = DashRingChart.TEMP_YMAX_AT_LEAST; // Chart yMaxAtLeast=75
     private static final int FILL_ALPHA = 0x21;         // styles.css softs: 0.13
     private static final long SETTINGS_HOLD_MS = 700L;  // three-finger hold
     /** Auto-hide delay of the swipe-revealed nav panel (user decision
@@ -420,6 +421,10 @@ public class MonitorView extends View implements PanelCtx {
         long thinkHoldUntil;
         int thinkHoldSlot;
         int errors120;
+        // server ring newest point (batch-K2: the header readouts baked
+        // into this request follow the ring, not the poll phase; the
+        // point is immutable — reference safe)
+        HistoryPoint ringLatest;
         // banner decision (captured by value: the backgrounds are written
         // in place by applyTheme)
         boolean bannerActive;
@@ -835,15 +840,21 @@ public class MonitorView extends View implements PanelCtx {
     private final Ring rDiskRead = new Ring(HIST_CAP);
     private final Ring rDiskWrite = new Ring(HIST_CAP);
     private final Ring rDiskIo = new Ring(HIST_CAP);
-    // speed series: the PLOTTED (zero-filled) values plus their means
-    private final Ring rAnsPlot = new Ring(HIST_CAP);
-    private final Ring rAnsMean = new Ring(HIST_CAP);
-    private final Ring rPrePlot = new Ring(HIST_CAP);
-    private final Ring rPcie = new Ring(HIST_CAP);
-    private final Ring rPcieMean = new Ring(HIST_CAP);
-    private final Ring[] rGpuUtil = new Ring[MAX_GPU_SERIES];
-    private final Ring[] rGpuTemp = new Ring[MAX_GPU_SERIES];
-    private final Ring[] rGpuPcie = new Ring[MAX_GPU_SERIES];
+    // speed series: the PLOTTED (zero-filled) values plus their means, and
+    // the per-GPU series — batch-K2 (charts unification remainder): these
+    // rings live in DashRingChart and are fed ONLY by the server ring
+    // (replaceRing / seedHistory), never by the live poll: one slice for
+    // every device, identical series and identical y ceilings (the
+    // recheck-2 divergence was the per-device accumulation in here).
+    private final DashRingChart chart = new DashRingChart(HIST_CAP);
+    private final Ring rAnsPlot = chart.rAnsPlot;
+    private final Ring rAnsMean = chart.rAnsMean;
+    private final Ring rPrePlot = chart.rPrePlot;
+    private final Ring rPcie = chart.rPcie;
+    private final Ring rPcieMean = chart.rPcieMean;
+    private final Ring[] rGpuUtil = chart.rGpuUtil;
+    private final Ring[] rGpuTemp = chart.rGpuTemp;
+    private final Ring[] rGpuPcie = chart.rGpuPcie;
     private int errors120;               // recent errors in the last 120 s
                                          // (Error lamp; per snapshot)
 
@@ -1332,9 +1343,6 @@ public class MonitorView extends View implements PanelCtx {
         readStrings();
 
         for (int i = 0; i < MAX_GPU_SERIES; i++) {
-            rGpuUtil[i] = new Ring(HIST_CAP);
-            rGpuTemp[i] = new Ring(HIST_CAP);
-            rGpuPcie[i] = new Ring(HIST_CAP);
             pGpuUtilRamp[i] = new RampLine();
             pGpuTempRamp[i] = new RampLine();
             pGpuPcieLine[i] = new Path();
@@ -1549,16 +1557,9 @@ public class MonitorView extends View implements PanelCtx {
         rDiskRead.clear();
         rDiskWrite.clear();
         rDiskIo.clear();
-        rAnsPlot.clear();
-        rAnsMean.clear();
-        rPrePlot.clear();
-        rPcie.clear();
-        rPcieMean.clear();
-        for (int i = 0; i < MAX_GPU_SERIES; i++) {
-            rGpuUtil[i].clear();
-            rGpuTemp[i].clear();
-            rGpuPcie[i].clear();
-        }
+        // batch-K2: the speed + per-GPU series ride the server ring only —
+        // one clear+refill swaps them atomically (DashRingChart owns them)
+        chart.clear();
         // reset the viewport clock (first sync re-anchors); the 30 s
         // means ride the server ring now (offload wave) — no client sum
         // state
@@ -1567,6 +1568,7 @@ public class MonitorView extends View implements PanelCtx {
         for (int i = 0; i < points.length; i++) {
             seedPoint(points[i]);
         }
+        ringLatest = points.length > 0 ? points[points.length - 1] : null;
         Ring ref = rLoad1;
         lastPointTs = ref.count > 0 ? lastTs(ref) : 0.0;
         // a bake in flight may still read the rings being re-seeded; the
@@ -1574,6 +1576,50 @@ public class MonitorView extends View implements PanelCtx {
         // stale publish on recovery, self-healing)
         markDataDirty();
         invalidate();
+    }
+
+    /**
+     * Replaces the server-ring chart state with one history response
+     * (batch-K2, charts unification remainder): the speed + per-GPU series
+     * swap atomically from the SERVER ring — the recurring source while
+     * this screen is registered (KioskActivity ring listener, 1 s cadence)
+     * — so every device draws the same points, the same series and the
+     * same y ceilings. The viewport clock and the poll-dedupe frontier are
+     * NOT reset here (the periodic replace must not re-anchor the edge);
+     * the cold-start seed keeps {@link #seedHistory} for that. A failed
+     * refresh never reaches this method (RigClient delivers the error
+     * callback instead), so the last good ring stays on screen.
+     */
+    public void replaceRing(HistoryPoint[] points) {
+        if (points == null) {
+            points = new HistoryPoint[0];
+        }
+        chart.clear();
+        for (int i = 0; i < points.length; i++) {
+            chart.pushPoint(points[i]);
+        }
+        ringLatest = points.length > 0 ? points[points.length - 1] : null;
+        // the badge follows the ring at the ring cadence (its idle inputs
+        // still read the newest snapshot — the wire carries no queue table)
+        if (snapshot != null) {
+            refreshSpeedBadge(snapshot);
+        }
+        markDataDirty();
+        invalidate();
+    }
+
+    /** The newest server ring point the header readouts follow (null
+     *  before the first ring answer: the badges fall back to the live
+     *  poll until then). Volatile: the draw/bake paths read it off the
+     *  main thread too. */
+    private volatile HistoryPoint ringLatest;
+
+    /** The newest server ring point the header readouts follow (null
+     *  before the first ring answer: the badges fall back to the live
+     *  poll until then). */
+    @Override
+    public HistoryPoint ringLatest() {
+        return ringLatest;
     }
 
     public void setSnapshot(Snapshot s) {
@@ -1771,26 +1817,50 @@ public class MonitorView extends View implements PanelCtx {
         // monitor availability maps to rates == null (the kiosk Snapshot has
         // no separate monitor block); errors120 feeds the TaskChips Error
         // lamp only — it is not part of the badge (web parity).
-        Snapshot.Engine e = s.engine;
-        Snapshot.Rates r = s.rates;
-        if (!e.known) {
+        //
+        // batch-K2 (charts unification): the branch inputs and the badge
+        // numbers ride the SERVER ring's newest point — every device
+        // draws the same badge for the same ring point instead of its own
+        // poll phase. The idle decision keeps its poll inputs (the compact
+        // wire carries no queue table: requests/queued are not in a ring
+        // point), the documented remaining per-device item.
+        HistoryPoint ring = ringLatest;
+        boolean known;
+        boolean up;
+        boolean noMonitor;
+        double ans;
+        double pre;
+        if (ring != null) {
+            known = ring.engineKnown;
+            up = ring.engineUp;
+            noMonitor = !ring.hasMonitor;
+            ans = ring.ansTokS;
+            pre = ring.prefillTokS;
+        } else {
+            Snapshot.Engine e = s.engine;
+            Snapshot.Rates r = s.rates;
+            known = e.known;
+            up = e.up;
+            noMonitor = r == null;
+            ans = r != null ? r.answerTokS : Double.NaN;
+            pre = r != null ? r.prefillTokS : Double.NaN;
+        }
+        if (!known) {
             dash.speedBadgeText = bdUnknown;
             dash.speedBadgeTone = TONE_WARN;
             badgeMode = 0;
-        } else if (!e.up) {
+        } else if (!up) {
             dash.speedBadgeText = bdStopped;
             dash.speedBadgeTone = TONE_ERR;
             badgeMode = 1;
-        } else if (r == null) {
+        } else if (noMonitor) {
             dash.speedBadgeText = bdNoMonitor;
             dash.speedBadgeTone = TONE_WARN;
             badgeMode = 2;
         } else {
             boolean opActive = liveActive(s.live);
-            boolean idle = e.up && !opActive && s.requests.length == 0
+            boolean idle = up && !opActive && s.requests.length == 0
                     && s.queue.queued == 0;
-            double ans = r.answerTokS;
-            double pre = r.prefillTokS;
             if (idle) {
                 dash.speedBadgeText = bdIdle;
                 dash.speedBadgeTone = TONE_DIM;
@@ -1814,7 +1884,16 @@ public class MonitorView extends View implements PanelCtx {
                 dash.speedBadgeTone = TONE_INFO;
                 badgeMode = 5;
             } else {
-                int inflight = s.queue.active > 0 ? s.queue.active : s.requests.length;
+                // the in-flight count: the ring's work.active whenever it
+                // carries one (identical across devices), the poll's queue
+                // table only before the first ring answer
+                int inflight;
+                if (ring != null && !Double.isNaN(ring.activeNow)) {
+                    inflight = (int) ring.activeNow;
+                } else {
+                    inflight = s.queue.active > 0 ? s.queue.active
+                            : s.requests.length;
+                }
                 if (badgeMode != 6 || inflight != badgeInflight) {
                     sb1.setLength(0);
                     sb1.append(inflight);
@@ -1899,58 +1978,10 @@ public class MonitorView extends View implements PanelCtx {
         rDiskRead.add(p.ts, p.diskReadMibS);
         rDiskWrite.add(p.ts, p.diskWriteMibS);
         rDiskIo.add(p.ts, p.diskIoPct);
-        boolean measured = p.engineUp && p.hasMonitor;
-        double ans = measured
-                ? (Double.isNaN(p.ansTokS) ? 0 : p.ansTokS) : Double.NaN;
-        double pre = measured
-                ? (Double.isNaN(p.prefillTokS) ? 0 : p.prefillTokS) : Double.NaN;
-        rAnsPlot.add(p.ts, ans);
-        // 30 s mean comes from the SERVER ring (offload wave): the seed
-        // point carries it, gap point -> gap mean (NaN), O(1) per point
-        rAnsMean.add(p.ts, p.answerMean30s());
-        rPrePlot.add(p.ts, pre);
-        // Seed PCIe (A-13): rx+tx summed over the engine device set the
-        // point carries (HistoryPoint.engineDevs — the server _compact()
-        // applies the engine_devs -> selected_devices -> stages -> devices
-        // chain). An empty set falls back to every GPU in the point, the
-        // same precedence as web pcieSum(used=null). The set resolves by
-        // HOST idx through gpuIdx, like the live paths — gpus[] positions
-        // need not match the idx values; NaN entries are gaps and never
-        // count as zero traffic.
-        double pc = 0;
-        boolean pcAny = false;
-        int[] devs = p.engineDevs;
-        if (devs.length > 0) {
-            for (int j = 0; j < devs.length; j++) {
-                int dev = devs[j];
-                for (int i = 0; i < p.gpuIdx.length; i++) {
-                    if (p.gpuIdx[i] == dev && i < p.gpuPcie.length
-                            && !Double.isNaN(p.gpuPcie[i])) {
-                        pc += p.gpuPcie[i];
-                        pcAny = true;
-                        break;
-                    }
-                }
-            }
-        } else {
-            for (int i = 0; i < p.gpuPcie.length; i++) {
-                if (!Double.isNaN(p.gpuPcie[i])) {
-                    pc += p.gpuPcie[i];
-                    pcAny = true;
-                }
-            }
-        }
-        double pcie = pcAny ? pc : Double.NaN;
-        rPcie.add(p.ts, pcie);
-        // 30 s PCIe mean from the SERVER ring (offload wave): rx+tx over
-        // the point's engine device set, gap point -> gap mean (NaN)
-        rPcieMean.add(p.ts, p.pcieMean30s());
-        int ng = Math.min(p.gpuUtil.length, MAX_GPU_SERIES);
-        for (int i = 0; i < ng; i++) {
-            rGpuUtil[i].add(p.ts, p.gpuUtil[i]);
-            rGpuTemp[i].add(p.ts, i < p.gpuTemp.length ? p.gpuTemp[i] : Double.NaN);
-            rGpuPcie[i].add(p.ts, i < p.gpuPcie.length ? p.gpuPcie[i] : Double.NaN);
-        }
+        // batch-K2: the speed + per-GPU series are the server ring's —
+        // DashRingChart.pushPoint carries the mapping (speedHist zero-fill,
+        // web-mapped overall PCIe, server means, per-GPU series)
+        chart.pushPoint(p);
     }
 
     /**
@@ -1983,41 +2014,11 @@ public class MonitorView extends View implements PanelCtx {
         rDiskWrite.add(s.ts, s.disk.writeMibS);
         rDiskIo.add(s.ts, s.disk.ioPct);
 
-        Snapshot.Rates r = s.rates;
-        boolean measured = s.engine.up && r != null;
-        double ans = measured ? (Double.isNaN(r.answerTokS) ? 0 : r.answerTokS)
-                : Double.NaN;
-        double pre = measured ? (Double.isNaN(r.prefillTokS) ? 0 : r.prefillTokS)
-                : Double.NaN;
-        rAnsPlot.add(s.ts, ans);
-        // 30 s mean from the SERVER ring (offload wave): state rates carry
-        // answer_mean_30s; no monitor -> gap, O(1) per point, no client
-        // ring arithmetic
-        rAnsMean.add(s.ts, r == null ? Double.NaN : r.answerMean30s());
-        rPrePlot.add(s.ts, pre);
-
-        // PCIe over the engine's GPUs only (web pcieSum + engineDeviceIndices);
-        // no monitor -> the chart stays empty rather than showing traffic of
-        // a model that is not loaded.
-        double pcie = r == null ? Double.NaN : enginePcieSum(s);
-        rPcie.add(s.ts, pcie);
-        // 30 s PCIe mean from the SERVER ring (offload wave): state rates
-        // carry pcie_mean_30s (rx+tx over the engine device set)
-        rPcieMean.add(s.ts, r == null ? Double.NaN : r.pcieMean30s());
-
-        int ng = Math.min(s.gpus.length, MAX_GPU_SERIES);
-        for (int i = 0; i < ng; i++) {
-            Snapshot.Gpu g = s.gpus[i];
-            rGpuUtil[i].add(s.ts, g.utilPct);
-            rGpuTemp[i].add(s.ts, g.tempC);
-            double rx = g.pcieRxMibS;
-            double tx = g.pcieTxMibS;
-            // one side missing -> a gap, never a partial sum (the same
-            // contract HistoryPoint.gpuPcie and the seed path enforce)
-            double pc = Double.isNaN(rx) || Double.isNaN(tx)
-                    ? Double.NaN : rx + tx;
-            rGpuPcie[i].add(s.ts, pc);
-        }
+        // batch-K2: the speed + per-GPU series are NOT accumulated here
+        // anymore — they swap atomically from the server ring
+        // (replaceRing). The poll keeps feeding the system series above,
+        // the strip bar and the dedupe frontier; the header readouts read
+        // the ring's newest point (ringLatest).
         lastPointTs = s.ts;
         // the worker bakes the new data; the main thread never rebuilds
         markDataDirty();
@@ -2060,51 +2061,15 @@ public class MonitorView extends View implements PanelCtx {
     }
 
     /**
-     * PCIe rx+tx summed over the engine's device set (matched by host idx);
-     * the whole host is the fallback when the set is unknown (the same
-     * precedence as engineDeviceIndices).
-     */
-    private double enginePcieSum(Snapshot s) {
-        int[] used = s.topology != null ? s.topology.engineDevs : null;
-        boolean filtered = used != null && used.length > 0;
-        double rx = 0;
-        double tx = 0;
-        boolean any = false;
-        int ng = Math.min(s.gpus.length, MAX_GPU_SERIES);
-        for (int i = 0; i < ng; i++) {
-            if (filtered) {
-                boolean mine = false;
-                for (int j = 0; j < used.length; j++) {
-                    if (used[j] == s.gpus[i].idx) {
-                        mine = true;
-                        break;
-                    }
-                }
-                if (!mine) {
-                    continue;
-                }
-            }
-            // a GPU with one side missing contributes nothing rather than
-            // a partial sum (gap contract, see appendLivePoint)
-            double rx0 = s.gpus[i].pcieRxMibS;
-            double tx0 = s.gpus[i].pcieTxMibS;
-            if (!Double.isNaN(rx0) && !Double.isNaN(tx0)) {
-                rx += rx0;
-                tx += tx0;
-                any = true;
-            }
-        }
-        return any ? rx + tx : Double.NaN;
-    }
-
-    /**
      * Top of a zero-based axis (plot.ts buildScales, yMinFixed branch):
      * the bottom is pinned at 0, the top is the window max plus the ~10 %
      * headroom uPlot's snapNumY would pad; an empty or all-zero window gets
-     * a 1-unit top so the axis never collapses.
+     * a 1-unit top so the axis never collapses. The formula lives in
+     * DashRingChart (batch-K2): the divergence regression test pins it on
+     * the pure-JVM side, the bake worker reads it through this wrapper.
      */
     private static double zeroBasedTop(double m) {
-        return m > 0 ? m * 1.1 : 1.0;
+        return DashRingChart.zeroBasedTop(m);
     }
 
     /**
@@ -2112,20 +2077,15 @@ public class MonitorView extends View implements PanelCtx {
      * yMaxAtLeast/yLowerAt branch): the bottom never shows above TEMP_YMIN
      * and the top never below TEMP_YMAX_AT_LEAST, each clamped only grows
      * into the data by the 10 % headroom; an empty side falls back to the
-     * clamp itself. Idempotent, recomputed on data change only.
+     * clamp itself. Idempotent, recomputed on data change only. Formulas
+     * in DashRingChart (batch-K2), see zeroBasedTop.
      */
     private static double tempLo(double clamp, double lo, double delta) {
-        if (Double.isNaN(lo)) {
-            return clamp;
-        }
-        return Math.min(clamp, lo - delta * 0.1);
+        return DashRingChart.tempLo(clamp, lo, delta);
     }
 
     private static double tempHi(double clamp, double hi, double delta) {
-        if (Double.isNaN(hi)) {
-            return clamp;
-        }
-        return Math.max(clamp, hi + delta * 0.1);
+        return DashRingChart.tempHi(clamp, hi, delta);
     }
 
     /**
@@ -2155,39 +2115,16 @@ public class MonitorView extends View implements PanelCtx {
 
     /** Max over the window slice: the scan starts at the window edge
      *  (firstInWindow), not at the oldest sample — the ring can hold far
-     *  more history than the visible window (audit B.1). */
+     *  more history than the visible window (audit B.1). Scan lives in
+     *  DashRingChart (batch-K2), one implementation for the bake worker
+     *  and the divergence regression test. */
     private static double windowMax(Ring ring, double minTs) {
-        double m = 0;
-        int st = ring.firstInWindow(minTs);
-        int cap = ring.ts.length;
-        for (int idx = st; idx != ring.head; ) {
-            double v = ring.v[idx];
-            if (!Double.isNaN(v) && v > m) {
-                m = v;
-            }
-            idx++;
-            if (idx == cap) {
-                idx = 0;
-            }
-        }
-        return m;
+        return DashRingChart.windowMax(ring, minTs);
     }
 
     /** Min over the window slice; see windowMax for the edge-first scan. */
     private static double windowMin(Ring ring, double minTs, double cur) {
-        int st = ring.firstInWindow(minTs);
-        int cap = ring.ts.length;
-        for (int idx = st; idx != ring.head; ) {
-            double v = ring.v[idx];
-            if (!Double.isNaN(v) && (Double.isNaN(cur) || v < cur)) {
-                cur = v;
-            }
-            idx++;
-            if (idx == cap) {
-                idx = 0;
-            }
-        }
-        return cur;
+        return DashRingChart.windowMin(ring, minTs, cur);
     }
 
     /** Facade plumbing (refactor plan §4.2, wave A step 2): the series
@@ -3329,6 +3266,7 @@ public class MonitorView extends View implements PanelCtx {
         r.thinkHoldUntil = thinkHoldUntilMs;
         r.thinkHoldSlot = thinkHoldSlot;
         r.errors120 = errors120;
+        r.ringLatest = ringLatest;
         // the banner decision drawBanner makes this frame — the same
         // expression the facade getter computes
         r.bannerActive = connectionErrors >= 2
@@ -3848,6 +3786,11 @@ public class MonitorView extends View implements PanelCtx {
         @Override
         public int errors120() {
             return req.errors120;
+        }
+
+        @Override
+        public HistoryPoint ringLatest() {
+            return req.ringLatest;
         }
 
         @Override
@@ -4991,6 +4934,18 @@ public class MonitorView extends View implements PanelCtx {
     /** Applies the persisted window selection (Settings screen, onResume). */
     public void setWindowIndex(int idx) {
         setWindow(idx);
+    }
+
+    /** The ring fetch window this screen needs (batch-K2): the chart
+     *  window plus the viewport lead (LEAD_SEC) and a margin for the
+     *  edge delay (the crawl target runs up to ~1 s behind the frontier,
+     *  the oldest drawn point sits that much further left). The ring
+     *  refresh worker fetches the max over the registered listeners, so
+     *  the periodic replace never under-fills the visible window; the
+     *  kiosk 30 s means are baked server-side over the full ring, no
+     *  look-back width is needed (unlike the web ringFetchWidth). */
+    public int ringFetchWindowS() {
+        return (int) Math.ceil(dash.windowSec + LEAD_SEC + 10.0);
     }
 
     /** Re-reads the two settings rows that change draw behaviour

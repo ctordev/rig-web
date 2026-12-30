@@ -289,6 +289,31 @@ public class SnapshotParserTest {
             + "     \"monitor\": null}"
             + " }]}";
 
+    /** batch-K2 header mapping fixture: the diverse work.slots[] states
+     *  the state chips count ("idle" | "reading" | "decoding",
+     *  defensively any string), the engine context/known flags and a
+     *  state-less slot entry. */
+    private static final String HISTORY_K2_HEADER = "{"
+            + " \"points\": [{"
+            + "   \"ts\": 1734690001.0,"
+            + "   \"strata\": {"
+            + "     \"engine\": {\"up\": true, \"known\": true,"
+            + "       \"context\": 131072},"
+            + "     \"monitor\": {"
+            + "       \"engine_devs\": null,"
+            + "       \"rates\": {\"answer_tok_s\": 10.0},"
+            + "       \"work\": {\"active\": 3, \"slots\": ["
+            + "         {\"slot\": 0, \"state\": \"reading\"},"
+            + "         {\"slot\": 1, \"state\": \"decoding\"},"
+            + "         {\"slot\": 2, \"state\": \"generating\"},"
+            + "         {\"slot\": 3, \"state\": \"thinking\"},"
+            + "         {\"slot\": 4, \"state\": \"idle\"},"
+            + "         {\"slot\": 5, \"state\": \"busy\"},"
+            + "         {\"slot\": 6}]}}}},"
+            + "   {\"ts\": 1734690002.0,"
+            + "   \"strata\": {\"engine\": {\"up\": true},"
+            + "     \"monitor\": null}}]}";
+
     /** Normal GET /api/models payload (items carry starter/config extras). */
     private static final String MODELS_NORMAL = "{"
             + " \"current\": \"qwen4-35b-a3b-ud-q4_k_xl-p16-256k\","
@@ -1064,6 +1089,23 @@ public class SnapshotParserTest {
         assertEquals(2, h.gpuPcie.length);
         assertEquals(150.0, h.gpuPcie[0], EPS);
         assertTrue(Double.isNaN(h.gpuPcie[1]));
+        // batch-K2: the raw PCIe sides ride the point (the web-mapped
+        // overall sum reads them; entry 1 nulls both sides -> gaps)
+        assertEquals(2, h.gpuPcieRx.length);
+        assertEquals(2, h.gpuPcieTx.length);
+        assertEquals(100.0, h.gpuPcieRx[0], EPS);
+        assertEquals(50.0, h.gpuPcieTx[0], EPS);
+        assertTrue(Double.isNaN(h.gpuPcieRx[1]));
+        assertTrue(Double.isNaN(h.gpuPcieTx[1]));
+        // batch-K2: the GPU card side-bar feeds (VRAM / power) ride the
+        // ring with the same position alignment as the series above
+        assertArrayEquals(new double[]{16000.0, 15000.0},
+                h.gpuMemUsedMib, EPS);
+        assertArrayEquals(new double[]{32768.0, 32768.0},
+                h.gpuMemTotalMib, EPS);
+        assertArrayEquals(new double[]{180.0, 170.0}, h.gpuPowerW, EPS);
+        assertArrayEquals(new double[]{300.0, 300.0},
+                h.gpuPowerLimit, EPS);
         // strata.monitor.rates
         assertEquals(42.1, h.ansTokS, EPS);
         assertEquals(1800.0, h.prefillTokS, EPS);
@@ -1074,6 +1116,16 @@ public class SnapshotParserTest {
         assertEquals(150.0, h.pcieMean30s, EPS);
         // charts unification C1: the active series reads work.active
         assertEquals(1.0, h.activeNow, EPS);
+        // batch-K2 header mapping: the engine known flag + the context
+        // window the CtxBar total reads
+        assertTrue(h.engineKnown);
+        assertEquals(262144.0, h.ctxTokens, EPS);
+        // the fixture's single slot carries "busy": non-idle for the busy
+        // total, but none of the reading/generating/thinking rows
+        assertEquals(1, h.slotBusyCount);
+        assertEquals(0, h.slotReadCount);
+        assertEquals(0, h.slotGenCount);
+        assertEquals(0, h.slotThinkCount);
         // wave-2: the engine device set (PCIe-sum seed parity with web)
         assertArrayEquals(new int[]{0, 1}, h.engineDevs);
         // host idx per GPU (the seed resolves the engine set by idx)
@@ -1120,6 +1172,19 @@ public class SnapshotParserTest {
         assertEquals(2, h.gpuPcie.length);
         assertTrue(Double.isNaN(h.gpuPcie[0]));
         assertTrue(Double.isNaN(h.gpuPcie[1]));
+        // batch-K2 raw sides: each side stands alone — entry 1's junk rx
+        // gaps its rx side while the finite tx side survives
+        assertTrue(Double.isNaN(h.gpuPcieRx[0]));
+        assertTrue(Double.isNaN(h.gpuPcieTx[0]));
+        assertTrue(Double.isNaN(h.gpuPcieRx[1]));
+        assertEquals(5.0, h.gpuPcieTx[1], EPS);
+        // batch-K2 side-bar feeds: absent counters are gaps, never zeroes
+        assertEquals(2, h.gpuMemUsedMib.length);
+        assertTrue(Double.isNaN(h.gpuMemUsedMib[0]));
+        assertTrue(Double.isNaN(h.gpuMemUsedMib[1]));
+        assertTrue(Double.isNaN(h.gpuMemTotalMib[0]));
+        assertTrue(Double.isNaN(h.gpuPowerW[0]));
+        assertTrue(Double.isNaN(h.gpuPowerLimit[1]));
         // monitor == null -> rates gaps, engineDevs empty, hugepages gap
         assertTrue(Double.isNaN(h.ansTokS));
         assertTrue(Double.isNaN(h.prefillTokS));
@@ -1132,6 +1197,14 @@ public class SnapshotParserTest {
         // unproven point: no engine flag, no monitor -> seed stays a gap
         assertFalse(h.engineUp);
         assertFalse(h.hasMonitor);
+        // batch-K2 header mapping degrades the same way: no known flag,
+        // no context, no slot table
+        assertFalse(h.engineKnown);
+        assertTrue(Double.isNaN(h.ctxTokens));
+        assertEquals(0, h.slotReadCount);
+        assertEquals(0, h.slotGenCount);
+        assertEquals(0, h.slotThinkCount);
+        assertEquals(0, h.slotBusyCount);
         assertEquals(0, h.coresPct.length);
         assertTrue(Double.isNaN(h.memUsedGiB));
         assertTrue(Double.isNaN(h.memAvailGiB));
@@ -1142,6 +1215,41 @@ public class SnapshotParserTest {
         assertTrue(Double.isNaN(h.diskIoPct));
         assertTrue(Double.isNaN(h.netRxMiBs));
         assertTrue(Double.isNaN(h.netTxMiB));
+    }
+
+    /** batch-K2 header mapping: the slot-state counts, the context total
+     *  and the known flag the badge/chips/CtxBar read from the ring. */
+    @Test
+    public void parseHistoryK2HeaderMapping() throws JSONException {
+        HistoryPoint[] p = SnapshotParser.parseHistory(HISTORY_K2_HEADER);
+
+        assertEquals(2, p.length);
+        HistoryPoint h = p[0];
+        assertEquals(1734690001.0, h.ts, EPS);
+        assertTrue(h.engineUp);
+        assertTrue(h.engineKnown);
+        assertEquals(131072.0, h.ctxTokens, EPS);
+        assertEquals(3.0, h.activeNow, EPS);
+        // reading -> 1; decoding + generating -> 2 (the chip row merges
+        // them); thinking -> 1; idle does not count; "busy" (defensive
+        // any-string state) counts as busy only; the state-less entry
+        // counts as nothing
+        assertEquals(1, h.slotReadCount);
+        assertEquals(2, h.slotGenCount);
+        assertEquals(1, h.slotThinkCount);
+        assertEquals(5, h.slotBusyCount);
+        // no monitor work block -> the rates are still parsed (the point
+        // carries a rates block), the engine devs stay empty
+        assertEquals(0, h.engineDevs.length);
+
+        // the second point: engine without the known flag -> unknown,
+        // no monitor -> no context, no slots (the badge's fallback path)
+        HistoryPoint h2 = p[1];
+        assertTrue(h2.engineUp);
+        assertFalse(h2.engineKnown);
+        assertTrue(Double.isNaN(h2.ctxTokens));
+        assertTrue(Double.isNaN(h2.activeNow));
+        assertEquals(0, h2.slotBusyCount);
     }
 
     @Test

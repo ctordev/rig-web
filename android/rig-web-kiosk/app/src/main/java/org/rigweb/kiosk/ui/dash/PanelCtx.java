@@ -2,6 +2,7 @@ package org.rigweb.kiosk.ui.dash;
 
 import android.graphics.Paint;
 
+import org.rigweb.kiosk.net.HistoryPoint;
 import org.rigweb.kiosk.ui.Theme;
 
 /**
@@ -108,6 +109,16 @@ public interface PanelCtx extends SpeedHost, GpuHost, Chrome {
     String speedBadgeText();
 
     int speedBadgeTone();
+
+    // -------------------------------------------------------------
+    // server ring (batch-K2: the header readouts follow the ring's
+    // newest point — one value for every device; a captured reference
+    // in the bake ctx, null before the first ring answer)
+    // -------------------------------------------------------------
+
+    /** The newest server ring point, or null before the first ring
+     *  answer (the readouts fall back to the live poll then). */
+    HistoryPoint ringLatest();
 
     // -------------------------------------------------------------
     // battery scalars (the live BatteryMonitor is main-thread only)

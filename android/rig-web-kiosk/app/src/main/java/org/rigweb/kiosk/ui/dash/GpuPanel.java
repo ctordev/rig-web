@@ -4,6 +4,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 
+import org.rigweb.kiosk.net.HistoryPoint;
 import org.rigweb.kiosk.net.RigClient;
 import org.rigweb.kiosk.net.Snapshot;
 import org.rigweb.android.common.Draw;
@@ -531,9 +532,15 @@ public final class GpuPanel {
         if (src == null || src.length == 0 || gpuSelCount == 0) {
             return;
         }
+        // batch-K2 (charts unification): the temp legend chip reads the
+        // ring's newest point, same resolution as drawGpuCard's inline
+        // pass — the blit and the body must agree on the chip value.
+        HistoryPoint ring = ctx.ringLatest();
         for (int k = 0; k < gpuSelCount; k++) {
-            drawGpuCharts(canvas, ctx, k, src[gpuSel[k]],
-                    gpuKY[k] + gpuBodyTopOff);
+            Snapshot.Gpu g = src[gpuSel[k]];
+            drawGpuCharts(canvas, ctx, k, g, gpuKY[k] + gpuBodyTopOff,
+                    ringVal(ring == null ? null : ring.gpuTemp,
+                            ringPosOf(ring, g.idx), g.tempC));
         }
     }
 
@@ -621,13 +628,22 @@ public final class GpuPanel {
                     cy + gpuHeadOff, pText);
         }
         sb2.setLength(0);
-        if (!Double.isNaN(g.utilPct)) {
-            Draw.fmtFixed(sb2, g.utilPct, 0);
+        // batch-K2 (charts unification): the current values ride the
+        // server ring's newest point — every device draws the same chip
+        // and side bars for the same ring point instead of its own poll
+        // phase. The snapshot values are the fallback until the first
+        // ring answer (and wherever the ring point carries a gap).
+        HistoryPoint ring = ctx.ringLatest();
+        int rp = ringPosOf(ring, g.idx);
+        double util = ringVal(ring == null ? null : ring.gpuUtil, rp,
+                g.utilPct);
+        if (!Double.isNaN(util)) {
+            Draw.fmtFixed(sb2, util, 0);
             sb2.append(" %");
         } else {
             sb2.append(Draw.DASH);
         }
-        ctx.drawBadge(canvas, sb2, !Double.isNaN(g.utilPct) && g.utilPct > 50
+        ctx.drawBadge(canvas, sb2, !Double.isNaN(util) && util > 50
                 ? TONE_OK : TONE_DIM, cx + gpuKW - innerPad,
                 cy + gpuHeadOff - fLabel * 0.30f);
 
@@ -635,20 +651,67 @@ public final class GpuPanel {
         float bodyBot = cy + gpuKH - innerPad;
 
         if (charts) {
-            drawGpuCharts(canvas, ctx, k, g, bodyTop);
+            drawGpuCharts(canvas, ctx, k, g, bodyTop,
+                    ringVal(ring == null ? null : ring.gpuTemp, rp,
+                            g.tempC));
         }
 
         // side bars: memory (violet, chip icon) and power (pink, bolt)
-        drawGpuSideBars(canvas, ctx, k, g, bodyTop, bodyBot);
+        drawGpuSideBars(canvas, ctx, k,
+                ringLong(ring == null ? null : ring.gpuMemUsedMib, rp,
+                        g.memUsedMib),
+                ringLong(ring == null ? null : ring.gpuMemTotalMib, rp,
+                        g.memTotalMib),
+                ringVal(ring == null ? null : ring.gpuPowerW, rp, g.powerW),
+                ringVal(ring == null ? null : ring.gpuPowerLimit, rp,
+                        g.powerLimit),
+                bodyTop, bodyBot);
+    }
+
+    /** The position of a host idx inside a ring point's gpus[] (batch-K2:
+     *  the current-value feeds address cards by HOST idx, the positions
+     *  need not match); -1 when the ring has not answered or the card is
+     *  absent from its newest point. */
+    private static int ringPosOf(HistoryPoint ring, int hostIdx) {
+        if (ring == null) {
+            return -1;
+        }
+        for (int i = 0; i < ring.gpuIdx.length; i++) {
+            if (ring.gpuIdx[i] == hostIdx) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** The ring value at a position, the snapshot fallback when the ring
+     *  carries no finite value there. */
+    private static double ringVal(double[] arr, int pos, double fb) {
+        if (arr == null || pos < 0 || pos >= arr.length) {
+            return fb;
+        }
+        double v = arr[pos];
+        return Double.isNaN(v) ? fb : v;
+    }
+
+    /** ringVal for the side-bar MiB counters (long in the snapshot,
+     *  double on the wire). */
+    private static long ringLong(double[] arr, int pos, long fb) {
+        if (arr == null || pos < 0 || pos >= arr.length) {
+            return fb;
+        }
+        double v = arr[pos];
+        return Double.isNaN(v) ? fb : (long) v;
     }
 
     /** The chart blit block of one GPU card: utilization (heat) on top,
      *  temperature | PCIe below — legends, chrome and series as
      *  offscreen-layer blits. The body pass skips it (0.6.27 §3.1); the
      *  inline path runs it in the card's original position (between the
-     *  badge and the side bars — the two blocks do not overlap). */
+     *  badge and the side bars — the two blocks do not overlap).
+     *  {@code tempC} is the ring-fed current temperature (batch-K2). */
     private void drawGpuCharts(Canvas canvas, PanelCtx ctx, int k,
-                               Snapshot.Gpu g, float bodyTop) {
+                               Snapshot.Gpu g, float bodyTop, double tempC) {
         Theme theme = ctx.theme();
         float cx = gpuKX[k];
         float cy = gpuKY[k];
@@ -656,7 +719,7 @@ public final class GpuPanel {
         float utilY = bodyTop;
         int pos = i2pos(k);
         blitGpuLegend(canvas, ctx, k * 3, chartsX, utilY, gpuChartsW,
-                gpuLegendH, 0, pos, g);
+                gpuLegendH, 0, pos, tempC);
         // breathing row between legend and plot top (web reference)
         float utilPlotY = utilY + gpuLegendH + chartLegPad;
         // web percent branch (plot.ts:106, yRange PCT_RANGE): [-2, 102], so
@@ -675,7 +738,7 @@ public final class GpuPanel {
         float tempW = hasPcie ? gpuTempWHalf : gpuTempWFull;
         float tempPlotY = row2y + gpuLegendH + chartLegPad;
         blitGpuLegend(canvas, ctx, k * 3 + 1, chartsX, row2y, tempW,
-                gpuLegendH, 1, pos, g);
+                gpuLegendH, 1, pos, tempC);
         ctx.blitChromeLayer(canvas, gpuChrome, k * 3 + 1, chartsX,
                 row2y + gpuLegendH, tempW, gpuPlotHTemp + 2 * chartLegPad,
                 chartsX + axisGutterW, tempPlotY, tempW - axisGutterW,
@@ -688,7 +751,7 @@ public final class GpuPanel {
         if (hasPcie) {
             float pcieX = chartsX + tempW + gpuRow2Gap;
             blitGpuLegend(canvas, ctx, k * 3 + 2, pcieX, row2y,
-                    gpuTempWHalf, gpuLegendH, 2, pos, g);
+                    gpuTempWHalf, gpuLegendH, 2, pos, tempC);
             ctx.blitChromeLayer(canvas, gpuChrome, k * 3 + 2, pcieX,
                     row2y + gpuLegendH, gpuTempWHalf,
                     gpuPlotHTemp + 2 * chartLegPad, pcieX + axisGutterW,
@@ -707,10 +770,12 @@ public final class GpuPanel {
     }
 
     /** One GPU legend strip (util / temp / pcie io) as a layer blit; the
-     *  live value inside is rebaked per snapshot. */
+     *  live value inside is rebaked per snapshot. {@code tempC} is the
+     *  ring-fed current temperature (batch-K2); the util and PCIe legends
+     *  already read their values from the ring series. */
     private void blitGpuLegend(Canvas canvas, PanelCtx ctx, int slot,
                                float x, float y, float w, float h, int kind,
-                               int pos, Snapshot.Gpu g) {
+                               int pos, double tempC) {
         if (!ctx.rectVisible(y, h)) {
             return;
         }
@@ -724,8 +789,8 @@ public final class GpuPanel {
             if (kind == 0) {
                 drawGpuUtilLegend(c, ctx, x, y, pos);
             } else if (kind == 1) {
-                ctx.drawLegendChip(c, x, y, tempColorOfTemp(ctx.theme(), g),
-                        strings.lgTemp, g.tempC, 0, fLegend);
+                ctx.drawLegendChip(c, x, y, tempColorOfTemp(ctx.theme(),
+                        tempC), strings.lgTemp, tempC, 0, fLegend);
             } else {
                 drawGpuPcieLegend(c, ctx, x, y, pos);
             }
@@ -787,9 +852,9 @@ public final class GpuPanel {
         Draw.text(canvas, pText, sb1, vx, yTop + fTiny);
     }
 
-    private static int tempColorOfTemp(Theme theme, Snapshot.Gpu g) {
-        return Double.isNaN(g.tempC) ? theme.warn
-                : theme.tempLut[Theme.tempBucket(g.tempC)];
+    private static int tempColorOfTemp(Theme theme, double tempC) {
+        return Double.isNaN(tempC) ? theme.warn
+                : theme.tempLut[Theme.tempBucket(tempC)];
     }
 
     /**
@@ -797,11 +862,13 @@ public final class GpuPanel {
      * web card hides the compact values on wide screens (Dashboard.tsx
      * GpuBar, tooltip-only) and the kiosk card has no hover either, so the
      * clean bars carry the state (user decision 2026-12-20). No reading ->
-     * empty track, never a zero fill.
+     * empty track, never a zero fill. The scalars arrive ring-fed
+     * (batch-K2): identical bars across devices for the same ring point.
      */
     private void drawGpuSideBars(Canvas canvas, PanelCtx ctx, int k,
-                                 Snapshot.Gpu g, float bodyTop,
-                                 float bodyBot) {
+                                 long memUsed, long memTotal,
+                                 double powerW, double powerLimit,
+                                 float bodyTop, float bodyBot) {
         Theme theme = ctx.theme();
         Paint pFill = ctx.pFill();
         Paint pGpuTrack = ctx.pGpuTrack();
@@ -817,8 +884,6 @@ public final class GpuPanel {
         // carries theme.trackBg: the user decision 2026-12-21 gives every
         // bar track — horizontal and vertical alike — one identical gray
         // (the web's --bg-soft split is superseded here).
-        long memUsed = g.memUsedMib;
-        long memTotal = g.memTotalMib;
         double memPct = memTotal > 0 ? memUsed * 100.0 / memTotal : Double.NaN;
         pFill.setColor(theme.violet);
         Draw.iconChip(canvas, pFill, trackX0 + gpuTrackW / 2f, iconCy, gpuIconS);
@@ -827,8 +892,8 @@ public final class GpuPanel {
                 gpuTrackW / 2f, theme.border);
 
         // power: pink, bolt icon
-        double powPct = !Double.isNaN(g.powerW) && g.powerLimit > 0
-                ? g.powerW * 100.0 / g.powerLimit : Double.NaN;
+        double powPct = !Double.isNaN(powerW) && powerLimit > 0
+                ? powerW * 100.0 / powerLimit : Double.NaN;
         pFill.setColor(theme.pink);
         Draw.iconBolt(canvas, pFill, trackX1 + gpuTrackW / 2f, iconCy, gpuIconS);
         Draw.vbar(canvas, pGpuTrack, pFill, trackX1, trackTop, gpuTrackW, trackH,

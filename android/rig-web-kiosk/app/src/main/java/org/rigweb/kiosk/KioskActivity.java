@@ -57,6 +57,10 @@ public class KioskActivity extends Activity {
     private boolean wifiMonitorRegistered;
 
     private RigClient.Callback rigCallback;
+    /** The ring refresh listener (batch-K2, charts unification): the
+     *  dashboard's speed + per-GPU chart state swaps atomically from the
+     *  server ring while this screen is visible (StrataActivity pattern). */
+    private RigClient.HistoryListener ringListener;
     /** Set on the first failed poll; the next snapshot refills the charts. */
     private boolean wasOffline;
     /** The language the dashboard was built with (E-2): on a resume
@@ -228,6 +232,30 @@ public class KioskActivity extends Activity {
             }
         };
 
+        // ---- the ring refresh listener (batch-K2, charts unification
+        // remainder): every due refresh swaps the dashboard's speed +
+        // per-GPU chart state atomically from the SERVER ring — one slice
+        // for every device instead of the per-device accumulation that
+        // diverged the screens (recheck-2). Registered in onResume /
+        // removed in onPause with the screen's fetch window declared
+        // (StrataActivity pattern); errors keep the last good ring behind
+        // the stale banner — no local accumulation fallback exists.
+        ringListener = new RigClient.HistoryListener() {
+            @Override
+            public void onHistory(HistoryPoint[] points) {
+                if (isFinishing()) {
+                    return;   // refresh landed after onDestroy
+                }
+                monitorView.replaceRing(points);
+            }
+
+            @Override
+            public void onHistoryError(String detail) {
+                // keep the last good ring: the charts freeze behind the
+                // stale banner (C1 failure rule)
+            }
+        };
+
         RigClient client = RigClient.get(this);
         client.addCallback(rigCallback);
         client.start();
@@ -323,6 +351,13 @@ public class KioskActivity extends Activity {
         monitorView.setWindowIndex(Prefs.chartWindow(this));
         // draw rate / series channel may have changed in Settings
         monitorView.applySettingsOverrides();
+        // Ring refresh feed (batch-K2, charts unification): the same
+        // visibility window as the Strata screen's — the 1 s history
+        // refresh only runs while this screen is open, declaring the
+        // fetch window the current chart setting needs (a Settings change
+        // applies on this resume: the re-registration updates the window).
+        RigClient.get(this).addHistoryListener(ringListener,
+                monitorView.ringFetchWindowS());
         UiCompat.applyBrightness(this, Prefs.brightness(this));
         // Orientation and safe edges may have changed in Settings.
         UiCompat.applyOrientation(this, Prefs.orientation(this));
@@ -367,6 +402,9 @@ public class KioskActivity extends Activity {
         super.onPause();
         rotationChecker.removeCallbacks(rotationTick);
         screenPolicy.setVisible(false);
+        // Mirror of the onResume registration (batch-K2): the ring refresh
+        // stops with the screen — the last good ring stays frozen.
+        RigClient.get(this).removeHistoryListener(ringListener);
         updater.stop();
         unregisterWifiMonitor();
     }

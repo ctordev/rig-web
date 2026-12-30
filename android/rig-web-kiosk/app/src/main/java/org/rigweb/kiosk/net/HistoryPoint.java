@@ -49,6 +49,22 @@ public final class HistoryPoint {
     /** Host idx of gpus[i] (-1 when the entry is missing or carries no
      *  idx); aligned with the series above. Never null. */
     public final int[] gpuIdx;
+    /** Per-GPU PCIe link counters, the raw sides (gpus[i].pcie_rx_mib_s /
+      *  pcie_tx_mib_s); NaN entries are gaps. Never null. The OVERALL PCIe
+      *  series sums these sides the way the web pcieSum does (each side
+      *  summed over the cards that report it, a card missing one side still
+      *  contributes the other) — gpuPcie above keeps the kiosk both-or-gap
+      *  contract for the per-card chart. */
+    public final double[] gpuPcieRx;
+    public final double[] gpuPcieTx;
+    /** Per-GPU VRAM used/total (MiB) and power draw/limit (W): the GPU
+      *  card side bars read them from the ring (batch-K2, the whole Strata
+      *  dashboard renders from the server ring); NaN entries are gaps.
+      *  Never null. */
+    public final double[] gpuMemUsedMib;
+    public final double[] gpuMemTotalMib;
+    public final double[] gpuPowerW;
+    public final double[] gpuPowerLimit;
 
     /** strata.monitor.rates.answer_tok_s; NaN when missing. */
     public final double ansTokS;
@@ -66,6 +82,21 @@ public final class HistoryPoint {
      *  reads the server ring instead of the live poll's queue.active).
      *  NaN when the point carries none (a gap, never a zero). */
     public final double activeNow;
+    /** strata.engine.known for this point (the badge's unknown/stopped
+      *  branches read it instead of the live poll's engine block). */
+    public final boolean engineKnown;
+    /** strata.engine.context: the context window the busiest slot fills
+      *  (the CtxBar total). NaN when the point carries none. */
+    public final double ctxTokens;
+    /** strata.monitor.work.slots[] state counts (batch-K2 header mapping):
+      *  reading / generating / thinking rows and the busy-slot total the
+      *  state chips light from the ring. Queued and error lamps have no
+      *  counterpart on the wire (the compact projection carries no queue
+      *  table and no recent rows) and stay poll-fed. */
+    public final int slotReadCount;
+    public final int slotGenCount;
+    public final int slotThinkCount;
+    public final int slotBusyCount;
     /** strata.engine.up === true for this point (derive.ts speedHist: the
      *  engine state is only zero-fillable when it is CONFIRMED up). */
     public final boolean engineUp;
@@ -106,9 +137,15 @@ public final class HistoryPoint {
                         double cpuTemp, float[] coresPct,
                         double[] gpuUtil, double[] gpuTemp, double[] gpuPcie,
                         int[] gpuIdx,
+                        double[] gpuPcieRx, double[] gpuPcieTx,
+                        double[] gpuMemUsedMib, double[] gpuMemTotalMib,
+                        double[] gpuPowerW, double[] gpuPowerLimit,
                         double ansTokS, double prefillTokS,
                         double answerMean30s, double pcieMean30s,
                         double activeNow,
+                        boolean engineKnown, double ctxTokens,
+                        int slotReadCount, int slotGenCount,
+                        int slotThinkCount, int slotBusyCount,
                         int[] engineDevs,
                         boolean engineUp, boolean hasMonitor,
                         double memUsedGiB, double memAvailGiB,
@@ -126,11 +163,26 @@ public final class HistoryPoint {
         this.gpuTemp = gpuTemp != null ? gpuTemp : new double[0];
         this.gpuPcie = gpuPcie != null ? gpuPcie : new double[0];
         this.gpuIdx = gpuIdx != null ? gpuIdx : new int[0];
+        this.gpuPcieRx = gpuPcieRx != null ? gpuPcieRx : new double[0];
+        this.gpuPcieTx = gpuPcieTx != null ? gpuPcieTx : new double[0];
+        this.gpuMemUsedMib = gpuMemUsedMib != null
+                ? gpuMemUsedMib : new double[0];
+        this.gpuMemTotalMib = gpuMemTotalMib != null
+                ? gpuMemTotalMib : new double[0];
+        this.gpuPowerW = gpuPowerW != null ? gpuPowerW : new double[0];
+        this.gpuPowerLimit = gpuPowerLimit != null
+                ? gpuPowerLimit : new double[0];
         this.ansTokS = ansTokS;
         this.prefillTokS = prefillTokS;
         this.answerMean30s = answerMean30s;
         this.pcieMean30s = pcieMean30s;
         this.activeNow = activeNow;
+        this.engineKnown = engineKnown;
+        this.ctxTokens = ctxTokens;
+        this.slotReadCount = slotReadCount;
+        this.slotGenCount = slotGenCount;
+        this.slotThinkCount = slotThinkCount;
+        this.slotBusyCount = slotBusyCount;
         this.engineDevs = engineDevs != null ? engineDevs : new int[0];
         this.engineUp = engineUp;
         this.hasMonitor = hasMonitor;
