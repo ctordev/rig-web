@@ -1,0 +1,57 @@
+// The login view (vanilla login.html): the admin token form. Success (204 +
+// the hub_session cookie) routes to the dashboard; a 401 shows the vanilla
+// «Неверный токен администратора», anything else the envelope message.
+
+import { useState, type FormEvent } from "react";
+import { ApiError, login } from "../api/client";
+import { navigate } from "../router";
+import { TopBar } from "../components/TopBar";
+
+export function LoginView() {
+  const [token, setToken] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  function onSubmit(ev: FormEvent) {
+    ev.preventDefault();
+    if (busy) return;
+    setError(null);
+    setBusy(true);
+    login(token)
+      .then(() => {
+        navigate("/dashboard");
+      })
+      .catch((err) => {
+        setError(
+          err instanceof ApiError && err.status === 401
+            ? "Неверный токен администратора"
+            : "Не удалось войти: " + (err instanceof Error ? err.message : String(err)),
+        );
+      })
+      .finally(() => setBusy(false));
+  }
+
+  return (
+    <>
+      <TopBar withLogout={false} />
+      <main className="login-wrap">
+        <form className="card login-card" onSubmit={onSubmit}>
+          <h1>Вход</h1>
+          <label htmlFor="admin-token">Токен администратора</label>
+          <input
+            id="admin-token"
+            type="password"
+            autoComplete="current-password"
+            required
+            value={token}
+            onChange={(ev) => setToken(ev.target.value)}
+          />
+          <button className="btn btn-primary" type="submit" disabled={busy}>
+            Войти
+          </button>
+          {error && <p className="error">{error}</p>}
+        </form>
+      </main>
+    </>
+  );
+}

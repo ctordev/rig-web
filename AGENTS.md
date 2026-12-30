@@ -44,7 +44,7 @@ Source lives here; the rig only receives deploys.
              (owner decision Q35); builds only in its own devcontainer
              (see `llm-hub/AGENTS.md`);
              NEVER deployed to the rig (`/llm-hub/` is in
-             `deploy/rsync-excludes.txt`); converged plan (execution not
+             `deploy/rsync-excludes.txt`); converged plan (execution
              started): `llm-hub/docs/PLAN.md`
 
 ## Rules

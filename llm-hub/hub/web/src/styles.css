@@ -1,0 +1,292 @@
+/* ============================================================================
+   llm-hub — app-specific styles.
+
+   The shared design tokens and component recipes live in web-common/
+   (tokens.css + base.css; main.tsx imports them before this file — the
+   :where() contract in base.css keeps every app rule winning). This
+   stylesheet keeps only what llm-hub owns: the page layout, the form
+   controls (base.css carries no input styling), the status pills and the
+   QR/login specifics — the vanilla UI's recipes ported onto the canonical
+   token names. Element-level rules are scoped under `main`: base.css only
+   supplies a recipe where the app is silent, and a bare element rule here
+   would override it everywhere.
+   ========================================================================== */
+
+/* --- page layout ------------------------------------------------------ */
+
+.main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 1rem 1.25rem 3rem;
+}
+
+/* the other two page containers share the column, not the wrapper class */
+.landing,
+.login-wrap {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding-left: 1.25rem;
+  padding-right: 1.25rem;
+}
+
+.main a { color: var(--accent); text-decoration: none; }
+.main a:hover { text-decoration: underline; }
+
+main h1 { font-size: 1.5rem; margin: 0.4rem 0 0.8rem; }
+main h2 { font-size: 1.05rem; font-weight: 650; margin: 0 0 0.6rem; }
+main h3 { font-size: 0.9rem; margin: 0.9rem 0 0.4rem; color: var(--text-dim); }
+/* chart-block heads keep the primary text colour (the vanilla recipe) */
+main .chart-block h3 { color: var(--text); }
+
+main section { margin-top: 1.6rem; }
+
+/* the nav-less pages (login, landing) push the right cluster to the edge */
+.topbar-right { margin-left: auto; }
+
+.page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.controls { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.controls label { color: var(--text-dim); }
+
+/* vanilla's .muted is --text-dim; the shared recipe is fainter */
+.muted { color: var(--text-dim); }
+
+/* --- cards & blocks ---------------------------------------------------- */
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 0.9rem;
+}
+
+/* vanilla's card padding on top of the shared recipe */
+.card { padding: 10px 14px; min-width: 0; }
+
+.block-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.4rem;
+}
+
+.block-title { font-weight: 600; overflow-wrap: anywhere; }
+.block-sub {
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 0.4rem 0.8rem;
+  margin-top: 0.5rem;
+}
+
+.metric { min-width: 0; }
+.metric .k { color: var(--text-faint); font-size: 0.78rem; }
+.metric .v {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.badges { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+
+/* the external-gateway badge: the vanilla violet tint (base.css carries no
+   violet variant; the --violet* tokens are canonical in both themes) */
+.badge-violet {
+  background: var(--violet-soft);
+  color: var(--violet);
+  border-color: var(--violet-border);
+}
+
+/* --- status pills (the SSE state chip) --------------------------------- */
+
+.pill {
+  display: inline-block;
+  padding: 4px 12px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  color: var(--text-dim);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+.pill.live { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
+.pill.broken { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
+
+.status-line { color: var(--text-dim); margin-bottom: 0.6rem; overflow-wrap: anywhere; }
+
+.empty { color: var(--text-faint); font-style: italic; }
+
+/* --- forms (base.css carries no input styling) -------------------------- */
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 0.7rem 0.9rem;
+  align-items: end;
+}
+
+.form-grid h3 { grid-column: 1 / -1; margin: 0.4rem 0 0; }
+
+.form-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--text-dim);
+}
+
+.form-grid label.wide { grid-column: 1 / -1; }
+
+.form-grid label.check,
+.row-editor label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--text);
+}
+
+.form-grid .form-actions { grid-column: 1 / -1; }
+
+.main input,
+.main select,
+.main textarea {
+  font: inherit;
+  color: var(--text);
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.35rem 0.5rem;
+}
+
+.main textarea { resize: vertical; }
+.main input:focus,
+.main select:focus,
+.main textarea:focus { outline: 1px solid var(--accent); }
+.main input[type="checkbox"] { width: 1rem; height: 1rem; accent-color: var(--accent); }
+
+.form-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-top: 0.7rem; }
+
+main details { margin-top: 0.8rem; }
+main summary { cursor: pointer; color: var(--text-dim); margin-bottom: 0.5rem; }
+
+.editor-list { margin-bottom: 0.4rem; }
+
+.row-editor {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)) auto;
+  gap: 0.5rem;
+  align-items: end;
+  padding: 0.4rem 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.row-editor label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+}
+
+.row-editor .row-actions { display: flex; gap: 0.4rem; }
+.row-editor .rt-key,
+.row-editor .rt-val { min-width: 0; }
+
+/* --- charts ------------------------------------------------------------- */
+
+/* the spline layer above the uPlot canvas (Chart.tsx): follows the plot
+   box, never the pointer */
+.chart-heat-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+/* fill mode: the wrap carries the 16:9 proportion itself — the vanilla
+   `.chart-block canvas { aspect-ratio: 16/9 }` rule moved one level up so
+   the uPlot canvas and the overlay both fill it; the height prop is the
+   floor via --fill-min (Chart.tsx) and the 16:9 cap the ceiling */
+.chart-fill .chart-canvas-wrap {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  min-height: var(--fill-min, 20px);
+}
+
+/* --- landing & login ------------------------------------------------------ */
+
+.landing { text-align: left; }
+.landing .cards { margin-top: 1.2rem; }
+
+.landing a { color: var(--accent); text-decoration: none; }
+.landing a:not(.link-card):hover { text-decoration: underline; }
+.landing a.link-card { display: block; color: var(--text); }
+.landing a.link-card:hover { text-decoration: none; border-color: var(--accent); }
+.link-card h2 { margin-top: 0; }
+.link-card p { color: var(--text-faint); margin-bottom: 0; }
+
+.login-wrap { display: flex; justify-content: center; padding-top: 3rem; }
+.login-card { width: min(420px, 92vw); display: flex; flex-direction: column; gap: 0.7rem; }
+.login-card h1 { margin-top: 0; }
+.login-card label { color: var(--text-dim); font-size: 0.9rem; }
+
+.error { color: var(--red); margin: 0.3rem 0; overflow-wrap: anywhere; }
+
+/* --- QR ------------------------------------------------------------------- */
+
+.qr-row { display: flex; gap: 1.2rem; flex-wrap: wrap; align-items: flex-start; }
+
+.qr-box {
+  /* the white background is deliberate and stays white in both themes:
+     QR scan correctness needs dark modules on a white field */
+  background: #ffffff;
+  border-radius: var(--radius);
+  padding: 0.8rem;
+  width: fit-content;
+}
+
+.qr-box img,
+.qr-box canvas { display: block; }
+/* the pre-render placeholder: the finished image is 256×256, the box must
+   not collapse while the data URL is generated */
+.qr-pending { width: 256px; height: 256px; }
+.qr-box p { color: #333; margin: 0.5rem 0 0; font-size: 0.8rem; max-width: 260px; }
+.qr-box p.error { color: var(--qr-error); }
+
+.rotate-notes { flex: 1; min-width: 280px; }
+.rotate-notes ol { margin: 0.3rem 0 0.6rem; padding-left: 1.2rem; }
+.rotate-notes li { margin-bottom: 0.35rem; }
+.rotate-notes code {
+  font-family: var(--mono);
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 0.3rem;
+}
+
+/* --- toasts ---------------------------------------------------------------- */
+
+/* the fixed stack; base.css carries the individual .toast recipe */
+.toast-box {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  z-index: 100;
+  max-width: min(420px, 90vw);
+}

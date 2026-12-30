@@ -8,8 +8,5 @@
   "remoteUser": "root",
   "containerEnv": {
     "ANDROID_HOME": "/opt/android-sdk"
-  },
-  "mounts": [
-    "source=llm-hub-gradle,target=/root/.gradle,type=volume"
-  ]
+  }
 }

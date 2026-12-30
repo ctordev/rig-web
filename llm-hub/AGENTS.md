@@ -34,6 +34,22 @@ dependency is one-way: common knows nothing about the monitor).
   monitor lives in the repo-level unified `android/` tree
   (`android/llm-hub-kiosk/`, batch 4A; moved there by owner decision Q35)
   and builds through `../android/build.sh`.
+- **Web UI** (owner decisions Q38/Q40): a React 18 + Vite 5 + TypeScript
+  SPA at `hub/web/` (Node 18.13, pinned in the devcontainer), built to
+  `hub/web/dist/` and embedded into the binary (`//go:embed dist`). The
+  vanilla `assets/` UI is gone; the five legacy `.html` URLs
+  301-redirect onto the SPA routes (the map lives in
+  `internal/web/handler.go`). The app consumes the repo-root
+  `web-common/` foundation (tokens, base recipes, theme, heat) by
+  relative import — the devcontainer bind-mounts the repository root at
+  `/workspace` for that reason. The UI is Russian-only (`lang="ru"`) and
+  uses the canonical web-common token names (`--green/--amber/--red`,
+  `--card/--card-2`, the named series hues) — never the old vanilla
+  names. Charts are a uPlot rebuild per plan §12.2, not a charts.js
+  port. QR provisioning uses the npm `qrcode` package (byte mode pinned,
+  EC level L, versions 1–10 — the Android decoder contract, §13.10).
+  The Go gates run `dev/web-build` first (a Makefile prerequisite): the
+  binary cannot compile without `dist/`.
 - **Performance**: the proxy hot path makes no allocations per chunk
   (`sync.Pool`, incremental JSON scanner, asynchronous journal); there are no
   mutexes on the request path; the latency budget is §6 of the plan
@@ -70,14 +86,16 @@ dependency is one-way: common knows nothing about the monitor).
 - **Russian text** (localization strings only): no CJK glyphs and no
   half-Latin letters inside Cyrillic words (the russian-hygiene skill).
 
-## Structure (planned)
+## Structure
 
 ```
-.devcontainer/    devcontainer (Go, make, git, Android SDK)
+.devcontainer/    devcontainer (Go, make, git, Node 18.13, Android SDK)
 Makefile          targets dev/build|test|test-relay|lint|vuln|fmt|
-                  android-test|android-lint|apk|shell (Go targets run
-                  from the module root hub/; the android targets
-                  DELEGATE to ../android/build.sh — Q35)
+                  web-build|web-test|android-test|android-lint|apk|
+                  shell (Go targets run from the module root hub/ and
+                  run dev/web-build first — the binary embeds dist/;
+                  the android targets DELEGATE to ../android/build.sh
+                  — Q35)
 docs/             PLAN.md, API.md, agents.md
 deploy/           llm-hub.service, config example, CA scripts, deploy README
 README.md         project README
@@ -86,8 +104,23 @@ hub/              the Go hub — module root (module llm-hub):
   internal/         config, upstream, router, proxy, usage, probes, api,
                     auth, events, web, relay (relay/: tunnel client + the
                     relaytest in-process reference relay)
-  web/              static asset sources + web/embed.go (embedded into the binary)
+  web/              the React SPA (src/, public/, tests/ — owner decision
+                    Q38/Q40): vite build -> dist/, embedded via
+                    web/embed.go; web-common/ at the repo root is
+                    consumed by relative import
 (../android/      the monitor app (io.llmhub.monitor) lives in the
  llm-hub-kiosk/)   repo-level unified Android tree — Q35; see
                    android/README.md)
 ```
+
+## Fresh-clone order
+
+1. Open the repo in the llm-hub devcontainer (the repository-root mount
+   feeds the `web-common/` imports; the container carries Go, make, git
+   and Node 18.13).
+2. `make dev/web-build` — installs the web deps (`npm ci`, only when
+   `package-lock.json` is newer than `node_modules`) and builds
+   `hub/web/dist/`. Every Go gate runs this first on its own.
+3. `make dev/test` / `make dev/lint` / `make dev/vuln` — the Go gates.
+4. `make dev/web-test` — the SPA unit tests (`node --test`).
+5. The Android targets delegate to `../android/build.sh` (Q35).

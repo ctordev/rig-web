@@ -1,0 +1,1728 @@
+// The settings view (vanilla settings.html + the pageSettings controller):
+// ten sections — gateways (the list plus the editor that doubles as the
+// create form), aliases and chains, health and resource limits, prices,
+// sessions, agent routing with class tokens, policy, toolcall rules, remote
+// access (relay status + QR + rotation notes) and the LAN provisioning QR.
+// Every mutation carries the CSRF header through the API client; deletes
+// confirm first (the vanilla confirm() flow); results toast.
+
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  ApiError,
+  createAlias,
+  createGateway,
+  createRoutingToken,
+  deleteAlias,
+  deleteGateway,
+  deleteRoutingToken,
+  dropSession,
+  getAliases,
+  getGateways,
+  getPolicy,
+  getPrices,
+  getQrLan,
+  getQrRelay,
+  getRelayStatus,
+  getRouting,
+  getSettings,
+  getSessions,
+  getToolPolicy,
+  listRoutingTokens,
+  putPolicy,
+  putPrices,
+  putRouting,
+  putSettings,
+  putToolPolicy,
+  testGateway,
+  updateGateway,
+} from "../api/client";
+import type {
+  AliasConfig,
+  GatewayConfig,
+  PolicyResponse,
+  PricesMap,
+  QrLanPayload,
+  QrRelayPayload,
+  RelayStatusInfo,
+  RoutingResponse,
+  RoutingToken,
+  SessionInfo,
+  SettingsResponse,
+  ToolPolicy,
+} from "../api/types";
+import { fmtInt, fmtTime } from "../format";
+import {
+  buildGatewayBody,
+  csvToList,
+  gatewayTestText,
+  numOrNull,
+  qrErrorText,
+  relayStatusLine,
+  type GatewayFormValues,
+} from "../logic";
+import { QrImage } from "../components/QrImage";
+import { TopBar } from "../components/TopBar";
+import { toast, toastErr } from "../components/Toasts";
+
+function swallow401(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 401;
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="card">
+      <h2>{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+export function SettingsView() {
+  return (
+    <>
+      <TopBar page="/settings" />
+      <main className="main">
+        <h1>Настройки</h1>
+        <GatewaysSection />
+        <AliasesSection />
+        <HealthSection />
+        <PricesSection />
+        <SessionsSection />
+        <RoutingSection />
+        <PolicySection />
+        <ToolPolicySection />
+        <RemoteSection />
+        <LanQrSection />
+      </main>
+    </>
+  );
+}
+
+// --------------------------------------------------------------- gateways
+
+const EMPTY_GW: GatewayFormValues = {
+  id: "",
+  name: "",
+  kind: "openai",
+  baseUrl: "",
+  keyFile: "",
+  paid: false,
+  external: false,
+  enabled: true,
+  allowModelStart: false,
+  timeout: "",
+  connectTimeout: "",
+  maxInflight: "",
+  weight: "",
+  allowClasses: "",
+};
+
+function GatewaysSection() {
+  const [list, setList] = useState<GatewayConfig[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [form, setForm] = useState<GatewayFormValues>(EMPTY_GW);
+
+  const reload = useCallback(() => {
+    getGateways()
+      .then((l) => {
+        setList(l ?? []);
+        setLoaded(true);
+      })
+      .catch((err) => {
+        if (!swallow401(err)) toastErr(err);
+      });
+  }, []);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  function set<K extends keyof GatewayFormValues>(key: K, value: GatewayFormValues[K]) {
+    setForm((f) => ({ ...f, [key]: value }));
+  }
+
+  function startEdit(g: GatewayConfig) {
+    setForm({
+      id: g.id || "",
+      name: g.name || "",
+      kind: g.kind || "openai",
+      baseUrl: g.base_url || "",
+      keyFile: g.api_key_file || "",
+      paid: !!g.paid,
+      external: !!g.external,
+      enabled: g.enabled !== false,
+      allowModelStart: !!g.allow_model_start,
+      timeout: g.timeout_s !== undefined && g.timeout_s !== null ? String(g.timeout_s) : "",
+      connectTimeout:
+        g.connect_timeout_s !== undefined && g.connect_timeout_s !== null
+          ? String(g.connect_timeout_s)
+          : "",
+      maxInflight:
+        g.max_inflight !== undefined && g.max_inflight !== null ? String(g.max_inflight) : "",
+      weight: g.weight !== undefined && g.weight !== null ? String(g.weight) : "",
+      allowClasses: (g.allow_classes || []).join(", "),
+    });
+    setEditing(g.id);
+  }
+
+  function resetForm() {
+    setForm(EMPTY_GW);
+    setEditing(null);
+  }
+
+  function onSubmit(ev: FormEvent) {
+    ev.preventDefault();
+    const body = buildGatewayBody(form, editing);
+    const promise = editing
+      ? updateGateway(editing, body as unknown as Omit<GatewayConfig, "id">)
+      : createGateway(body as unknown as GatewayConfig);
+    promise
+      .then(() => {
+        toast(editing ? "Шлюз обновлён" : "Шлюз создан", "ok");
+        resetForm();
+        reload();
+      })
+      .catch(toastErr);
+  }
+
+  function test(id: string) {
+    testGateway(id)
+      .then((r) => {
+        if (r && r.ok) toast(gatewayTestText(id, r), "ok");
+        else toast(gatewayTestText(id, r), "err");
+      })
+      .catch(toastErr);
+  }
+
+  function remove(g: GatewayConfig) {
+    if (!window.confirm("Удалить шлюз «" + g.id + "»?")) return;
+    deleteGateway(g.id)
+      .then(() => {
+        toast("Шлюз удалён", "ok");
+        if (editing === g.id) resetForm();
+        reload();
+      })
+      .catch(toastErr);
+  }
+
+  return (
+    <Section title="Шлюзы">
+      <div className="editor-list">
+        {list.map((g) => {
+          const flags: string[] = [];
+          if (!g.enabled) flags.push("выключен");
+          if (g.paid) flags.push("платный");
+          if (g.external) flags.push("внешний");
+          return (
+            <div className="row-editor" key={g.id}>
+              <span className="block-title">{g.id}</span>
+              <span className="block-sub">
+                {(g.name || "") +
+                  " · " +
+                  (g.kind || "") +
+                  (g.api_key_masked ? " · ключ " + g.api_key_masked : "") +
+                  (flags.length ? " · " + flags.join(", ") : "")}
+              </span>
+              <div className="row-actions">
+                <button type="button" className="btn" onClick={() => startEdit(g)}>
+                  Изменить
+                </button>
+                <button type="button" className="btn" onClick={() => test(g.id)}>
+                  Проверить
+                </button>
+                <button type="button" className="btn btn-danger" onClick={() => remove(g)}>
+                  Удалить
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {loaded && list.length === 0 && <p className="empty">Нет данных</p>}
+      <details open>
+        <summary>{editing ? "Изменить шлюз" : "Новый шлюз"}</summary>
+        <form className="form-grid" onSubmit={onSubmit}>
+          <label>
+            Идентификатор
+            <input
+              required
+              pattern="[a-z0-9-]+"
+              value={form.id}
+              disabled={!!editing}
+              onChange={(ev) => set("id", ev.target.value)}
+            />
+          </label>
+          <label>
+            Название
+            <input required value={form.name} onChange={(ev) => set("name", ev.target.value)} />
+          </label>
+          <label>
+            Тип
+            <select value={form.kind} onChange={(ev) => set("kind", ev.target.value)}>
+              <option value="openai">openai</option>
+              <option value="rig">rig</option>
+            </select>
+          </label>
+          <label>
+            Базовый URL
+            <input
+              type="url"
+              placeholder="https://gateway-a.example.invalid/v1"
+              required
+              value={form.baseUrl}
+              onChange={(ev) => set("baseUrl", ev.target.value)}
+            />
+          </label>
+          <label>
+            Файл ключа
+            <input
+              placeholder="/etc/llm-hub/keys/gateway-a.key"
+              value={form.keyFile}
+              onChange={(ev) => set("keyFile", ev.target.value)}
+            />
+          </label>
+          <label>
+            Макс. запросов в работе
+            <input
+              type="number"
+              min="1"
+              placeholder="8"
+              value={form.maxInflight}
+              onChange={(ev) => set("maxInflight", ev.target.value)}
+            />
+          </label>
+          <label>
+            Вес
+            <input
+              type="number"
+              min="0"
+              placeholder="100"
+              value={form.weight}
+              onChange={(ev) => set("weight", ev.target.value)}
+            />
+          </label>
+          <label>
+            Таймаут, с
+            <input
+              type="number"
+              min="1"
+              step="0.1"
+              placeholder="120"
+              value={form.timeout}
+              onChange={(ev) => set("timeout", ev.target.value)}
+            />
+          </label>
+          <label>
+            Таймаут подключения, с
+            <input
+              type="number"
+              min="0.1"
+              step="0.1"
+              placeholder="5"
+              value={form.connectTimeout}
+              onChange={(ev) => set("connectTimeout", ev.target.value)}
+            />
+          </label>
+          <label>
+            Допустимые классы (через запятую)
+            <input
+              placeholder="scout, verify"
+              value={form.allowClasses}
+              onChange={(ev) => set("allowClasses", ev.target.value)}
+            />
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.paid}
+              onChange={(ev) => set("paid", ev.target.checked)}
+            />{" "}
+            Платный
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.external}
+              onChange={(ev) => set("external", ev.target.checked)}
+            />{" "}
+            Внешний
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.enabled}
+              onChange={(ev) => set("enabled", ev.target.checked)}
+            />{" "}
+            Включён
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.allowModelStart}
+              onChange={(ev) => set("allowModelStart", ev.target.checked)}
+            />{" "}
+            Разрешить запуск моделей
+          </label>
+          <div className="form-actions">
+            <button className="btn btn-primary" type="submit">
+              {editing ? "Сохранить шлюз" : "Создать шлюз"}
+            </button>
+            <button className="btn" type="button" onClick={resetForm}>
+              Очистить
+            </button>
+          </div>
+        </form>
+      </details>
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------- aliases
+
+const EMPTY_ALIAS = {
+  id: "",
+  strategy: "priority",
+  chain: "",
+  affinity: "auto",
+  ttlIdle: "",
+  ttlMax: "",
+  primary: "",
+};
+
+function AliasesSection() {
+  const [list, setList] = useState<AliasConfig[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [gateways, setGateways] = useState<string[]>([]);
+  const [form, setForm] = useState(EMPTY_ALIAS);
+
+  const reload = useCallback(() => {
+    getAliases()
+      .then((l) => {
+        setList(l ?? []);
+        setLoaded(true);
+      })
+      .catch((err) => {
+        if (!swallow401(err)) toastErr(err);
+      });
+    // the primary-gateway select of the form: the gateway list (vanilla)
+    getGateways()
+      .then((gws) => setGateways((gws ?? []).map((g) => g.id)))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  function onSubmit(ev: FormEvent) {
+    ev.preventDefault();
+    const chain = form.chain
+      .split("\n")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (!chain.length) {
+      toast("Цепочка пуста: укажите хотя бы одну модель «шлюз/модель»", "err");
+      return;
+    }
+    const body: Record<string, unknown> = {
+      id: form.id.trim(),
+      strategy: form.strategy,
+      chain,
+      session: {
+        affinity: form.affinity,
+        ttl_idle_s: numOrNull(form.ttlIdle) || 0,
+        ttl_max_s: numOrNull(form.ttlMax) || 0,
+      },
+    };
+    if (form.primary) body.primary_gateway = form.primary;
+    createAlias(body)
+      .then(() => {
+        toast("Псевдоним создан", "ok");
+        setForm(EMPTY_ALIAS);
+        reload();
+      })
+      .catch(toastErr);
+  }
+
+  function remove(a: AliasConfig) {
+    if (!window.confirm("Удалить псевдоним «" + a.id + "»?")) return;
+    deleteAlias(a.id)
+      .then(() => {
+        toast("Псевдоним удалён", "ok");
+        reload();
+      })
+      .catch(toastErr);
+  }
+
+  return (
+    <Section title="Псевдонимы и цепочки">
+      <div className="editor-list">
+        {list.map((a) => (
+          <div className="row-editor" key={a.id}>
+            <span className="block-title">{a.id}</span>
+            <span className="block-sub">
+              {a.strategy +
+                " · " +
+                (a.chain || []).join(" → ") +
+                (a.primary_gateway ? " · основной: " + a.primary_gateway : "")}
+            </span>
+            <div className="row-actions">
+              <button type="button" className="btn btn-danger" onClick={() => remove(a)}>
+                Удалить
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {loaded && list.length === 0 && <p className="empty">Нет данных</p>}
+      <details>
+        <summary>Новый псевдоним</summary>
+        <form className="form-grid" onSubmit={onSubmit}>
+          <label>
+            Идентификатор
+            <input
+              required
+              pattern="[a-z0-9-]+"
+              value={form.id}
+              onChange={(ev) => setForm({ ...form, id: ev.target.value })}
+            />
+          </label>
+          <label>
+            Стратегия
+            <select
+              value={form.strategy}
+              onChange={(ev) => setForm({ ...form, strategy: ev.target.value })}
+            >
+              <option value="priority">priority</option>
+              <option value="weighted">weighted</option>
+              <option value="fastest">fastest</option>
+            </select>
+          </label>
+          <label className="wide">
+            Цепочка (по одной модели «шлюз/модель» в строке)
+            <textarea
+              rows={3}
+              required
+              placeholder={"gateway-a/model-pro\ngateway-b/model-pro"}
+              value={form.chain}
+              onChange={(ev) => setForm({ ...form, chain: ev.target.value })}
+            />
+          </label>
+          <label>
+            Основной шлюз
+            <select
+              value={form.primary}
+              onChange={(ev) => setForm({ ...form, primary: ev.target.value })}
+            >
+              <option value="">— не задан —</option>
+              {gateways.map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Сессии
+            <select
+              value={form.affinity}
+              onChange={(ev) => setForm({ ...form, affinity: ev.target.value })}
+            >
+              <option value="auto">auto</option>
+              <option value="off">off</option>
+            </select>
+          </label>
+          <label>
+            TTL простоя, с
+            <input
+              type="number"
+              min="0"
+              placeholder="1800"
+              value={form.ttlIdle}
+              onChange={(ev) => setForm({ ...form, ttlIdle: ev.target.value })}
+            />
+          </label>
+          <label>
+            Макс. TTL, с
+            <input
+              type="number"
+              min="0"
+              placeholder="86400"
+              value={form.ttlMax}
+              onChange={(ev) => setForm({ ...form, ttlMax: ev.target.value })}
+            />
+          </label>
+          <div className="form-actions">
+            <button className="btn btn-primary" type="submit">
+              Создать псевдоним
+            </button>
+          </div>
+        </form>
+      </details>
+    </Section>
+  );
+}
+
+// ------------------------------------------------- health + resource limits
+
+type SettingsForm = Record<string, string>;
+
+const SETTINGS_FIELDS: Array<[key: string, path: string]> = [
+  ["st-probe-interval", "health.probe_interval_s"],
+  ["st-probe-max-tokens", "health.probe_max_tokens"],
+  ["st-probe-daily-cap", "health.probe_daily_token_cap"],
+  ["st-fail-threshold", "health.fail_threshold"],
+  ["st-recover-threshold", "health.recover_threshold"],
+  ["st-retry-statuses", "health.retry_statuses"],
+  ["st-models-refresh", "health.models_refresh_s"],
+  ["st-degraded-rate", "health.degraded_error_rate_pct"],
+  ["st-degraded-window", "health.degraded_window_s"],
+  ["lm-max-body", "limits.max_body_bytes"],
+  ["lm-read-header", "limits.read_header_timeout_s"],
+  ["lm-idle", "limits.idle_timeout_s"],
+  ["lm-stream-duration", "limits.stream_max_duration_s"],
+  ["lm-stream-bytes", "limits.stream_max_bytes"],
+  ["lm-sse-max", "limits.sse_clients_max"],
+  ["lm-throttle-attempts", "limits.auth_throttle.attempts_per_minute"],
+  ["lm-throttle-retry", "limits.auth_throttle.retry_after_s"],
+];
+
+function getPath(obj: unknown, path: string): unknown {
+  let cur: unknown = obj;
+  for (const part of path.split(".")) {
+    if (cur === null || typeof cur !== "object") return undefined;
+    cur = (cur as Record<string, unknown>)[part];
+  }
+  return cur;
+}
+
+function HealthSection() {
+  const [form, setForm] = useState<SettingsForm>({});
+  const [probesEnabled, setProbesEnabled] = useState(false);
+
+  useEffect(() => {
+    getSettings()
+      .then((s: SettingsResponse) => {
+        const next: SettingsForm = {};
+        for (const [key, path] of SETTINGS_FIELDS) {
+          const v = getPath(s, path);
+          next[key] =
+            v === undefined || v === null
+              ? ""
+              : Array.isArray(v)
+                ? v.join(", ")
+                : String(v);
+        }
+        setForm(next);
+        setProbesEnabled(!!s.health?.probes_enabled);
+      })
+      .catch((err) => {
+        if (!swallow401(err)) toastErr(err);
+      });
+  }, []);
+
+  function onSubmit(ev: FormEvent) {
+    ev.preventDefault();
+    const body = {
+      health: {
+        probes_enabled: probesEnabled,
+        probe_interval_s: numOrNull(form["st-probe-interval"]) || 0,
+        probe_max_tokens: numOrNull(form["st-probe-max-tokens"]) || 0,
+        probe_daily_token_cap: numOrNull(form["st-probe-daily-cap"]) || 0,
+        fail_threshold: numOrNull(form["st-fail-threshold"]) || 0,
+        recover_threshold: numOrNull(form["st-recover-threshold"]) || 0,
+        retry_statuses: csvToList(form["st-retry-statuses"])
+          .map(Number)
+          .filter((n) => Number.isFinite(n)),
+        models_refresh_s: numOrNull(form["st-models-refresh"]) || 0,
+        degraded_error_rate_pct: numOrNull(form["st-degraded-rate"]) || 0,
+        degraded_window_s: numOrNull(form["st-degraded-window"]) || 0,
+      },
+      limits: {
+        max_body_bytes: numOrNull(form["lm-max-body"]) || 0,
+        read_header_timeout_s: numOrNull(form["lm-read-header"]) || 0,
+        idle_timeout_s: numOrNull(form["lm-idle"]) || 0,
+        stream_max_duration_s: numOrNull(form["lm-stream-duration"]) || 0,
+        stream_max_bytes: numOrNull(form["lm-stream-bytes"]) || 0,
+        sse_clients_max: numOrNull(form["lm-sse-max"]) || 0,
+        auth_throttle: {
+          attempts_per_minute: numOrNull(form["lm-throttle-attempts"]) || 0,
+          retry_after_s: numOrNull(form["lm-throttle-retry"]) || 0,
+        },
+      },
+    };
+    putSettings(body)
+      .then(() => {
+        toast("Настройки сохранены", "ok");
+      })
+      .catch(toastErr);
+  }
+
+  const field = (key: string, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
+    <input
+      {...props}
+      value={form[key] ?? ""}
+      onChange={(ev) => setForm((f) => ({ ...f, [key]: ev.target.value }))}
+    />
+  );
+
+  return (
+    <Section title="Здоровье и ресурсы">
+      <form className="form-grid" onSubmit={onSubmit}>
+        <h3>Зонды</h3>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={probesEnabled}
+            onChange={(ev) => setProbesEnabled(ev.target.checked)}
+          />{" "}
+          Зонды включены
+        </label>
+        <label>
+          Интервал зонда, с
+          {field("st-probe-interval", { type: "number", min: "1", step: "0.1" })}
+        </label>
+        <label>
+          Макс. токенов зонда
+          {field("st-probe-max-tokens", { type: "number", min: "1" })}
+        </label>
+        <label>
+          Дневной лимит токенов зондов
+          {field("st-probe-daily-cap", { type: "number", min: "0" })}
+        </label>
+        <label>
+          Порог отказа
+          {field("st-fail-threshold", { type: "number", min: "1" })}
+        </label>
+        <label>
+          Порог восстановления
+          {field("st-recover-threshold", { type: "number", min: "1" })}
+        </label>
+        <label className="wide">
+          Статусы повтора (через запятую)
+          {field("st-retry-statuses", { placeholder: "429, 500, 502, 503, 504" })}
+        </label>
+        <label>
+          Обновление моделей, с
+          {field("st-models-refresh", { type: "number", min: "0", step: "0.1" })}
+        </label>
+        <label>
+          Порог деградации, %
+          {field("st-degraded-rate", { type: "number", min: "0", step: "0.1" })}
+        </label>
+        <label>
+          Окно деградации, с
+          {field("st-degraded-window", { type: "number", min: "1", step: "0.1" })}
+        </label>
+        <h3>Лимиты</h3>
+        <label>
+          Макс. размер тела, байт
+          {field("lm-max-body", { type: "number", min: "1" })}
+        </label>
+        <label>
+          Таймаут заголовков, с
+          {field("lm-read-header", { type: "number", min: "1", step: "0.1" })}
+        </label>
+        <label>
+          Таймаут простоя, с
+          {field("lm-idle", { type: "number", min: "1", step: "0.1" })}
+        </label>
+        <label>
+          Макс. длительность потока, с
+          {field("lm-stream-duration", { type: "number", min: "1" })}
+        </label>
+        <label>
+          Макс. размер потока, байт
+          {field("lm-stream-bytes", { type: "number", min: "1" })}
+        </label>
+        <label>
+          Макс. SSE-клиентов
+          {field("lm-sse-max", { type: "number", min: "1" })}
+        </label>
+        <label>
+          Попыток входа в минуту
+          {field("lm-throttle-attempts", { type: "number", min: "1" })}
+        </label>
+        <label>
+          Пауза после отказов, с
+          {field("lm-throttle-retry", { type: "number", min: "1" })}
+        </label>
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit">
+            Сохранить
+          </button>
+        </div>
+      </form>
+    </Section>
+  );
+}
+
+// ------------------------------------------------------------------ prices
+
+interface PriceRow {
+  model: string;
+  inPerM: string;
+  outPerM: string;
+  cachePerM: string;
+}
+
+function PricesSection() {
+  const [rows, setRows] = useState<PriceRow[]>([]);
+  const [loaded, setLoaded] = useState(false);
+
+  const reload = useCallback(() => {
+    getPrices()
+      .then((map: PricesMap) => {
+        const next = Object.keys(map ?? {}).map((model) => ({
+          model,
+          inPerM: map[model]?.in_per_m !== undefined ? String(map[model].in_per_m) : "",
+          outPerM: map[model]?.out_per_m !== undefined ? String(map[model].out_per_m) : "",
+          cachePerM: map[model]?.cache_per_m !== undefined ? String(map[model].cache_per_m) : "",
+        }));
+        setRows(next);
+        setLoaded(true);
+      })
+      .catch((err) => {
+        if (!swallow401(err)) toastErr(err);
+      });
+  }, []);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  function setRow(i: number, patch: Partial<PriceRow>) {
+    setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  }
+
+  function save() {
+    const map: PricesMap = {};
+    for (const r of rows) {
+      const model = r.model.trim();
+      if (!model) continue;
+      map[model] = {
+        in_per_m: Number(r.inPerM) || 0,
+        out_per_m: Number(r.outPerM) || 0,
+        cache_per_m: Number(r.cachePerM) || 0,
+      };
+    }
+    putPrices(map)
+      .then(() => {
+        toast("Цены сохранены", "ok");
+        reload();
+      })
+      .catch(toastErr);
+  }
+
+  return (
+    <Section title="Цены (USD за миллион токенов)">
+      <div className="editor-list">
+        {rows.map((r, i) => (
+          <div className="row-editor" key={i}>
+            <label>
+              Модель
+              <input
+                placeholder="шлюз/модель"
+                value={r.model}
+                onChange={(ev) => setRow(i, { model: ev.target.value })}
+              />
+            </label>
+            <label>
+              $/млн вх.
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={r.inPerM}
+                onChange={(ev) => setRow(i, { inPerM: ev.target.value })}
+              />
+            </label>
+            <label>
+              $/млн исх.
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={r.outPerM}
+                onChange={(ev) => setRow(i, { outPerM: ev.target.value })}
+              />
+            </label>
+            <label>
+              $/млн кэш
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={r.cachePerM}
+                onChange={(ev) => setRow(i, { cachePerM: ev.target.value })}
+              />
+            </label>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}
+              >
+                Убрать
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {loaded && rows.length === 0 && <p className="empty">Нет данных</p>}
+      <div className="form-actions">
+        <button
+          type="button"
+          className="btn"
+          onClick={() => setRows((rs) => [...rs, { model: "", inPerM: "", outPerM: "", cachePerM: "" }])}
+        >
+          Добавить строку
+        </button>
+        <button type="button" className="btn btn-primary" onClick={save}>
+          Сохранить цены
+        </button>
+      </div>
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------- sessions
+
+function SessionsSection() {
+  const [list, setList] = useState<SessionInfo[]>([]);
+  const [loaded, setLoaded] = useState(false);
+
+  const reload = useCallback(() => {
+    getSessions(600)
+      .then((l) => {
+        setList(l ?? []);
+        setLoaded(true);
+      })
+      .catch((err) => {
+        if (!swallow401(err)) toastErr(err);
+      });
+  }, []);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  function drop(s: SessionInfo) {
+    dropSession(s.key)
+      .then(() => {
+        toast("Сессия сброшена", "ok");
+        reload();
+      })
+      .catch(toastErr);
+  }
+
+  return (
+    <Section title="Сессии">
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Ключ</th>
+              <th>Псевдоним</th>
+              <th>Шлюз</th>
+              <th>Модель</th>
+              <th>Класс</th>
+              <th className="num">Запросы</th>
+              <th className="num">Токены</th>
+              <th>Последняя</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((s) => (
+              <tr key={s.key}>
+                <td>{s.key}</td>
+                <td>{s.alias || "—"}</td>
+                <td>{s.gateway || "—"}</td>
+                <td>{s.model || "—"}</td>
+                <td>{s.agent_class || "—"}</td>
+                <td className="num">{fmtInt(s.requests)}</td>
+                <td className="num">{fmtInt(s.tokens)}</td>
+                <td>{fmtTime(s.last_ts)}</td>
+                <td>
+                  <button type="button" className="btn btn-danger" onClick={() => drop(s)}>
+                    Сбросить
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {loaded && list.length === 0 && <p className="empty">Нет данных</p>}
+      <div className="form-actions">
+        <button type="button" className="btn" onClick={reload}>
+          Обновить
+        </button>
+      </div>
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------- routing
+
+interface PairRow {
+  key: string;
+  val: string;
+}
+
+function RoutingSection() {
+  const [resolvers, setResolvers] = useState<Array<{ name: string; enabled: boolean }>>([]);
+  const [aliasOptions, setAliasOptions] = useState<string[]>([]);
+  const [classDefaults, setClassDefaults] = useState<PairRow[]>([]);
+  const [agents, setAgents] = useState<PairRow[]>([]);
+  const [tokens, setTokens] = useState<RoutingToken[]>([]);
+  const [tokensLoaded, setTokensLoaded] = useState(false);
+  const [tokForm, setTokForm] = useState({ id: "", class: "", file: "" });
+
+  const reload = useCallback(() => {
+    getAliases()
+      .then((list) => {
+        setAliasOptions((list ?? []).map((a) => a.id));
+        return getRouting();
+      })
+      .then((routing: RoutingResponse) => {
+        setResolvers((routing.resolvers ?? []).map((name) => ({ name, enabled: true })));
+        const cd = routing.class_default_alias ?? {};
+        setClassDefaults(Object.keys(cd).map((key) => ({ key, val: cd[key] })));
+        const ar = routing.agent_registry ?? {};
+        setAgents(Object.keys(ar).map((key) => ({ key, val: ar[key] })));
+      })
+      .catch((err) => {
+        if (!swallow401(err)) toastErr(err);
+      });
+  }, []);
+
+  const reloadTokens = useCallback(() => {
+    listRoutingTokens()
+      .then((l) => {
+        setTokens(l ?? []);
+        setTokensLoaded(true);
+      })
+      .catch((err) => {
+        if (!swallow401(err)) toastErr(err);
+      });
+  }, []);
+
+  useEffect(() => {
+    reload();
+    reloadTokens();
+  }, [reload, reloadTokens]);
+
+  function move(i: number, dir: -1 | 1) {
+    setResolvers((rs) => {
+      const j = i + dir;
+      if (j < 0 || j >= rs.length) return rs;
+      const next = [...rs];
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
+    });
+  }
+
+  function save() {
+    const enabledResolvers = resolvers.filter((r) => r.enabled).map((r) => r.name);
+    const classDefault: Record<string, string> = {};
+    for (const r of classDefaults) {
+      const k = r.key.trim();
+      if (k && r.val) classDefault[k] = r.val;
+    }
+    const agentRegistry: Record<string, string> = {};
+    for (const r of agents) {
+      const k = r.key.trim();
+      if (k && r.val) agentRegistry[k] = r.val;
+    }
+    putRouting({ resolvers: enabledResolvers, class_default_alias: classDefault, agent_registry: agentRegistry })
+      .then(() => {
+        toast("Маршрутизация сохранена", "ok");
+      })
+      .catch(toastErr);
+  }
+
+  function createToken(ev: FormEvent) {
+    ev.preventDefault();
+    createRoutingToken({
+      id: tokForm.id.trim(),
+      class: tokForm.class.trim(),
+      token_file: tokForm.file.trim(),
+    })
+      .then(() => {
+        toast("Токен создан", "ok");
+        setTokForm({ id: "", class: "", file: "" });
+        reloadTokens();
+      })
+      .catch(toastErr);
+  }
+
+  function removeToken(t: RoutingToken) {
+    if (!window.confirm("Удалить токен «" + t.id + "»?")) return;
+    deleteRoutingToken(t.id)
+      .then(() => {
+        toast("Токен удалён", "ok");
+        reloadTokens();
+      })
+      .catch(toastErr);
+  }
+
+  const aliasSelect = (value: string, onChange: (v: string) => void) => (
+    <select value={value} onChange={(ev) => onChange(ev.target.value)} className="rt-val">
+      <option value="">— не задан —</option>
+      {aliasOptions.map((a) => (
+        <option key={a} value={a}>
+          {a}
+        </option>
+      ))}
+    </select>
+  );
+
+  const pairRows = (
+    rows: PairRow[],
+    setRows: (rs: PairRow[]) => void,
+  ) =>
+    rows.map((r, i) => (
+      <div className="row-editor" key={i}>
+        <input
+          className="rt-key"
+          value={r.key}
+          onChange={(ev) => setRows(rows.map((x, j) => (j === i ? { ...x, key: ev.target.value } : x)))}
+        />
+        {aliasSelect(r.val, (v) =>
+          setRows(rows.map((x, j) => (j === i ? { ...x, val: v } : x))),
+        )}
+        <div className="row-actions">
+          <button
+            type="button"
+            className="btn btn-danger"
+            onClick={() => setRows(rows.filter((_, j) => j !== i))}
+          >
+            Убрать
+          </button>
+        </div>
+      </div>
+    ));
+
+  return (
+    <Section title="Маршрутизация агентов">
+      <h3>Разрешители (порядок и включённость)</h3>
+      <div className="editor-list">
+        {resolvers.map((r, i) => (
+          <div className="row-editor" key={r.name}>
+            <span className="block-title">{r.name}</span>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={r.enabled}
+                onChange={(ev) =>
+                  setResolvers((rs) =>
+                    rs.map((x, j) => (j === i ? { ...x, enabled: ev.target.checked } : x)),
+                  )
+                }
+              />{" "}
+              включён
+            </label>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={i === 0}
+                onClick={() => move(i, -1)}
+                aria-label="выше"
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={i === resolvers.length - 1}
+                onClick={() => move(i, 1)}
+                aria-label="ниже"
+              >
+                ↓
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <h3>Класс → псевдоним</h3>
+      <div className="editor-list">{pairRows(classDefaults, setClassDefaults)}</div>
+      <h3>Агент → псевдоним</h3>
+      <div className="editor-list">{pairRows(agents, setAgents)}</div>
+      <div className="form-actions">
+        <button
+          type="button"
+          className="btn"
+          onClick={() => setClassDefaults((rs) => [...rs, { key: "", val: "" }])}
+        >
+          Добавить класс
+        </button>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => setAgents((rs) => [...rs, { key: "", val: "" }])}
+        >
+          Добавить агента
+        </button>
+        <button type="button" className="btn btn-primary" onClick={save}>
+          Сохранить маршрутизацию
+        </button>
+      </div>
+      <h3>Токены классов</h3>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Идентификатор</th>
+              <th>Класс</th>
+              <th>Токен</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {tokens.map((t) => (
+              <tr key={t.id}>
+                <td>{t.id}</td>
+                <td>{t.class}</td>
+                <td>{t.token_masked || "…"}</td>
+                <td>
+                  <button type="button" className="btn btn-danger" onClick={() => removeToken(t)}>
+                    Удалить
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {tokensLoaded && tokens.length === 0 && <p className="empty">Нет данных</p>}
+      <form className="form-grid" onSubmit={createToken}>
+        <label>
+          Идентификатор
+          <input
+            required
+            pattern="[a-z0-9-]+"
+            value={tokForm.id}
+            onChange={(ev) => setTokForm({ ...tokForm, id: ev.target.value })}
+          />
+        </label>
+        <label>
+          Класс
+          <input
+            required
+            value={tokForm.class}
+            onChange={(ev) => setTokForm({ ...tokForm, class: ev.target.value })}
+          />
+        </label>
+        <label>
+          Файл токена
+          <input
+            required
+            placeholder="/etc/llm-hub/keys/verify.token"
+            value={tokForm.file}
+            onChange={(ev) => setTokForm({ ...tokForm, file: ev.target.value })}
+          />
+        </label>
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit">
+            Создать токен
+          </button>
+        </div>
+      </form>
+    </Section>
+  );
+}
+
+// ------------------------------------------------------------------ policy
+
+interface BudgetRow {
+  scope: string;
+  daily: string;
+  monthly: string;
+}
+
+interface AllowRow {
+  gw: string;
+  classes: string;
+}
+
+function PolicySection() {
+  const [gatewayIds, setGatewayIds] = useState<string[]>([]);
+  const [external, setExternal] = useState(false);
+  const [onExhausted, setOnExhausted] = useState("fallback");
+  const [budgets, setBudgets] = useState<BudgetRow[]>([]);
+  const [allowRows, setAllowRows] = useState<AllowRow[]>([]);
+
+  useEffect(() => {
+    getGateways()
+      .then((gws) => {
+        setGatewayIds((gws ?? []).map((g) => g.id));
+        return getPolicy();
+      })
+      .then((policy: PolicyResponse) => {
+        setExternal(!!policy.external_enabled);
+        setOnExhausted(policy.on_exhausted || "fallback");
+        setBudgets(
+          (policy.budgets ?? []).map((b) => ({
+            scope: b.scope,
+            daily: b.daily_tokens !== undefined ? String(b.daily_tokens) : "",
+            monthly: b.monthly_cost_usd !== undefined ? String(b.monthly_cost_usd) : "",
+          })),
+        );
+        const ac = policy.allow_classes ?? {};
+        setAllowRows(Object.keys(ac).map((gw) => ({ gw, classes: (ac[gw] || []).join(", ") })));
+      })
+      .catch((err) => {
+        if (!swallow401(err)) toastErr(err);
+      });
+  }, []);
+
+  function save() {
+    const budgetList = budgets
+      .filter((b) => b.scope)
+      .map((b) => {
+        const daily = Number(b.daily);
+        const monthly = Number(b.monthly);
+        return {
+          scope: b.scope,
+          daily_tokens: Number.isFinite(daily) ? daily : 0,
+          monthly_cost_usd: Number.isFinite(monthly) ? monthly : 0,
+        };
+      });
+    const allowClasses: Record<string, string[]> = {};
+    for (const r of allowRows) {
+      if (!r.gw) continue;
+      allowClasses[r.gw] = csvToList(r.classes);
+    }
+    putPolicy({
+      external_enabled: external,
+      on_exhausted: onExhausted,
+      budgets: budgetList,
+      allow_classes: allowClasses,
+    })
+      .then(() => {
+        toast("Политика сохранена", "ok");
+      })
+      .catch(toastErr);
+  }
+
+  const gatewaySelect = (value: string, onChange: (v: string) => void) => (
+    <select value={value} onChange={(ev) => onChange(ev.target.value)}>
+      {gatewayIds.map((id) => (
+        <option key={id} value={id}>
+          {id}
+        </option>
+      ))}
+    </select>
+  );
+
+  return (
+    <Section title="Политика">
+      <form className="form-grid" onSubmit={(ev) => ev.preventDefault()}>
+        <label className="check">
+          <input type="checkbox" checked={external} onChange={(ev) => setExternal(ev.target.checked)} />{" "}
+          Внешние шлюзы разрешены
+        </label>
+        <label>
+          При исчерпании бюджета
+          <select value={onExhausted} onChange={(ev) => setOnExhausted(ev.target.value)}>
+            <option value="fallback">fallback</option>
+            <option value="reject">reject</option>
+          </select>
+        </label>
+      </form>
+      <h3>Бюджеты</h3>
+      <div className="editor-list">
+        {budgets.map((b, i) => (
+          <div className="row-editor" key={i}>
+            {gatewaySelect(b.scope, (v) =>
+              setBudgets((rs) => rs.map((x, j) => (j === i ? { ...x, scope: v } : x))),
+            )}
+            <label>
+              токенов/день
+              <input
+                type="number"
+                min="0"
+                value={b.daily}
+                onChange={(ev) =>
+                  setBudgets((rs) => rs.map((x, j) => (j === i ? { ...x, daily: ev.target.value } : x)))
+                }
+              />
+            </label>
+            <label>
+              $/месяц
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={b.monthly}
+                onChange={(ev) =>
+                  setBudgets((rs) => rs.map((x, j) => (j === i ? { ...x, monthly: ev.target.value } : x)))
+                }
+              />
+            </label>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => setBudgets((rs) => rs.filter((_, j) => j !== i))}
+              >
+                Убрать
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <h3>Допустимые классы по шлюзам</h3>
+      <div className="editor-list">
+        {allowRows.map((r, i) => (
+          <div className="row-editor" key={i}>
+            {gatewaySelect(r.gw, (v) =>
+              setAllowRows((rs) => rs.map((x, j) => (j === i ? { ...x, gw: v } : x))),
+            )}
+            <label>
+              классы (через запятую)
+              <input
+                value={r.classes}
+                onChange={(ev) =>
+                  setAllowRows((rs) => rs.map((x, j) => (j === i ? { ...x, classes: ev.target.value } : x)))
+                }
+              />
+            </label>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => setAllowRows((rs) => rs.filter((_, j) => j !== i))}
+              >
+                Убрать
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="form-actions">
+        <button
+          type="button"
+          className="btn"
+          onClick={() =>
+            setBudgets((rs) => [...rs, { scope: gatewayIds[0] || "", daily: "", monthly: "" }])
+          }
+        >
+          Добавить бюджет
+        </button>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => setAllowRows((rs) => [...rs, { gw: gatewayIds[0] || "", classes: "" }])}
+        >
+          Добавить шлюз
+        </button>
+        <button type="button" className="btn btn-primary" onClick={save}>
+          Сохранить политику
+        </button>
+      </div>
+    </Section>
+  );
+}
+
+// -------------------------------------------------------------- toolpolicy
+
+interface RuleRow {
+  scope: string;
+  tools: string;
+  action: string;
+}
+
+function ToolPolicySection() {
+  const [mode, setMode] = useState("off");
+  const [onBlocked, setOnBlocked] = useState("abort");
+  const [unknownTool, setUnknownTool] = useState("deny");
+  const [limits, setLimits] = useState({ perRequest: "", perSessionHour: "", repeatStreak: "" });
+  const [rules, setRules] = useState<RuleRow[]>([]);
+  const [rulesLoaded, setRulesLoaded] = useState(false);
+
+  useEffect(() => {
+    getToolPolicy()
+      .then((tp: ToolPolicy) => {
+        tp = tp ?? ({} as ToolPolicy);
+        setMode(tp.mode || "off");
+        setOnBlocked(tp.on_blocked || "abort");
+        setUnknownTool(tp.unknown_tool || "deny");
+        setLimits({
+          perRequest: tp.limits?.per_request !== undefined ? String(tp.limits.per_request) : "",
+          perSessionHour: tp.limits?.per_session_hour !== undefined ? String(tp.limits.per_session_hour) : "",
+          repeatStreak: tp.limits?.repeat_streak !== undefined ? String(tp.limits.repeat_streak) : "",
+        });
+        setRules((tp.rules ?? []).map((r) => ({ scope: r.scope, tools: (r.tools || []).join(", "), action: r.action })));
+        setRulesLoaded(true);
+      })
+      .catch((err) => {
+        if (!swallow401(err)) toastErr(err);
+      });
+  }, []);
+
+  function save() {
+    const ruleList = rules
+      .map((r) => ({ scope: r.scope.trim(), tools: csvToList(r.tools), action: r.action }))
+      .filter((r) => r.scope && r.tools.length > 0);
+    putToolPolicy({
+      mode,
+      on_blocked: onBlocked,
+      unknown_tool: unknownTool,
+      limits: {
+        per_request: numOrNull(limits.perRequest) || 0,
+        per_session_hour: numOrNull(limits.perSessionHour) || 0,
+        repeat_streak: numOrNull(limits.repeatStreak) || 0,
+      },
+      rules: ruleList,
+    })
+      .then(() => {
+        toast("Правила сохранены", "ok");
+      })
+      .catch(toastErr);
+  }
+
+  return (
+    <Section title="Правила вызова инструментов">
+      <form className="form-grid" onSubmit={(ev) => ev.preventDefault()}>
+        <label>
+          Режим
+          <select value={mode} onChange={(ev) => setMode(ev.target.value)}>
+            <option value="off">off</option>
+            <option value="observe">observe</option>
+            <option value="enforce">enforce</option>
+          </select>
+        </label>
+        <label>
+          При блокировке
+          <select value={onBlocked} onChange={(ev) => setOnBlocked(ev.target.value)}>
+            <option value="abort">abort</option>
+            <option value="finish">finish</option>
+            <option value="strip">strip</option>
+          </select>
+        </label>
+        <label>
+          Неизвестный инструмент
+          <select value={unknownTool} onChange={(ev) => setUnknownTool(ev.target.value)}>
+            <option value="deny">deny</option>
+            <option value="allow">allow</option>
+          </select>
+        </label>
+        <label>
+          Лимит на запрос
+          <input
+            type="number"
+            min="0"
+            placeholder="50"
+            value={limits.perRequest}
+            onChange={(ev) => setLimits({ ...limits, perRequest: ev.target.value })}
+          />
+        </label>
+        <label>
+          Лимит на сессию, в час
+          <input
+            type="number"
+            min="0"
+            placeholder="500"
+            value={limits.perSessionHour}
+            onChange={(ev) => setLimits({ ...limits, perSessionHour: ev.target.value })}
+          />
+        </label>
+        <label>
+          Повтор подряд
+          <input
+            type="number"
+            min="0"
+            placeholder="5"
+            value={limits.repeatStreak}
+            onChange={(ev) => setLimits({ ...limits, repeatStreak: ev.target.value })}
+          />
+        </label>
+      </form>
+      <h3>Правила</h3>
+      <div className="editor-list">
+        {rules.map((r, i) => (
+          <div className="row-editor" key={i}>
+            <label>
+              область
+              <input
+                placeholder="* или класс:scout"
+                value={r.scope}
+                onChange={(ev) => setRules((rs) => rs.map((x, j) => (j === i ? { ...x, scope: ev.target.value } : x)))}
+              />
+            </label>
+            <label className="wide">
+              инструменты (через запятую, шаблоны *)
+              <input
+                value={r.tools}
+                onChange={(ev) => setRules((rs) => rs.map((x, j) => (j === i ? { ...x, tools: ev.target.value } : x)))}
+              />
+            </label>
+            <label>
+              действие
+              <select
+                value={r.action}
+                onChange={(ev) => setRules((rs) => rs.map((x, j) => (j === i ? { ...x, action: ev.target.value } : x)))}
+              >
+                {["allow", "deny", "filter_request"].map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => setRules((rs) => rs.filter((_, j) => j !== i))}
+              >
+                Убрать
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {rulesLoaded && rules.length === 0 && <p className="empty">Нет данных</p>}
+      <div className="form-actions">
+        <button
+          type="button"
+          className="btn"
+          onClick={() => setRules((rs) => [...rs, { scope: "", tools: "", action: "deny" }])}
+        >
+          Добавить правило
+        </button>
+        <button type="button" className="btn btn-primary" onClick={save}>
+          Сохранить правила
+        </button>
+      </div>
+    </Section>
+  );
+}
+
+// ------------------------------------------------------------------ remote
+
+function RemoteSection() {
+  const [relay, setRelay] = useState<string | null>(null);
+  const [relayPayload, setRelayPayload] = useState<QrRelayPayload | null>(null);
+  const [qrError, setQrError] = useState<string | null>(null);
+
+  const loadStatus = useCallback(() => {
+    getRelayStatus()
+      .then((r: RelayStatusInfo) => setRelay(relayStatusLine(r)))
+      .catch((err) => {
+        setRelay(
+          "ретранслятор: " +
+            (err instanceof ApiError && err.code === "not_found" ? "не настроен" : "нет данных"),
+        );
+      });
+  }, []);
+
+  const loadQr = useCallback(() => {
+    setQrError(null);
+    getQrRelay()
+      .then((p: QrRelayPayload) => setRelayPayload(p))
+      .catch((err) => setQrError(qrErrorText(err)));
+  }, []);
+
+  useEffect(() => {
+    loadStatus();
+    loadQr();
+  }, [loadStatus, loadQr]);
+
+  return (
+    <Section title="Удалённый доступ">
+      <div className="status-line">{relay ?? "…"}</div>
+      <div className="qr-row">
+        <div className="qr-box">
+          {qrError ? (
+            <p className="error">{qrError}</p>
+          ) : (
+            <QrImage payload={relayPayload} alt="QR-код удалённого доступа" />
+          )}
+          <p className="muted">QR для подключения монитора через ретранслятор.</p>
+        </div>
+        <div className="rotate-notes">
+          <h3>Смена общего токена</h3>
+          <ol>
+            <li>
+              Сгенерируйте новый токен и запишите его в файл монитора хаба
+              (<code>monitor_token_file</code>) — это хранилище общего токена.
+            </li>
+            <li>
+              Замените тот же токен в конфигурации ретранслятора (внешняя
+              инфраструктура, вне этого репозитория) и перезапустите
+              ретранслятор по его процедуре.
+            </li>
+            <li>
+              Перезапустите хаб (<code>systemctl restart llm-hub</code>).
+            </li>
+            <li>
+              Проверьте состояние туннеля: статус ниже должен показать
+              «подключено»; переподключите приложение-монитор по новому QR.
+            </li>
+          </ol>
+          <p className="muted">
+            Токен ретранслятора и токен монитора — одно значение: замена в двух
+            местах меняет оба плеча сразу.
+          </p>
+        </div>
+      </div>
+      <div className="form-actions">
+        <button
+          type="button"
+          className="btn"
+          onClick={() => {
+            loadStatus();
+            loadQr();
+          }}
+        >
+          Обновить
+        </button>
+      </div>
+    </Section>
+  );
+}
+
+function LanQrSection() {
+  const [payload, setPayload] = useState<QrLanPayload | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    setError(null);
+    getQrLan()
+      .then((p: QrLanPayload) => setPayload(p))
+      .catch((err) => setError(qrErrorText(err)));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  return (
+    <Section title="QR для локальной сети">
+      <div className="qr-row">
+        <div className="qr-box">
+          {error ? (
+            <p className="error">{error}</p>
+          ) : (
+            <QrImage payload={payload} alt="QR-код локального подключения" />
+          )}
+          <p className="muted">
+            QR для приложения-монитора (прямой профиль, адрес из заголовка
+            браузера).
+          </p>
+        </div>
+      </div>
+      <div className="form-actions">
+        <button type="button" className="btn" onClick={load}>
+          Обновить
+        </button>
+      </div>
+    </Section>
+  );
+}

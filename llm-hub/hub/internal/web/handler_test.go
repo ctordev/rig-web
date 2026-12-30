@@ -1,16 +1,22 @@
-// handler_test.go — the batch-3B web handler tests (§17.10 step 9):
-// the MIME table, the CSP and no-cache headers on every page, the "/"
-// landing route, the five pages, the 404 page, the method gate and HEAD
-// support. Fake values only; the handler serves static embedded assets,
-// so every request completes synchronously (no streaming, no hang).
+// handler_test.go — the web handler tests (§17.10 step 9, owner decision
+// Q38/Q40 — the SPA rewrite): the index document on the SPA routes, the
+// legacy .html 301 redirects, the CSP and no-cache headers on every
+// HTML document, the immutable cache on the hashed build assets, the
+// no-cache stable public files, the 404 page (including traversal
+// attempts), the method gate and HEAD support. Fake values only; the
+// handler serves static embedded assets, so every request completes
+// synchronously (no streaming, no hang).
 
 package web
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	webassets "llm-hub/web"
 )
 
 // interface guard: UI carries the api.WebPages method set (the
@@ -29,8 +35,38 @@ func do(t *testing.T, method, target string) *httptest.ResponseRecorder {
 	return rec
 }
 
-// TestServesIndexAtRoot pins the "/" route: the landing page, served as
-// an HTML document with the §12 headers.
+// findBuiltAssets walks the embedded filesystem and returns the hashed
+// build assets (one .js and one .css under dist/assets/) plus the two
+// stable public files. The names carry content hashes, so the test
+// discovers them instead of pinning them.
+func findBuiltAssets(t *testing.T) (js, css string) {
+	t.Helper()
+	err := fs.WalkDir(webassets.Assets, "dist", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasPrefix(p, "dist/assets/") {
+			return nil
+		}
+		switch {
+		case strings.HasSuffix(p, ".js") && js == "":
+			js = strings.TrimPrefix(p, "dist")
+		case strings.HasSuffix(p, ".css") && css == "":
+			css = strings.TrimPrefix(p, "dist")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk the embedded dist: %v", err)
+	}
+	if js == "" || css == "" {
+		t.Fatalf("dist/assets carries no hashed js/css (js=%q css=%q) — run make dev/web-build", js, css)
+	}
+	return js, css
+}
+
+// TestServesIndexAtRoot pins the "/" route: the SPA index document,
+// served as HTML with the §12 headers and wired to the built bundle.
 func TestServesIndexAtRoot(t *testing.T) {
 	rec := do(t, http.MethodGet, "/")
 	if rec.Code != http.StatusOK {
@@ -43,22 +79,20 @@ func TestServesIndexAtRoot(t *testing.T) {
 	if rec.Body.Len() == 0 {
 		t.Fatal("GET / body is empty (the asset pipeline did not embed)")
 	}
-	if !strings.Contains(body, "<!DOCTYPE html>") || !strings.Contains(body, `data-page="index"`) {
-		t.Fatalf("GET / body is not the landing page: %.120q", body)
+	if !strings.Contains(body, "<!DOCTYPE html>") || !strings.Contains(body, `id="root"`) {
+		t.Fatalf("GET / body is not the SPA index document: %.120q", body)
+	}
+	// the document references the built bundle and the pre-paint script
+	if !strings.Contains(body, `src="/assets/`) || !strings.Contains(body, `src="/prepaint.js"`) {
+		t.Fatalf("GET / does not reference the built assets: %.200q", body)
 	}
 }
 
-// TestServesFivePages checks each page route answers its own document
-// (the data-page marker proves the right file was served, not a catch).
-func TestServesFivePages(t *testing.T) {
-	pages := map[string]string{
-		"/login.html":     "login",
-		"/dashboard.html": "dashboard",
-		"/settings.html":  "settings",
-		"/stats.html":     "stats",
-		"/state.html":     "state",
-	}
-	for path, marker := range pages {
+// TestSPARoutesServeIndex checks every SPA route answers with the index
+// document (the in-app router resolves the route from there).
+func TestSPARoutesServeIndex(t *testing.T) {
+	paths := []string{"/login", "/dashboard", "/state", "/stats", "/settings", "/index.html"}
+	for _, path := range paths {
 		rec := do(t, http.MethodGet, path)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s = %d, want 200", path, rec.Code)
@@ -66,16 +100,43 @@ func TestServesFivePages(t *testing.T) {
 		if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
 			t.Fatalf("GET %s Content-Type = %q", path, ct)
 		}
-		if body := rec.Body.String(); !strings.Contains(body, `data-page="`+marker+`"`) {
-			t.Fatalf("GET %s body lacks the %q marker: %.120q", path, marker, body)
+		body := rec.Body.String()
+		if !strings.Contains(body, "<!DOCTYPE html>") || !strings.Contains(body, `id="root"`) {
+			t.Fatalf("GET %s body is not the SPA index document: %.120q", path, body)
 		}
 	}
 }
 
-// TestCSPAndNoCacheOnEveryPage checks the §12 security headers on every
+// TestLegacyHTMLRedirects pins the owner decision Q40 redirect map: the
+// five pre-rewrite .html URLs answer 301 with the SPA route, and the
+// target itself serves the document.
+func TestLegacyHTMLRedirects(t *testing.T) {
+	want := map[string]string{
+		"/login.html":     "/login",
+		"/dashboard.html": "/dashboard",
+		"/state.html":     "/state",
+		"/stats.html":     "/stats",
+		"/settings.html":  "/settings",
+	}
+	for from, to := range want {
+		rec := do(t, http.MethodGet, from)
+		if rec.Code != http.StatusMovedPermanently {
+			t.Fatalf("GET %s = %d, want 301", from, rec.Code)
+		}
+		if loc := rec.Header().Get("Location"); loc != to {
+			t.Fatalf("GET %s Location = %q, want %q", from, loc, to)
+		}
+		// the redirect target is a live SPA route
+		if rec := do(t, http.MethodGet, to); rec.Code != http.StatusOK {
+			t.Fatalf("GET %s (redirect target) = %d, want 200", to, rec.Code)
+		}
+	}
+}
+
+// TestCSPAndNoCacheOnDocuments checks the §12 security headers on every
 // HTML document: the exact CSP and no-cache.
-func TestCSPAndNoCacheOnEveryPage(t *testing.T) {
-	paths := []string{"/", "/login.html", "/dashboard.html", "/settings.html", "/stats.html", "/state.html"}
+func TestCSPAndNoCacheOnDocuments(t *testing.T) {
+	paths := []string{"/", "/login", "/dashboard", "/state", "/stats", "/settings", "/nope"}
 	for _, p := range paths {
 		rec := do(t, http.MethodGet, p)
 		if csp := rec.Header().Get("Content-Security-Policy"); csp != cspHeader {
@@ -87,17 +148,39 @@ func TestCSPAndNoCacheOnEveryPage(t *testing.T) {
 	}
 }
 
-// TestServesAssetsWithMIME checks the explicit MIME table and that the
-// document-only headers stay off the assets.
-func TestServesAssetsWithMIME(t *testing.T) {
-	assets := map[string]string{
-		"/css/style.css": "text/css; charset=utf-8",
-		"/js/app.js":     "text/javascript; charset=utf-8",
-		"/js/charts.js":  "text/javascript; charset=utf-8",
-		"/js/qr.js":      "text/javascript; charset=utf-8",
-		"/js/sse.js":     "text/javascript; charset=utf-8",
+// TestServesBuiltAssetsWithCachePolicy checks the built asset serving:
+// the hashed /assets/* files carry the explicit MIME types and the
+// immutable cache; the stable public files revalidate; the document-only
+// headers stay off the assets.
+func TestServesBuiltAssetsWithCachePolicy(t *testing.T) {
+	js, css := findBuiltAssets(t)
+	for _, path := range []string{js, css} {
+		rec := do(t, http.MethodGet, path)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", path, rec.Code)
+		}
+		if rec.Body.Len() == 0 {
+			t.Fatalf("GET %s body is empty (asset not embedded)", path)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
+			t.Fatalf("GET %s Cache-Control = %q, want the immutable policy", path, cc)
+		}
+		if csp := rec.Header().Get("Content-Security-Policy"); csp != "" {
+			t.Fatalf("GET %s carries CSP %q, want none on assets", path, csp)
+		}
 	}
-	for path, wantCT := range assets {
+	if ct := do(t, http.MethodGet, js).Header().Get("Content-Type"); ct != "text/javascript; charset=utf-8" {
+		t.Fatalf("GET %s Content-Type = %q", js, ct)
+	}
+	if ct := do(t, http.MethodGet, css).Header().Get("Content-Type"); ct != "text/css; charset=utf-8" {
+		t.Fatalf("GET %s Content-Type = %q", css, ct)
+	}
+
+	// the stable public files: served, but revalidated every time
+	for path, wantCT := range map[string]string{
+		"/prepaint.js": "text/javascript; charset=utf-8",
+		"/404.css":     "text/css; charset=utf-8",
+	} {
 		rec := do(t, http.MethodGet, path)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s = %d, want 200", path, rec.Code)
@@ -105,22 +188,20 @@ func TestServesAssetsWithMIME(t *testing.T) {
 		if ct := rec.Header().Get("Content-Type"); ct != wantCT {
 			t.Fatalf("GET %s Content-Type = %q, want %q", path, ct, wantCT)
 		}
-		if rec.Body.Len() == 0 {
-			t.Fatalf("GET %s body is empty (asset not embedded)", path)
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Fatalf("GET %s Cache-Control = %q, want no-cache", path, cc)
 		}
 		if csp := rec.Header().Get("Content-Security-Policy"); csp != "" {
 			t.Fatalf("GET %s carries CSP %q, want none on assets", path, csp)
 		}
-		if cc := rec.Header().Get("Cache-Control"); cc != "" {
-			t.Fatalf("GET %s carries Cache-Control %q, want none on assets", path, cc)
-		}
 	}
 }
 
-// TestNotFoundPage checks the inline 404 document for unknown paths and
-// unknown assets.
+// TestNotFoundPage checks the inline 404 document for unknown paths,
+// unknown assets and traversal attempts (path.Clean collapses the ".."
+// segments; the embedded FS cannot serve anything outside dist/ anyway).
 func TestNotFoundPage(t *testing.T) {
-	paths := []string{"/nope", "/css/nope.css", "/js/nope.js", "/dashboard.html/extra"}
+	paths := []string{"/nope", "/assets/nope-abc123.js", "/css/style.css", "/js/app.js", "/dashboard.html/extra", "/../go.mod", "/../../etc/passwd"}
 	for _, p := range paths {
 		rec := do(t, http.MethodGet, p)
 		if rec.Code != http.StatusNotFound {
@@ -147,7 +228,7 @@ func TestNotFoundPage(t *testing.T) {
 // 405 with the Allow header, whatever the path.
 func TestMethodNotAllowed(t *testing.T) {
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
-		for _, path := range []string{"/", "/dashboard.html", "/js/app.js"} {
+		for _, path := range []string{"/", "/dashboard", "/dashboard.html", "/prepaint.js"} {
 			rec := do(t, method, path)
 			if rec.Code != http.StatusMethodNotAllowed {
 				t.Fatalf("%s %s = %d, want 405", method, path, rec.Code)
@@ -160,7 +241,7 @@ func TestMethodNotAllowed(t *testing.T) {
 }
 
 // TestHeadServesHeadersOnly checks HEAD answers with the headers and no
-// body, on both an existing and a missing path.
+// body, on a document, a redirect and a missing path.
 func TestHeadServesHeadersOnly(t *testing.T) {
 	rec := do(t, http.MethodHead, "/")
 	if rec.Code != http.StatusOK {
@@ -176,23 +257,19 @@ func TestHeadServesHeadersOnly(t *testing.T) {
 		t.Fatalf("HEAD / body = %.80q, want empty", rec.Body.String())
 	}
 
+	recRedir := do(t, http.MethodHead, "/dashboard.html")
+	if recRedir.Code != http.StatusMovedPermanently {
+		t.Fatalf("HEAD /dashboard.html = %d, want 301", recRedir.Code)
+	}
+	if loc := recRedir.Header().Get("Location"); loc != "/dashboard" {
+		t.Fatalf("HEAD /dashboard.html Location = %q, want /dashboard", loc)
+	}
+
 	rec404 := do(t, http.MethodHead, "/nope")
 	if rec404.Code != http.StatusNotFound {
 		t.Fatalf("HEAD /nope = %d, want 404", rec404.Code)
 	}
 	if rec404.Body.Len() != 0 {
 		t.Fatalf("HEAD /nope body = %.80q, want empty", rec404.Body.String())
-	}
-}
-
-// TestPathTraversalIsRefused checks that ".." segments cannot escape the
-// asset subtree (path.Clean collapses them; the embedded FS cannot serve
-// anything outside assets/ regardless).
-func TestPathTraversalIsRefused(t *testing.T) {
-	for _, p := range []string{"/../go.mod", "/css/../../handler.go", "/../../etc/passwd"} {
-		rec := do(t, http.MethodGet, p)
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("GET %s = %d, want 404 (traversal refused)", p, rec.Code)
-		}
 	}
 }

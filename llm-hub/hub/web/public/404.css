@@ -1,0 +1,82 @@
+/* 404.css — the self-contained stylesheet of the server-side 404 document
+   (internal/web/handler.go notFoundPage). It is a STABLE public file: Vite
+   copies public/ into dist/ verbatim, so the reference survives every
+   rebuild hash. Self-contained on purpose — the 404 must render even if
+   the app bundle fails to load; the theme comes from prepaint.js setting
+   data-theme on <html> before this applies. */
+
+:root {
+  --bg: #0e1113;
+  --card: #161a1d;
+  --border: #2a3036;
+  --text: #eef1f3;
+  --text-faint: #8e979f;
+  --accent: #34d399;
+  --radius: 14px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg: #f9fafb;
+  --card: #ffffff;
+  --border: #dee5ee;
+  --text: #221e1f;
+  --text-faint: #6f6f6f;
+  --accent: #10b981;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.nav404 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.brand404 {
+  color: var(--text);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.main404 {
+  max-width: 560px;
+  margin: 64px auto;
+  padding: 0 20px;
+  text-align: center;
+}
+
+.main404 h1 {
+  font-size: 56px;
+  margin: 0 0 8px;
+}
+
+.muted404 {
+  color: var(--text-faint);
+  margin: 0 0 24px;
+}
+
+.home404 {
+  display: inline-block;
+  padding: 10px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.home404:hover { border-color: var(--accent); }
