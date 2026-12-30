@@ -291,68 +291,68 @@ def write_settings(model_id: str, req: ModelSettingsBody):
     path = _editable_config((row or {}).get("config") or "")
     if row is None or path is None:
         return _settings_error("model or its config not found", 404)
-    allowed_roles = ("main", "helper", "off")
-    bad_roles = sorted({g.role for g in req.gpus if g.role not in allowed_roles})
-    if bad_roles:
-        return _settings_error(f"unknown GPU role: {', '.join(bad_roles)}"
-                               f" (allowed: main, helper, off)", 400)
-    if len({g.index for g in req.gpus}) != len(req.gpus):
-        return _settings_error("GPU indices must not repeat", 400)
-    # Sane bounds only: an index outside the current collector answer is
-    # still valid (a card may be missing from a transient probe, and the
-    # smoke test uses index 7 on a one-GPU host) — the form keeps such a
-    # row instead of silently dropping it on save. Negative indices and
-    # absurd values are not GPU indices.
-    if any(not (0 <= g.index <= 15) for g in req.gpus):
-        return _settings_error("GPU index: 0 … 15", 400)
-    role_of = {g.index: g.role for g in req.gpus}
-    mains = [i for i, r in role_of.items() if r == "main"]
-    if len(mains) != 1:
-        return _settings_error("exactly one card must be main", 400)
-    family = (row.get("family") or "").strip()
-    is_ling = family == _LING_FAMILY
-    on_cards = [i for i, r in role_of.items() if r != "off"]
-    if is_ling and len(on_cards) > 1:
-        return _settings_error("the ling32 engine is single-device: enable "
-                               "exactly one card (main) — a second one would "
-                               "not be used anyway, but would take the first "
-                               "visibility slot", 400)
-    if is_ling and (req.parallel or req.prefill or req.vram_reserve_mib):
-        unknown = [name for name, v in (
-            ("--parallel", req.parallel), ("--prefill", req.prefill),
-            ("--vram-reserve-mib", req.vram_reserve_mib)) if v]
-        # the None fields above were dropped (if v), so the check is
-        # unchanged: 0/None means "not set", and any non-zero value is
-        # forbidden for ling32
-        return _settings_error("the ling32 engine does not know the flag "
-                               f"{' '.join(unknown)} (it plans expert pools "
-                               "and slots on its own): this field is not for "
-                               "this model", 400)
-    if req.context is not None and not (0 <= req.context <= _SETTINGS_MAX_CONTEXT):
-        return _settings_error("context: 0 … 4194304 (0 = engine default)", 400)
-    if req.parallel is not None and not (0 <= req.parallel <= 256):
-        return _settings_error("parallel: 0 … 256 (0 = engine default)", 400)
-    # the prefill-vs-context cross-check needs both fields: when the request
-    # omits context, the bound is the one the config stores — an omitted
-    # context must not leave prefill bounded by the absolute range only, or a
-    # partial PUT could write prefill > context. 0 means "no bound known":
-    # range only.
-    # Effective context of the config this PUT will produce: an explicit
-    # context=0 clears both the args flag and the legacy top-level fields, so
-    # the engine falls back to its own default (no numeric bound to check
-    # prefill against); a positive value is the bound; an omitted field
-    # leaves the stored context in force.
-    eff_context = req.context
-    if eff_context is None and req.prefill is not None:
-        eff_context = _stored_context(path)
-    if req.prefill is not None and (
-            not (0 <= req.prefill <= _SETTINGS_MAX_CONTEXT)
-            or (eff_context is not None and eff_context > 0
-                and req.prefill > eff_context)):
-        return _settings_error("prefill: 0 … context (0 = engine default)", 400)
-    if req.vram_reserve_mib is not None and not (0 <= req.vram_reserve_mib <= 65536):
-        return _settings_error("VRAM reserve: 0 … 65536 MiB", 400)
     with _SETTINGS_WRITE_LOCK:
+        allowed_roles = ("main", "helper", "off")
+        bad_roles = sorted({g.role for g in req.gpus if g.role not in allowed_roles})
+        if bad_roles:
+            return _settings_error(f"unknown GPU role: {', '.join(bad_roles)}"
+                                   f" (allowed: main, helper, off)", 400)
+        if len({g.index for g in req.gpus}) != len(req.gpus):
+            return _settings_error("GPU indices must not repeat", 400)
+        # Sane bounds only: an index outside the current collector answer is
+        # still valid (a card may be missing from a transient probe, and the
+        # smoke test uses index 7 on a one-GPU host) — the form keeps such a
+        # row instead of silently dropping it on save. Negative indices and
+        # absurd values are not GPU indices.
+        if any(not (0 <= g.index <= 15) for g in req.gpus):
+            return _settings_error("GPU index: 0 … 15", 400)
+        role_of = {g.index: g.role for g in req.gpus}
+        mains = [i for i, r in role_of.items() if r == "main"]
+        if len(mains) != 1:
+            return _settings_error("exactly one card must be main", 400)
+        family = (row.get("family") or "").strip()
+        is_ling = family == _LING_FAMILY
+        on_cards = [i for i, r in role_of.items() if r != "off"]
+        if is_ling and len(on_cards) > 1:
+            return _settings_error("the ling32 engine is single-device: enable "
+                                   "exactly one card (main) — a second one would "
+                                   "not be used anyway, but would take the first "
+                                   "visibility slot", 400)
+        if is_ling and (req.parallel or req.prefill or req.vram_reserve_mib):
+            unknown = [name for name, v in (
+                ("--parallel", req.parallel), ("--prefill", req.prefill),
+                ("--vram-reserve-mib", req.vram_reserve_mib)) if v]
+            # the None fields above were dropped (if v), so the check is
+            # unchanged: 0/None means "not set", and any non-zero value is
+            # forbidden for ling32
+            return _settings_error("the ling32 engine does not know the flag "
+                                   f"{' '.join(unknown)} (it plans expert pools "
+                                   "and slots on its own): this field is not for "
+                                   "this model", 400)
+        if req.context is not None and not (0 <= req.context <= _SETTINGS_MAX_CONTEXT):
+            return _settings_error("context: 0 … 4194304 (0 = engine default)", 400)
+        if req.parallel is not None and not (0 <= req.parallel <= 256):
+            return _settings_error("parallel: 0 … 256 (0 = engine default)", 400)
+        # the prefill-vs-context cross-check needs both fields: when the request
+        # omits context, the bound is the one the config stores — an omitted
+        # context must not leave prefill bounded by the absolute range only, or a
+        # partial PUT could write prefill > context. 0 means "no bound known":
+        # range only.
+        # Effective context of the config this PUT will produce: an explicit
+        # context=0 clears both the args flag and the legacy top-level fields, so
+        # the engine falls back to its own default (no numeric bound to check
+        # prefill against); a positive value is the bound; an omitted field
+        # leaves the stored context in force.
+        eff_context = req.context
+        if eff_context is None and req.prefill is not None:
+            eff_context = _stored_context(path)
+        if req.prefill is not None and (
+                not (0 <= req.prefill <= _SETTINGS_MAX_CONTEXT)
+                or (eff_context is not None and eff_context > 0
+                    and req.prefill > eff_context)):
+            return _settings_error("prefill: 0 … context (0 = engine default)", 400)
+        if req.vram_reserve_mib is not None and not (0 <= req.vram_reserve_mib <= 65536):
+            return _settings_error("VRAM reserve: 0 … 65536 MiB", 400)
         try:
             raw = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
@@ -415,4 +415,4 @@ def write_settings(model_id: str, req: ModelSettingsBody):
             _write_config_atomic(path, text)
         except OSError as exc:
             return _settings_error(f"cannot write settings: {exc}", 500)
-    return {"ok": True, "id": model_id, "config": path.name}
+        return {"ok": True, "id": model_id, "config": path.name}

@@ -24,6 +24,7 @@ import collectors
 import comfy
 import config
 import engine_stream
+import events
 import model_settings
 import power
 import relay
@@ -31,10 +32,11 @@ import settings_api
 import strata as models_ctl
 import term
 import vpn
-from _audit import _client_host
+from _audit import _audit_safe, _client_host
+from auth import _cookie_value
 from collectors import usage
 from collectors._util import BoundedQueue, Throttled
-from events import (_stamp_loading, SSE_CLIENTS_MAX, SseClientsMaxError,
+from events import (_stamp_loading, SseClientsMaxError,
                     current_means_30s, finite_json, hub,
                     history_points, kiosk_history, models_payload)
 from kiosk_api import project
@@ -80,6 +82,39 @@ SSE_HEADERS = {
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
 }
+
+# Direct-LAN request body cap (B17/N111): mirrors the relay path's 1 MiB
+# frame-body cap. Every hand-read JSON body goes through _read_body — a
+# declared Content-Length over the limit is refused before reading, and a
+# streamed body stops as soon as it crosses the limit.
+_MAX_REQUEST_BODY_BYTES = 1024 * 1024
+
+
+class _RequestBodyTooLarge(Exception):
+    """The request body exceeds _MAX_REQUEST_BODY_BYTES."""
+
+
+async def _read_body(request: Request) -> bytes:
+    declared = request.headers.get("content-length")
+    if declared:
+        try:
+            if int(declared) > _MAX_REQUEST_BODY_BYTES:
+                raise _RequestBodyTooLarge
+        except ValueError:
+            pass  # unparsable header: the streamed byte count still bounds it
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > _MAX_REQUEST_BODY_BYTES:
+            raise _RequestBodyTooLarge
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _body_too_large_response() -> JSONResponse:
+    return JSONResponse({"ok": False, "error": "request body too large"},
+                        status_code=413)
 
 
 @asynccontextmanager
@@ -277,7 +312,8 @@ def _kiosk_apk_filename():
                       or data.get("versionCode") or "")
     except Exception:
         pass
-    version = "".join(c for c in version if c.isalnum() or c in "._-")
+    version = "".join(c for c in version
+                      if c.isascii() and (c.isalnum() or c in "._-"))
     return (f"rig-web-kiosk-{version}.apk" if version
             else "rig-web-kiosk.apk")
 
@@ -393,7 +429,10 @@ async def api_settings_put(request: Request):
         return JSONResponse({"ok": False,
                              "error": "Content-Type: application/json required"},
                             status_code=415)
-    raw = await request.body()
+    try:
+        raw = await _read_body(request)
+    except _RequestBodyTooLarge:
+        return _body_too_large_response()
     try:
         payload = json.loads(raw)
     except ValueError:
@@ -437,7 +476,10 @@ async def api_stats_reset(request: Request):
         return JSONResponse({"ok": False,
                              "error": "Content-Type: application/json required"},
                             status_code=415)
-    raw = await request.body()
+    try:
+        raw = await _read_body(request)
+    except _RequestBodyTooLarge:
+        return _body_too_large_response()
     model = None
     if raw.strip():
         try:
@@ -509,22 +551,8 @@ def _audit_outcome(resp: JSONResponse) -> str:
     except ValueError:
         return str(resp.status_code)
     error = payload.get("error") if isinstance(payload, dict) else None
-    return f"{resp.status_code} {error}" if error else str(resp.status_code)
-
-
-# Audit-line sanitizer (B15/N14): a URL path param can carry C0 control
-# characters — %0A survives uvicorn's percent-decoding and Starlette
-# routing on the DIRECT LAN path (the relay path refuses control bytes
-# earlier) — and an audit line must stay ONE journal line. C0 + DEL are
-# dropped from attacker-influenced values; an ordinary id renders
-# byte-identically.
-_AUDIT_STRIP_TABLE = {code: None for code in [*range(0x20), 0x7F]}
-
-
-def _audit_safe(value: str) -> str:
-    """Control-character-free rendering of a path param for the journal:
-    one audited value can never forge a second log line."""
-    return value.translate(_AUDIT_STRIP_TABLE)
+    return (f"{resp.status_code} {_audit_safe(str(error))}"
+            if error else str(resp.status_code))
 
 
 @api.post("/api/models/{model_id}/start")
@@ -1032,7 +1060,7 @@ def api_comfy_stages_reset(req: ComfyStagesReset, request: Request = None):
     if removed < 0:
         return JSONResponse({"ok": False, "error": "journal unavailable"}, status_code=503)
     _log.info("audit: comfy stages reset from %s: model=%s removed=%s",
-              _client_host(request), req.model or "all", removed)
+              _client_host(request), _audit_safe(req.model or "all"), removed)
     return {"ok": True, "removed": removed}
 
 
@@ -1110,7 +1138,10 @@ async def _auth_json_body(request: Request):
         return None, JSONResponse(
             {"ok": False, "error": "Content-Type: application/json required"},
             status_code=415)
-    raw = await request.body()
+    try:
+        raw = await _read_body(request)
+    except _RequestBodyTooLarge:
+        return None, _body_too_large_response()
     try:
         payload = json.loads(raw)
     except ValueError:
@@ -1142,7 +1173,7 @@ def _request_session(request: Request) -> dict | None:
     """The session identity behind the request cookie, None when absent or
     invalid (the middleware already refused such requests on protected
     routes; the status endpoint answers authed:false instead)."""
-    cookie = request.cookies.get(auth.COOKIE_NAME)
+    cookie = _cookie_value(request.scope, auth.COOKIE_NAME)
     if not cookie:
         return None
     return auth.session_identity(cookie)
@@ -1187,7 +1218,8 @@ async def api_auth_login(request: Request):
     auth.clear_failures(ip)
     if identity["kind"] == "device":
         auth.touch_last_used(identity["id"])
-    _log.info("audit: login ok name=%s from %s", identity["name"], ip)
+    _log.info("audit: login ok name=%s from %s",
+              _audit_safe(identity["name"]), ip)
     resp = JSONResponse({"ok": True, "name": identity["name"]})
     _session_cookie(resp, token)
     return resp
@@ -1234,7 +1266,8 @@ async def api_auth_pair(request: Request):
                             status_code=401)
     auth.clear_failures(ip)
     auth.touch_last_used(account["id"])
-    _log.info("audit: pair login name=%s from %s", account["name"], ip)
+    _log.info("audit: pair login name=%s from %s",
+              _audit_safe(account["name"]), ip)
     resp = JSONResponse({"ok": True, "name": account["name"]})
     _session_cookie(resp, entry["secret"])
     return resp
@@ -1283,7 +1316,8 @@ async def api_auth_provision(request: Request):
                              "error": "invalid or expired provision code"},
                             status_code=404)
     auth.clear_failures(ip)
-    _log.info("audit: provision name=%s from %s", account["name"], ip)
+    _log.info("audit: provision name=%s from %s",
+              _audit_safe(account["name"]), ip)
     # the relay token rides the provisioning answer (plan D7): the field is
     # ALWAYS present — null means the relay is off and the kiosk erases its
     # stored copy; the secret itself never rides a QR
@@ -1299,7 +1333,8 @@ async def api_auth_logout(request: Request):
         return _auth_disabled()
     identity = _request_session(request)
     _log.info("audit: logout name=%s from %s",
-              identity["name"] if identity else "?", _client_host(request))
+              _audit_safe(identity["name"]) if identity else "?",
+              _client_host(request))
     resp = JSONResponse({"ok": True})
     _clear_session_cookie(resp)
     return resp
@@ -1349,6 +1384,14 @@ async def api_auth_token_create(request: Request):
              "error": f"name must be a non-empty string "
                       f"(<= {_AUTH_MAX_NAME_LEN} characters)"},
             status_code=400)
+    if _audit_safe(name) != name:
+        # control characters, line separators and bidi controls would let a
+        # device name forge audit lines; reject at the source
+        return JSONResponse(
+            {"ok": False,
+             "error": "name must be a single-line printable string "
+                      "(no control characters)"},
+            status_code=400)
     name = name.strip()
     account, secret = auth.create_account(name)
     code = auth.issue_pair_code(account["id"], secret)
@@ -1356,7 +1399,7 @@ async def api_auth_token_create(request: Request):
     provision_code = auth.issue_provision_code(account["id"], secret)
     identity = _request_session(request)
     _log.info("audit: token create name=%s id=%s from %s",
-              name, account["id"], _client_host(request))
+              _audit_safe(name), account["id"], _client_host(request))
     return {"ok": True, "token": account, "secret": secret,
             "pair_url": pair_url,
             "provision_code": provision_code,
@@ -1387,7 +1430,8 @@ def _recover_account_secret(token_id: str, action: str):
                       "(created before encrypted secret storage)"},
             status_code=409)
     except auth.SecretDecryptError as exc:
-        _log.warning("token %s failed id=%s: %s", action, token_id, exc)
+        _log.warning("token %s failed id=%s: %s", action,
+                     _audit_safe(token_id), exc)
         return None, JSONResponse({"ok": False,
                                    "error": "secret could not be decrypted"},
                                   status_code=500)
@@ -1412,7 +1456,8 @@ async def api_auth_token_reveal(token_id: str, request: Request):
     account, secret = recovered
     provision_code = auth.issue_provision_code(account["id"], secret)
     _log.info("audit: token reveal name=%s id=%s from %s",
-              account["name"], token_id, _client_host(request))
+              _audit_safe(account["name"]), _audit_safe(token_id),
+              _client_host(request))
     return {"secret": secret, "name": account["name"],
             "provision_code": provision_code}
 
@@ -1437,7 +1482,8 @@ async def api_auth_token_pair_url(token_id: str, request: Request):
     account, secret = recovered
     code = auth.issue_pair_code(account["id"], secret)
     _log.info("audit: token pair-url name=%s id=%s from %s",
-              account["name"], token_id, _client_host(request))
+              _audit_safe(account["name"]), _audit_safe(token_id),
+              _client_host(request))
     return {"ok": True, "pair_url": f"{request.base_url}#pair={code}"}
 
 
@@ -1458,7 +1504,7 @@ async def api_auth_token_delete(token_id: str, request: Request):
     if not auth.revoke_account(token_id):
         return JSONResponse({"ok": False, "error": "token not found"},
                             status_code=404)
-    _log.info("audit: token revoke id=%s from %s", token_id,
+    _log.info("audit: token revoke id=%s from %s", _audit_safe(token_id),
               _client_host(request))
     return {"ok": True}
 
@@ -1633,7 +1679,7 @@ async def api_events(request: Request):
     # refuses here with the llm-hub shape (503 sse_clients_max).
     # subscribe() re-checks under the hub lock for the race between this
     # check and the generator's first iteration.
-    if hub.subscriber_count() >= SSE_CLIENTS_MAX:
+    if hub.subscriber_count() >= events.SSE_CLIENTS_MAX:
         return JSONResponse(
             {"error": "sse_clients_max",
              "message": "too many concurrent SSE clients"},

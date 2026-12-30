@@ -43,6 +43,23 @@ class SubscribeCapTests(unittest.TestCase):
 
 
 class EventsEndpointCapTests(unittest.TestCase):
+    def test_patched_cap_is_read_live_by_the_pre_check(self):
+        # A7/N114: the endpoint must read the module global at call time,
+        # not a frozen import-time copy: with the cap patched to 2 and two
+        # subscribers registered, the pre-check answers 503.
+        hub = events.hub
+        with mock.patch.object(events, "SSE_CLIENTS_MAX", 2):
+            queues = [hub.subscribe() for _ in range(2)]
+            try:
+                status, _headers, body = http_asgi(
+                    app_module.app, http_scope("/api/events"))
+            finally:
+                for q in queues:
+                    hub.unsubscribe(q)
+        self.assertEqual(status, 503)
+        payload = json.loads(body)
+        self.assertEqual(payload["error"], "sse_clients_max")
+
     def test_full_hub_answers_503_sse_clients_max(self):
         hub = events.hub  # the singleton app.py serves
         queues = [hub.subscribe() for _ in range(events.SSE_CLIENTS_MAX)]

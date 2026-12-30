@@ -534,7 +534,7 @@ RELAY_KIOSK_TOKEN = os.environ.get("RIG_WEB_RELAY_KIOSK_TOKEN", "")
 RELAY_CA = os.environ.get("RIG_WEB_RELAY_CA", "")
 
 
-def _relay_is_loopback(host: str) -> bool:
+def relay_is_loopback(host: str) -> bool:
     """Is a relay URL host the local machine? The ws:// allowance (D11):
     localhost and the loopback addresses; anything else needs wss://."""
     try:
@@ -579,7 +579,7 @@ if RELAY_URL:
             "RIG_WEB_RELAY_CA is required for a wss:// RIG_WEB_RELAY_URL — "
             "the hub certificate is verified against the hub CA, never "
             "against the system trust")
-    if _relay_scheme == "ws" and not _relay_is_loopback(_relay_host):
+    if _relay_scheme == "ws" and not relay_is_loopback(_relay_host):
         raise SystemExit(
             f"RIG_WEB_RELAY_URL: ws:// is allowed only for loopback hosts "
             f"(development), got {_relay_host!r} — use wss:// with "

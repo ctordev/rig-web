@@ -592,6 +592,28 @@ class DeviceAdminTests(AuthCase):
         self.assertEqual(status, 409)
         self.assertIn("cannot revoke", json.loads(body)["error"])
 
+    def test_duplicate_cookie_uses_the_same_first_match_parser(self):
+        # A5/N109: RequireAuth and the handler must parse duplicate cookies
+        # identically (first match, raw latin-1). Cookie A belongs to the
+        # caller: status reports A and self-revoke of A is refused.
+        id_a, secret_a, _admin_cookie = self.create_device("phone-a")
+        _id_b, secret_b, _ = self.create_device("phone-b")
+        cookie_header = (f"{auth.COOKIE_NAME}={secret_a}; "
+                         f"{auth.COOKIE_NAME}={secret_b}")
+        scope = http_scope("/api/auth/status", "GET",
+                           headers={"cookie": cookie_header})
+        status, _headers, body = http_asgi(app_module.app, scope)
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertTrue(payload["authed"])
+        self.assertEqual(payload["name"], "phone-a")
+
+        scope = http_scope(f"/api/auth/tokens/{id_a}", "DELETE",
+                           headers={"cookie": cookie_header})
+        status, _headers, body = http_asgi(app_module.app, scope)
+        self.assertEqual(status, 409, body)
+        self.assertIn("cannot revoke", json.loads(body)["error"])
+
     def test_unknown_revoke_is_404(self):
         self.use_admin()
         _s, headers, _b = self.login(ADMIN)

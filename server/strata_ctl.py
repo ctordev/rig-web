@@ -22,6 +22,7 @@ from pathlib import Path
 import config
 import lastmodel
 import rigstop
+from _audit import _audit_safe
 from strata_scan import _known_flag
 
 _log = logging.getLogger("rig-web.strata")
@@ -720,7 +721,7 @@ def stop_model(model_id: str) -> dict:
         if not outcome["ok"]:
             return _failed(f"stop failed: {outcome['detail']}")
         _log.info("audit: native stop %s: killed=%s detail=%s",
-                  model_id, outcome["killed"] or "none",
+                  _audit_safe(model_id), outcome["killed"] or "none",
                   outcome["detail"] or "ports free")
         return _stopped_ok()
     finally:

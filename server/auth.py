@@ -49,6 +49,22 @@ COOKIE_NAME = "rigweb_session"
 # Name reported for a session opened with the emergency admin token.
 ADMIN_NAME = "admin"
 
+
+def _cookie_value(scope: dict, name: str) -> str | None:
+    """The value of one cookie from the raw request headers, None when the
+    cookie or the header is absent. First matching cookie wins, raw latin-1 —
+    the single parser shared by RequireAuth (middleware.py) and the handlers'
+    _request_session (app.py), so duplicate cookies can never show the
+    middleware one identity and a handler another."""
+    for key, value in scope.get("headers") or ():
+        if key.decode("latin-1").lower() != "cookie":
+            continue
+        for part in value.decode("latin-1").split(";"):
+            part = part.strip()
+            if part.startswith(name + "="):
+                return part[len(name) + 1:]
+    return None
+
 # Pair codes (QR login for phones): one-time, in memory, TTL 60 s. The entry
 # carries the account secret for the ≤60 s until the exchange — the cookie
 # must carry the same secret a normal login would.

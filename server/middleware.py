@@ -363,19 +363,6 @@ def auth_required(path: str, method: str = "") -> bool:
     return method in _MUTATING_METHODS
 
 
-def _cookie_value(scope: dict, name: str) -> str | None:
-    """The value of one cookie from the raw request headers, None when the
-    cookie or the header is absent."""
-    for key, value in scope.get("headers") or ():
-        if key.decode("latin-1").lower() != "cookie":
-            continue
-        for part in value.decode("latin-1").split(";"):
-            part = part.strip()
-            if part.startswith(name + "="):
-                return part[len(name) + 1:]
-    return None
-
-
 class RequireAuth:
     """ASGI middleware: deny-by-default session check (plan 2026-12-25).
 
@@ -406,7 +393,7 @@ class RequireAuth:
         if not auth_required(path, method):
             await self.app(scope, receive, send)
             return
-        cookie = _cookie_value(scope, auth.COOKIE_NAME)
+        cookie = auth._cookie_value(scope, auth.COOKIE_NAME)
         if cookie is not None and auth.session_identity(cookie) is not None:
             await self.app(scope, receive, send)
             return

@@ -117,6 +117,26 @@ class ReleaseEndpointTests(unittest.TestCase):
         self.assertEqual(headers.get("content-disposition"),
                          'attachment; filename="rig-web-kiosk.apk"')
 
+    def test_apk_download_filename_falls_back_on_non_ascii_version(self):
+        # B18/N112: a non-ASCII alnum run (Cyrillic/CJK is not latin-1
+        # encodable) used to flow into the Content-Disposition header and
+        # 500; only ASCII filename-safe characters may pass
+        payload = b"PK\x03\x04-fake-apk-bytes"
+        for name in ("версия", "版本"):
+            with self.subTest(versionName=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    (root / config.KIOSK_APK_NAME).write_bytes(payload)
+                    (root / config.KIOSK_MANIFEST_NAME).write_text(
+                        json.dumps({"versionCode": 9, "versionName": name}))
+                    with mock.patch.object(config, "KIOSK_RELEASE_DIR", root):
+                        status, headers, body = self._get("/api/kiosk/apk")
+                self.assertEqual(status, 200)
+                self.assertEqual(body, payload)
+                self.assertEqual(
+                    headers.get("content-disposition"),
+                    'attachment; filename="rig-web-kiosk.apk"')
+
     def test_apk_download_filename_strips_header_breaking_characters(self):
         # a hand-edited manifest must not inject into the header: the
         # version part keeps only filename-safe characters

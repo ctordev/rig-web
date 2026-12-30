@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 import websockets
 
 import config
+from _audit import _audit_safe
 
 _log = logging.getLogger("rig-web.relay")
 
@@ -457,7 +458,8 @@ async def dispatch_frame(asgi_app, frame: dict) -> dict:
         # defense in depth (D3): even a compromised hub cannot dispatch a
         # route outside the whitelist through the tunnel
         _log.info("dispatch %s %s peer=%s status=404 (not whitelisted)",
-                  method, frame["path"], validated_peer_ip(frame["peer_ip"]))
+                  _audit_safe(method), _audit_safe(frame["path"]),
+                  validated_peer_ip(frame["peer_ip"]))
         return _error_res(req_id, 404, _ERROR_NOT_FOUND)
     normalized, _token_required = decision
     try:
@@ -537,7 +539,7 @@ async def _send_res(ws, res: dict) -> None:
         raise
     except Exception:
         _log.warning("relay: res %s not delivered (tunnel gone?)",
-                     res.get("id"))
+                     _audit_safe(str(res.get("id"))))
 
 
 async def _dispatch_and_send(asgi_app, ws, frame: dict) -> None:
@@ -575,14 +577,6 @@ def _clip(exc: BaseException, limit: int = 200) -> str:
     return " ".join(str(exc).split())[:limit]
 
 
-def _is_loopback(host: str) -> bool:
-    """Is a URL host the local machine (the ws:// dev allowance, D11)?"""
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return host == "localhost" or host.endswith(".localhost")
-
-
 def _connect_options() -> dict:
     """The websockets.connect options (plan §5.3/§6.1): the explicit frame
     cap, the keepalive pings and the TLS context for wss://. ws:// carries
@@ -604,7 +598,7 @@ def _connect_options() -> dict:
         # trust anchor (a wss:// without the CA never reaches this point:
         # config.py refuses it at import)
         options["ssl"] = ssl.create_default_context(cafile=config.RELAY_CA)
-    elif scheme != "ws" or not _is_loopback(parts.hostname or ""):
+    elif scheme != "ws" or not config.relay_is_loopback(parts.hostname or ""):
         raise ValueError(
             f"RIG_WEB_RELAY_URL: ws:// is only allowed for loopback hosts "
             f"and wss:// needs RIG_WEB_RELAY_CA — got {url!r}")
