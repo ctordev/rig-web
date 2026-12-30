@@ -192,14 +192,47 @@ func (h *Handler) serveChat(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// 9. The attempt loop (§6.2): send, and failover only while nothing
-	// of the answer reached the client.
+	// of the answer reached the client. Two bounds keep the loop finite:
+	// the request context (a disconnected client makes every Chat call
+	// fail instantly — without the check the loop would hot-spin forever
+	// holding a semaphore slot) and the alias chain length (an
+	// affinity-off alias keeps no exclusion ledger, so a persistent
+	// pre-first-token failure would otherwise cycle the chain forever).
+	maxAttempts := aliasChainCap(snap, c.target, explicit)
+	attempts := 0
+	lastAttempted := dec // the selection of the current/last attempt
+	lastErr := ""
 	for {
+		if ctxErr := req.Context().Err(); ctxErr != nil {
+			// The client is gone (or the request was canceled): no
+			// further upstream attempt — journal the request as failed
+			// and stop.
+			h.finishFailed(c, lastAttempted, c.firstFailure,
+				"request canceled before the first token: "+ctxErr.Error(),
+				http.StatusBadGateway)
+			writeV1Error(c.w, http.StatusBadGateway, "upstream_error",
+				"request canceled before the first token")
+			return
+		}
+		if attempts >= maxAttempts {
+			// Cap exhausted: the bounded chain failed pre-first-token —
+			// journal and answer like the every-eligible-variant-failed
+			// path (§6.2).
+			h.finishFailed(c, lastAttempted, c.firstFailure, lastErr,
+				http.StatusBadGateway)
+			writeV1Error(c.w, http.StatusBadGateway, "upstream_error",
+				"every eligible variant failed before the first token")
+			return
+		}
+		attempts++
+		lastAttempted = dec
+
 		client, ok := h.deps.Clients.Client(dec.Gateway)
 		if !ok {
 			h.deps.Router.ReportRealRequest(dec.Gateway, 0, true)
 			c.firstFailure = firstFailureOr(c.firstFailure, dec.Variant)
-			next, continued := h.nextVariant(c, dec, explicit,
-				"gateway "+dec.Gateway+" is not configured")
+			lastErr = "gateway " + dec.Gateway + " is not configured"
+			next, continued := h.nextVariant(c, dec, explicit, lastErr)
 			if !continued {
 				return
 			}
@@ -214,7 +247,8 @@ func (h *Handler) serveChat(w http.ResponseWriter, req *http.Request) {
 			h.deps.Router.InflightDone(c.key, dec.Variant)
 			h.deps.Router.ReportRealRequest(dec.Gateway, 0, true)
 			c.firstFailure = firstFailureOr(c.firstFailure, dec.Variant)
-			next, continued := h.nextVariant(c, dec, explicit, cerr.Error())
+			lastErr = cerr.Error()
+			next, continued := h.nextVariant(c, dec, explicit, lastErr)
 			if !continued {
 				return
 			}
@@ -228,8 +262,8 @@ func (h *Handler) serveChat(w http.ResponseWriter, req *http.Request) {
 			h.deps.Router.InflightDone(c.key, dec.Variant)
 			h.deps.Router.ReportRealRequest(dec.Gateway, resp.StatusCode, false)
 			c.firstFailure = firstFailureOr(c.firstFailure, dec.Variant)
-			next, continued := h.nextVariant(c, dec, explicit,
-				fmt.Sprintf("upstream status %d", resp.StatusCode))
+			lastErr = fmt.Sprintf("upstream status %d", resp.StatusCode)
+			next, continued := h.nextVariant(c, dec, explicit, lastErr)
 			if !continued {
 				return
 			}
@@ -241,6 +275,37 @@ func (h *Handler) serveChat(w http.ResponseWriter, req *http.Request) {
 		h.answerUpstream(c, dec, resp)
 		return
 	}
+}
+
+// aliasChainCap bounds the §6.2 attempt loop at the count of distinct
+// variants the alias chain can present. Keyed sessions accumulate the
+// failover exclusion ledger and cannot outlive their chain anyway; the
+// cap matters for affinity-off aliases (SessionKeyResult.Key == ""),
+// where Failover excludes only the variant just passed — a persistent
+// pre-first-token failure would otherwise cycle the chain forever. An
+// explicit model is single-attempt (nextVariant ends the request on its
+// first failure), so its cap is 1; an unknown alias never reaches the
+// loop (Select rejects it) — 1 is the defensive floor.
+func aliasChainCap(snap *config.Config, target string, explicit bool) int {
+	if explicit {
+		return 1
+	}
+	alias := findAliasByID(snap, target)
+	if alias == nil {
+		return 1
+	}
+	seen := make(map[string]bool, len(alias.Chain))
+	n := 0
+	for _, v := range alias.Chain {
+		if v != "" && !seen[v] {
+			seen[v] = true
+			n++
+		}
+	}
+	if n == 0 {
+		return 1
+	}
+	return n
 }
 
 // firstFailureOr records the first failed variant of the request (the
@@ -295,7 +360,7 @@ func (h *Handler) finishFailed(c *chatCtx, dec router.Decision, firstFailure, er
 		Error:        errText,
 		TotalMs:      float64(time.Since(c.start).Nanoseconds()) / 1e6,
 		FailoverFrom: firstFailure,
-		Session:      maskSessionKey(c.key.Key),
+		Session:      router.MaskKey(c.key.Key),
 		Reason:       dec.Reason,
 		AgentClass:   c.agentClass,
 	}
@@ -555,7 +620,7 @@ func (h *Handler) finalize(c *chatCtx, dec router.Decision, res streamResult) {
 		TotalMs:          float64(res.total.Nanoseconds()) / 1e6,
 		TokS:             tokS,
 		FailoverFrom:     c.firstFailure,
-		Session:          maskSessionKey(c.key.Key),
+		Session:          router.MaskKey(c.key.Key),
 		Reason:           dec.Reason,
 		AgentClass:       c.agentClass,
 	}

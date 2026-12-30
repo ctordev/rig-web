@@ -29,12 +29,6 @@ const (
 	// defaultMaxConcurrent mirrors the §5.2 default of
 	// max_concurrent_requests for a non-positive configured value.
 	defaultMaxConcurrent = 256
-
-	// sessionMaskLen is the masked session-key prefix length written to
-	// the journal (§7.2: the router keeps 8-hex masked prefixes; the
-	// router does not export its mask helper, so the proxy applies the
-	// same rule to the key it receives).
-	sessionMaskLen = 8
 )
 
 // Deps are the injected collaborators of the handler (Appendix A A.6).
@@ -149,14 +143,4 @@ func writeV1JSON(w http.ResponseWriter, status int, v any) {
 // (§7.3 step 7: always 1 second).
 func writeRetryAfter(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "1")
-}
-
-// maskSessionKey applies the §7.2 masked-prefix rule to a session key:
-// the first 8 hex characters (the keys are 64-char hex digests). An
-// empty key masks to "" (no session).
-func maskSessionKey(key string) string {
-	if len(key) <= sessionMaskLen {
-		return key
-	}
-	return key[:sessionMaskLen]
 }

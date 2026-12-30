@@ -523,9 +523,11 @@ func rewriteStrip(line []byte, stripped map[int]bool) []byte {
 		}
 		if k >= len(line) || line[k] != '[' {
 			// Not an array (malformed line): copy through the marker.
-			if changed {
-				out = append(out, line[i:after]...)
-			}
+			// The append is UNCONDITIONAL: when nothing is stripped the
+			// `if !changed` guard at the end discards `out` anyway, so
+			// a non-array occurrence before a stripped array keeps the
+			// whole line prefix instead of losing it.
+			out = append(out, line[i:after]...)
 			i = after
 			continue
 		}

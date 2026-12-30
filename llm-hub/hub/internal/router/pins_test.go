@@ -104,7 +104,7 @@ func TestPinLRU(t *testing.T) {
 	if len(keys) != 2 {
 		t.Fatalf("session rows = %d, want 2 (sessions_max)", len(keys))
 	}
-	if !keys[maskKey(k1.Key)] || !keys[maskKey(k3.Key)] || keys[maskKey(k2.Key)] {
+	if !keys[MaskKey(k1.Key)] || !keys[MaskKey(k3.Key)] || keys[MaskKey(k2.Key)] {
 		t.Fatalf("rows = %+v, want k1 and k3 (k2 evicted as LRU)", keys)
 	}
 
@@ -117,7 +117,7 @@ func TestPinLRU(t *testing.T) {
 	for _, s := range r.Sessions(0) {
 		keys[s.Key] = true
 	}
-	if !keys[maskKey(k3.Key)] || !keys[maskKey(k4.Key)] || keys[maskKey(k1.Key)] {
+	if !keys[MaskKey(k3.Key)] || !keys[MaskKey(k4.Key)] || keys[MaskKey(k1.Key)] {
 		t.Fatalf("rows = %+v, want k3 and k4 (k1 evicted)", keys)
 	}
 }
@@ -143,7 +143,7 @@ func TestEphemeralRules(t *testing.T) {
 		t.Fatalf("sessions = %+v, want one row", sessions)
 	}
 	row := sessions[0]
-	if !row.Ephemeral || row.Key != maskKey(key.Key) || row.Requests != 1 || row.Tokens != 42 {
+	if !row.Ephemeral || row.Key != MaskKey(key.Key) || row.Requests != 1 || row.Tokens != 42 {
 		t.Fatalf("session row = %+v, want ephemeral with counters", row)
 	}
 	// The ephemeral row never becomes a pin: the same request again
@@ -199,7 +199,7 @@ func TestDropSession(t *testing.T) {
 	r.NoteRequest(key, d.Variant, 7)
 
 	// The masked prefix (the id shown by Sessions) drops the row.
-	if err := r.DropSession(maskKey(key.Key)); err != nil {
+	if err := r.DropSession(MaskKey(key.Key)); err != nil {
 		t.Fatalf("DropSession(masked): %v", err)
 	}
 	if got := r.Sessions(0); len(got) != 0 {
@@ -232,7 +232,7 @@ func TestSessionsWindowAndMask(t *testing.T) {
 	}
 
 	rows := r.Sessions(50) // only the fresh row
-	if len(rows) != 1 || rows[0].Key != maskKey(fresh.Key) {
+	if len(rows) != 1 || rows[0].Key != MaskKey(fresh.Key) {
 		t.Fatalf("window rows = %+v, want only the fresh row", rows)
 	}
 	if len(rows[0].Key) != keyMaskLen || !isHex(rows[0].Key) {
@@ -244,7 +244,7 @@ func TestSessionsWindowAndMask(t *testing.T) {
 
 	// Most recent first.
 	rows = r.Sessions(0)
-	if len(rows) != 2 || rows[0].Key != maskKey(fresh.Key) {
+	if len(rows) != 2 || rows[0].Key != MaskKey(fresh.Key) {
 		t.Fatalf("rows = %+v, want fresh first", rows)
 	}
 }

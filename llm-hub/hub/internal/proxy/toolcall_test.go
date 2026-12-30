@@ -428,6 +428,21 @@ func TestRewriteStrip(t *testing.T) {
 			t.Fatalf("malformed line changed: %s", out)
 		}
 	})
+
+	t.Run("non-array occurrence before a stripped array keeps the prefix", func(t *testing.T) {
+		// A malformed (non-array) "tool_calls" occurrence must not eat
+		// the line prefix when a later occurrence is a strippable array.
+		line := []byte(`data: {"tool_calls": "not-an-array", "tool_calls": [{"index":0,"function":{"name":"x"}}]}`)
+		out := rewriteStrip(line, map[int]bool{0: true})
+		s := string(out)
+		if !strings.HasPrefix(s, `data: {"tool_calls": "not-an-array", "tool_calls":`) {
+			t.Fatalf("the line prefix was lost: %s", s)
+		}
+		if strings.Contains(s, `"x"`) {
+			t.Fatalf("the stripped element leaked: %s", s)
+		}
+		assertValidJSON(t, s[len("data: "):])
+	})
 }
 
 func assertValidJSON(t *testing.T, s string) {

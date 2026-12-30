@@ -174,7 +174,7 @@ func resolveCredentials(cfg *config.Config, env func(string) string) (*credentia
 		if pt.TokenFile == "" {
 			return nil, fmt.Errorf("proxy token %q: empty token_file", pt.ID)
 		}
-		raw, err := readSecretFile(pt.TokenFile)
+		raw, err := config.ReadSecretFile(pt.TokenFile)
 		if err != nil {
 			return nil, fmt.Errorf("proxy token %q (token_file %q): %w", pt.ID, pt.TokenFile, err)
 		}
@@ -217,7 +217,7 @@ func resolveCredentials(cfg *config.Config, env func(string) string) (*credentia
 // credential must never verify (secure by default).
 func resolveSecret(file *string, env func(string) string, envName, fieldName string) (string, bool, error) {
 	if file != nil && *file != "" {
-		raw, err := readSecretFile(*file)
+		raw, err := config.ReadSecretFile(*file)
 		if err != nil {
 			return "", false, fmt.Errorf("%s: %w", fieldName, err)
 		}
@@ -233,28 +233,10 @@ func resolveSecret(file *string, env func(string) string, envName, fieldName str
 	return "", false, nil
 }
 
-// readSecretFile reads a key/token file and trims ASCII whitespace
-// (the secret-file semantics of §17.2; implemented here so
-// internal/auth stays independent of the batch-1A implementation
-// files). A file mode other than 0600 is logged as a warning, not an
-// error. The file contents are never logged.
-func readSecretFile(path string) (string, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", err
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		log.Printf("auth: secret file %q has mode %o, expected 0600", path, perm)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	return trimASCII(string(data)), nil
-}
-
 // trimASCII trims ASCII whitespace (" \t\v\f\n\r") from both ends —
-// the trimming contract of the secret-file helper (plan §17.2).
+// the env-value trimming of the credential chain. The secret-file
+// trimming contract (plan §17.2) lives in config.ReadSecretFile, which
+// trims the same cutset — one reader, one semantics.
 func trimASCII(s string) string {
 	return strings.Trim(s, " \t\v\f\n\r")
 }

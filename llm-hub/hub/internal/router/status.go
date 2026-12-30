@@ -105,7 +105,7 @@ func (r *Router) Sessions(windowS int) []SessionInfo {
 			continue
 		}
 		out = append(out, SessionInfo{
-			Key:        maskKey(row.key),
+			Key:        MaskKey(row.key),
 			Ephemeral:  row.ephemeral,
 			Alias:      row.alias,
 			Gateway:    row.gateway,

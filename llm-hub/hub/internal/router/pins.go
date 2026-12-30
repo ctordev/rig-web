@@ -176,10 +176,12 @@ func (r *Router) pruneSessions(now time.Time) {
 	}
 }
 
-// maskKey returns the masked hash prefix of a session key (§7.2: only
+// MaskKey returns the masked hash prefix of a session key (§7.2: only
 // masked prefixes leave the router). Keys are 64-char hex digests, so
-// the prefix is always well-defined.
-func maskKey(key string) string {
+// the prefix is always well-defined. Exported for the proxy, which
+// journals the session mask with the same rule — one implementation
+// keeps the journal↔sessions join intact when §7.2 changes it.
+func MaskKey(key string) string {
 	if len(key) <= keyMaskLen {
 		return key
 	}
