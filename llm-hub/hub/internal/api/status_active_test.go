@@ -3,7 +3,9 @@
 // GET /v1/models serves, so the web «Модели» section shows only the
 // active models. The test drives both endpoints through one stack and
 // asserts the projections agree — resolved state, state-fetch fallback
-// and the gateway-down gate.
+// and the gateway-down gate. It also pins the hidden_models parity on
+// the external gateway rows: the status rows, GET /v1/models and the
+// monitor state drop exactly the hidden models, in both entry forms.
 
 package api
 
@@ -114,6 +116,25 @@ func v1RigVariants(t *testing.T, ts *testStack, gwID string) []string {
 	return out
 }
 
+// monitorVariants returns the model row ids of one gateway as
+// GET /api/monitor/state lists them.
+func monitorVariants(t *testing.T, ts *testStack, gwID string) []string {
+	t.Helper()
+	resp := ts.do("GET", "/api/monitor/state", nil, ts.monitorHdr())
+	if resp.status != http.StatusOK {
+		t.Fatalf("GET /api/monitor/state = %d, want 200", resp.status)
+	}
+	var st monitorState
+	decode(t, resp, &st)
+	var out []string
+	for _, m := range st.Models {
+		if m.Gateway == gwID {
+			out = append(out, m.ID)
+		}
+	}
+	return out
+}
+
 // TestStatusRigActiveOnlyMatchesV1Models: the status projection and the
 // /v1/models projection agree on the active-only inventory — the
 // resolved loaded model, the fallback pick when the state fetch fails,
@@ -179,5 +200,82 @@ func TestStatusRigActiveOnlyMatchesV1Models(t *testing.T) {
 	}
 	if got := v1RigVariants(t, ts, "local-rig"); len(got) != 0 {
 		t.Fatalf("/v1/models rig entries with the gateway down = %v, want none", got)
+	}
+}
+
+// TestStatusHiddenExternalParity: the hidden_models filter reaches the
+// external dashboard rows (owner decision 2026-12-30): a hidden model
+// is absent from BOTH the /api/status rows and GET /v1/models (and
+// from the monitor state), every other model of the same gateway stays
+// listed, and the rig path is unchanged by the external hidden lists.
+// Both entry forms hide: gateway-a hides «gateway-a/model-x» qualified,
+// gateway-b hides «model-y» bare.
+func TestStatusHiddenExternalParity(t *testing.T) {
+	gwURL, state := newRigStack(t)
+	// The fake external gateway serves the same catalog to both
+	// external gateways: model-x stays visible, model-y hides.
+	ext := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"model-x"},{"id":"model-y"}]}`)
+	}))
+	t.Cleanup(ext.Close)
+
+	ts := newStack(t, baseConfig(func(cfg *config.Config) {
+		cfg.Gateways[0].BaseURL = ext.URL + "/v1"
+		cfg.Gateways[0].HiddenModels = []string{"gateway-a/model-x"}
+		cfg.Gateways[1].BaseURL = ext.URL + "/v1"
+		cfg.Gateways[1].HiddenModels = []string{"model-y"}
+		cfg.Gateways = append(cfg.Gateways, config.Gateway{
+			ID: "local-rig", Name: "Local rig", Kind: "rig",
+			BaseURL: gwURL, Enabled: true, StateURL: state.server.URL + "/api/state",
+			TimeoutS: 10, ConnectTimeoutS: 5, Weight: 1,
+		})
+		// The alias chain makes both rig models known to the router;
+		// the external rows come from the probes below.
+		cfg.Aliases = []config.Alias{
+			{ID: "rig-alias", Strategy: "priority",
+				Chain: []string{"local-rig/model-a", "local-rig/model-b"}},
+		}
+	}))
+	ts.clients.Apply(ts.mgr.Snapshot().Gateways, nil)
+	ts.discovery.Refresh(t.Context())
+
+	// The probes make the discovered external models known to the
+	// router (the status rows exist), like the production probes do.
+	ts.router.ReportProbe("gateway-a", "model-x", true, 5)
+	ts.router.ReportProbe("gateway-a", "model-y", true, 5)
+	ts.router.ReportProbe("gateway-b", "model-x", true, 5)
+	ts.router.ReportProbe("gateway-b", "model-y", true, 5)
+
+	// The hidden models are absent from the status rows — both entry
+	// forms — the visible ones and the rig path stay unchanged.
+	if got := statusRigVariants(t, ts, "gateway-a"); len(got) != 1 || got[0] != "gateway-a/model-y" {
+		t.Fatalf("status gateway-a rows = %v, want [gateway-a/model-y] (model-x hidden)", got)
+	}
+	if got := statusRigVariants(t, ts, "gateway-b"); len(got) != 1 || got[0] != "gateway-b/model-x" {
+		t.Fatalf("status gateway-b rows = %v, want [gateway-b/model-x] (model-y hidden)", got)
+	}
+	if got := statusRigVariants(t, ts, "local-rig"); len(got) != 1 || got[0] != "local-rig/model-b" {
+		t.Fatalf("status rig rows = %v, want [local-rig/model-b] (unchanged)", got)
+	}
+	// GET /v1/models agrees: the same models are missing there.
+	if got := v1RigVariants(t, ts, "gateway-a"); len(got) != 1 || got[0] != "gateway-a/model-y" {
+		t.Fatalf("/v1/models gateway-a entries = %v, want [gateway-a/model-y]", got)
+	}
+	if got := v1RigVariants(t, ts, "gateway-b"); len(got) != 1 || got[0] != "gateway-b/model-x" {
+		t.Fatalf("/v1/models gateway-b entries = %v, want [gateway-b/model-x]", got)
+	}
+	if got := v1RigVariants(t, ts, "local-rig"); len(got) != 1 || got[0] != "local-rig/model-b" {
+		t.Fatalf("/v1/models rig entries = %v, want [local-rig/model-b] (unchanged)", got)
+	}
+	// The monitor state hides exactly the same models.
+	if got := monitorVariants(t, ts, "gateway-a"); len(got) != 1 || got[0] != "gateway-a/model-y" {
+		t.Fatalf("monitor gateway-a rows = %v, want [gateway-a/model-y] (model-x hidden)", got)
+	}
+	if got := monitorVariants(t, ts, "gateway-b"); len(got) != 1 || got[0] != "gateway-b/model-x" {
+		t.Fatalf("monitor gateway-b rows = %v, want [gateway-b/model-x] (model-y hidden)", got)
 	}
 }

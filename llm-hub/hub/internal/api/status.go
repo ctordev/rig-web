@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"llm-hub/internal/config"
 	"llm-hub/internal/router"
+	"llm-hub/internal/upstream"
 	"llm-hub/internal/usage"
 )
 
@@ -189,10 +191,14 @@ func (s *Server) discoveryStale(gwID string) bool {
 // 2026-12-30) to the status model rows: a kind=rig gateway keeps
 // exactly the models the active-only projection lists — the same
 // projection GET /v1/models serves (upstream.Discovery.ProjectActive),
-// so the two listings cannot drift apart. Every other gateway keeps
-// its rows unchanged. The enabled / external kill-switch / class rules
-// stay untouched here: they never applied to the status rows.
+// so the two listings cannot drift apart. Every gateway kind also keeps
+// only its rows minus the gateway's hidden_models (dropHiddenModels):
+// a hidden model disappears from the dashboard exactly as it
+// disappears from GET /v1/models. The enabled / external kill-switch /
+// class rules stay untouched here: they never applied to the status
+// rows.
 func (s *Server) projectActiveModels(rows []router.ModelStatus) []router.ModelStatus {
+	rows = s.dropHiddenModels(rows)
 	snap := s.deps.Cfg.Snapshot()
 	if snap == nil {
 		return rows
@@ -220,6 +226,43 @@ func (s *Server) projectActiveModels(rows []router.ModelStatus) []router.ModelSt
 		if set, ok := active[row.Gateway]; ok &&
 			!set[strings.TrimPrefix(row.ID, row.Gateway+"/")] {
 			continue // the rig does not hold this model right now
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// dropHiddenModels removes the rows whose model the gateway hides via
+// its hidden_models list (owner decision 2026-12-30): the same listing
+// filter GET /v1/models applies through upstream.ProjectActive, so the
+// hub listings cannot drift apart. Hiding is a listing filter, NOT an
+// admission rule — a hidden model keeps working when requested by its
+// exact id. Both entry forms match (upstream.ModelHidden): the bare
+// model id or the qualified «gateway/model» id. A gateway without a
+// hidden list never hides; the no-configuration path returns the rows
+// untouched (no allocation, no change).
+func (s *Server) dropHiddenModels(rows []router.ModelStatus) []router.ModelStatus {
+	snap := s.deps.Cfg.Snapshot()
+	if snap == nil {
+		return rows
+	}
+	byID := make(map[string]*config.Gateway, len(snap.Gateways))
+	anyHidden := false
+	for i := range snap.Gateways {
+		gw := &snap.Gateways[i]
+		byID[gw.ID] = gw
+		if len(gw.HiddenModels) > 0 {
+			anyHidden = true
+		}
+	}
+	if !anyHidden {
+		return rows
+	}
+	out := make([]router.ModelStatus, 0, len(rows))
+	for _, row := range rows {
+		if gw, ok := byID[row.Gateway]; ok &&
+			upstream.ModelHidden(*gw, strings.TrimPrefix(row.ID, row.Gateway+"/")) {
+			continue // hidden by hidden_models: gone from every listing
 		}
 		out = append(out, row)
 	}

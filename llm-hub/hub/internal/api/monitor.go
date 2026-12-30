@@ -76,6 +76,10 @@ func (s *Server) handleMonitorState(w http.ResponseWriter, _ *http.Request) {
 	if state.Models == nil {
 		state.Models = []router.ModelStatus{}
 	}
+	// The hidden-models listing filter (owner decision 2026-12-30): the
+	// monitor dashboard hides exactly what GET /v1/models hides — a
+	// hidden model stays routable, it is only not listed.
+	state.Models = s.dropHiddenModels(state.Models)
 	for i := range state.Models {
 		state.Models[i].TokSAgg = tokSAgg[state.Models[i].ID]
 	}
