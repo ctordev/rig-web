@@ -75,6 +75,12 @@ public final class SettingsView extends ViewGroup {
     private final Pill addProfilePill;
     private final Pill importCaPill;
     private final Pill scanPill;
+    // Batch 4C (shell/, §13.7): the system-section controls.
+    private final CyclePill autostartPill;
+    private final CyclePill kioskPill;
+    private final CyclePill policyPill;
+    private final Pill wifiPill;
+    private final Pill updatePill;
 
     // ---- dynamic status lines --------------------------------------------------------
 
@@ -181,6 +187,23 @@ public final class SettingsView extends ViewGroup {
         importCaPill = actionPill(context, R.string.settings_import_ca);
         scanPill = actionPill(context, R.string.btn_scan_qr);
 
+        // ---- the batch 4C system pills (§13.7) ---------------------------------------------
+        autostartPill = new CyclePill(context, palette, 12f, new String[]{
+                context.getString(R.string.settings_option_off),
+                context.getString(R.string.settings_option_on),
+        }, Pill.TONE_NEUTRAL);
+        kioskPill = new CyclePill(context, palette, 12f, new String[]{
+                context.getString(R.string.settings_option_off),
+                context.getString(R.string.settings_option_on),
+        }, Pill.TONE_NEUTRAL);
+        policyPill = new CyclePill(context, palette, 12f, new String[]{
+                context.getString(R.string.settings_policy_off),
+                context.getString(R.string.settings_policy_dim),
+                context.getString(R.string.settings_policy_sleep),
+        }, Pill.TONE_NEUTRAL);
+        wifiPill = actionPill(context, R.string.btn_wifi_settings);
+        updatePill = actionPill(context, R.string.btn_check_update);
+
         // ---- the row walk (the static form structure) --------------------------------------
         addSection(context.getString(R.string.settings_connection), 0);
         addCaption(context.getString(R.string.settings_profile_mode), 0);
@@ -220,6 +243,19 @@ public final class SettingsView extends ViewGroup {
         addCaption(context.getString(R.string.settings_brightness), gap);
         addChild(seekBrightness, 0);
         addChild(scanPill, sectionTop);
+        // Batch 4C (shell/, §13.7): the system section — autostart,
+        // kiosk mode, the connectivity screen policy, the Wi-Fi button
+        // and the self-update button.
+        addSection(context.getString(R.string.settings_system), 0);
+        addCaption(context.getString(R.string.settings_autostart), 0);
+        addChild(autostartPill, 0);
+        addCaption(context.getString(R.string.settings_kiosk), gap);
+        addChild(kioskPill, 0);
+        addCaption(context.getString(R.string.settings_kiosk_hint), 0);
+        addCaption(context.getString(R.string.settings_screen_policy), gap);
+        addChild(policyPill, 0);
+        addChild(wifiPill, sectionTop);
+        addChild(updatePill, 0);
 
         for (int i = 0; i < rows.size(); i++) {
             Row row = rows.get(i);
@@ -301,6 +337,28 @@ public final class SettingsView extends ViewGroup {
 
     public Pill scanPill() {
         return scanPill;
+    }
+
+    // Batch 4C (shell/, §13.7) accessors — the activity wires the logic.
+
+    public CyclePill autostartPill() {
+        return autostartPill;
+    }
+
+    public CyclePill kioskPill() {
+        return kioskPill;
+    }
+
+    public CyclePill policyPill() {
+        return policyPill;
+    }
+
+    public Pill wifiPill() {
+        return wifiPill;
+    }
+
+    public Pill updatePill() {
+        return updatePill;
     }
 
     /** The connection status line under the save pill. */

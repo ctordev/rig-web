@@ -157,4 +157,28 @@
     <string name="qr_no_camera">No camera available — use the manual entry</string>
     <string name="qr_permission_denied">Camera permission denied — use the manual entry</string>
     <string name="qr_camera_unsupported">Camera provisioning needs Android 5.0+ — use the manual entry</string>
+
+    <!-- Batch 4C (shell/, plan §13.7–§13.9): the system section of the
+         settings screen — autostart, kiosk mode, the connectivity
+         screen policy, the Wi-Fi button and the self-update button.
+         The Russian translations live in res/values-ru/strings.xml. -->
+    <string name="settings_system">System</string>
+    <string name="settings_autostart">Autostart on boot</string>
+    <string name="settings_option_on">On</string>
+    <string name="settings_option_off">Off</string>
+    <string name="settings_kiosk">Kiosk mode (home launcher)</string>
+    <string name="settings_kiosk_hint">When on, select the monitor as the home app in the system home-app chooser; turning this off reverses the choice.</string>
+    <string name="settings_kiosk_enabled">Kiosk mode on — select the monitor in the system home-app chooser</string>
+    <string name="settings_kiosk_disabled">Kiosk mode off</string>
+    <string name="settings_screen_policy">Screen when the server is offline</string>
+    <string name="settings_policy_off">Keep on</string>
+    <string name="settings_policy_dim">Dim</string>
+    <string name="settings_policy_sleep">Dim, then sleep</string>
+    <string name="btn_wifi_settings">Wi-Fi settings</string>
+    <string name="btn_check_update">Check for updates</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_up_to_date">Up to date (%1$s)</string>
+    <string name="update_available">Update %1$s verified — the system installer is opening</string>
+    <string name="update_fail">Update failed — check the server connection and try again</string>
+    <string name="update_installs_disabled">Installations from this app are blocked by the system — allow them in the system settings, then check again</string>
 </resources>

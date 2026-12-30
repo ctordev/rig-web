@@ -10,14 +10,6 @@ import android.os.LocaleList;
 
 import java.util.Locale;
 
-// AppBundleLocaleChanges: the check wants Play Core locale downloads or
-// disabled bundle splitting for runtime locale switches. Both kiosks are
-// sideloaded APKs (no Play bundle, no language splitting) and the
-// in-app language switcher is the product contract of both (pre-R2 the
-// identical pattern lived in the kiosk's Lang and the monitor's Strings,
-// each carrying its own warning). The suppression belongs to the shared
-// engine now that the mechanics live here once.
-@SuppressLint("AppBundleLocaleChanges")
 /**
  * The runtime locale switch shared by both kiosk apps (owner decision
  * Q35, R2 phase 1.3: the two apps carried two copies of the same
@@ -54,6 +46,16 @@ import java.util.Locale;
  * whose system locale is Russian would otherwise resolve values-ru/
  * even while English is picked.</p>
  */
+// AppBundleLocaleChanges: the check wants Play Core locale downloads or
+// disabled bundle splitting for runtime locale switches. Both kiosks are
+// sideloaded APKs (no Play bundle, no language splitting) and the
+// in-app language switcher is the product contract of both (pre-R2 the
+// identical pattern lived in the kiosk's Lang and the monitor's Strings,
+// each carrying its own warning). The suppression belongs to the shared
+// engine now that the mechanics live here once (R2 finding #3: the
+// annotation sits AFTER the class javadoc so the javadoc renders on the
+// class, not on the annotation).
+@SuppressLint("AppBundleLocaleChanges")
 public final class LocaleSupport {
 
     /** The Russian language code of both apps' dictionaries. */

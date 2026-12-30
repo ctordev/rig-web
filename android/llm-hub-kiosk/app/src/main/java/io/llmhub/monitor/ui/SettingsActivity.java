@@ -1,11 +1,13 @@
 package io.llmhub.monitor.ui;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -24,6 +26,11 @@ import io.llmhub.monitor.net.ApiClient;
 import io.llmhub.monitor.net.Profiles;
 import io.llmhub.monitor.net.QrPayload;
 import io.llmhub.monitor.net.TokenStore;
+import io.llmhub.monitor.shell.FullscreenHelper;
+import io.llmhub.monitor.shell.KioskMode;
+import io.llmhub.monitor.shell.ShellSettings;
+import io.llmhub.monitor.shell.UpdateInstallHelper;
+import io.llmhub.monitor.shell.UpdateInstallService;
 
 /**
  * The settings screen (plan §13.3; entry hidden by a gesture — a long
@@ -33,13 +40,17 @@ import io.llmhub.monitor.net.TokenStore;
  * form (origin/server, token, header name — validated through
  * {@link QrPayload}, the permanent fallback for camera-less devices and
  * recovery flows, §13.10), the "Import CA" action (§13.5), theme,
- * language, poll period, brightness and orientation.
+ * language, poll period, brightness, orientation and the batch 4C
+ * system section (§13.7: autostart, kiosk mode, the connectivity
+ * screen policy, the Wi-Fi button) plus the self-update button (§13.8,
+ * run by {@link UpdateInstallService}).
  *
  * <p>The class also hosts {@link Store}: the shared preference and
  * secret-storage layer of the whole ui package (the file set of batch
  * 4B is fixed, so the single settings owner doubles as the store).</p>
  */
-public final class SettingsActivity extends Activity {
+public final class SettingsActivity extends Activity
+        implements UpdateInstallHelper.Listener {
 
     /** Result code of the file picker for the CA import. */
     private static final int REQ_IMPORT_CA = 11;
@@ -161,6 +172,28 @@ public final class SettingsActivity extends Activity {
             }
         });
 
+        // Batch 4C (§13.7–§13.8): the system section.
+        bindSystemSection();
+        settingsView.wifiPill().setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openWifiSettings();
+            }
+        });
+        settingsView.updatePill().setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                UpdateInstallService.checkAndInstall(SettingsActivity.this);
+            }
+        });
+
+        // Fullscreen treatment (§13.7): immersive + the stored
+        // orientation; the safe insets ride the root's
+        // fitsSystemWindows.
+        FullscreenHelper.apply(this,
+                Store.prefs(this).getString(Store.KEY_ORIENTATION,
+                        Themes.ORIENT_LANDSCAPE), root);
+
         refreshCaStatus();
         refreshTokenStatus();
     }
@@ -170,6 +203,115 @@ public final class SettingsActivity extends Activity {
         super.onResume();
         refreshTokenStatus();
         refreshCaStatus();
+        // Re-assert the kiosk pairing (preference <-> HOME alias
+        // component state) after an external component toggle.
+        KioskMode.syncComponentState(this);
+    }
+
+    @Override
+    protected void onDestroy() {
+        // The settings screen owns the update-row listener while up.
+        UpdateInstallService.setListener(null);
+        super.onDestroy();
+    }
+
+    // ---- the batch 4C system section (§13.7–§13.8) ---------------------------
+
+    /** Bind the autostart, kiosk and screen-policy cycles and register
+     *  the update-row listener. */
+    private void bindSystemSection() {
+        final CyclePill autostart = settingsView.autostartPill();
+        autostart.setIndex(ShellSettings.autostartEnabled(this) ? 1 : 0);
+        autostart.setCycleListener(new CyclePill.CycleListener() {
+            @Override
+            public void onCycle(CyclePill pill) {
+                ShellSettings.setAutostartEnabled(SettingsActivity.this,
+                        pill.getSelectedIndex() == 1);
+            }
+        });
+
+        final CyclePill kiosk = settingsView.kioskPill();
+        kiosk.setIndex(ShellSettings.kioskEnabled(this) ? 1 : 0);
+        kiosk.setCycleListener(new CyclePill.CycleListener() {
+            @Override
+            public void onCycle(CyclePill pill) {
+                boolean enabled = pill.getSelectedIndex() == 1;
+                // The preference and the HOME alias component state move
+                // together (§13.7: off by default, clearly reversible).
+                KioskMode.setEnabled(SettingsActivity.this, enabled);
+                settingsView.setStatusText(getString(enabled
+                        ? R.string.settings_kiosk_enabled
+                        : R.string.settings_kiosk_disabled));
+            }
+        });
+
+        final CyclePill policy = settingsView.policyPill();
+        policy.setIndex(policyIndex(ShellSettings.screenPolicy(this)));
+        policy.setCycleListener(new CyclePill.CycleListener() {
+            @Override
+            public void onCycle(CyclePill pill) {
+                ShellSettings.setScreenPolicy(SettingsActivity.this,
+                        policyValue(pill.getSelectedIndex()));
+            }
+        });
+
+        UpdateInstallService.setListener(this);
+    }
+
+    /** The stored policy value -> the cycle pill index. */
+    private static int policyIndex(String value) {
+        if (ShellSettings.POLICY_OFF.equals(value)) {
+            return 0;
+        }
+        if (ShellSettings.POLICY_SLEEP.equals(value)) {
+            return 2;
+        }
+        return 1;   // dim (the default)
+    }
+
+    /** The cycle pill index -> the stored policy value. */
+    private static String policyValue(int index) {
+        return index == 0 ? ShellSettings.POLICY_OFF
+                : index == 2 ? ShellSettings.POLICY_SLEEP
+                : ShellSettings.POLICY_DIM;
+    }
+
+    /** The Wi-Fi settings button (§13.7): the standard system screen,
+     *  no root. A device without the screen simply stays silent. */
+    private void openWifiSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+        } catch (ActivityNotFoundException missing) {
+            // No Wi-Fi settings screen on this device: nothing to open.
+        }
+    }
+
+    /** The update-row states (§13.8), localized here — the service only
+     *  carries state codes. */
+    @Override
+    public void onUpdateState(int state, String detail) {
+        String version = detail == null ? "" : detail;
+        switch (state) {
+            case UpdateInstallHelper.STATE_CHECKING:
+                settingsView.setStatusText(getString(R.string.update_checking));
+                break;
+            case UpdateInstallHelper.STATE_UP_TO_DATE:
+                settingsView.setStatusText(
+                        getString(R.string.update_up_to_date, version));
+                break;
+            case UpdateInstallHelper.STATE_AVAILABLE:
+                settingsView.setStatusText(
+                        getString(R.string.update_available, version));
+                break;
+            case UpdateInstallHelper.STATE_NEEDS_PERMISSION:
+                settingsView.setStatusText(
+                        getString(R.string.update_installs_disabled));
+                break;
+            case UpdateInstallHelper.STATE_FAIL:
+            default:
+                settingsView.setStatusText(getString(R.string.update_fail));
+                break;
+        }
     }
 
     // ---- the cycle pills (the old Spinners) -------------------------------------------

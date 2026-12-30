@@ -73,6 +73,60 @@
             android:name=".ui.ScanQrActivity"
             android:exported="false"
             android:theme="@style/Theme.LlmHub" />
+
+        <!-- Batch 4C (shell/, plan §17.14 steps 1–6): appended only —
+             no 4A/4B entry is reordered or touched. The permissions the
+             components need (RECEIVE_BOOT_COMPLETED,
+             REQUEST_INSTALL_PACKAGES, ACCESS_NETWORK_STATE) were
+             declared by batch 4A; 4C adds no new permission. -->
+
+        <!-- Autostart on boot (§13.7): the receiver stays registered;
+             the decision lives in BootReceiver (the autostart
+             preference). exported=true is required for intent-filter
+             components since targetSdk 31. -->
+        <receiver
+            android:name=".shell.BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- The self-update install-intent helper (§13.8): downloads
+             and verifies the APK over the pinned TLS, stages it and
+             opens the system installer. Not exported: only the app
+             starts it. -->
+        <service
+            android:name=".shell.UpdateInstallService"
+            android:exported="false" />
+
+        <!-- Serves the verified staged update APK to the system package
+             installer (content:// URI, read grant per intent, exactly
+             one readable file — the hand-rolled FileProvider of the
+             dependency-free project, §13.2). Not exported. -->
+        <provider
+            android:name=".shell.UpdateApkProvider"
+            android:authorities="io.llmhub.monitor.update"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <!-- Kiosk mode (§13.7): the HOME entry, DISABLED by default —
+             KioskMode.setEnabled flips the component state, the user
+             picks the app in the standard home-app chooser, and turning
+             the preference off flips it back (clearly reversible from
+             settings, no root). -->
+        <activity-alias
+            android:name=".KioskHome"
+            android:targetActivity=".ui.MainActivity"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
     </application>
 
 </manifest>

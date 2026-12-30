@@ -21,6 +21,8 @@ import io.llmhub.monitor.net.Profiles;
 import io.llmhub.monitor.net.SnapshotParser;
 import io.llmhub.monitor.net.SseClient;
 import io.llmhub.monitor.net.TokenStore;
+import io.llmhub.monitor.shell.FullscreenHelper;
+import io.llmhub.monitor.shell.ScreenPolicy;
 import io.llmhub.monitor.tools.Format;
 import org.rigweb.android.common.ChartEngine;
 
@@ -86,6 +88,10 @@ public final class DashboardActivity extends Activity
 
     private DashboardView dashboard;
     private int selectedWindow;
+    /** Batch 4C (§13.7): the connectivity screen policy — brightness
+     *  and keep-awake lock of the hosting window; created in onCreate,
+     *  driven by the lifecycle and the poll results. */
+    private ScreenPolicy screenPolicy;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -116,6 +122,16 @@ public final class DashboardActivity extends Activity
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0f));
         setContentView(root);
         Fonts.apply(root);
+
+        // Batch 4C (§13.7): fullscreen treatment + the screen policy.
+        // The policy owns the window brightness (the manual value from
+        // the settings slider) and FLAG_KEEP_SCREEN_ON from here on;
+        // its first apply lands on the resume below.
+        screenPolicy = new ScreenPolicy(this);
+        FullscreenHelper.apply(this,
+                SettingsActivity.Store.prefs(this).getString(
+                        SettingsActivity.Store.KEY_ORIENTATION,
+                        Themes.ORIENT_LANDSCAPE), root);
 
         // The shared gateway chart: one tok/s series per gateway (§13.4).
         gatewayEngine = new ChartEngine();
@@ -167,12 +183,22 @@ public final class DashboardActivity extends Activity
         super.onResume();
         startFeed();
         setChartsLiveVisible(true);
+        // Batch 4C (§13.7): the policy acts while the dashboard is the
+        // visible screen; the resume re-applies brightness and the
+        // keep-awake lock and anchors the idle clock.
+        if (screenPolicy != null) {
+            screenPolicy.setVisible(true);
+        }
     }
 
     @Override
     protected void onPause() {
         setChartsLiveVisible(false);
         stopFeed();
+        // Batch 4C (§13.7): the policy holds back on a hidden window.
+        if (screenPolicy != null) {
+            screenPolicy.setVisible(false);
+        }
         super.onPause();
     }
 
@@ -308,6 +334,12 @@ public final class DashboardActivity extends Activity
                     lastError = null;
                     renderState(state);
                     updateStatusLine();
+                    // Batch 4C (§13.7): the server answered — the
+                    // screen policy re-evaluates (and lights the
+                    // window back up past a policy dim/off).
+                    if (screenPolicy != null) {
+                        screenPolicy.onSuccess();
+                    }
                 }
             });
         } catch (ApiClient.ApiException e) {
@@ -371,6 +403,12 @@ public final class DashboardActivity extends Activity
             public void run() {
                 lastError = message;
                 updateStatusLine();
+                // Batch 4C (§13.7): the staleness windows are the
+                // debounce — a single failed poll re-evaluates the
+                // policy state without flipping it.
+                if (screenPolicy != null) {
+                    screenPolicy.onConnectionError();
+                }
             }
         });
     }
