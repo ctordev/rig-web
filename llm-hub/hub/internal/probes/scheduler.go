@@ -351,15 +351,18 @@ func (s *Scheduler) finish(ctx context.Context, client *upstream.Client, t probe
 }
 
 // rigRoutable applies the §8.4 routability check of a kind=rig gateway:
-// the engine must be up and the probed model must be the loaded one. A
-// state fetch failure counts as engine down (the client yields the
-// engine-down state together with its error).
+// the probed model must be the one the engine currently holds. The
+// routability source is the gateway's state_url through ActiveModel —
+// the same fetch the inventory projection uses (owner decision
+// 2026-12-30): a state-fetch failure counts as engine down, and a
+// kind=rig gateway without state_url is a configuration gap — not
+// routable.
 func (s *Scheduler) rigRoutable(ctx context.Context, client *upstream.Client, t probeTarget) bool {
-	state, err := client.RigState(ctx)
+	model, err := client.ActiveModel(ctx)
 	if err != nil {
 		return false
 	}
-	return state.EngineUp && state.LoadedModel == t.model
+	return model == t.model
 }
 
 // probeUsage is the usage block of a chat completion response. Cached

@@ -18,12 +18,6 @@ type ModelList struct {
 	LastError string      `json:"last_error,omitempty"`
 }
 
-// RigState is the parsed /api/state of a kind=rig gateway (§8.4).
-type RigState struct {
-	EngineUp    bool   `json:"engine_up"`
-	LoadedModel string `json:"loaded_model"`
-}
-
 // RigActive is the resolved active-model state of one rig gateway
 // (owner decision 2026-12-30), cached by Discovery on the polling
 // cadence. Resolved reports whether the state_url fetch succeeded on

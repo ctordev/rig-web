@@ -153,7 +153,7 @@ type fakeGateway struct {
 
 	modelsJSON string // pre-marshalled /v1/models payload
 	chatBody   string // raw chat response body
-	stateBody  string // raw /api/state body
+	stateBody  string // raw nested rig-web /api/state body
 
 	mu        sync.Mutex
 	chatCode  int // chat status code; default 200
@@ -178,7 +178,7 @@ func newFakeGateway(t *testing.T, models []string, chatBody string) *fakeGateway
 	g := &fakeGateway{
 		modelsJSON: string(encoded),
 		chatBody:   chatBody,
-		stateBody:  `{"engine_up":true,"loaded_model":""}`,
+		stateBody:  `{"strata":{"engine":{"up":true,"state":"loading","model_id":""}}}`,
 		chatCode:   200,
 		stateCode:  200,
 	}
@@ -719,15 +719,26 @@ func TestTestGatewayMapping(t *testing.T) {
 
 // TestRigRoutabilityCheck checks §8.4 through the scheduler (§17.8
 // step 4): a rig probe that succeeds on the wire but fails the
-// routability check (engine down, or the model not loaded) is reported as
-// failed for that model.
+// routability check is reported as failed for that model. The
+// routability source is the gateway's state_url through the same
+// ActiveModel fetch the inventory projection uses (owner decision
+// 2026-12-30): the nested rig-web shape resolves the loaded model; a
+// fetch failure, a missing state_url (a configuration gap) and a
+// loaded model that differs from the probed one all count as engine
+// down.
 func TestRigRoutabilityCheck(t *testing.T) {
-	run := func(t *testing.T, stateBody string, stateCode int, wantOK bool) {
+	// run drives one synchronous probe cycle of a kind=rig gateway
+	// configured by setup and checks the health verdict. The default
+	// state source is the fake gateway's own /api/state endpoint.
+	run := func(t *testing.T, setup func(g *config.Gateway, fake *fakeGateway), wantOK bool) {
 		t.Helper()
-		gw := newFakeGateway(t, []string{"model-a"}, usageBody50)
-		gw.setState(stateBody, stateCode)
-		g := testGateway("local-rig", gw.server.URL+"/v1")
+		fake := newFakeGateway(t, []string{"model-a"}, usageBody50)
+		g := testGateway("local-rig", fake.server.URL+"/v1")
 		g.Kind = "rig"
+		g.StateURL = fake.server.URL + "/api/state"
+		if setup != nil {
+			setup(&g, fake)
+		}
 		cfg := testConfig([]config.Gateway{g}, 20000)
 		src := &fakeSource{cfg: cfg}
 		m, d := newManagerDiscovery(t, cfg, true)
@@ -742,26 +753,48 @@ func TestRigRoutabilityCheck(t *testing.T) {
 			t.Fatalf("health reports = %d, want 1", len(probes))
 		}
 		if probes[0].OK != wantOK {
-			t.Errorf("OK = %v, want %v (state %q, code %d)",
-				probes[0].OK, wantOK, stateBody, stateCode)
+			t.Errorf("OK = %v, want %v", probes[0].OK, wantOK)
 		}
 		// The wire attempt happened regardless of the routability
 		// verdict (§9.1: one row per request attempt).
-		if got := gw.chatHits.Load(); got != 1 {
+		if got := fake.chatHits.Load(); got != 1 {
 			t.Errorf("chat requests = %d, want 1", got)
 		}
 	}
-	t.Run("engine up and model loaded passes", func(t *testing.T) {
-		run(t, `{"engine_up":true,"loaded_model":"model-a"}`, 200, true)
+	t.Run("nested rig-web state with the probed model loaded passes", func(t *testing.T) {
+		run(t, func(_ *config.Gateway, fake *fakeGateway) {
+			fake.setState(`{"strata":{"engine":{"up":true,"state":"loaded","model_id":"model-a"}}}`, 200)
+		}, true)
 	})
-	t.Run("model not loaded fails", func(t *testing.T) {
-		run(t, `{"engine_up":true,"loaded_model":"other-model"}`, 200, false)
+	t.Run("engine not loaded fails", func(t *testing.T) {
+		run(t, func(_ *config.Gateway, fake *fakeGateway) {
+			fake.setState(`{"strata":{"engine":{"up":true,"state":"loading","model_id":""}}}`, 200)
+		}, false)
+	})
+	t.Run("a different loaded model fails", func(t *testing.T) {
+		run(t, func(_ *config.Gateway, fake *fakeGateway) {
+			fake.setState(`{"strata":{"engine":{"up":true,"state":"loaded","model_id":"other-model"}}}`, 200)
+		}, false)
 	})
 	t.Run("engine down fails", func(t *testing.T) {
-		run(t, `{"engine_up":false,"loaded_model":""}`, 200, false)
+		run(t, func(_ *config.Gateway, fake *fakeGateway) {
+			fake.setState(`{"strata":{"engine":{"up":false,"state":"stopped","model_id":""}}}`, 200)
+		}, false)
+	})
+	t.Run("state_url not configured is not routable", func(t *testing.T) {
+		run(t, func(g *config.Gateway, _ *fakeGateway) {
+			g.StateURL = "" // the configuration gap: ActiveModel errors without a fetch
+		}, false)
 	})
 	t.Run("state fetch failure counts as engine down", func(t *testing.T) {
-		run(t, `{"error":"boom"}`, 500, false)
+		run(t, func(_ *config.Gateway, fake *fakeGateway) {
+			fake.setState(`{"error":"boom"}`, 500)
+		}, false)
+	})
+	t.Run("state transport error counts as engine down", func(t *testing.T) {
+		run(t, func(g *config.Gateway, _ *fakeGateway) {
+			g.StateURL = "http://127.0.0.1:1/api/state" // a refused connection
+		}, false)
 	})
 }
 

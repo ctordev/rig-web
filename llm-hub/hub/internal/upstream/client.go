@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -32,7 +31,7 @@ const (
 const maxModelListBytes = 1 << 20 // 1 MiB
 
 // maxRigStateBytes bounds the /api/state response read for a rig
-// gateway (§8.4); the payload is two small fields.
+// gateway (§8.4); the payload is a few small fields.
 const maxRigStateBytes = 1 << 16 // 64 KiB
 
 // Client is one HTTP client for one gateway (plan §3.2): its own
@@ -153,48 +152,6 @@ func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
 		models = append(models, ModelInfo{ID: item.ID, ContextLength: item.ContextLength})
 	}
 	return models, nil
-}
-
-// RigState sends GET <scheme+host of base_url>/api/state (rig only,
-// plan §8.4): the rig engine state lives at the host root, not under
-// the base_url path. The state endpoint is unauthenticated; no key is
-// sent with it.
-//
-// Any transport error yields the engine-down state (EngineUp=false)
-// together with the error; a non-2xx status or a malformed body does
-// the same. The caller can use the state alone: EngineUp=false means
-// the rig engine is down.
-func (c *Client) RigState(ctx context.Context) (RigState, error) {
-	base, err := url.Parse(c.gw.BaseURL)
-	if err != nil {
-		return RigState{}, fmt.Errorf("upstream: rig state %s: parse base_url: %w", c.gw.ID, err)
-	}
-	stateURL := base.Scheme + "://" + base.Host + "/api/state"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stateURL, nil)
-	if err != nil {
-		return RigState{}, fmt.Errorf("upstream: rig state %s: build request: %w", c.gw.ID, err)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		// Transport error: the engine is treated as down (§8.4).
-		return RigState{}, fmt.Errorf("upstream: rig state %s: %w", c.gw.ID, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return RigState{}, fmt.Errorf("upstream: rig state %s: unexpected status %d", c.gw.ID, resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRigStateBytes))
-	if err != nil {
-		return RigState{}, fmt.Errorf("upstream: rig state %s: read body: %w", c.gw.ID, err)
-	}
-	var state struct {
-		EngineUp    bool   `json:"engine_up"`
-		LoadedModel string `json:"loaded_model"`
-	}
-	if err := json.Unmarshal(body, &state); err != nil {
-		return RigState{}, fmt.Errorf("upstream: rig state %s: parse body: %w", c.gw.ID, err)
-	}
-	return RigState{EngineUp: state.EngineUp, LoadedModel: state.LoadedModel}, nil
 }
 
 // ActiveModel fetches the gateway's state_url endpoint and resolves
