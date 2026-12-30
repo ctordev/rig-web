@@ -4,8 +4,8 @@ import java.util.Locale;
 
 /**
  * The canonical value formatters shared by both kiosk apps (owner
- * decision Q35, R2 phase 1.5: one formatter engine in common, the
- * apps keep their own display conventions on top). Pure JVM — no
+ * decision Q35: one formatter engine in common, the apps keep their own
+ * display conventions on top). Pure JVM — no
  * Android classes — so every formatter is unit-testable without a
  * device (the Draw static initializer builds android.graphics.Path
  * icons and would throw «not mocked» in JVM tests; nothing here does).

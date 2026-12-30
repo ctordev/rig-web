@@ -64,9 +64,9 @@ public final class ChartEngine {
     // series per rebuild (never per segment), so a quantized LUT would
     // only lose fidelity — interpretation in the batch report.
     //
-    // The anchors live in common's HeatRamp (R2 phase 1.4 — the
-    // visual-standard §1 stops, one source for both apps); the values
-    // here are the same numbers, opaque ARGB.
+    // The anchors live in common's HeatRamp (the visual-standard §1
+    // stops, one source for both apps); the values here are the same
+    // numbers, opaque ARGB.
 
     /** Green end of the heat ramp, dark theme (idle load). */
     public static final int HEAT_GREEN = 0xFF000000 | HeatRamp.LOAD_RGB_DARK[0];

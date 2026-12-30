@@ -1,6 +1,7 @@
 package org.rigweb.kiosk.net;
 
 import org.rigweb.android.common.Draw;
+import org.rigweb.android.common.Formatters;
 
 /**
  * Pure transforms and formatters of the Stats screen (contract:
@@ -31,13 +32,11 @@ import org.rigweb.android.common.Draw;
  */
 public final class StatsMath {
 
-    /** The app-wide «no data» glyph. The duplication of Draw.DASH is
-     *  forced, not an oversight: the net layer stays android-free so
-     *  the JVM tests pin it off-device, hence StatsMath cannot borrow
-     *  the constant from the ui layer — StatsMathTest pins this glyph
-     *  instead. Rule: change one copy, change the other in the same
-     *  commit (the pad2 copies follow the same rule). */
-    public static final String DASH = "\u2014";
+    /** The app-wide «no data» glyph: the canonical value lives in
+     *  common's Formatters (pure JVM — no android imports), so the net
+     *  layer borrows the constant instead of carrying a copy;
+     *  StatsMathTest pins the glyph value itself. */
+    public static final String DASH = Formatters.DASH;
 
     private StatsMath() {
     }
@@ -315,13 +314,12 @@ public final class StatsMath {
      *  the digit), dot decimals, no grouping — the kiosk mirrors the
      *  web's toFixed output character for character. Public: the view
      *  layer formats the prices strip and the tps cells with it.
-     *  Do not change the rounding without checking Draw.fmtFixed: the
-     *  two fixed-decimal implementations live in different layers on
-     *  purpose (this one android-free for the JVM tests, the ui twin
-     *  appends into the frame StringBuilder) and DIVERGE on the
-     *  boundary cases (-0, absurd magnitudes — floor(abs*f+0.5) with
-     *  a long clamp vs Math.round with a POW10 cap). They agree on
-     *  the current data; keep them deliberately in step. */
+     *  Do not change the rounding without checking Formatters.fixed
+     *  (common; the Draw.fmtFixed facade delegates to it): the two
+     *  fixed-decimal implementations DIVERGE on the boundary cases
+     *  (-0, absurd magnitudes — floor(abs*f+0.5) with a long clamp vs
+     *  Math.round with a POW10 cap). They agree on the current data;
+     *  keep them deliberately in step. */
     public static String fixed(double v, int digits) {
         if (Double.isNaN(v) || Double.isInfinite(v)) {
             return DASH;

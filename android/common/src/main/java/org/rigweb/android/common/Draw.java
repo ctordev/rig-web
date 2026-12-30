@@ -22,11 +22,10 @@ import android.graphics.RectF;
  */
 public final class Draw {
 
-    /** Stand-in for a missing sensor reading (NaN / null). The ui-layer
-     *  twin of StatsMath.DASH (the net layer stays android-free for the
-     *  JVM tests, hence the duplication): change one, change the other.
-     *  The canonical value lives in {@link Formatters#DASH} (R2 phase
-     *  1.5: one formatter engine in common). */
+    /** Stand-in for a missing sensor reading (NaN / null). The
+     *  canonical value lives in {@link Formatters#DASH} (one formatter
+     *  engine in common); this facade keeps the historical name the
+     *  kiosk call sites use. */
     public static final String DASH = Formatters.DASH;
 
     /**
@@ -539,15 +538,16 @@ public final class Draw {
     // ----------------------------------------------------------- formatting
     // All formatters append into a caller-owned StringBuilder: no String is
     // created per frame. NaN/Infinity formats as DASH (never as zero).
-    // The canonical implementations live in Formatters (R2 phase 1.5 —
-    // one engine in common, pure JVM and unit-testable); the Draw facade
-    // keeps the historical names the kiosk call sites use.
+    // The canonical implementations live in Formatters (one engine in
+    // common, pure JVM and unit-testable); the Draw facade keeps the
+    // historical names the kiosk call sites use.
 
-    /** Fixed-decimal formatting; NaN/Inf -> DASH. The ui-layer twin of
-     *  StatsMath.fixed — the two live in different layers on purpose
-     *  (the net layer stays android-free for the JVM tests) and DIVERGE
-     *  on the boundary cases (-0, absurd magnitudes): change the
-     *  rounding here only after checking StatsMath.fixed there. */
+    /** Fixed-decimal formatting; NaN/Inf -> DASH. The rounding lives in
+     *  {@link Formatters#fixed} (this facade keeps the historical name);
+     *  the rig-web kiosk's StatsMath.fixed is an independent
+     *  android-free implementation that DIVERGES on the boundary cases
+     *  (-0, absurd magnitudes) — change the rounding only after checking
+     *  it there. */
     public static void fmtFixed(StringBuilder sb, double v, int decimals) {
         Formatters.fixed(sb, v, decimals);
     }

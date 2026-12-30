@@ -2,8 +2,8 @@ package org.rigweb.android.common;
 
 /**
  * The 12-step heat / temperature ramp builder shared by both kiosk
- * apps (owner decision Q35, R2 phase 1.4: the ramp MECHANICS live in
- * common, the theme OBJECTS stay per-app). The rig-web kiosk's Theme
+ * apps (owner decision Q35: the ramp MECHANICS live in common, the
+ * theme OBJECTS stay per-app). The rig-web kiosk's Theme
  * precomputes its heat / temperature lookup tables from here; the
  * llm-hub monitor consumes the same standard anchors through
  * {@link ChartEngine#heatColor(double, double, boolean)} (the analytic
@@ -46,8 +46,7 @@ public final class HeatRamp {
     /**
      * Quantize a ramp into {@link #LUT_STEPS} opaque colors: bucket
      * {@code i} covers {@code lo + (hi - lo) * i / (LUT_STEPS - 1)}
-     * interpolated across the stop list. Byte-identical to the builder
-     * the rig-web kiosk Theme carried before the consolidation.
+     * interpolated across the stop list.
      */
     public static int[] buildLut(float[] stops, int[] rgb, float lo, float hi) {
         int[] out = new int[LUT_STEPS];

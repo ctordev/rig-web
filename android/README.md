@@ -18,7 +18,7 @@ android/
 ├── common/                   shared library (org.rigweb.android.common)
 │   └── src/main/java/        Draw, ScreenFonts, UiCompat, ChartEngine
 │   └── src/main/assets/fonts/  Noto Sans Regular/Bold + OFL license — ONE copy
-│   └── src/test/java/        ChartEngineTest
+│   └── src/test/java/        ChartEngineTest, FormattersTest, HeatRampTest
 ├── rig-web-kiosk/            the rig-web kiosk app (was kiosk/)
 │   ├── app/                  the application module (org.rigweb.kiosk)
 │   ├── docs/                 ARCHITECTURE.md, API.md, PLAN.md,
@@ -42,9 +42,12 @@ android/
   apps used to carry), the API-level forks (`UiCompat`, which also owns
   the orientation/side constants the kiosk `Prefs` re-exports) and the
   chart engine (`ChartEngine` + its tests).
-- Deferred to R2/extraction (recorded in the R1 report): `Format`/`Fmt`
-  unification, the `LocaleSupport` adapter, theme-mechanics
-  consolidation — each app keeps its own theme object/XML.
+- Landed in common and consumed by both apps: the formatter engine
+  (`Formatters` — the rig-web kiosk consumes it through the `Draw`
+  facade, the monitor directly) and the locale mechanics
+  (`LocaleSupport` — each app keeps a thin adapter: `Lang.apply`,
+  `Strings.wrapLocale`). Still per-app: the theme objects/XML (they
+  build on the common ramp mechanics of `HeatRamp`).
 - The llm-hub monitor stays self-contained w.r.t. hub Go code (plan
   §1.3); extraction now carries `common/` along with it.
 
@@ -60,8 +63,9 @@ android/
 | `llm-hub/android/app` | `android/llm-hub-kiosk/app` |
 | `llm-hub/android/build.gradle` (AGP pin) | `android/build.gradle.kts` (root) |
 
-The kiosk APK identity is unchanged (applicationId `org.rigweb.kiosk`,
-versionCode 61, versionName 0.9.1 — self-update safe).
+The kiosk APK identity is unchanged (applicationId `org.rigweb.kiosk`
+— self-update safe); the current versionCode/versionName live in
+`rig-web-kiosk/app/build.gradle.kts`.
 
 ## How to build
 
@@ -73,6 +77,7 @@ this directory:
 ./build.sh image          # build the android-builder image
 ./build.sh test           # :rig-web-kiosk:app:testDebugUnitTest
 ./build.sh lint           # :rig-web-kiosk:app:lintDebug (NewApi gate)
+./build.sh gates          # the full gate set, one gradle invocation
 ./build.sh apk            # debug APK -> rig-web-kiosk/bin/kiosk-debug.apk
 ./build.sh gradle <task>  # any task of the unified build
 ```
@@ -88,11 +93,13 @@ here:
 ./build.sh gradle :llm-hub-kiosk:app:assembleDebug
 ```
 
-Gates (all must pass): `:llm-hub-kiosk:app:testDebugUnitTest` (the
-first gate — the jdkImage workaround of the monitor must survive the
-AGP bump), `:common:testDebugUnitTest`,
-`:rig-web-kiosk:app:testDebugUnitTest`, lint on all three modules,
-`assembleDebug` on both apps.
+Gates (all must pass): `./build.sh gates` — ONE gradle invocation
+running `:common:testDebugUnitTest`, `:rig-web-kiosk:app:testDebugUnitTest`,
+`:llm-hub-kiosk:app:testDebugUnitTest`, lint on all three modules
+(`:common:lintDebug` included — app-lint does not fully analyze library
+sources) and `assembleDebug` on both apps. The llm-hub monitor gate is
+the historically load-bearing one: the jdkImage workaround of the
+monitor must survive the AGP bump.
 
 ## llm-hub plan amendment note
 

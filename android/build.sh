@@ -10,6 +10,10 @@
 #   ./build.sh init-keystore     generate a local release keystore (once)
 #   ./build.sh lint              gradle :rig-web-kiosk:app:lintDebug (NewApi gate: minSdk 19)
 #   ./build.sh test              JVM unit tests (net parser) in the container
+#   ./build.sh gates             the full gate set in ONE gradle invocation:
+#                                all three modules' testDebugUnitTest +
+#                                lint on all three modules + assembleDebug
+#                                on both apps (README «Gates»)
 #   ./build.sh gradle <args>     run an arbitrary Gradle task, e.g.
 #                                ":llm-hub-kiosk:app:test" — the llm-hub
 #                                Makefile's dev/android-* targets delegate
@@ -299,6 +303,32 @@ EOF
         echo
         echo "Test report: rig-web-kiosk/app/build/reports/tests/testDebugUnitTest/index.html"
         ;;
+    gates)
+        # The full gate set (README «Gates») in ONE gradle invocation:
+        # all three modules' JVM unit tests + lint on all three modules
+        # (:common included — app-lint does not fully analyze library
+        # sources, so the NewApi gate must run on :common itself) +
+        # assembleDebug on both apps.
+        # Host-side parity pin first (see the "test" target).
+        "$ROOT/check-update-apk-parity.sh"
+        require_docker
+        build_image
+        ensure_rigweb_ca
+        ensure_hubweb_ca
+        run_in_image ./gradlew \
+            :common:testDebugUnitTest \
+            :rig-web-kiosk:app:testDebugUnitTest \
+            :llm-hub-kiosk:app:testDebugUnitTest \
+            :common:lintDebug \
+            :rig-web-kiosk:app:lintDebug \
+            :llm-hub-kiosk:app:lintDebug \
+            :rig-web-kiosk:app:assembleDebug \
+            :llm-hub-kiosk:app:assembleDebug
+        echo
+        echo "Test reports:  <module>/app/build/reports/tests/testDebugUnitTest/index.html"
+        echo "Lint reports:  <module>/app/build/reports/lint-results-debug.html"
+        echo "(NewApi gate: any API above minSdk 19 fails the lint runs)"
+        ;;
     gradle)
         # Pass-through for ANY gradle task of the unified build — the
         # llm-hub Makefile's dev/android-test, dev/android-lint and
@@ -387,7 +417,7 @@ EOF
         FORCE_TTY=1 run_in_image bash
         ;;
     *)
-        echo "usage: $0 [image|apk|release|init-keystore|lint|test|gradle <args>|deploy [debug|release]|shell]" >&2
+        echo "usage: $0 [image|apk|release|init-keystore|lint|test|gates|gradle <args>|deploy [debug|release]|shell]" >&2
         exit 2
         ;;
 esac

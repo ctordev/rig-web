@@ -60,8 +60,6 @@ public final class DashboardActivity extends Activity
     private static final int[] WINDOW_OPTIONS = {60, 300, 900, 3600};
     /** The in-flight value that maps to full red on the heat ramp. */
     private static final double INFLIGHT_HEAT_REF = 8.0;
-    /** The maximum number of gateway series on the shared chart. */
-    private static final int MAX_GATEWAY_SERIES = 8;
     /** Recent switches shown on the dashboard (the full list has its own screen). */
     private static final int RECENT_SWITCHES = 5;
 
@@ -545,9 +543,11 @@ public final class DashboardActivity extends Activity
         if (existing != null) {
             return existing;
         }
-        if (gatewayEngine.seriesCount() >= MAX_GATEWAY_SERIES) {
-            return null;
-        }
+        // No series cap: every gateway gets a chart series (the owner's
+        // «never drop silently» rule — the gateway rows below list every
+        // gateway with live stats, so dropping its points would desync
+        // the chart from the rows). The color wraps over the palette and
+        // the legend skips entries that do not fit the width (ChartView).
         int index = gatewayEngine.addSeries(
                 palette[gatewayEngine.seriesCount() % palette.length],
                 gatewayId, false, 0.0, 0);

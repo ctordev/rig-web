@@ -45,6 +45,12 @@ public final class StatisticsActivity extends Activity
     /** The three windows of §13.3 (today is computed: midnight to now). */
     private static final int WINDOW_WEEK = 7 * 86400;
     private static final int WINDOW_MONTH = 30 * 86400;
+    /** The ring capacity of both statistics engines: the server history
+     *  ring holds 4500 points (hub usage ring), so the capacity keeps a
+     *  margin over the server retention — a smaller capacity would let
+     *  the ring's overwrite-oldest add silently evict the oldest seeded
+     *  points of a full history answer. */
+    private static final int CHART_CAPACITY = 4800;
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -88,14 +94,14 @@ public final class StatisticsActivity extends Activity
         setContentView(root);
         Fonts.apply(root);
 
-        gatewayEngine = new ChartEngine();
+        gatewayEngine = new ChartEngine(CHART_CAPACITY);
         gatewayChart = new ChartView(this);
         gatewayChart.setEngine(gatewayEngine);
         gatewayChart.setTitle(getString(R.string.chart_gateway_title));
         gatewayChart.setEmptyText(getString(R.string.empty_no_data));
         listView.addChart(gatewayChart);
 
-        modelEngine = new ChartEngine();
+        modelEngine = new ChartEngine(CHART_CAPACITY);
         modelChart = new ChartView(this);
         modelChart.setEngine(modelEngine);
         modelChart.setTitle(getString(R.string.chart_models_title));
@@ -397,9 +403,11 @@ public final class StatisticsActivity extends Activity
         if (existing != null) {
             return existing;
         }
-        if (engine.seriesCount() >= palette.length) {
-            return null;
-        }
+        // No series cap (the owner's «never drop silently» rule): every
+        // model/gateway id gets a series; the color wraps over the
+        // palette. The legend of the chart skips entries that do not
+        // fit the width (ChartView), so a wide hub degrades the legend,
+        // never the data.
         int index = engine.addSeries(palette[engine.seriesCount() % palette.length],
                 id, false, 0.0, 0);
         registry.put(id, index);

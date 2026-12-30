@@ -1,8 +1,10 @@
 package io.llmhub.monitor.net;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URL;
@@ -74,6 +76,22 @@ public final class ApiClient {
     static final int READ_TIMEOUT_MS = 30000;
     /** Client identifier sent on every request. */
     static final String CLIENT_ID = "llm-hub-monitor";
+    // Per-endpoint response body caps (the E-5 F2 pattern of the
+    // rig-web kiosk's RigClient): the old single uncapped read let one
+    // body occupy the whole heap. The caps are endpoint-tight and
+    // enforced BEFORE each chunk is appended (refuse-before-accumulate:
+    // a body above the cap fails with an IOException, never a silent
+    // truncation — the only truncation left is the best-effort error
+    // body of {@link #errorFor}, which asks for it explicitly). Small
+    // endpoints (state/version replies) carry kilobytes in practice, so
+    // 1M chars is 10-100x headroom; the history endpoint answers up to
+    // the server ring size (4500 points, hub usage ring), a few MB at
+    // the largest window, so its cap keeps a generous headroom while
+    // still bounding the heap.
+    /** Cap for the small endpoints (state, version manifest). */
+    static final int MAX_BODY_CHARS_SMALL = 1024 * 1024;
+    /** Cap for the history endpoint (the large JSON answer). */
+    static final int MAX_BODY_CHARS_HISTORY = 8 * 1024 * 1024;
 
     private final String directBaseUrl;
     private final String relayBaseUrl;
@@ -130,17 +148,20 @@ public final class ApiClient {
 
     /** GET /api/monitor/state — the raw JSON body. */
     public String getState(ProfileKind profile) throws Exception {
-        return getString("/api/monitor/state", profile, "application/json");
+        return getString("/api/monitor/state", profile, "application/json",
+                MAX_BODY_CHARS_SMALL);
     }
 
     /** GET /api/monitor/history?window_s=N — the raw JSON body. */
     public String getHistory(ProfileKind profile, int windowS) throws Exception {
-        return getString("/api/monitor/history?window_s=" + windowS, profile, "application/json");
+        return getString("/api/monitor/history?window_s=" + windowS, profile,
+                "application/json", MAX_BODY_CHARS_HISTORY);
     }
 
     /** GET /api/monitor/version — the self-update manifest, raw JSON body. */
     public String getVersionManifest(ProfileKind profile) throws Exception {
-        return getString("/api/monitor/version", profile, "application/json");
+        return getString("/api/monitor/version", profile, "application/json",
+                MAX_BODY_CHARS_SMALL);
     }
 
     /**
@@ -156,16 +177,28 @@ public final class ApiClient {
         return openBody("/api/monitor/apk", profile, "application/octet-stream");
     }
 
-    /** GET a monitor path and return the body as a string. */
+    /** GET a monitor path and return the body as a string (the SMALL cap). */
     public String getString(String pathAndQuery, ProfileKind profile, String accept)
             throws Exception {
+        return getString(pathAndQuery, profile, accept, MAX_BODY_CHARS_SMALL);
+    }
+
+    /**
+     * GET a monitor path, return the body as a string, refusing anything
+     * above {@code maxChars} BEFORE the overflowing chunk is appended: a
+     * body above the cap fails with a loud IOException (the caller's
+     * degradation path), never a silent truncation.
+     */
+    public String getString(String pathAndQuery, ProfileKind profile, String accept,
+                            int maxChars) throws Exception {
         HttpURLConnection conn = openGet(pathAndQuery, profile, accept);
         try {
             int status = conn.getResponseCode();
             if (status < 200 || status >= 300) {
                 throw errorFor(conn, status);
             }
-            return readAll(conn.getInputStream(), -1);
+            return readCapped(conn.getInputStream(), conn.getContentLength(),
+                    maxChars);
         } finally {
             conn.disconnect();
         }
@@ -561,6 +594,50 @@ public final class ApiClient {
         }
     }
 
+    /**
+     * Reads a UTF-8 response body, refusing anything above
+     * {@code maxChars} BEFORE the overflowing chunk is appended
+     * (refuse-before-accumulate, the rig-web kiosk RigClient pattern):
+     * a body above the cap throws a loud IOException instead of being
+     * truncated. When the Content-Length header is known and fits under
+     * the cap, the buffer is pre-sized to it so the body transits in one
+     * allocation; a lying or oversized Content-Length never triggers the
+     * big allocation — the incremental counter refuses the body instead.
+     */
+    private static String readCapped(InputStream in, int contentLength,
+                                     int maxChars) throws IOException {
+        BufferedReader r =
+                new BufferedReader(new InputStreamReader(in, "UTF-8"));
+        try {
+            int initial = 1024;
+            if (contentLength > 0 && contentLength <= maxChars) {
+                initial = Math.min(contentLength + 64, maxChars);
+            }
+            StringBuilder sb = new StringBuilder(initial);
+            char[] buf = new char[4096];
+            int n;
+            int total = 0;
+            while ((n = r.read(buf)) >= 0) {
+                int next = total + n;
+                if (next > maxChars) {
+                    throw new IOException("response body exceeds "
+                            + maxChars + " chars");
+                }
+                total = next;
+                sb.append(buf, 0, n);
+            }
+            return sb.toString();
+        } finally {
+            r.close();
+        }
+    }
+
+    /**
+     * Reads a body with a hard BYTE truncation at {@code limit} — only
+     * for callers that explicitly want a truncated read (the
+     * best-effort error body of {@link #errorFor}). Success bodies go
+     * through {@link #readCapped}, which refuses instead of truncating.
+     */
     private static String readAll(InputStream in, int limit) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];
