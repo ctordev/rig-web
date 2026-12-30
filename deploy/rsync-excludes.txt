@@ -36,3 +36,7 @@ deploy/deploy.conf
 # llm-hub subproject: the local LLM hub runs on the workstation, not on the
 # rig — none of it ever travels with the rig deployment.
 /llm-hub/
+# Shared web foundation (design tokens, recipes, theme/heat/vars helpers):
+# build-time only — the rig gets the built web/dist, never the sources
+# (same policy as /hub/ and /llm-hub/).
+/web-common/

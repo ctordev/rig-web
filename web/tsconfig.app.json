@@ -6,6 +6,10 @@
     "lib": ["ES2020", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "skipLibCheck": true,
+    // web-common/*.js are consumed as-is (no build step there): allowJs lets
+    // tsc resolve and type-infer them; checkJs stays off, so the shared JS
+    // files are not type-checked here, only their exports are typed.
+    "allowJs": true,
 
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,

@@ -9,6 +9,11 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
+    // web-common/ lives one level up: the dev server must serve files from
+    // there too (the production build resolves ../web-common imports via
+    // Rollup regardless). Entries resolve against the project root (web/),
+    // so ".." = the repo root, covering both web/ and web-common/.
+    fs: { allow: [".."] },
     proxy: {
       "/api": { target: proxyTarget, changeOrigin: true },
       // websockets: /ws/term (Server.tsx terminal) and /ws/log (LogView.tsx)

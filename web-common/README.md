@@ -28,8 +28,30 @@ repo root, owned by neither app.
   from. App-specific tokens stay in the app that owns them (rig-web keeps
   `--view-pad-top`, `--slot-read`, `--chart-val-halo`, `--logo-ink` in its
   own stylesheet; the brand logo recipe is not shared at all).
-- The five synced files carry no brand elements and no provenance comments
-  (they may travel into llm-hub); this README may name apps freely.
+- The five synced files carry no brand elements — no logos, no brand
+  gradient recipes (they may travel into llm-hub); provenance comments are
+  allowed, the tokens.css header names its source. This README may name
+  apps freely.
+
+## Syntax check (node 18, no build step)
+
+`node --check file.js` parses `.js` as CommonJS unless the nearest
+package.json declares `"type": "module"` (web-common/ has none), so it
+rejects the ES-module syntax. The working one-liner on node 18 — parse as
+a module through stdin:
+
+```sh
+node --input-type=module --check < web-common/theme.js
+```
+
+All modules at once (from the repo root):
+
+```sh
+for f in web-common/*.js; do node --input-type=module --check < "$f" || exit 1; done
+```
+
+(Equivalent alternative: copy each file to a `.mjs` name and `node --check`
+that.)
 
 ## The `:where()` contract (base.css)
 

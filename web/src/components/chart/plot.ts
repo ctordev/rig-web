@@ -6,21 +6,12 @@ import uPlot from "uplot";
 // direct module import: the ../../api barrel would drag React and the
 // network layer into this pure module
 import { fmtNum } from "../../api/format";
+// shared var() resolver (web-common/vars.js): the single getComputedStyle
+// implementation for canvas consumers of CSS-variable colours
+import { cssVar, resolveColor } from "../../../../web-common/vars.js";
 
-function cssVar(name: string, fallback: string): string {
-  if (typeof window === "undefined") return fallback;
-  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return v || fallback;
-}
-
-// Series colours arrive as CSS variable references ("var(--green)") so a theme
-// swap re-colours them; the canvas cannot paint a var(), so resolve it to the
-// concrete colour before any stroke/fill/alpha math. Plain colours pass through.
-export function resolveColor(c: string): string {
-  if (typeof c !== "string") return c;
-  const m = /^var\(\s*(--[\w-]+)\s*\)$/.exec(c.trim());
-  return m ? cssVar(m[1], "#888888") : c;
-}
+// re-exported for the chart layers (the ./plot import path stays stable)
+export { resolveColor };
 
 const AXIS_FONT = '11px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 

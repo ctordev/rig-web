@@ -1,59 +1,40 @@
-// Theme (dark / light) state. Dark is the default (`:root`), light is an
-// override set under `[data-theme="light"]` in styles.css. Persists in
-// localStorage; index.html applies it before first paint, `apply` keeps it in
-// sync for runtime toggles.
+// Theme (dark / light) state — the app-facing wrapper around the shared
+// theme core (web-common/theme.js). Dark is the default (`:root` in
+// tokens.css), light is an override set under `[data-theme="light"]`; the
+// core owns the mechanism (the <html> attribute, the UA color-scheme sync,
+// the localStorage persistence and the subscribe channel), this module keeps
+// the typed app API and the React hook unchanged for components. The inline
+// script in index.html applies the stored theme before first paint; the core
+// re-applies it (idempotently) the moment the bundle evaluates.
 
 import { useSyncExternalStore } from "react";
-// direct module import: the ./api barrel would drag React and the network
-// layer into this leaf module
-import { storageGet, storageSet } from "./api/storage";
+import {
+  init as coreInit,
+  getTheme as coreGetTheme,
+  toggleTheme as coreToggleTheme,
+  subscribe as coreSubscribe,
+} from "../../web-common/theme.js";
 
 export type Theme = "dark" | "light";
 
+// the app's storage key — index.html's pre-paint script mirrors it
 const KEY = "rig-web.theme";
 const DEFAULT: Theme = "dark";
 
-function readStored(): Theme {
-  // the guarded storage helpers (api.ts): a blocked getter throws, and an
-  // unguarded throw at module evaluation unmounts the whole tree
-  const v = storageGet(KEY);
-  return v === "light" || v === "dark" ? v : DEFAULT;
-}
-
-let current: Theme = typeof window === "undefined" ? DEFAULT : readStored();
-const listeners = new Set<() => void>();
-
-/** Put the theme on <html> and tell the UA (form controls, native scrollbars,
- *  selection colour) which scheme to render with. */
-function apply(t: Theme) {
-  const el = document.documentElement;
-  el.dataset.theme = t;
-  el.style.colorScheme = t;
-}
+// boot the shared core once at module evaluation, before any component
+// renders
+coreInit({ key: KEY });
 
 export function getTheme(): Theme {
-  return current;
-}
-
-// module-internal: only toggleTheme below calls it, no view sets the theme
-// through any other door
-function setTheme(t: Theme) {
-  if (t === current) return;
-  current = t;
-  storageSet(KEY, t);
-  apply(t);
-  for (const l of listeners) l();
+  return coreGetTheme() as Theme;
 }
 
 export function toggleTheme() {
-  setTheme(current === "dark" ? "light" : "dark");
+  coreToggleTheme();
 }
 
 function subscribe(l: () => void) {
-  listeners.add(l);
-  return () => {
-    listeners.delete(l);
-  };
+  return coreSubscribe(l);
 }
 
 /** React hook: the active theme, re-rendering the consumer on a toggle. Charts
@@ -62,7 +43,3 @@ function subscribe(l: () => void) {
 export function useTheme(): Theme {
   return useSyncExternalStore(subscribe, getTheme, () => DEFAULT);
 }
-
-// keep <html> in sync the moment the bundle evaluates (the inline script in
-// index.html already set it for the very first paint)
-if (typeof document !== "undefined") apply(current);

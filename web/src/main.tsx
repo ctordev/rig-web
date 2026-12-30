@@ -5,6 +5,11 @@ import App from "./App";
 // + <html lang>) before anything renders — the same wiring theme.ts gets
 import { t } from "./i18n";
 import { consumePairHash } from "./authStatus";
+// shared web foundation (web-common/): the import order IS the cascade —
+// tokens first, then the shared recipes, then the app stylesheet; the
+// :where() zero-specificity contract in base.css keeps the app rules winning
+import "../../web-common/tokens.css";
+import "../../web-common/base.css";
 import "./styles.css";
 
 interface BoundaryState {
