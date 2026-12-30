@@ -46,8 +46,8 @@ import org.rigweb.android.common.ScreenFonts;
  *
  * Built programmatically (no layout XML): rows are cheap here and the list
  * shape changes with every fetch. All colors come from the active Theme;
- * typography scales with uRow, the same resolution unit as the canvas
- * screens (clamped so 960x540 stays readable and 2340x1080 stays sane), and
+ * typography scales with uRow, the resolution unit measured in dp
+ * (density-aware, the shared {@link ThemedDialogs#unitFor} contract, K35);
  * every face is the bundled Noto Sans pair ({@link ScreenFonts}) — the same
  * type set as the dashboard.
  *
@@ -493,17 +493,19 @@ public class ModelsActivity extends Activity {
     }
 
     /** The resolution unit for programmatic sizing (REQUIREMENTS 1.5),
-     *  clamped so 960x540 stays readable and 2340x1080 stays sane;
+     *  measured in dp (density-aware, the shared ThemedDialogs.unitFor
+     *  contract, K35) so SP text and DP sizes do not inflate with density;
      *  recomputed on rotation (K5 fix 4). */
     private void computeURow() {
         android.view.Display display = getWindowManager().getDefaultDisplay();
-        uRow = Math.min(display.getWidth() / 1024f,
-                display.getHeight() / 600f);
-        if (uRow < 0.9f) {
-            uRow = 0.9f;
-        } else if (uRow > 2.4f) {
-            uRow = 2.4f;
-        }
+        float density = getResources().getDisplayMetrics().density;
+        uRow = rowUnitFor(display.getWidth(), display.getHeight(), density);
+    }
+
+    /** Pure core of {@link #computeURow}: the density-aware row unit, the
+     *  same contract as {@link ThemedDialogs#unitFor}. */
+    static float rowUnitFor(int widthPx, int heightPx, float density) {
+        return ThemedDialogs.unitFor(widthPx, heightPx, density);
     }
 
     /** The shared custom page header (K6): drawn back control + compact
@@ -1092,9 +1094,9 @@ public class ModelsActivity extends Activity {
     private void showConfirm(String title, String message,
                              CharSequence positive, int tone,
                              final Runnable onConfirm) {
-        // K35: the dialog unit must be the density-aware ThemedDialogs.unit,
-        // not the activity's pixel-based row scale (uRow) — SP text and DP
-        // widths would otherwise inflate with density on high-res phones.
+        // K35: the row scale (uRow) is now density-aware too — the same
+        // shared ThemedDialogs.unitFor contract; the dialog keeps
+        // ThemedDialogs.unit(this) so both use the identical unit.
         activeDialog = ThemedDialogs.confirm(this, theme,
                 ThemedDialogs.unit(this), title,
                 message, getString(R.string.models_cancel), positive, tone,

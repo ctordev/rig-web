@@ -61,7 +61,7 @@ android/
 | `llm-hub/android/build.gradle` (AGP pin) | `android/build.gradle.kts` (root) |
 
 The kiosk APK identity is unchanged (applicationId `org.rigweb.kiosk`,
-versionCode 59, versionName 0.8.9 — self-update safe).
+versionCode 60, versionName 0.9.0 — self-update safe).
 
 ## How to build
 
