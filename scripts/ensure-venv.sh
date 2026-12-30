@@ -21,8 +21,10 @@
 # A missing .rigweb-python stamp is NOT a trigger (the rig side never reads it
 # as one): the interpreter check already covers a venv that does not match
 # $PYTHON, and a venv whose stamps were never written is rebuilt through the
-# requirements stamp. .venv/.rigweb-stamp is likewise NOT a criterion — it is
-# make's "nothing to do" marker (the Makefile venv/dev/test targets): written
+# requirements stamp. The healthy path repairs a missing .rigweb-python stamp
+# in place — the same repair the rig side performs. .venv/.rigweb-stamp is
+# likewise NOT a criterion — it is make's "nothing to do" marker (the Makefile
+# venv/dev/test targets): written
 # on every rebuild, and recreated without a rebuild when the venv is healthy
 # and the marker is missing. Dependencies are not installed into the live
 # venv: a requirements.txt change is a staged rebuild too, exactly like the
@@ -99,10 +101,19 @@ else
   fi
 fi
 if [ "$rebuild" = 0 ]; then
+  # The healthy path still repairs a missing/differing interpreter stamp in
+  # place (the same tmp+mv shape as the rig side _sync_venv) so the header
+  # invariant holds: the stamp always reflects the interpreter in use.
+  if [ ! -f "$PY_STAMP" ] || [ "$(cat "$PY_STAMP" 2>/dev/null || true)" != "$stamp_want" ]; then
+    printf '%s\n' "$stamp_want" > "$PY_STAMP.tmp"
+    mv -f "$PY_STAMP.tmp" "$PY_STAMP"
+  fi
   # .rigweb-stamp is make's "nothing to do" marker (the Makefile venv/dev/test
   # targets), not a rebuild criterion: the venv is healthy but the marker is
-  # missing — recreate it instead of rebuilding.
-  [ -f "$STAMP" ] || touch "$STAMP"
+  # missing — recreate it instead of rebuilding. Best-effort: a concurrent
+  # rebuild may be swapping the tree right now; a failed marker touch must
+  # not turn a healthy run into a failure.
+  [ -f "$STAMP" ] || touch "$STAMP" 2>/dev/null || true
   exit 0
 fi
 
@@ -116,13 +127,26 @@ fi
 # but not a lock file placed next to it — a lock inside the tree would
 # travel with every deploy. Covers this workstation only — two
 # workstations are not serialized. The decision phase above stays outside
-# the lock: reading the criteria never mutates anything (the healthy exit
-# recreates make's marker with an idempotent touch when it is missing —
-# not a rebuild, so it does not need the lock).
+# the lock: the healthy exit only repairs the interpreter stamp in place
+# and recreates make's marker best-effort — not a rebuild, so it does not
+# need the lock. The lock lives in a per-user 0700 directory: the old
+# predictable path in world-writable TMPDIR could be pre-created as a
+# symlink and followed by the redirect (truncating the target).
 if command -v flock >/dev/null 2>&1; then
+  _lock_dir="${TMPDIR:-/tmp}/rig-web-$(id -u)"
+  if [ -L "$_lock_dir" ] || { [ -e "$_lock_dir" ] && [ ! -d "$_lock_dir" ]; }; then
+    echo "FAIL: lock path $_lock_dir must be a directory — remove it and retry" >&2
+    exit 1
+  fi
+  mkdir -p "$_lock_dir"
+  if [ ! -O "$_lock_dir" ]; then
+    echo "FAIL: lock directory $_lock_dir is not owned by user $(id -u) — remove it and retry" >&2
+    exit 1
+  fi
+  chmod 0700 "$_lock_dir"
   _venv_abs=$(realpath -m -- "$VENV_DIR" 2>/dev/null || printf '%s' "$VENV_DIR")
   _lock_key=$(printf '%s' "$_venv_abs" | sha256sum | cut -c1-16)
-  _lock_file="${TMPDIR:-/tmp}/rig-web-venv-${_lock_key}.lock"
+  _lock_file="$_lock_dir/rig-web-venv-${_lock_key}.lock"
   exec 9>"$_lock_file"
   if ! flock -n 9; then
     echo "FAIL: a rig-web venv rebuild is already running for $VENV_DIR (lock: $_lock_file)" >&2

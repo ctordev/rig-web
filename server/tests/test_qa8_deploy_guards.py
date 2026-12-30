@@ -839,6 +839,79 @@ class EnsureVenvTests(unittest.TestCase):
                          (after.st_ino, after.st_mtime_ns),
                          "the second run must not rebuild the venv")
 
+    def test_healthy_repairs_missing_python_stamp_without_rebuild(self):
+        # the rig side repairs a missing .rigweb-python stamp in place; the
+        # local healthy path must do the same without rebuilding
+        with tempfile.TemporaryDirectory(prefix="rigweb-qa8-ensure-") as tmp:
+            root = Path(tmp)
+            (root / "requirements.txt").write_text("", encoding="utf-8")
+            venv = root / "venv"
+            proc = self._run(root)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            stamp = venv / ".rigweb-python"
+            want = stamp.read_text(encoding="utf-8")
+            py = venv / "bin" / "python"
+            before = py.stat()
+            stamp.unlink()
+            proc = self._run(root)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(stamp.exists(),
+                            "the healthy branch must repair the missing stamp")
+            self.assertEqual(stamp.read_text(encoding="utf-8"), want)
+            after = py.stat()
+            self.assertEqual((before.st_ino, before.st_mtime_ns),
+                             (after.st_ino, after.st_mtime_ns),
+                             "stamp repair must not rebuild the venv")
+
+    def test_healthy_marker_touch_failure_is_best_effort(self):
+        # the marker touch runs outside the rebuild lock; a failed touch (a
+        # concurrent rebuild swapping the tree) must not fail a healthy run
+        with tempfile.TemporaryDirectory(prefix="rigweb-qa8-ensure-") as tmp:
+            root = Path(tmp)
+            (root / "requirements.txt").write_text("", encoding="utf-8")
+            venv = root / "venv"
+            proc = self._run(root)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            stamp = venv / ".rigweb-stamp"
+            if stamp.exists():
+                stamp.unlink()
+            fakebin = root / "touchbin"
+            fakebin.mkdir()
+            touch = fakebin / "touch"
+            touch.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            touch.chmod(0o755)
+            proc = self._run(root, {
+                "PATH": f"{fakebin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            })
+            self.assertEqual(
+                proc.returncode, 0,
+                "a failed marker touch must not fail the healthy exit")
+
+    def test_lock_lives_in_a_per_user_0700_dir_not_the_old_path(self):
+        # the lock moved into ${TMPDIR}/rig-web-<uid> (0700); a pre-created
+        # symlink at the old predictable path is never followed
+        with tempfile.TemporaryDirectory(prefix="rigweb-qa8-ensure-") as tmp:
+            root = Path(tmp) / "proj"
+            root.mkdir()
+            tmpd = Path(tmp) / "tmp"
+            tmpd.mkdir()
+            (root / "requirements.txt").write_text("", encoding="utf-8")
+            venv = root / "venv"
+            key = hashlib.sha256(
+                os.path.realpath(str(venv)).encode()).hexdigest()[:16]
+            victim = Path(tmp) / "victim"
+            victim.write_text("VICTIM\n", encoding="utf-8")
+            old_lock = tmpd / f"rig-web-venv-{key}.lock"
+            old_lock.symlink_to(victim)
+            proc = self._run(root, {"TMPDIR": str(tmpd)})
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "VICTIM\n")
+            lockdir = tmpd / f"rig-web-{os.getuid()}"
+            self.assertTrue(lockdir.is_dir())
+            self.assertEqual(lockdir.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(lockdir.stat().st_uid, os.getuid())
+            self.assertTrue((lockdir / f"rig-web-venv-{key}.lock").is_file())
+
     def test_no_unpinned_pip_upgrade(self):
         # the unpinned `pip install --upgrade pip` silently mutated the venv
         # on every rebuild; versions change only via requirements.txt now

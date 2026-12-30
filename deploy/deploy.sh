@@ -334,6 +334,9 @@ exit 1
 _start_nohup() {
   _ssh_bash '
 set -euo pipefail
+# The nohup log carries audit lines and lives at a predictable path in
+# world-writable /tmp: create it owner-only, before the redirect.
+umask 077
 dir=$1
 build=$2
 cd "$dir"
@@ -675,9 +678,15 @@ else
 fi
 cert_line="RIG_WEB_TLS_CERT=$dir/data/tls/cert.pem"
 key_line="RIG_WEB_TLS_KEY=$dir/data/tls/key.pem"
+# One line check out of the env file: direct grep first (dev rigs where the
+# file is world-readable), then sudo -n (0600 root) — the same fallback shape
+# as read_env in the health probe, so the both-present branch stays reachable.
+env_has_line() {
+  grep -q "^$1=" "$envfile" 2>/dev/null || sudo -n grep -q "^$1=" "$envfile" 2>/dev/null
+}
 if [ -f "$envfile" ] \
-   && grep -q "^RIG_WEB_TLS_CERT=" "$envfile" \
-   && grep -q "^RIG_WEB_TLS_KEY=" "$envfile"; then
+   && env_has_line RIG_WEB_TLS_CERT \
+   && env_has_line RIG_WEB_TLS_KEY; then
   echo "OK: $envfile already carries the TLS lines"
   exit 0
 fi
@@ -1014,8 +1023,22 @@ _need openssl "openssl is required but not found — the relay e2e gate generate
 # each other), held for the whole deploy and released on exit, including a
 # crash. Covers this workstation only — two workstations are not serialized.
 if command -v flock >/dev/null 2>&1; then
+  # The lock lives in a per-user 0700 directory: the old predictable path in
+  # world-writable TMPDIR could be pre-created as a symlink and followed by
+  # the redirect (truncating the target).
+  _lock_dir="${TMPDIR:-/tmp}/rig-web-$(id -u)"
+  if [ -L "$_lock_dir" ] || { [ -e "$_lock_dir" ] && [ ! -d "$_lock_dir" ]; }; then
+    echo "FAIL: lock path $_lock_dir must be a directory — remove it and retry" >&2
+    exit 1
+  fi
+  mkdir -p "$_lock_dir"
+  if [ ! -O "$_lock_dir" ]; then
+    echo "FAIL: lock directory $_lock_dir is not owned by user $(id -u) — remove it and retry" >&2
+    exit 1
+  fi
+  chmod 0700 "$_lock_dir"
   _lock_key=$(printf '%s' "$RIG_HOST:$RIG_DIR" | sha256sum | cut -c1-16)
-  _lock_file="${TMPDIR:-/tmp}/rig-web-deploy-${_lock_key}.lock"
+  _lock_file="$_lock_dir/rig-web-deploy-${_lock_key}.lock"
   exec 9>"$_lock_file"
   if ! flock -n 9; then
     echo "FAIL: a rig-web deploy is already running for $RIG_HOST:$RIG_DIR (lock: $_lock_file)" >&2
@@ -1083,10 +1106,12 @@ echo "== deploying rig-web"
 echo "   rig: $RIG_HOST (user: $RIG_USER, group: $RIG_GROUP, home: $RIG_HOME)"
 echo "   directory: $RIG_DIR, health-check port: $RIG_WEB_PORT, python: $RIG_PYTHON, build: $RIG_WEB_BUILD"
 
-# The build is unconditional on every deploy: an existing web/dist may be
-# stale, and npm run build (tsc -b) is a mandatory gate before deploying.
-_step "frontend: npm ci && npm run build"
-(cd "$HERE/web" && npm ci && npm run build)
+# npm ci only when node_modules is missing or older than package-lock.json —
+# the criterion gates.sh and check.sh use; npm run build (tsc -b) stays
+# unconditional: an existing web/dist may be stale, and the build is a
+# mandatory gate before deploying.
+_step "frontend: npm ci (when node_modules is stale) && npm run build"
+(cd "$HERE/web" && { [ -d node_modules ] && [ ! package-lock.json -nt node_modules ] || npm ci; } && npm run build)
 
 # The release gates (hermetic: fake mode, temp dirs; the repo's own venv) run
 # before rsync — any failure cancels the deploy. The gate list lives in
