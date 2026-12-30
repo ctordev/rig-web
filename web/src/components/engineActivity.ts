@@ -16,7 +16,7 @@ import {
   type StateSnapshot,
 } from "../api";
 import { t } from "../i18n";
-import { C, FILL } from "../palette";
+import { C } from "../palette";
 import { useThinkHold } from "./TaskChips";
 import { newestAdmitted, pickThinkingRequest } from "./thinking";
 import type { SeriesSpec } from "./Chart";
@@ -30,14 +30,14 @@ import type { SeriesSpec } from "./Chart";
 // against: the trailing 30 s mean of the plotted series, in the same tok/s
 export function answerSpec(): SeriesSpec[] {
   return [
-    { label: t("chart.answer"), color: C.green, fill: FILL.green },
+    { label: t("chart.answer"), color: C.green, fill: C.green },
     { label: t("chart.meanTok"), color: C.amber },
   ];
 }
 
 export function prefillSpec(): SeriesSpec[] {
   return [
-    { label: t("chart.prefill"), color: C.cyan, fill: FILL.cyan },
+    { label: t("chart.prefill"), color: C.cyan, fill: C.cyan },
   ];
 }
 
@@ -47,7 +47,7 @@ export function prefillSpec(): SeriesSpec[] {
 // zero traffic
 export function pcieAvgSpec(): SeriesSpec[] {
   return [
-    { label: t("chart.pcieIo"), color: C.cyan, fill: FILL.cyan },
+    { label: t("chart.pcieIo"), color: C.cyan, fill: C.cyan },
     { label: t("chart.meanMib"), color: C.amber },
   ];
 }

@@ -21,7 +21,7 @@ import { TaskChips } from "../components/TaskChips";
 import { heatGradient, tempColor } from "../components/heat";
 import { t, tPlural, useLang } from "../i18n";
 import { Badge, Card, Disclosure, Stats } from "../components/ui";
-import { C, FILL } from "../palette";
+import { C } from "../palette";
 import { cacheTokensOf } from "./strataUtils";
 
 // the window presets are value-keyed (sec); only the labels go through t()
@@ -95,7 +95,7 @@ function GpuBar({
 // fingerprint includes the labels, so the legends and lines repaint)
 function cpuSpecs(): SeriesSpec[] {
   return [
-    { label: t("chart.loadPct"), color: C.blue, fill: FILL.blue },
+    { label: t("chart.loadPct"), color: C.blue, fill: C.blue },
     // load1/5/15 live on their own axis: a busy box runs load past 100 and the
     // fixed 0-100 % axis clipped them flat against the ceiling
     { label: "load 1", color: C.cyan, scale: "y2" },
@@ -116,16 +116,16 @@ type ProcSortKey = "pid" | "name" | "cpu_pct" | "mem_pct" | "rss_mib";
 
 function memSpecs(): SeriesSpec[] {
   return [
-    { label: t("dashboard.specMemUsed"), color: C.blue, fill: FILL.blue },
-    { label: t("dashboard.specMemAvail"), color: C.green, fill: FILL.green },
+    { label: t("dashboard.specMemUsed"), color: C.blue, fill: C.blue },
+    { label: t("dashboard.specMemAvail"), color: C.green, fill: C.green },
     { label: t("dashboard.specHuge"), color: C.amber, dash: [5, 3] },
   ];
 }
 
 function netSpecs(): SeriesSpec[] {
   return [
-    { label: t("dashboard.specRx"), color: C.green, fill: FILL.green },
-    { label: t("dashboard.specTx"), color: C.blue, fill: FILL.blue },
+    { label: t("dashboard.specRx"), color: C.green, fill: C.green },
+    { label: t("dashboard.specTx"), color: C.blue, fill: C.blue },
   ];
 }
 
@@ -146,8 +146,8 @@ const PROC_COLS: { key: ProcSortKey; labelKey?: string; literal?: string; num: b
 
 function diskSpecs(): SeriesSpec[] {
   return [
-    { label: t("dashboard.specRead"), color: C.cyan, fill: FILL.cyan },
-    { label: t("dashboard.specWrite"), color: C.pink, fill: FILL.pink },
+    { label: t("dashboard.specRead"), color: C.cyan, fill: C.cyan },
+    { label: t("dashboard.specWrite"), color: C.pink, fill: C.pink },
     { label: "%io", color: C.amber, scale: "y2", dash: [4, 3] },
   ];
 }
@@ -159,7 +159,7 @@ function diskSpecs(): SeriesSpec[] {
 // pcieAvgSpec() from engineActivity.ts
 function pcieSpecs(): SeriesSpec[] {
   return [
-    { label: t("chart.pcieIo"), color: C.cyan, fill: FILL.cyan },
+    { label: t("chart.pcieIo"), color: C.cyan, fill: C.cyan },
   ];
 }
 
@@ -593,7 +593,7 @@ export function Dashboard({
           </Card>
 
           {/* Processes: the backend's CPU+memory top lists, filtered and
-              sorted in the browser; ten rows of the filtered set */}
+              sorted in the browser; seven rows of the filtered set */}
           <Card
             title={t("dashboard.titleProcs")}
             badge={<Badge tone="dim">{t("dashboard.procsBadge", { shown: procsShown.length, filtered: procsFiltered.length, total: procsTotal })}</Badge>}

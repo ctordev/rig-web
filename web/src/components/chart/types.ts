@@ -4,9 +4,11 @@
 export interface SeriesSpec {
   label: string;
   color: string;
-  /** area fill color (rgba string); omit for a plain line */
+  /** area fill COLOR — a CSS colour or var() reference, never a pre-alpha'd
+   *  rgba: the painter applies the theme-aware fill alpha (~22 % dark, thinned
+   *  in the light theme); omit for a plain line */
   fill?: string | null;
-  /** line width in CSS px (default 1.5) */
+  /** line width in CSS px (default 1.6) */
   width?: number;
   /** scale key: "y" (default, left) or "y2" (right) */
   scale?: "y" | "y2";

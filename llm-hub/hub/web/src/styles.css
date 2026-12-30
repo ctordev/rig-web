@@ -159,8 +159,6 @@ main section { margin-top: 1.6rem; }
 
 .status-line { color: var(--text-dim); margin-bottom: 0.6rem; overflow-wrap: anywhere; }
 
-.empty { color: var(--text-faint); font-style: italic; }
-
 /* --- forms (base.css carries no input styling) -------------------------- */
 
 .form-grid {
@@ -296,23 +294,20 @@ main section { margin-top: 1.6rem; }
 
 /* --- QR ------------------------------------------------------------------- */
 
-.qr-row { display: flex; gap: 1.2rem; flex-wrap: wrap; align-items: flex-start; }
-
+/* the .qr-row layout and the .qr-box base recipe (white background, radius,
+   padding, fit-content width) come from base.css (:where(.qr-row),
+   :where(.qr-box)) — NOT re-declared here, so edits there reach this app;
+   the one app-specific delta is the max-width cap below */
 .qr-box {
-  /* the white background is deliberate and stays white in both themes:
-     QR scan correctness needs dark modules on a white field */
-  background: #ffffff;
-  border-radius: var(--radius);
-  padding: 0.8rem;
-  width: fit-content;
   /* the 800px image inside a fit-content box resolves its percentage
      max-width against the box itself (circular): cap the box so a narrow
      viewport can never overflow horizontally */
   max-width: 100%;
 }
 
-.qr-box img,
-.qr-box canvas { display: block; }
+/* the QrImage <img> inside the box: base.css blocks the qrcode library's
+   canvas but not an <img> — block removes the inline baseline gap */
+.qr-box img { display: block; }
 /* the deliberate display size (owner request, matched to the rig-web web
    app's .access-qr recipe in web/src/styles.css): the source image is
    QR_PX (800) wide, the display width caps at the container width and the
@@ -328,8 +323,6 @@ main section { margin-top: 1.6rem; }
    image (800px source, capped at the container width), so the card does not
    collapse while the data URL is generated */
 .qr-pending { width: 800px; max-width: 100%; height: auto; aspect-ratio: 1 / 1; }
-.qr-box p { color: #333; margin: 0.5rem 0 0; font-size: 0.8rem; max-width: 260px; }
-.qr-box p.error { color: var(--qr-error); }
 
 .rotate-notes { flex: 1; min-width: 280px; }
 .rotate-notes ol { margin: 0.3rem 0 0.6rem; padding-left: 1.2rem; }

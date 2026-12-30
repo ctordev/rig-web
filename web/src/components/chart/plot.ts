@@ -32,8 +32,10 @@ export interface AxesOptions {
 }
 
 export function buildAxes({ compact, narrowAxis, hasY2 }: AxesOptions): uPlot.Axis[] {
-  const gridColor = cssVar("--chart-grid", "#1c2330");
-  const axisColor = cssVar("--chart-axis", "#5d6879");
+  // fallbacks are the canonical tokens.css chart values — identical to the
+  // llm-hub web port (a fallback that matches no canonical value is drift)
+  const gridColor = cssVar("--chart-grid", "#22272c");
+  const axisColor = cssVar("--chart-axis", "#7c8698");
 
   const axes: uPlot.Axis[] = compact
     ? [{ show: false }, { show: false }]

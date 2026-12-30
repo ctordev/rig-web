@@ -18,14 +18,12 @@ import { ChartLegend } from "./chart/legend";
 export type { ChartProps, SeriesSpec } from "./chart/types";
 
 // ---------------------------------------------------------------------------
-// C3 — y-scale hysteresis (web half of the charts-unification contract,
-// 2026-12-30). The auto ceiling used to refit on every redraw: a spike
-// entering the visible window snapped the axis up at once and its exit let
-// the axis drop at once — the «scale jumps» of the fleet screenshots. The
-// ceiling now has momentum: it RISES immediately (a spike is visible at
-// once) and FALLS at a bounded rate, settling in a few seconds without
-// oscillating per spike. The constants are identical to the kiosk batch
-// (SpeedCharts) so the same data yields the same ceiling on every client.
+// C3 — y-scale hysteresis (web half of the charts-unification contract).
+// Invariant: the ceiling RISES immediately (a spike is visible at once) and
+// FALLS only at the bounded rate HYST_FALL_K, settling in a few seconds
+// without oscillating per spike. The constants are identical to the kiosk
+// batch (SpeedCharts) AND to the llm-hub web port — the same data yields
+// the same ceiling on every client; keep the three in step.
 // ---------------------------------------------------------------------------
 
 /** the proportional term of the fall rate — identical to the kiosk batch */

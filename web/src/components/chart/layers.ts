@@ -306,7 +306,14 @@ export function createOverlayPainter({
           fillPath.lineTo(pts[pts.length - 1][0], bottom);
           fillPath.lineTo(pts[0][0], bottom);
           fillPath.closePath();
-          fillStyle = plain ? (fillColor as string) : gradAlongX(ctx, pts, colorAt);
+          // the plain fill is the series colour at the SAME theme-aware
+          // fillAlpha the heat/colorAt gradients above use (~22 % dark,
+          // thinned in the light theme): spec.fill carries a COLOR, never a
+          // pre-alpha'd rgba — one contract on both web trees (the llm-hub
+          // port paints it identically)
+          fillStyle = plain
+            ? withAlpha(fillColor as string, fillA)
+            : gradAlongX(ctx, pts, colorAt);
         }
         // the spline itself: heat series get a load-coloured gradient
         // stroke, the rest their solid colour

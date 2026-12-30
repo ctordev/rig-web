@@ -31,7 +31,7 @@ import { useRingHistory } from "../hooks/useRingHistory";
 import { TaskChips } from "../components/TaskChips";
 import { Badge, Card, Disclosure, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { t, useLang } from "../i18n";
-import { C, FILL } from "../palette";
+import { C } from "../palette";
 import { cacheTokensOf, MAX_SLOT_INDEX, slotColumn } from "./strataUtils";
 
 
@@ -39,7 +39,7 @@ import { cacheTokensOf, MAX_SLOT_INDEX, slotColumn } from "./strataUtils";
 // (engineActivity.ts, resolved through t() at call time); only the
 // active-request line is Strata's own
 function activeSpec(): SeriesSpec[] {
-  return [{ label: t("strata.lgActive"), color: C.amber, fill: FILL.amber }];
+  return [{ label: t("strata.lgActive"), color: C.amber, fill: C.amber }];
 }
 
 // the live-requests table caps its rows; the badge above still counts every
@@ -698,7 +698,7 @@ export function Strata({
                       times={slotHist.times}
                       values={[spark]}
                       color={C.green}
-                      fill={FILL.green}
+                      fill={C.green}
                       height={26}
                       windowSec={60}
                     />

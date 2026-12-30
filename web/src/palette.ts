@@ -13,14 +13,3 @@ export const C = {
   pink: "var(--pink)",
   dim: "var(--dim)",
 };
-
-// soft area fills under a line; also var() references (Chart.tsx resolves them
-// for the canvas). Each maps to the matching --<colour>-soft token.
-export const FILL = {
-  blue: "var(--blue-soft)",
-  green: "var(--green-soft)",
-  amber: "var(--amber-soft)",
-  cyan: "var(--cyan-soft)",
-  violet: "var(--violet-soft)",
-  pink: "var(--pink-soft)",
-};

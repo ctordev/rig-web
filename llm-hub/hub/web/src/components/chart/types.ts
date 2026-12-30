@@ -6,7 +6,9 @@ export interface SeriesSpec {
   /** CSS colour or a var() reference (resolved at paint time — the chart
    *  follows the theme) */
   color: string;
-  /** area fill color (rgba string); omit for a plain line */
+  /** area fill COLOR — a CSS colour or var() reference, never a pre-alpha'd
+   *  rgba: the painter applies the theme-aware fill alpha (~22 % dark, thinned
+   *  in the light theme); omit for a plain line */
   fill?: string | null;
   /** line width in CSS px (default 1.6) */
   width?: number;
