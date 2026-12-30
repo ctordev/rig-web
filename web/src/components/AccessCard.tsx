@@ -14,6 +14,13 @@
 // chip at the top reports the hub tunnel, and while the relay is up through a
 // public hub a SECOND provisioning QR («Через хаб») appears next to the LAN
 // one — the same one-time code, the hub's https origin instead of the rig URL.
+// QR spoilers + auto-regeneration (owner request 2026-12-30): both created-
+// panel QRs hide behind spoilers (one accordion, default closed, one QR per
+// page), and every one-time code on this card — the created provision code,
+// the created pair URL, the reveal dialog's provision code and its browser
+// pair URL — re-mints itself automatically through the EXISTING session-
+// protected endpoints (reveal / pair-url) when it is due or expired; the
+// mechanics live in components/qrSpoiler.tsx.
 
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
@@ -40,6 +47,12 @@ import {
 import { authUiEnabled, useAuthStatus } from "../authStatus";
 import { t, useLang } from "../i18n";
 import { Badge, EmptyState, useDialog, type BadgeTone } from "./ui";
+import {
+  QrSpoiler,
+  useSpoilerAccordion,
+  useQrSpoilerRegen,
+  type RegenSurface,
+} from "./qrSpoiler";
 import { useArmConfirm } from "./useArmConfirm";
 import { useGuardedFetch } from "./useGuardedFetch";
 import { copyText } from "./clipboard";
@@ -84,11 +97,14 @@ function useQrDataUrl(
 
 /** the reveal dialog's state: loading -> ok (the answer + its QR) or error
  *  (the human message — a 409 legacy account gets the localized line,
- *  everything else errorText) */
+ *  everything else errorText). issuedAt: the epoch (ms) the answer's
+ *  one-time provision code was minted — the regeneration scheduler keys on
+ *  it (null while loading/error: nothing to regenerate). */
 interface RevealDialogState {
   token: AuthToken;
   answer: AuthTokenRevealed | null;
   error: string | null;
+  issuedAt: number | null;
 }
 
 /** The reveal dialog's QR target: the FRESH one-time code through the SAME
@@ -146,6 +162,20 @@ function AccessPanel() {
   const revealSeq = useRef(0);
   // second-click confirmation for the revoke buttons, like the power ones
   const arm = useArmConfirm<string>();
+  // QR spoilers (2026-12-30): one accordion for the created panel's two QR
+  // slots — default CLOSED, opening one closes the sibling
+  const [openQr, toggleQr, closeQr] = useSpoilerAccordion();
+  // the issue epochs (ms) of the created panel's one-time codes: the
+  // provision code (shared by BOTH QRs — the hub variant renders the SAME
+  // code) and the pair URL (its own 60 s code). The scheduler resets each
+  // epoch when it re-mints that code.
+  const [createdIssued, setCreatedIssued] = useState<{
+    provision: number;
+    pair: number;
+  } | null>(null);
+  // the quiet failure hint of the regeneration scheduler: the last good
+  // code stays on screen, the hint shows until a retry succeeds
+  const [regenErr, setRegenErr] = useState<string | null>(null);
 
   // the poll and the post-action refresh merge the same list, so a refresh
   // overlapping an in-flight one is dropped (the shared guard's skipIfBusy)
@@ -253,6 +283,9 @@ function AccessPanel() {
     try {
       const r = await createToken(name);
       setCreated(r);
+      // both one-time codes are minted by THIS answer: the scheduler epochs
+      // start here (2026-12-30)
+      setCreatedIssued({ provision: Date.now(), pair: Date.now() });
       setNewName("");
       await refresh();
     } catch (e) {
@@ -284,12 +317,14 @@ function AccessPanel() {
   // recoverable» line instead of the server's raw English body.
   const revealDevice = async (tk: AuthToken) => {
     const seq = ++revealSeq.current;
-    setReveal({ token: tk, answer: null, error: null });
+    setReveal({ token: tk, answer: null, error: null, issuedAt: null });
     setRevealQr(null);
     try {
       const answer = await revealToken(tk.id);
       if (revealSeq.current !== seq) return; // closed while in flight
-      setReveal({ token: tk, answer, error: null });
+      // the answer mints the dialog's fresh provision code: the scheduler
+      // epoch starts here (2026-12-30)
+      setReveal({ token: tk, answer, error: null, issuedAt: Date.now() });
     } catch (e) {
       if (revealSeq.current !== seq) return;
       setReveal({
@@ -299,6 +334,7 @@ function AccessPanel() {
           e instanceof ApiError && e.status === 409
             ? t("access.revealLegacy")
             : errorText(e),
+        issuedAt: null,
       });
     }
   };
@@ -308,6 +344,117 @@ function AccessPanel() {
     revealSeq.current += 1;
     setReveal(null);
   };
+
+  // -- auto-regeneration of the expired one-time codes (2026-12-30) --------
+  // Every callback re-mints through an EXISTING session-protected endpoint
+  // (no server change, nothing added to api/client.ts): provision → reveal
+  // (the answer carries the SAME secret — encrypted storage, user decision
+  // 2026-12-26 — plus a FRESH one-time code), pair → pair-url (a FRESH
+  // pair_url). On success the epoch resets (the QR/row rebuilds from the
+  // new code); on failure the last good value stays and the quiet hint
+  // shows until the next tick's retry succeeds.
+  const regenCreatedProvision = async (s: RegenSurface) => {
+    try {
+      const answer = await revealToken(s.tokenId);
+      setCreated((prev) =>
+        prev !== null && prev.token.id === s.tokenId
+          ? { ...prev, provision_code: answer.provision_code }
+          : prev,
+      );
+      setCreatedIssued((prev) =>
+        prev === null ? prev : { ...prev, provision: Date.now() },
+      );
+      setRegenErr(null);
+    } catch {
+      setRegenErr(t("access.codeRefreshFailed"));
+    }
+  };
+
+  const regenCreatedPair = async (s: RegenSurface) => {
+    try {
+      const issued = await issuePairUrl(s.tokenId);
+      setCreated((prev) =>
+        prev !== null && prev.token.id === s.tokenId
+          ? { ...prev, pair_url: issued.pair_url }
+          : prev,
+      );
+      setCreatedIssued((prev) =>
+        prev === null ? prev : { ...prev, pair: Date.now() },
+      );
+      setRegenErr(null);
+    } catch {
+      setRegenErr(t("access.codeRefreshFailed"));
+    }
+  };
+
+  const regenRevealProvision = async (s: RegenSurface) => {
+    // capture the dialog sequence: a close/re-open during the flight must
+    // drop the late answer (the race revealSeq guards for the open flow)
+    const seq = revealSeq.current;
+    try {
+      const answer = await revealToken(s.tokenId);
+      if (revealSeq.current !== seq) return; // closed/re-opened in flight
+      setReveal((prev) =>
+        prev !== null &&
+        prev.answer !== null &&
+        prev.token.id === s.tokenId
+          ? { ...prev, answer, issuedAt: Date.now() }
+          : prev,
+      );
+      setRegenErr(null);
+    } catch {
+      if (revealSeq.current !== seq) return;
+      setRegenErr(t("access.codeRefreshFailed"));
+    }
+  };
+
+  // the scheduler surfaces: the created panel's provision code (BOTH QRs
+  // share the epoch — they render the same code, so one mint feeds both;
+  // the hub slot counts as visible only while its spoiler actually renders,
+  // relayQrTargets === null hides it), the created panel's pair URL row (a
+  // text row, visible with the panel) and the reveal dialog's provision
+  // code (the dialog stays a focused modal but JOINS the scheduler). The
+  // dialog's browser pair URL row is scheduled inside RevealDialog itself —
+  // its state lives there. The KioskSection QRs are NOT here: static
+  // download URLs, no code, nothing to regenerate.
+  const regenSurfaceOf = (s: RegenSurface): Promise<void> => {
+    switch (s.id) {
+      case "created-pair":
+        return regenCreatedPair(s);
+      case "reveal-provision":
+        return regenRevealProvision(s);
+      default:
+        return regenCreatedProvision(s);
+    }
+  };
+  const panelRegen = useQrSpoilerRegen(
+    [
+      {
+        id: "created-provision",
+        kind: "provision",
+        tokenId: created?.token.id ?? "",
+        visible:
+          created !== null &&
+          (openQr === "lan" || (openQr === "hub" && hubQrTarget !== null)),
+        issuedAt: createdIssued?.provision ?? null,
+      },
+      {
+        id: "created-pair",
+        kind: "pair",
+        tokenId: created?.token.id ?? "",
+        visible: created !== null,
+        issuedAt: createdIssued?.pair ?? null,
+      },
+      {
+        id: "reveal-provision",
+        kind: "provision",
+        tokenId: reveal?.token.id ?? "",
+        visible: reveal !== null && reveal.answer !== null,
+        issuedAt: reveal?.issuedAt ?? null,
+      },
+    ],
+    regenSurfaceOf,
+  );
 
   // the relay chip: three states, colour by connection — green while the
   // tunnel is up, grey while it is down, muted while the relay is off; null
@@ -375,7 +522,10 @@ function AccessPanel() {
         })}
       </div>
 
-      {/* the just-created token: secret + kiosk QR + phone pair link, shown ONCE */}
+      {/* the just-created token: secret + kiosk QR + phone pair link, shown
+          ONCE. The two QRs hide behind spoilers (2026-12-30): one accordion,
+          default closed, at most one QR on the page; their one-time codes
+          re-mint automatically while a slot is open (scheduler below). */}
       {created !== null && (
         <div className="settings-row access-created">
           <div className="access-created-title">
@@ -394,56 +544,95 @@ function AccessPanel() {
               {copied === "secret" ? t("access.copied") : t("access.copy")}
             </button>
           </div>
-          <div className="access-qr-row">
-            {qr !== null ? (
-              <img
-                className="access-qr"
-                src={qr}
-                alt={t("access.qrAlt")}
-                width={QR_PX}
-                height={QR_PX}
-              />
-            ) : (
-              <div className="access-qr access-qr-empty">{t("common.loading")}</div>
-            )}
-            {/* the hint sits centered UNDER the code (user request
-                2026-12-26): the whole block is one centered column */}
-            <div className="hint">{t("access.qrHint")}</div>
-            {/* the pair link stays a text row: the phone web login opens it */}
-            <div className="access-pair-row">
-              <code className="access-pair-url mono">{created.pair_url}</code>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void copy("pair", created.pair_url)}
-              >
-                {copied === "pair" ? t("access.copied") : t("access.copyPair")}
-              </button>
-            </div>
-            <div className="hint">{t("access.pairHint")}</div>
-          </div>
-          {/* the second QR: the hub's public origin + the SAME one-time code
-              — hidden entirely while the relay is off or the origin is
-              unknown (relayQrTargets answers []) */}
-          {hubQrTarget !== null && (
+          {/* the LAN provisioning QR behind a spoiler: the kiosk app scans
+              it and exchanges the code for its own secret; a failed render
+              leaves the copy-link fallback (the hints next to it explain
+              both). The hint sits centered UNDER the code (user request
+              2026-12-26): the block is one centered column */}
+          <QrSpoiler
+            id="access-created-lan"
+            open={openQr === "lan"}
+            onToggle={() => toggleQr("lan")}
+            title={t("access.qrSpoilerTitle")}
+          >
             <div className="access-qr-row">
-              <div className="access-created-title">{t("access.hubQrTitle")}</div>
-              {hubQr !== null ? (
+              {qr !== null ? (
                 <img
                   className="access-qr"
-                  src={hubQr}
-                  alt={t("access.hubQrAlt")}
+                  src={qr}
+                  alt={t("access.qrAlt")}
                   width={QR_PX}
                   height={QR_PX}
                 />
               ) : (
                 <div className="access-qr access-qr-empty">{t("common.loading")}</div>
               )}
-              <div className="hint">{t("access.hubQrHint")}</div>
+              <div className="hint">{t("access.qrHint")}</div>
             </div>
+          </QrSpoiler>
+          {/* the second QR: the hub's public origin + the SAME one-time code
+              — hidden entirely while the relay is off or the origin is
+              unknown (relayQrTargets answers []). Opening it closes the LAN
+              spoiler (the accordion): one QR per page group */}
+          {hubQrTarget !== null && (
+            <QrSpoiler
+              id="access-created-hub"
+              open={openQr === "hub"}
+              onToggle={() => toggleQr("hub")}
+              title={t("access.hubQrSpoilerTitle")}
+            >
+              <div className="access-qr-row">
+                <div className="access-created-title">{t("access.hubQrTitle")}</div>
+                {hubQr !== null ? (
+                  <img
+                    className="access-qr"
+                    src={hubQr}
+                    alt={t("access.hubQrAlt")}
+                    width={QR_PX}
+                    height={QR_PX}
+                  />
+                ) : (
+                  <div className="access-qr access-qr-empty">{t("common.loading")}</div>
+                )}
+                <div className="hint">{t("access.hubQrHint")}</div>
+              </div>
+            </QrSpoiler>
           )}
+          {/* the pair link stays a text row (not a QR): it stays visible
+              with the panel — its own 60 s one-time code joins the scheduler
+              while the panel is open */}
+          <div className="access-pair-row">
+            <code className="access-pair-url mono">{created.pair_url}</code>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void copy("pair", created.pair_url)}
+            >
+              {copied === "pair" ? t("access.copied") : t("access.copyPair")}
+            </button>
+          </div>
+          <div className="hint">{t("access.pairHint")}</div>
+          {/* the quiet scheduler hints (2026-12-30): a refresh is owed or
+              running, or it failed — the last good code stays on screen
+              either way, the next tick retries a failure */}
+          {regenErr !== null ? (
+            <div className="settings-help access-regen-hint">{regenErr}</div>
+          ) : panelRegen.busy ? (
+            <div className="settings-help access-regen-hint">
+              {t("access.codeRefreshing")}
+            </div>
+          ) : null}
           <div>
-            <button type="button" className="btn btn-sm" onClick={() => setCreated(null)}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setCreated(null);
+                setCreatedIssued(null);
+                // the next created panel starts with both spoilers closed
+                closeQr();
+              }}
+            >
               {t("access.done")}
             </button>
           </div>
@@ -494,6 +683,8 @@ function AccessPanel() {
           onCopy={(text) => void copy("reveal", text)}
           onCopyBrowser={(text) => void copy("browser", text)}
           onClose={closeReveal}
+          regenBusy={panelRegen.busy}
+          regenErr={regenErr}
         />
       )}
     </>
@@ -522,6 +713,8 @@ function RevealDialog({
   onCopy,
   onCopyBrowser,
   onClose,
+  regenBusy,
+  regenErr,
 }: {
   state: RevealDialogState;
   qr: string | null;
@@ -535,6 +728,11 @@ function RevealDialog({
   onCopy: (text: string) => void;
   onCopyBrowser: (text: string) => void;
   onClose: () => void;
+  /** the panel-level scheduler (it owns the dialog's provision code): busy
+   *  = a refresh is owed or running */
+  regenBusy: boolean;
+  /** the panel-level scheduler's quiet failure hint (null = none) */
+  regenErr: string | null;
 }) {
   // Escape / focus trap / focus restore on the dialog panel
   const dlgRef = useDialog(onClose);
@@ -558,20 +756,28 @@ function RevealDialog({
     loading: boolean;
     url: string | null;
     error: string | null;
-  }>({ loading: false, url: null, error: null });
+    /** epoch ms the current pair URL was minted — the scheduler keys on it
+     *  (null until the first press: nothing to regenerate) */
+    issuedAt: number | null;
+  }>({ loading: false, url: null, error: null, issuedAt: null });
   // a const copy of the url: the narrowing survives into the JSX handlers
   const revealedUrl = browser.url;
 
   const showBrowserUrl = async () => {
     if (browser.loading || revealedUrl !== null) return;
-    setBrowser({ loading: true, url: null, error: null });
+    setBrowser({ loading: true, url: null, error: null, issuedAt: null });
     try {
       const issued = await issuePairUrl(token.id);
       if (!mountedRef.current) return; // closed while in flight
       // the row renders the URL EXACTLY as the endpoint answered it: the
       // server builds the rig origin + the one-time #pair fragment, and the
       // client never rewrites the origin
-      setBrowser({ loading: false, url: issued.pair_url, error: null });
+      setBrowser({
+        loading: false,
+        url: issued.pair_url,
+        error: null,
+        issuedAt: Date.now(),
+      });
     } catch (e) {
       if (!mountedRef.current) return;
       setBrowser({
@@ -581,9 +787,49 @@ function RevealDialog({
           e instanceof ApiError && e.status === 409
             ? t("access.revealLegacy")
             : errorText(e),
+        issuedAt: null,
       });
     }
   };
+
+  // the dialog's pair URL row joins the regeneration scheduler (2026-12-30):
+  // its 60 s one-time code re-mints through the SAME existing pair-url
+  // endpoint while the row is on screen. (The dialog's provision code is
+  // scheduled at the panel level — its state lives there — and its hints
+  // ride in as the regenBusy/regenErr props.)
+  const [pairRegenErr, setPairRegenErr] = useState<string | null>(null);
+  const regenPairRow = async (s: RegenSurface) => {
+    try {
+      const issued = await issuePairUrl(s.tokenId);
+      if (!mountedRef.current) return; // closed while in flight
+      setBrowser({
+        loading: false,
+        url: issued.pair_url,
+        error: null,
+        issuedAt: Date.now(),
+      });
+      setPairRegenErr(null);
+    } catch {
+      if (!mountedRef.current) return;
+      setPairRegenErr(t("access.codeRefreshFailed"));
+    }
+  };
+  const pairRegen = useQrSpoilerRegen(
+    [
+      {
+        id: "reveal-pair",
+        kind: "pair",
+        tokenId: token.id,
+        visible: revealedUrl !== null,
+        issuedAt: browser.issuedAt,
+      },
+    ],
+    regenPairRow,
+  );
+  // one quiet hint line for both schedulers that feed this dialog: failure
+  // wins over the «обновляем…» state (the last good code stays on screen)
+  const dialogRegenErr = regenErr ?? pairRegenErr;
+  const dialogRegenBusy = regenBusy || pairRegen.busy;
 
   const createdText =
     formatDeviceTime(token.created_at, locale) ?? t("access.never");
@@ -679,6 +925,16 @@ function RevealDialog({
                 </button>
               )}
             </div>
+            {/* the quiet scheduler hints of this dialog (2026-12-30): a
+                refresh is owed or running, or it failed — the last good
+                code stays on screen either way */}
+            {dialogRegenErr !== null ? (
+              <div className="settings-help access-regen-hint">{dialogRegenErr}</div>
+            ) : dialogRegenBusy ? (
+              <div className="settings-help access-regen-hint">
+                {t("access.codeRefreshing")}
+              </div>
+            ) : null}
             <div className="access-qr-row">
               {qr !== null ? (
                 <img

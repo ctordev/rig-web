@@ -592,6 +592,13 @@ const en: Record<DictKeys, DictEntry> = {
   "access.browserUrlShow": "Show browser URL",
   "access.browserUrlOpen": "Open",
   "access.browserUrlHint": "One-time link — it lives for 60 seconds: open it in another browser to add that browser as a device of this account.",
+  // QR spoilers + auto-regeneration (2026-12-30): the spoiler summaries of
+  // the two provisioning QR blocks and the scheduler's quiet hints (a
+  // refresh is owed/running; a failed refresh keeps the last good code)
+  "access.qrSpoilerTitle": "Provisioning QR code (LAN)",
+  "access.hubQrSpoilerTitle": "Provisioning QR code via hub",
+  "access.codeRefreshing": "The code expired — refreshing…",
+  "access.codeRefreshFailed": "Could not refresh the one-time code — showing the previous one, retrying shortly",
 
   // relay (GET /api/relay/status): the status chip on the «Доступ» card and
   // the second provisioning QR — the hub leg of the relay-over-hub feature.
@@ -666,6 +673,10 @@ const en: Record<DictKeys, DictEntry> = {
   "settings.kioskHint": "A phone scanner on the home network downloads the current kiosk APK. The browser warns about the rig's self-signed certificate: «Advanced» → «Proceed …». Installation asks permission for «unknown sources» — the APK is signed with the same key as the whole fleet.",
   "settings.kioskQrAlt": "QR code of the kiosk APK download link",
   "settings.kioskHubQrAlt": "QR code of the kiosk APK download link via the hub",
+  // spoiler summaries of the two kiosk QRs (2026-12-30): static download
+  // URLs, no one-time code — no regeneration for these blocks
+  "settings.kioskQrSpoilerTitle": "QR code of the APK link",
+  "settings.kioskHubQrSpoilerTitle": "QR code of the APK link via hub",
   // source badges: where the displayed value comes from
   "settings.sourceSaved": "saved",
   "settings.sourceEnv": "env",

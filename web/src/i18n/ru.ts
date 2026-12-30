@@ -623,6 +623,13 @@ const ru = {
   "access.browserUrlShow": "Показать URL для браузера",
   "access.browserUrlOpen": "Открыть",
   "access.browserUrlHint": "Одноразовая ссылка, живёт 60 секунд: откройте её в другом браузере — это добавит его как браузер-устройство.",
+  // QR spoilers + auto-regeneration (2026-12-30): the spoiler summaries of
+  // the two provisioning QR blocks and the scheduler's quiet hints (a
+  // refresh is owed/running; a failed refresh keeps the last good code)
+  "access.qrSpoilerTitle": "QR-код настройки (LAN)",
+  "access.hubQrSpoilerTitle": "QR-код настройки через хаб",
+  "access.codeRefreshing": "Код устарел — обновляем…",
+  "access.codeRefreshFailed": "Не удалось обновить одноразовый код — показываю предыдущий, повторю позже",
 
   // relay (GET /api/relay/status): the status chip on the «Доступ» card and
   // the second provisioning QR — the hub leg of the relay-over-hub feature.
@@ -697,6 +704,10 @@ const ru = {
   "settings.kioskHint": "Сканер телефона в домашней сети скачает текущий APK киоска. Браузер предупредит о самоподписанном сертификате рига: «Дополнительно» → «Перейти на …». Установка попросит разрешение на «неизвестные источники» — APK подписан тем же ключом, что и весь флот.",
   "settings.kioskQrAlt": "QR-код ссылки на APK киоска",
   "settings.kioskHubQrAlt": "QR-код ссылки на APK киоска через хаб",
+  // spoiler summaries of the two kiosk QRs (2026-12-30): static download
+  // URLs, no one-time code — no regeneration for these blocks
+  "settings.kioskQrSpoilerTitle": "QR-код ссылки на APK",
+  "settings.kioskHubQrSpoilerTitle": "QR-код APK-ссылки через хаб",
   // source badges: where the displayed value comes from
   "settings.sourceSaved": "сохранено",
   "settings.sourceEnv": "окружение",

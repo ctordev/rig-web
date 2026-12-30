@@ -2219,6 +2219,49 @@ html[data-width="3840"] .view { max-width: 3840px; }
   overflow-wrap: anywhere;
 }
 
+/* QR spoilers (owner request 2026-12-30): every QR hides behind a
+   collapsible summary so two codes are never on one page at once. The
+   wrapper rides the existing .settings-row family (the markup stacks both
+   classes: padding + hairline border come from there); the head is a real
+   button whose caret flips with aria-expanded, and the body mounts only
+   while open — one open spoiler per group is the accordion's guarantee,
+   enforced by the reducer in components/qrSpoiler.tsx, not by CSS. */
+.qr-spoiler-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.qr-spoiler-head:hover {
+  color: var(--accent);
+}
+
+.qr-spoiler-caret {
+  flex: none;
+  width: 12px;
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.qr-spoiler-body {
+  padding-top: 6px;
+}
+
+/* the quiet auto-regeneration hint under the QR block (2026-12-30): muted
+   like the other help lines, centered under the QR column */
+.access-regen-hint {
+  text-align: center;
+}
+
 .card-term {
   flex: 1 1 auto;
   min-height: 0;

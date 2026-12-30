@@ -9,12 +9,16 @@
 // from any network. When the page itself is served through the hub the two
 // legs coincide and only one row/QR renders. The state decision is pure
 // (kioskRelease.ts); this component only renders it. The QR column reuses
-// the .access-qr classes: the white QR card is view-independent.
+// the .access-qr classes: the white QR card is view-independent. Both QRs
+// hide behind spoilers (2026-12-30: one open per group, default closed);
+// their targets are STATIC download URLs without a one-time code, so they
+// carry NO regeneration scheduler (see the render site).
 
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import type { KioskRelease } from "../api/kiosk";
 import { copyText } from "../components/clipboard";
+import { QrSpoiler, useSpoilerAccordion } from "../components/qrSpoiler";
 import { Badge } from "../components/ui";
 import { t, useLang } from "../i18n";
 import { apkUrl, isHubOrigin, releaseView } from "./kioskRelease";
@@ -84,6 +88,10 @@ export function KioskSection({
   const [copied, setCopied] = useState<"lan" | "hub" | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const copiedTimer = useRef<number | null>(null);
+  // the QR spoilers (2026-12-30): one accordion for the two QR slots —
+  // default CLOSED, opening one closes the sibling, so at most one QR is
+  // on the page at any moment
+  const [openQr, toggleQr] = useSpoilerAccordion();
   const qrLan = useQrDataUrl(view.state === "ready" && lanUrl !== "" ? lanUrl : null);
   const qrHub = useQrDataUrl(view.state === "ready" && showHubRow ? hubUrl : null);
 
@@ -195,36 +203,59 @@ export function KioskSection({
             <div className="settings-help">{t("settings.kioskHubOnly")}</div>
           )}
           {/* the QR column: the same centered layout and white QR card as
-              the «Доступ» codes (the access-qr classes are view-neutral) */}
-          <div className="access-qr-row settings-kiosk-qrrow">
-            {qrLan !== null ? (
-              <img
-                className="access-qr"
-                src={qrLan}
-                alt={t("settings.kioskQrAlt")}
-                width={QR_PX}
-                height={QR_PX}
-              />
-            ) : (
-              <div className="access-qr access-qr-empty">{t("common.loading")}</div>
-            )}
-            <div className="hint">{t("settings.kioskHint")}</div>
-            {showHubRow && (
-              <>
-                <div className="settings-kiosk-qrtitle">{t("settings.kioskHubQrTitle")}</div>
-                {qrHub !== null ? (
+              the «Доступ» codes (the access-qr classes are view-neutral).
+              Both QRs hide behind spoilers (2026-12-30): one accordion for
+              the two slots, default closed, one QR on the page at a time.
+              NO regeneration scheduler here: these QRs encode STATIC
+              download URLs (apkUrl of the page origin / the hub origin) —
+              they carry no one-time code, so nothing about them can expire
+              (owner request 2026-12-30 scoped the auto-regeneration to the
+              code-bearing «Доступ» surfaces). */}
+          <div className="settings-kiosk-qrrow">
+            <QrSpoiler
+              id="kiosk-qr-lan"
+              open={openQr === "lan"}
+              onToggle={() => toggleQr("lan")}
+              title={t("settings.kioskQrSpoilerTitle")}
+            >
+              <div className="access-qr-row">
+                {qrLan !== null ? (
                   <img
                     className="access-qr"
-                    src={qrHub}
-                    alt={t("settings.kioskHubQrAlt")}
+                    src={qrLan}
+                    alt={t("settings.kioskQrAlt")}
                     width={QR_PX}
                     height={QR_PX}
                   />
                 ) : (
                   <div className="access-qr access-qr-empty">{t("common.loading")}</div>
                 )}
-                <div className="hint">{t("settings.kioskHubHint")}</div>
-              </>
+                <div className="hint">{t("settings.kioskHint")}</div>
+              </div>
+            </QrSpoiler>
+            {showHubRow && (
+              <QrSpoiler
+                id="kiosk-qr-hub"
+                open={openQr === "hub"}
+                onToggle={() => toggleQr("hub")}
+                title={t("settings.kioskHubQrSpoilerTitle")}
+              >
+                <div className="access-qr-row">
+                  <div className="settings-kiosk-qrtitle">{t("settings.kioskHubQrTitle")}</div>
+                  {qrHub !== null ? (
+                    <img
+                      className="access-qr"
+                      src={qrHub}
+                      alt={t("settings.kioskHubQrAlt")}
+                      width={QR_PX}
+                      height={QR_PX}
+                    />
+                  ) : (
+                    <div className="access-qr access-qr-empty">{t("common.loading")}</div>
+                  )}
+                  <div className="hint">{t("settings.kioskHubHint")}</div>
+                </div>
+              </QrSpoiler>
             )}
           </div>
         </>
