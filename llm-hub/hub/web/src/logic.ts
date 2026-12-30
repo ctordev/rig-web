@@ -80,7 +80,10 @@ export function buildModelSeries(points: Point[] | null | undefined): Map<string
  *  hidden_models list is preserved verbatim when set — the PUT replaces
  *  the whole gateway object, so a modal edit must not drop the hidden
  *  list the «Скрытые модели» section maintains (the modal shows no
- *  control for it; the section is the only editor). */
+ *  control for it; the section is the only editor); the state_url /
+ *  state_ca_file pair follows the same carry-through rule (owner
+ *  decision 2026-12-30: config-file-only fields, the modal has no
+ *  editor for them, clearing requires a config edit). */
 export interface GatewayFormValues {
   id: string;
   name: string;
@@ -97,6 +100,11 @@ export interface GatewayFormValues {
   weight: string;
   allowClasses: string;
   hiddenModels: string[];
+  /** the state_url/state_ca_file pair carried through the modal edit
+   *  verbatim (no visible editor — the modal mirrors the stored config;
+   *  owner decision 2026-12-30) */
+  stateUrl: string;
+  stateCaFile: string;
 }
 
 export function buildGatewayBody(f: GatewayFormValues, editing: string | null): Record<string, unknown> {
@@ -125,6 +133,12 @@ export function buildGatewayBody(f: GatewayFormValues, editing: string | null): 
   if (classes.length) body.allow_classes = classes;
   const hidden = (f.hiddenModels ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
   if (hidden.length) body.hidden_models = hidden;
+  // the state pair rides through a modal edit verbatim (the PUT replaces
+  // the whole object): the modal shows no editor for it, so a dropped
+  // field would silently wipe the stored rig state endpoint on every
+  // save (owner decision 2026-12-30: config-file-only fields)
+  if (f.stateUrl) body.state_url = f.stateUrl;
+  if (f.stateCaFile) body.state_ca_file = f.stateCaFile;
   return body;
 }
 

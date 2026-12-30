@@ -139,6 +139,27 @@ test("buildGatewayBody: the hidden_models list rides through a modal edit", () =
   assert.equal("hidden_models" in buildGatewayBody({ ...GW_FORM, hiddenModels: [] }, "gw1"), false);
 });
 
+test("buildGatewayBody: the state_url/state_ca_file pair rides through when present", () => {
+  // the gateway modal has no editor for the rig state endpoint (owner
+  // decision 2026-12-30): the form carries the stored pair verbatim so a
+  // modal edit never wipes it — the PUT replaces the whole object
+  const body = buildGatewayBody(
+    {
+      ...GW_FORM,
+      stateUrl: "https://rig.example.invalid:8090/api/state",
+      stateCaFile: "/etc/llm-hub/ca/rig.pem",
+    },
+    "gw1",
+  );
+  assert.equal(body.state_url, "https://rig.example.invalid:8090/api/state");
+  assert.equal(body.state_ca_file, "/etc/llm-hub/ca/rig.pem");
+  // absent or empty: the fields are omitted (the create form and
+  // gateways without a state endpoint keep their objects clean)
+  assert.equal("state_url" in buildGatewayBody(GW_FORM, null), false);
+  assert.equal("state_ca_file" in buildGatewayBody(GW_FORM, null), false);
+  assert.equal("state_url" in buildGatewayBody({ ...GW_FORM, stateUrl: "", stateCaFile: "" }, "gw1"), false);
+});
+
 const ALIAS_FORM = {
   id: " backup ",
   strategy: "weighted",

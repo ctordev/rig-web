@@ -8,6 +8,7 @@ import { getStats, getToolcalls, isUnauthorizedError } from "../api/client";
 import type { StatsResponse, ToolcallsResponse } from "../api/types";
 import { fmtInt, fmtNum } from "../format";
 import { computeStatsSpan } from "../logic";
+import { linkProps } from "../router";
 import { Chart } from "../components/Chart";
 import { Hint } from "../components/Hint";
 import { TopBar } from "../components/TopBar";
@@ -32,6 +33,10 @@ export function StatsView() {
   const [win, setWin] = useState("today");
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [tools, setTools] = useState<ToolcallsResponse | null>(null);
+  // the toolcall stats are admin-scoped while the stats page itself is
+  // public: an anonymous visitor gets a section hint instead of the table
+  // (and instead of being ejected to /login by the central auth gate)
+  const [toolsDenied, setToolsDenied] = useState(false);
 
   const load = useCallback((window_: string) => {
     getStats(window_)
@@ -39,10 +44,21 @@ export function StatsView() {
       .catch((err) => {
         if (!isUnauthorizedError(err)) toastErr(err);
       });
-    getToolcalls(window_)
-      .then(setTools)
+    // skipAuthGate: this read is optional on a public page — a 401 must
+    // not fire the central gate (that would replace the page with /login
+    // behind a false «session expired» banner); the section degrades
+    // silently below instead
+    getToolcalls(window_, { skipAuthGate: true })
+      .then((r) => {
+        setTools(r);
+        setToolsDenied(false);
+      })
       .catch((err) => {
-        if (!isUnauthorizedError(err)) toastErr(err);
+        if (isUnauthorizedError(err)) {
+          setToolsDenied(true); // no toast: the section renders the hint
+          return;
+        }
+        toastErr(err);
       });
   }, []);
 
@@ -272,39 +288,48 @@ export function StatsView() {
             Инструменты
             <Hint text="Вызовы инструментов из ответов моделей: всего вызовов и заблокировано правилами; таблицы — по инструментам, топ и блокировки (какое правило сработало и почему)." />
           </h2>
-          <div className="cards">
-            <Metric k="вызовы" v={fmtInt(toolTotals?.calls)} />
-            <Metric k="заблокировано" v={fmtInt(toolTotals?.blocked)} />
-          </div>
-          <h3>Вызовы по инструментам</h3>
-          <ToolTable rows={tools?.by_tool ?? []} />
-          <h3>Топ</h3>
-          <ToolTable rows={tools?.top ?? []} />
-          <h3>Блокировки</h3>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Инструмент</th>
-                  <th className="num">Количество</th>
-                  <th>Правило</th>
-                  <th>Причина</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(tools?.blocks ?? []).map((b, i) => (
-                  <tr key={i}>
-                    <td>{b.tool}</td>
-                    <td className="num">{fmtInt(b.count)}</td>
-                    <td>{b.rule || "—"}</td>
-                    <td>{b.reason || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {tools !== null && (tools.blocks ?? []).length === 0 && (
-            <p className="empty">Нет данных</p>
+          {toolsDenied ? (
+            <p className="empty">
+              Статистика инструментов скрыта:{" "}
+              <a {...linkProps("/login")}>войдите для подробностей</a>.
+            </p>
+          ) : (
+            <>
+              <div className="cards">
+                <Metric k="вызовы" v={fmtInt(toolTotals?.calls)} />
+                <Metric k="заблокировано" v={fmtInt(toolTotals?.blocked)} />
+              </div>
+              <h3>Вызовы по инструментам</h3>
+              <ToolTable rows={tools?.by_tool ?? []} />
+              <h3>Топ</h3>
+              <ToolTable rows={tools?.top ?? []} />
+              <h3>Блокировки</h3>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Инструмент</th>
+                      <th className="num">Количество</th>
+                      <th>Правило</th>
+                      <th>Причина</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(tools?.blocks ?? []).map((b, i) => (
+                      <tr key={i}>
+                        <td>{b.tool}</td>
+                        <td className="num">{fmtInt(b.count)}</td>
+                        <td>{b.rule || "—"}</td>
+                        <td>{b.reason || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {tools !== null && (tools.blocks ?? []).length === 0 && (
+                <p className="empty">Нет данных</p>
+              )}
+            </>
           )}
         </section>
       </main>

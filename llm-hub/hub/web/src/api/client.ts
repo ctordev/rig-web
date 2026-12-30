@@ -5,7 +5,9 @@
 // {error, message} as a thrown ApiError with .status/.code. An auth-scope
 // failure anywhere (isUnauthorizedError) routes to the login view (the
 // vanilla behaviour: location.replace to the login page — here through the
-// registered unauthorized handler).
+// registered unauthorized handler), unless the request opted out with
+// RequestOptions.skipAuthGate (optional admin-surface reads on public
+// pages degrade silently instead of ejecting the visitor).
 
 import type {
   AliasConfig,
@@ -32,6 +34,10 @@ export interface RequestOptions {
   signal?: AbortSignal | null;
   /** hard deadline in ms, counted up to the end of the body read (default 8000) */
   timeoutMs?: number;
+  /** skip the central auth gate: optional admin-surface reads on public
+   *  pages degrade silently instead of ejecting the visitor to /login (the
+   *  view renders its own hint for the auth failure) */
+  skipAuthGate?: boolean;
 }
 
 export class ApiError extends Error {
@@ -160,7 +166,7 @@ export async function request<T>(
   body?: unknown,
   opts: RequestOptions = {},
 ): Promise<T> {
-  const { signal = null, timeoutMs = 8000 } = opts;
+  const { signal = null, timeoutMs = 8000, skipAuthGate = false } = opts;
   const headers: Record<string, string> = { "X-Hub-UI": "1" };
   const init: RequestInit = { method, headers, credentials: "same-origin" };
   if (body !== undefined && body !== null) {
@@ -171,8 +177,10 @@ export async function request<T>(
     return await attempt<T>(path, init, signal, timeoutMs);
   } catch (err) {
     // the central auth gate: park the app on the login view, then propagate
-    // (the views swallow the auth errors — the navigation is the answer)
-    if (isUnauthorizedError(err) && onUnauthorized) onUnauthorized();
+    // (the views swallow the auth errors — the navigation is the answer) —
+    // unless the caller opted out: optional admin-surface reads on public
+    // pages degrade silently instead of ejecting the visitor
+    if (!skipAuthGate && isUnauthorizedError(err) && onUnauthorized) onUnauthorized();
     throw err;
   }
 }

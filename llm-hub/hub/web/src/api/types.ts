@@ -222,6 +222,14 @@ export interface GatewayConfig {
   name: string;
   kind: string;
   base_url: string;
+  /** the optional rig state endpoint pair (owner decision 2026-12-30):
+   *  state_url is the rig-web /api/state URL feeding the active-only
+   *  model inventory, state_ca_file the CA PEM verifying it. Both are
+   *  config-file-only fields — carried through gateway edits verbatim
+   *  (the PUT replaces the whole object); clearing them requires a
+   *  config edit. */
+  state_url?: string;
+  state_ca_file?: string;
   api_key_file?: string;
   api_key_masked?: string;
   paid: boolean;

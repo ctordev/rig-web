@@ -202,6 +202,10 @@ const EMPTY_GW: GatewayFormValues = {
   weight: "",
   allowClasses: "",
   hiddenModels: [],
+  // the state pair has no modal editor: a created gateway starts without
+  // a rig state endpoint (startEdit carries the stored one)
+  stateUrl: "",
+  stateCaFile: "",
 };
 
 function GatewaysSection() {
@@ -257,6 +261,12 @@ function GatewaysSection() {
       // PUT replaces the whole object): the «Скрытые модели» section is
       // its only visible editor
       hiddenModels: [...(g.hidden_models || [])],
+      // the state_url/state_ca_file pair rides through the same way (the
+      // PUT replaces the whole object): config-file-only fields with no
+      // modal editor — dropping them here would wipe the stored rig
+      // state endpoint on any gateway save (owner decision 2026-12-30)
+      stateUrl: g.state_url || "",
+      stateCaFile: g.state_ca_file || "",
     });
     setEditing(g.id);
     setModalError(null);
