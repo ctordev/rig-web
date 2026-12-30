@@ -31,6 +31,21 @@ _hist_err_gate = Throttled(10.0)
 # for edge events.
 _QUEUE_MAX = 4
 
+# Concurrent SSE subscriber cap (audit cycle 1, B17/N17): a NAMED CONSTANT,
+# not a config key. subscribe() refuses beyond it with the llm-hub shape —
+# the app answers 503 {"error": "sse_clients_max"} (cf. llm-hub
+# hub/internal/events/hub.go). The value mirrors the llm-hub default
+# (SSEClientsMax = 64): a LAN kiosk/monitor fleet stays far below it; the
+# cap exists to bound memory under a stuck or abusive client, not to meter
+# ordinary use. Read at call time, so tests can shrink it.
+SSE_CLIENTS_MAX = 64
+
+
+class SseClientsMaxError(RuntimeError):
+    """subscribe() refused: SSE_CLIENTS_MAX subscribers are already
+    connected. The app answers 503 sse_clients_max (llm-hub shape)."""
+
+
 # server-side chart history: a compact projection of every snapshot, so a
 # freshly opened page draws full charts. The window is HISTORY_SEC seconds
 # wide; the ring size is config.HISTORY_POINTS — the single validated formula
@@ -447,6 +462,13 @@ class Hub:
         return self._last_snap
 
     # -- subscription --------------------------------------------------
+    def subscriber_count(self) -> int:
+        """Current subscriber count (under the hub lock). The SSE endpoint
+        reads this BEFORE the stream starts, so a full hub can answer 503
+        while the status is still changeable."""
+        with self._lock:
+            return len(self._subscribers)
+
     def subscribe(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=_QUEUE_MAX)
         # the same lock as unsubscribe(): a subscriber is either registered and
@@ -454,6 +476,12 @@ class Hub:
         # from the event loop, but the lock keeps that independent of the
         # caller's threading.)
         with self._lock:
+            if len(self._subscribers) >= SSE_CLIENTS_MAX:
+                # B17/N17: the cap binds HERE — the single registration
+                # point — so the count can never exceed it, even when the
+                # endpoint's pre-check raced a concurrent subscriber.
+                raise SseClientsMaxError(
+                    f"too many concurrent SSE clients (cap {SSE_CLIENTS_MAX})")
             self._subscribers.append(q)
             seeds = (("snapshot", self._last_snap),
                      ("models", self._last_models_payload))

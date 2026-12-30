@@ -34,7 +34,8 @@ import vpn
 from _audit import _client_host
 from collectors import usage
 from collectors._util import BoundedQueue, Throttled
-from events import (_stamp_loading, current_means_30s, finite_json, hub,
+from events import (_stamp_loading, SSE_CLIENTS_MAX, SseClientsMaxError,
+                    current_means_30s, finite_json, hub,
                     history_points, kiosk_history, models_payload)
 from kiosk_api import project
 # The middleware stack lives in server/middleware.py; the names below are
@@ -511,11 +512,27 @@ def _audit_outcome(resp: JSONResponse) -> str:
     return f"{resp.status_code} {error}" if error else str(resp.status_code)
 
 
+# Audit-line sanitizer (B15/N14): a URL path param can carry C0 control
+# characters — %0A survives uvicorn's percent-decoding and Starlette
+# routing on the DIRECT LAN path (the relay path refuses control bytes
+# earlier) — and an audit line must stay ONE journal line. C0 + DEL are
+# dropped from attacker-influenced values; an ordinary id renders
+# byte-identically.
+_AUDIT_STRIP_TABLE = {code: None for code in [*range(0x20), 0x7F]}
+
+
+def _audit_safe(value: str) -> str:
+    """Control-character-free rendering of a path param for the journal:
+    one audited value can never forge a second log line."""
+    return value.translate(_AUDIT_STRIP_TABLE)
+
+
 @api.post("/api/models/{model_id}/start")
 def api_model_start(model_id: str, request: Request = None):
     resp = _model_action(models_ctl.start_model, model_id, 202)
     _log.info("audit: model start %s from %s: %s",
-              model_id, _client_host(request), _audit_outcome(resp))
+              _audit_safe(model_id), _client_host(request),
+              _audit_outcome(resp))
     return resp
 
 
@@ -523,7 +540,8 @@ def api_model_start(model_id: str, request: Request = None):
 def api_model_stop(model_id: str, request: Request = None):
     resp = _model_action(models_ctl.stop_model, model_id, 200)
     _log.info("audit: model stop %s from %s: %s",
-              model_id, _client_host(request), _audit_outcome(resp))
+              _audit_safe(model_id), _client_host(request),
+              _audit_outcome(resp))
     return resp
 
 
@@ -1610,12 +1628,28 @@ def api_model_settings_write(model_id: str, req: ModelSettingsBody):
 # ------------------------------------------------------------------- SSE
 @api.get("/api/events")
 async def api_events(request: Request):
+    # B17/N17: the cap must be answered BEFORE the stream starts — once a
+    # StreamingResponse is on the wire its status is fixed, so a full hub
+    # refuses here with the llm-hub shape (503 sse_clients_max).
+    # subscribe() re-checks under the hub lock for the race between this
+    # check and the generator's first iteration.
+    if hub.subscriber_count() >= SSE_CLIENTS_MAX:
+        return JSONResponse(
+            {"error": "sse_clients_max",
+             "message": "too many concurrent SSE clients"},
+            status_code=503)
+
     async def gen():
         # subscribe INSIDE the generator, so subscribe/unsubscribe are
         # symmetric: a client that vanishes before the first iteration never
         # runs the finally (aclose of an unstarted generator does not
         # execute it) and its queue would stay in the hub forever
-        q = hub.subscribe()
+        try:
+            q = hub.subscribe()
+        except SseClientsMaxError:
+            # lost the last slot to a concurrent subscriber after the
+            # pre-check above: end the stream instead of exceeding the cap
+            return
         try:
             yield b": connected\n\n"
             while True:
