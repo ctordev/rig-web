@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"llm-hub/internal/config"
@@ -41,6 +45,13 @@ type Client struct {
 	gw   config.Gateway
 	key  string
 	http *http.Client
+
+	// stateOnce guards the lazy build of the state client (the
+	// state_url fetch, owner decision 2026-12-30); stateErr carries
+	// the build error (an unreadable state_ca_file) when set.
+	stateOnce sync.Once
+	state     *http.Client
+	stateErr  error
 }
 
 // NewClient builds one HTTP client for a gateway (keep-alive, tuned
@@ -184,6 +195,107 @@ func (c *Client) RigState(ctx context.Context) (RigState, error) {
 		return RigState{}, fmt.Errorf("upstream: rig state %s: parse body: %w", c.gw.ID, err)
 	}
 	return RigState{EngineUp: state.EngineUp, LoadedModel: state.LoadedModel}, nil
+}
+
+// ActiveModel fetches the gateway's state_url endpoint and resolves
+// the model the rig currently holds (owner decision 2026-12-30 — the
+// active-only inventory source of a kind=rig gateway).
+//
+// The endpoint is the rig-web /api/state snapshot: the active model is
+// strata.engine.model_id, valid only when strata.engine.up is true and
+// strata.engine.state is "loaded"; every other well-formed state (the
+// engine down, still loading, no model id) resolves to "" — the rig
+// holds nothing. Transport errors, TLS failures, timeouts, non-2xx
+// statuses and malformed bodies are errors: the caller falls back to
+// the health-gated discovered list (Discovery.ProjectActive documents
+// the order).
+//
+// state_ca_file pins the trust store of this fetch only (the private
+// rig CA, pinned like the relay CA); an empty state_ca_file keeps the
+// system trust. An empty state_url is a configuration gap, not a
+// fetch: it errors without any network call. No API key is sent — the
+// state endpoint is unauthenticated.
+func (c *Client) ActiveModel(ctx context.Context) (string, error) {
+	if c.gw.StateURL == "" {
+		return "", fmt.Errorf("upstream: rig state %s: state_url is not configured", c.gw.ID)
+	}
+	c.stateOnce.Do(c.buildStateClient)
+	if c.stateErr != nil {
+		return "", fmt.Errorf("upstream: rig state %s: %w", c.gw.ID, c.stateErr)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.gw.StateURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("upstream: rig state %s: build request: %w", c.gw.ID, err)
+	}
+	resp, err := c.state.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("upstream: rig state %s: %w", c.gw.ID, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return "", fmt.Errorf("upstream: rig state %s: unexpected status %d", c.gw.ID, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRigStateBytes))
+	if err != nil {
+		return "", fmt.Errorf("upstream: rig state %s: read body: %w", c.gw.ID, err)
+	}
+	var state struct {
+		Strata struct {
+			Engine struct {
+				Up      bool   `json:"up"`
+				State   string `json:"state"`
+				ModelID string `json:"model_id"`
+			} `json:"engine"`
+		} `json:"strata"`
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		return "", fmt.Errorf("upstream: rig state %s: parse body: %w", c.gw.ID, err)
+	}
+	eng := state.Strata.Engine
+	if !eng.Up || eng.State != "loaded" {
+		return "", nil // the engine holds no loaded model
+	}
+	return eng.ModelID, nil
+}
+
+// buildStateClient builds the dedicated state fetch client: the same
+// timeout discipline as the gateway client, plus the pinned CA pool
+// when state_ca_file is set (the private rig CA; the system trust
+// store stays untouched for the gateway traffic). The build runs once,
+// lazily, on the first ActiveModel call; a failure parks in stateErr
+// and every later call reports it (the projection falls back).
+func (c *Client) buildStateClient() {
+	tlsCfg := &tls.Config{
+		// §14.1: TLS 1.2 is the floor; nothing older is negotiated.
+		MinVersion: tls.VersionTLS12,
+	}
+	if c.gw.StateCAFile != "" {
+		pem, err := os.ReadFile(c.gw.StateCAFile)
+		if err != nil {
+			c.stateErr = fmt.Errorf("read state_ca_file: %w", err)
+			return
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			c.stateErr = errors.New("state_ca_file carries no PEM certificate")
+			return
+		}
+		tlsCfg.RootCAs = pool
+	}
+	c.state = &http.Client{
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{
+				Timeout:   secondsOr(c.gw.ConnectTimeoutS, defaultConnectTimeoutS),
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			MaxIdleConnsPerHost:   4,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: time.Second,
+			TLSClientConfig:       tlsCfg,
+		},
+		Timeout: secondsOr(c.gw.TimeoutS, defaultTimeoutS),
+	}
 }
 
 // urlFor joins the gateway base URL with a path segment, tolerating a

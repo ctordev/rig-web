@@ -13,6 +13,7 @@ import (
 
 	"llm-hub/internal/config"
 	"llm-hub/internal/events"
+	"llm-hub/internal/upstream"
 )
 
 // gwState is the health state of one gateway.
@@ -33,6 +34,11 @@ type modelState struct {
 	status     Status
 	failStreak int
 	okStreak   int
+	// lastOKAt is when the last probe succeeded (owner decision
+	// 2026-12-30: it feeds the active-only rig projection — the model
+	// whose probe succeeded most recently is the one the fallback
+	// keeps). Zero when no probe ever succeeded.
+	lastOKAt time.Time
 }
 
 // outcome is one real-request result inside the degraded window.
@@ -59,6 +65,9 @@ func (r *Router) ReportProbe(gatewayID string, model string, ok bool, latencyMs 
 	if ok {
 		g.failStreak, g.okStreak = 0, g.okStreak+1
 		m.failStreak, m.okStreak = 0, m.okStreak+1
+		// The active-only rig projection picks the model whose probe
+		// succeeded most recently (owner decision 2026-12-30).
+		m.lastOKAt = now
 		// down → up after recover_threshold consecutive successes.
 		if g.status == StatusDown && g.okStreak >= recoverThreshold(cfg) {
 			r.setGwStatus(gatewayID, g, StatusUp, now)
@@ -255,4 +264,36 @@ func (r *Router) modelStateFor(variant string) *modelState {
 	m := &modelState{status: StatusUp}
 	r.modelHealth[variant] = m
 	return m
+}
+
+// GatewayProjectionFacts returns the health facts of the active-only
+// rig projection (owner decision 2026-12-30), read under one lock so
+// the two fields never mix health generations:
+//
+//   - GatewayDown: the gateway health status is down — the probes keep
+//     failing, the engine is treated as down and the rig projection
+//     lists zero models. A gateway without health state is up (the
+//     optimistic default of gwStatus), misconfigured stays misconfigured
+//     (the reason is visible elsewhere; the projection does not gate
+//     on it).
+//   - LastHealthy: the bare model id of the gateway model whose probe
+//     succeeded most recently ("" when no probe of the gateway ever
+//     succeeded) — the model the fallback keeps when the discovered
+//     list carries several models.
+func (r *Router) GatewayProjectionFacts(gatewayID string) upstream.ProjectionFacts {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	facts := upstream.ProjectionFacts{
+		GatewayDown: r.gwStatus(gatewayID) == StatusDown,
+	}
+	var best time.Time
+	for variant, m := range r.modelHealth {
+		gwID, model, ok := splitVariant(variant)
+		if !ok || gwID != gatewayID || m.lastOKAt.IsZero() || !m.lastOKAt.After(best) {
+			continue
+		}
+		best = m.lastOKAt
+		facts.LastHealthy = model
+	}
+	return facts
 }

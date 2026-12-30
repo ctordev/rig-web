@@ -1,0 +1,183 @@
+// status_active_test.go — the active-only inventory on GET /api/status
+// (owner decision 2026-12-30): the model rows carry the same projection
+// GET /v1/models serves, so the web «Модели» section shows only the
+// active models. The test drives both endpoints through one stack and
+// asserts the projections agree — resolved state, state-fetch fallback
+// and the gateway-down gate.
+
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"llm-hub/internal/config"
+)
+
+// loadedRigState is the fake rig-web /api/state body of a loaded engine
+// holding model-b.
+const loadedRigState = `{"strata":{"engine":{"up":true,"state":"loaded","model_id":"model-b"}}}`
+
+// fakeRigWebSrv serves a mutable /api/state body and counts the hits.
+type fakeRigWebSrv struct {
+	mu     sync.Mutex
+	body   string
+	hits   atomic.Int32
+	server *httptest.Server
+}
+
+func newFakeRigWebSrv(t *testing.T, body string) *fakeRigWebSrv {
+	t.Helper()
+	r := &fakeRigWebSrv{body: body}
+	r.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.hits.Add(1)
+		if req.URL.Path != "/api/state" {
+			t.Errorf("path = %q, want /api/state", req.URL.Path)
+		}
+		r.mu.Lock()
+		b := r.body
+		r.mu.Unlock()
+		_, _ = io.WriteString(w, b)
+	}))
+	t.Cleanup(r.server.Close)
+	return r
+}
+
+// close shuts the state endpoint down (the fetches start failing).
+func (r *fakeRigWebSrv) close() { r.server.Close() }
+
+// newRigStack starts the fake rig gateway (GET /v1/models over
+// model-a/model-b) and the fake rig-web (GET /api/state); it returns
+// the gateway base_url and the state endpoint server.
+func newRigStack(t *testing.T) (gwURL string, state *fakeRigWebSrv) {
+	t.Helper()
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"model-a"},{"id":"model-b","context_length":222}]}`)
+	}))
+	t.Cleanup(gw.Close)
+	state = newFakeRigWebSrv(t, loadedRigState)
+	return gw.URL + "/v1", state
+}
+
+// statusRigVariants returns the model row ids of one gateway as
+// GET /api/status lists them.
+func statusRigVariants(t *testing.T, ts *testStack, gwID string) []string {
+	t.Helper()
+	resp := ts.do("GET", "/api/status", nil, ts.adminHdr())
+	if resp.status != http.StatusOK {
+		t.Fatalf("GET /api/status = %d, want 200", resp.status)
+	}
+	var st statusResponse
+	decode(t, resp, &st)
+	var out []string
+	for _, m := range st.Models {
+		if m.Gateway == gwID {
+			out = append(out, m.ID)
+		}
+	}
+	return out
+}
+
+// v1RigVariants returns the model ids of one gateway as GET /v1/models
+// lists them.
+func v1RigVariants(t *testing.T, ts *testStack, gwID string) []string {
+	t.Helper()
+	resp := ts.do("GET", "/v1/models", nil, ts.adminHdr())
+	if resp.status != http.StatusOK {
+		t.Fatalf("GET /v1/models = %d, want 200", resp.status)
+	}
+	var v1 struct {
+		Data []struct {
+			ID      string `json:"id"`
+			OwnedBy string `json:"owned_by"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp.body, &v1); err != nil {
+		t.Fatalf("decode /v1/models: %v", err)
+	}
+	var out []string
+	for _, m := range v1.Data {
+		if m.OwnedBy == gwID {
+			out = append(out, m.ID)
+		}
+	}
+	return out
+}
+
+// TestStatusRigActiveOnlyMatchesV1Models: the status projection and the
+// /v1/models projection agree on the active-only inventory — the
+// resolved loaded model, the fallback pick when the state fetch fails,
+// and zero models while the gateway is down. The non-rig rows stay
+// untouched.
+func TestStatusRigActiveOnlyMatchesV1Models(t *testing.T) {
+	gwURL, state := newRigStack(t)
+	stateURL := state.server.URL + "/api/state"
+	ts := newStack(t, baseConfig(func(cfg *config.Config) {
+		cfg.Gateways = append(cfg.Gateways, config.Gateway{
+			ID: "local-rig", Name: "Local rig", Kind: "rig",
+			BaseURL: gwURL, Enabled: true, StateURL: stateURL,
+			TimeoutS: 10, ConnectTimeoutS: 5, Weight: 1,
+		})
+		// The alias chain makes both rig models known to the router,
+		// so the projection has rows to filter either way.
+		cfg.Aliases = append(cfg.Aliases, config.Alias{
+			ID: "rig-alias", Strategy: "priority",
+			Chain: []string{"local-rig/model-a", "local-rig/model-b"},
+		})
+	}))
+	ts.clients.Apply(ts.mgr.Snapshot().Gateways, nil)
+	ts.discovery.Refresh(t.Context())
+
+	// Both models carry health rows; the probes last saw model-a
+	// healthy (the fallback pick when the state fails).
+	ts.router.ReportProbe("local-rig", "model-b", true, 5)
+	time.Sleep(2 * time.Millisecond)
+	ts.router.ReportProbe("local-rig", "model-a", true, 5)
+
+	// Phase 1 — resolved state: exactly the loaded model on BOTH
+	// endpoints (the state wins over the probe history).
+	if got := statusRigVariants(t, ts, "local-rig"); len(got) != 1 || got[0] != "local-rig/model-b" {
+		t.Fatalf("status rig rows = %v, want [local-rig/model-b]", got)
+	}
+	if got := v1RigVariants(t, ts, "local-rig"); len(got) != 1 || got[0] != "local-rig/model-b" {
+		t.Fatalf("/v1/models rig entries = %v, want [local-rig/model-b]", got)
+	}
+	// The non-rig rows stay untouched (the alias chain variants).
+	if got := statusRigVariants(t, ts, "gateway-a"); len(got) != 1 || got[0] != "gateway-a/model-pro" {
+		t.Fatalf("status gateway-a rows = %v, want [gateway-a/model-pro]", got)
+	}
+
+	// Phase 2 — state fetch failure (the endpoint is gone): both
+	// endpoints fall back to the health-gated discovered list and keep
+	// the last-healthy model-a.
+	ts.discovery.Refresh(t.Context()) // the cache warms while it still can
+	state.close()
+	ts.discovery.Refresh(t.Context())
+	if got := statusRigVariants(t, ts, "local-rig"); len(got) != 1 || got[0] != "local-rig/model-a" {
+		t.Fatalf("status rig rows after the state fetch failed = %v, want [local-rig/model-a] (last healthy)", got)
+	}
+	if got := v1RigVariants(t, ts, "local-rig"); len(got) != 1 || got[0] != "local-rig/model-a" {
+		t.Fatalf("/v1/models rig entries after the state fetch failed = %v, want [local-rig/model-a]", got)
+	}
+
+	// Phase 3 — gateway down (fail_threshold failures): both endpoints
+	// list zero rig models (engine down).
+	ts.router.ReportProbe("local-rig", "model-a", false, 0)
+	ts.router.ReportProbe("local-rig", "model-a", false, 0)
+	if got := statusRigVariants(t, ts, "local-rig"); len(got) != 0 {
+		t.Fatalf("status rig rows with the gateway down = %v, want none", got)
+	}
+	if got := v1RigVariants(t, ts, "local-rig"); len(got) != 0 {
+		t.Fatalf("/v1/models rig entries with the gateway down = %v, want none", got)
+	}
+}

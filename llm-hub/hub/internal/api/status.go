@@ -6,6 +6,7 @@ package api
 import (
 	"net/http"
 	"runtime"
+	"strings"
 	"time"
 
 	"llm-hub/internal/router"
@@ -87,6 +88,10 @@ func (s *Server) assembleStatus() statusResponse {
 	if resp.Models == nil {
 		resp.Models = []router.ModelStatus{}
 	}
+	// The active-only inventory (owner decision 2026-12-30): the model
+	// rows carry the same projection GET /v1/models serves, so the web
+	// «Модели» section lists only the active rig models.
+	resp.Models = s.projectActiveModels(resp.Models)
 	for i := range resp.Models {
 		resp.Models[i].TokSAgg = tokSAgg[resp.Models[i].ID]
 	}
@@ -178,4 +183,45 @@ func (s *Server) discoveryStale(gwID string) bool {
 	}
 	ml, ok := s.deps.Discovery.List(gwID)
 	return ok && ml.Stale
+}
+
+// projectActiveModels applies the active-only inventory (owner decision
+// 2026-12-30) to the status model rows: a kind=rig gateway keeps
+// exactly the models the active-only projection lists — the same
+// projection GET /v1/models serves (upstream.Discovery.ProjectActive),
+// so the two listings cannot drift apart. Every other gateway keeps
+// its rows unchanged. The enabled / external kill-switch / class rules
+// stay untouched here: they never applied to the status rows.
+func (s *Server) projectActiveModels(rows []router.ModelStatus) []router.ModelStatus {
+	snap := s.deps.Cfg.Snapshot()
+	if snap == nil {
+		return rows
+	}
+	// The projected bare model ids per rig gateway (an empty set lists
+	// nothing).
+	active := map[string]map[string]bool{}
+	for i := range snap.Gateways {
+		gw := &snap.Gateways[i]
+		if gw.Kind != "rig" {
+			continue
+		}
+		set := map[string]bool{}
+		for _, m := range s.deps.Discovery.ProjectActive(*gw,
+			s.deps.Router.GatewayProjectionFacts(gw.ID)) {
+			set[m.ID] = true
+		}
+		active[gw.ID] = set
+	}
+	if len(active) == 0 {
+		return rows
+	}
+	out := make([]router.ModelStatus, 0, len(rows))
+	for _, row := range rows {
+		if set, ok := active[row.Gateway]; ok &&
+			!set[strings.TrimPrefix(row.ID, row.Gateway+"/")] {
+			continue // the rig does not hold this model right now
+		}
+		out = append(out, row)
+	}
+	return out
 }

@@ -46,12 +46,14 @@ type stackOpts struct {
 
 // testStack is one fully constructed server with its collaborators.
 type testStack struct {
-	t       *testing.T
-	srv     *Server
-	mgr     *config.Manager
-	journal *usage.Journal
-	router  *router.Router
-	dir     string
+	t         *testing.T
+	srv       *Server
+	mgr       *config.Manager
+	journal   *usage.Journal
+	router    *router.Router
+	clients   *upstream.Manager
+	discovery *upstream.Discovery
+	dir       string
 }
 
 // newStack builds the whole dependency graph over a temp config file
@@ -135,7 +137,8 @@ func newStack(t *testing.T, opts stackOpts) *testStack {
 		Hub:       hub,
 		History:   journal,
 	})
-	return &testStack{t: t, srv: srv, mgr: mgr, journal: journal, router: rt, dir: dir}
+	return &testStack{t: t, srv: srv, mgr: mgr, journal: journal, router: rt,
+		clients: clients, discovery: discovery, dir: dir}
 }
 
 // testResp is one served response.

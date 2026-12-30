@@ -4,7 +4,14 @@
 // "llm-hub"). Routability rules: only enabled gateways; external gateways
 // hidden while policy.external_enabled=false; a class-token request sees
 // only gateways whose allow_classes permits its class or that have none.
-// Health does NOT affect the listing (§6.1).
+//
+// Inventory (owner decision 2026-12-30, overriding the old §6.1
+// «health does NOT affect the listing» rule): the listing is
+// ACTIVE-ONLY. External gateways (paid/external) keep the full catalog of
+// models as discovered today; a kind=rig gateway lists EXACTLY ONE model —
+// the one the rig currently holds (the active-only projection of
+// upstream.Discovery.ProjectActive: the resolved state_url poll, with the
+// health-gated discovered-list fallback documented there).
 
 package proxy
 
@@ -53,11 +60,13 @@ func (h *Handler) serveModels(w http.ResponseWriter, req *http.Request) {
 		if h.deps.Discovery == nil {
 			continue // no discovery cache: the gateway has no known models
 		}
-		list, ok := h.deps.Discovery.List(gw.ID)
-		if !ok {
-			continue // never polled yet: nothing to list (§8.1)
-		}
-		for _, m := range list.Models {
+		// The active-only inventory (owner decision 2026-12-30): a rig
+		// gateway lists exactly the model the rig holds; every other
+		// kind keeps the full discovered catalog. The health facts of
+		// the fallback come from the router under one lock.
+		models := h.deps.Discovery.ProjectActive(*gw,
+			h.deps.Router.GatewayProjectionFacts(gw.ID))
+		for _, m := range models {
 			if m.ID == "" {
 				continue
 			}

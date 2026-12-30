@@ -390,6 +390,29 @@ func TestCheckGatewayBaseURLs(t *testing.T) {
 		}
 		expectNoErr(t, c.Validate())
 	})
+	// The optional state_url of the rig gateways (owner decision
+	// 2026-12-30) carries the same rules whenever it is set.
+	t.Run("state_url scheme not http/https", func(t *testing.T) {
+		c := base()
+		c.Gateways = []Gateway{{ID: "local-rig", Kind: "rig", BaseURL: "http://127.0.0.1:8080/v1",
+			StateURL: "ftp://rig.example.invalid/api/state"}}
+		expectErr(t, c.Validate(), "state_url")
+	})
+	t.Run("state_url empty host", func(t *testing.T) {
+		c := base()
+		c.Gateways = []Gateway{{ID: "local-rig", Kind: "rig", BaseURL: "http://127.0.0.1:8080/v1",
+			StateURL: "https:///api/state"}}
+		expectErr(t, c.Validate(), "host must not be empty")
+	})
+	t.Run("state_url empty or valid passes", func(t *testing.T) {
+		c := base()
+		c.Gateways = []Gateway{
+			{ID: "local-rig", Kind: "rig", BaseURL: "http://127.0.0.1:8080/v1"},
+			{ID: "local-rig-2", Kind: "rig", BaseURL: "http://127.0.0.1:8081/v1",
+				StateURL: "https://127.0.0.1:8090/api/state", StateCAFile: "/etc/llm-hub/rig-ca.pem"},
+		}
+		expectNoErr(t, c.Validate())
+	})
 }
 
 // TestCheckSecretFiles covers the §5.4 key/token files bullet.

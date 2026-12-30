@@ -388,21 +388,29 @@ func (c *Config) checkUniqueIDs() []error {
 }
 
 // checkGatewayBaseURLs covers the §5.4 base_url bullet: scheme http or
-// https only (no other schemes — SSRF surface), host non-empty.
+// https only (no other schemes — SSRF surface), host non-empty. The
+// optional state_url of the rig gateways (owner decision 2026-12-30)
+// carries the same rules whenever it is set.
 func (c *Config) checkGatewayBaseURLs() []error {
 	var errs []error
-	for i, gw := range c.Gateways {
-		u, err := url.Parse(gw.BaseURL)
+	check := func(i int, field, raw string) {
+		u, err := url.Parse(raw)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("gateways[%d].base_url %q: %w", i, gw.BaseURL, err))
-			continue
+			errs = append(errs, fmt.Errorf("gateways[%d].%s %q: %w", i, field, raw, err))
+			return
 		}
 		if u.Scheme != "http" && u.Scheme != "https" {
-			errs = append(errs, fmt.Errorf("gateways[%d].base_url %q: scheme must be http or https (got %q)", i, gw.BaseURL, u.Scheme))
-			continue
+			errs = append(errs, fmt.Errorf("gateways[%d].%s %q: scheme must be http or https (got %q)", i, field, raw, u.Scheme))
+			return
 		}
 		if u.Host == "" {
-			errs = append(errs, fmt.Errorf("gateways[%d].base_url %q: host must not be empty", i, gw.BaseURL))
+			errs = append(errs, fmt.Errorf("gateways[%d].%s %q: host must not be empty", i, field, raw))
+		}
+	}
+	for i, gw := range c.Gateways {
+		check(i, "base_url", gw.BaseURL)
+		if gw.StateURL != "" {
+			check(i, "state_url", gw.StateURL)
 		}
 	}
 	return errs

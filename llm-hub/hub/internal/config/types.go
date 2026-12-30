@@ -43,10 +43,21 @@ type TLS struct {
 
 // Gateway is one `gateways[]` entry (§5.2).
 type Gateway struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	Kind            string   `json:"kind"`
-	BaseURL         string   `json:"base_url"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	BaseURL string `json:"base_url"`
+	// StateURL is the optional rig state endpoint (owner decision
+	// 2026-12-30): the rig-web /api/state URL the active-only model
+	// inventory polls (e.g. https://rig.example:8090/api/state). The
+	// active model resolves only when the endpoint reports the engine
+	// up with the model loaded; without it the inventory falls back to
+	// the health-gated discovered list (upstream.Discovery.ProjectActive).
+	StateURL string `json:"state_url"`
+	// StateCAFile is the optional CA PEM path that verifies StateURL
+	// (the rig-web endpoint is HTTPS with a private CA). Only the state
+	// fetch trusts it; the gateway traffic keeps the system trust store.
+	StateCAFile     string   `json:"state_ca_file"`
 	APIKeyFile      *string  `json:"api_key_file"`
 	Paid            bool     `json:"paid"`
 	External        bool     `json:"external"`

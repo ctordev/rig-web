@@ -25,6 +25,12 @@ type Discovery struct {
 
 	mu    sync.RWMutex
 	cache map[string]ModelList
+	// active caches the resolved state_url poll of the rig gateways
+	// (owner decision 2026-12-30): one RigActive per rig gateway,
+	// refreshed with every discovery cycle. Entries of gateways that
+	// left the config are pruned with the model-list cache; a rig
+	// gateway without state_url parks the zero value (no state).
+	active map[string]RigActive
 }
 
 // NewDiscovery creates a discovery bound to a client manager and a
@@ -37,6 +43,7 @@ func NewDiscovery(m *Manager, cfg config.Source, refresh time.Duration) *Discove
 		cfg:     cfg,
 		refresh: refresh,
 		cache:   make(map[string]ModelList),
+		active:  make(map[string]RigActive),
 	}
 }
 
@@ -86,11 +93,54 @@ func (d *Discovery) Refresh(ctx context.Context) {
 		models, err := client.ListModels(ctx)
 		if err != nil {
 			d.markStale(gw.ID, err)
-			continue
+		} else {
+			d.store(gw.ID, models)
 		}
-		d.store(gw.ID, models)
+		// The rig state poll runs on the same cycle (owner decision
+		// 2026-12-30): the active-only inventory reuses the existing
+		// discovery cadence instead of adding a goroutine family. It
+		// runs even when the /models poll just failed — the two
+		// sources are independent.
+		if gw.Kind == "rig" {
+			d.pollActive(ctx, gw, client)
+		}
 	}
 	d.prune(known)
+}
+
+// pollActive resolves the active model of one rig gateway (owner
+// decision 2026-12-30) and caches the outcome. The state poll runs
+// only when state_url is configured; without it the zero RigActive is
+// parked and the projection falls back to the health-gated discovered
+// list (ProjectActive).
+func (d *Discovery) pollActive(ctx context.Context, gw config.Gateway, client *Client) {
+	if gw.StateURL == "" {
+		d.storeActive(gw.ID, RigActive{})
+		return
+	}
+	model, err := client.ActiveModel(ctx)
+	st := RigActive{Resolved: err == nil, Model: model, FetchedAt: time.Now()}
+	if err != nil {
+		st.LastError = err.Error()
+	}
+	d.storeActive(gw.ID, st)
+}
+
+// storeActive records the resolved state poll of one rig gateway.
+func (d *Discovery) storeActive(gatewayID string, st RigActive) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.active[gatewayID] = st
+}
+
+// activeOf returns the cached state poll of one rig gateway. The
+// boolean is false when the gateway was never polled or has left the
+// config.
+func (d *Discovery) activeOf(gatewayID string) (RigActive, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	st, ok := d.active[gatewayID]
+	return st, ok
 }
 
 // List returns the cached ModelList of a gateway. The boolean is false
@@ -130,13 +180,19 @@ func (d *Discovery) markStale(gatewayID string, err error) {
 
 // prune drops cache entries of gateways that left the config; entries
 // of disabled gateways survive (their last list stays available until
-// they are re-enabled or removed).
+// they are re-enabled or removed). The active-model cache of the rig
+// gateways prunes with it.
 func (d *Discovery) prune(known map[string]struct{}) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for id := range d.cache {
 		if _, ok := known[id]; !ok {
 			delete(d.cache, id)
+		}
+	}
+	for id := range d.active {
+		if _, ok := known[id]; !ok {
+			delete(d.active, id)
 		}
 	}
 }
