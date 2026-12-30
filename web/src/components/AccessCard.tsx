@@ -91,6 +91,20 @@ interface RevealDialogState {
   error: string | null;
 }
 
+/** The reveal dialog's QR target: the FRESH one-time code through the SAME
+ *  provisionUrl wrapper as the created-token QR — the kiosk strict parser
+ *  (net/ProvisionPayload) accepts only <origin>/#prov=<code> and rejects a
+ *  raw code (NOT_HTTPS/NO_FRAGMENT), so the wrapper IS the contract. null
+ *  while the dialog has no answer yet (loading/error): useQrDataUrl resets
+ *  the QR on null. Exported for the node test pinning the target string. */
+export function revealQrTarget(
+  answer: AuthTokenRevealed | null | undefined,
+): string | null {
+  return answer
+    ? provisionUrl(window.location.origin, answer.provision_code)
+    : null;
+}
+
 /** the gated wrapper: nothing at all while authorization is disabled. The
  *  Settings tab gates its whole SettingsBlock on the same predicate (so the
  *  block header hides too); this internal gate keeps the contract for any
@@ -183,7 +197,7 @@ function AccessPanel() {
   // the dialog QR renders once per reveal answer: the FRESH one-time code
   // (the server mints a new one on every reveal) through the same provisionUrl
   // helper as the created-token QR — never the secret
-  useQrDataUrl(reveal?.answer?.provision_code, setRevealQr);
+  useQrDataUrl(revealQrTarget(reveal?.answer), setRevealQr);
 
   // the hub QR targets: the hub's public origin + the SAME one-time code as
   // the LAN QR (relayQrTargets answers [] while the relay is off, the origin
