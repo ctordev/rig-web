@@ -3,22 +3,27 @@
 # Every target runs its command INSIDE the llm-hub-dev devcontainer via
 # docker exec; nothing is built, tested or linted on the host. The first
 # invocation builds the image (several minutes: apt + Android SDK +
-# govulncheck) and creates the container with the llm-hub/ root (both
-# subprojects: hub/ and android/) bind-mounted at /workspace plus a
-# named volume for the Gradle cache. The Go module root is /workspace/hub;
-# the Go targets run with that working directory, the Android targets
-# from the workspace root.
+# govulncheck) and creates the container with the llm-hub/ root (hub/)
+# bind-mounted at /workspace plus a named volume for the Gradle cache.
+# The Go module root is /workspace/hub; the Go targets run with that
+# working directory.
 #
 # Non-interactive invocation from an agent (docker exec -it needs a pty):
 #   script -qec "make dev/<target>" /dev/null
 #
-# The android/ directory only exists from batch 4A — until then the
-# dev/android-test, dev/android-lint and dev/apk targets cannot succeed;
-# that is expected.
+# The Android targets are the exception (owner decision Q35, 2026-12-29):
+# the monitor project moved to the unified android/ tree at the
+# repository root, so dev/android-test, dev/android-lint and dev/apk
+# delegate to ../android/build.sh instead of running inside this
+# container.
 
 IMAGE         := llm-hub-dev:latest
 CONTAINER     := llm-hub-dev
 GRADLE_VOLUME := llm-hub-gradle
+# Unified android/ build tree (owner decision Q35): the monitor app
+# lives at ../android/llm-hub-kiosk; android/build.sh owns the build
+# image, the Gradle cache volume and the gradle invocation.
+ANDROID_BUILD := $(CURDIR)/../android/build.sh
 
 .PHONY: dev/build dev/test dev/test-relay dev/lint dev/vuln dev/fmt \
 	dev/android-test dev/android-lint dev/apk dev/shell \
@@ -65,30 +70,29 @@ dev/vuln: _bootstrap
 dev/fmt: _bootstrap
 	docker exec -it -w /workspace/hub $(CONTAINER) gofmt -w .
 
-# Android targets — require android/ (exists from batch 4A; until then
-# these cannot succeed, which is expected).
+# Android targets — DELEGATE to the unified android/ build tree at the
+# repository root (owner decision Q35): ../android/build.sh builds the
+# android build image and runs the gradle tasks over the whole tree.
+# They keep working from llm-hub/ with the pty wrapping:
+#   script -qec "make dev/android-test" /dev/null
 
-dev/android-test: _bootstrap
-	docker exec -it -w /workspace $(CONTAINER) ./android/gradlew -p android test
+dev/android-test:
+	$(ANDROID_BUILD) gradle :llm-hub-kiosk:app:test
 
-dev/android-lint: _bootstrap
-	docker exec -it -w /workspace $(CONTAINER) ./android/gradlew -p android lint
+dev/android-lint:
+	$(ANDROID_BUILD) gradle :llm-hub-kiosk:app:lint
 
-# Signing env vars (plan §4.2, §13.9) are passed into the container only
-# when set; with LLM_HUB_KEYSTORE_FILE unset the target builds assembleDebug
-# instead and prints that the artifact is not usable for self-update.
-dev/apk: _bootstrap
+# Signing env vars (plan §4.2, §13.9) are forwarded into the build
+# container by build.sh only when set; with LLM_HUB_KEYSTORE_FILE unset
+# the target builds assembleDebug instead and prints that the artifact
+# is not usable for self-update.
+dev/apk:
 	@if [ -z "$$LLM_HUB_KEYSTORE_FILE" ]; then \
 		echo "NOTE: LLM_HUB_KEYSTORE_FILE is unset — building assembleDebug instead of assembleRelease."; \
 		echo "NOTE: a debug APK is NOT usable for self-update (different signing certificate)."; \
-		docker exec -it -w /workspace $(CONTAINER) ./android/gradlew -p android assembleDebug; \
+		$(ANDROID_BUILD) gradle :llm-hub-kiosk:app:assembleDebug; \
 	else \
-		docker exec -it -w /workspace \
-			-e "LLM_HUB_KEYSTORE_FILE=$$LLM_HUB_KEYSTORE_FILE" \
-			-e "LLM_HUB_KEYSTORE_PASSWORD=$$LLM_HUB_KEYSTORE_PASSWORD" \
-			-e "LLM_HUB_KEY_ALIAS=$$LLM_HUB_KEY_ALIAS" \
-			-e "LLM_HUB_KEY_PASSWORD=$$LLM_HUB_KEY_PASSWORD" \
-			$(CONTAINER) ./android/gradlew -p android assembleRelease; \
+		$(ANDROID_BUILD) gradle :llm-hub-kiosk:app:assembleRelease; \
 	fi
 
 dev/shell: _bootstrap

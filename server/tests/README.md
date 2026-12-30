@@ -91,7 +91,7 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=server:server/tests \
 - `test_qa8_deploy_guards.py` — guard'ы deploy.sh: загрузка conf (B1),
   `--check` fail-fast, рендер юнита (E5); деплой не выполняется.
 - `test_qa8_kiosk_api.py` — контракт проекции `/api/kiosk/state`
-  (kiosk/API.md): чистая проекция (полная форма, monitor=None, degraded,
+  (android/rig-web-kiosk/docs/API.md): чистая проекция (полная форма, monitor=None, degraded,
   NaN/Inf, пропущенные блоки), эндпоинт in-process и end-to-end в
   fake-режиме.
 - `test_qa8_stats_buckets.py` — агрегация корзин: каждая корзина равна

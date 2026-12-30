@@ -29,11 +29,20 @@ Source lives here; the rig only receives deploys.
             inside), deployed by `hub/deploy.sh` — NEVER to the rig (`/hub/`
             is in `deploy/rsync-excludes.txt`); from-scratch guide:
             `hub/README.md`
-- `kiosk/`   Android kiosk (native, min API 19): `kiosk/ARCHITECTURE.md`,
-            `kiosk/API.md` (the kiosk contract, incl. «Режим через хаб»)
-- `llm-hub/` local LLM hub subproject (Go proxy + its own Android monitor
-             kiosk): self-contained — no code imports outside the directory,
-             builds only in its own devcontainer (see `llm-hub/AGENTS.md`);
+- `android/` unified Android tree (owner decision Q35, 2026-12-29): ONE
+            Gradle build for both kiosks — `common/` (the shared library
+            `org.rigweb.android.common`: canvas drawing, screen fonts,
+            API-level forks, chart engine), `rig-web-kiosk/` (the rig-web
+            kiosk app, formerly `kiosk/`; contract:
+            `android/rig-web-kiosk/docs/API.md`, incl. «Режим через хаб»)
+            and `llm-hub-kiosk/` (the llm-hub monitor, formerly
+            `llm-hub/android/`); built by `android/build.sh` (Docker only)
+            — layout and build guide: `android/README.md`
+- `llm-hub/` local LLM hub subproject (Go proxy): self-contained — no code
+             imports outside the directory, the single exception being the
+             one-way dependency of its Android monitor on `android/common`
+             (owner decision Q35); builds only in its own devcontainer
+             (see `llm-hub/AGENTS.md`);
              NEVER deployed to the rig (`/llm-hub/` is in
              `deploy/rsync-excludes.txt`); converged plan (execution not
              started): `llm-hub/docs/PLAN.md`
@@ -41,6 +50,11 @@ Source lives here; the rig only receives deploys.
 ## Rules
 
 - Port **8090** for this app; Strata production is **8080** — never touch it.
+- `android/common` is the shared Android library: both kiosks depend on it
+  one-way (`implementation(project(":common"))`); common imports nothing
+  from either app. New shared UI/canvas/font code goes there; app-specific
+  code stays in the app module. The `:common` lint run is part of the
+  Android gates (app-lint does not fully analyze library sources).
 - Never edit files under the Strata checkout (`~/Strata`) from this project;
   read-only use (starters, configs). The single exception is the runtime
   model-settings API (`PUT /api/models/<id>/settings`): it atomically updates

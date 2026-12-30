@@ -1,0 +1,85 @@
+// app/build.gradle — the llm-hub Android monitor (io.llmhub.monitor).
+//
+// Plan §17.12 step 1 / §13.2: applicationId io.llmhub.monitor, minSdk 19,
+// compileSdk/targetSdk 34, Java 17, NO external runtime dependencies —
+// the Android SDK plus the framework org.json only — plus the one-way
+// project dependency on the shared :common library (owner decision Q35).
+//
+// The release signing config is wired by the release pipeline through the
+// LLM_HUB_KEYSTORE_* environment variables (plan §13.9); the debug build
+// uses the standard debug keystore.
+
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'io.llmhub.monitor'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'io.llmhub.monitor'
+        minSdk 19
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        encoding 'UTF-8'
+    }
+
+    testOptions {
+        unitTests.all {
+            testLogging {
+                events 'passed', 'failed', 'skipped'
+                exceptionFormat 'full'
+            }
+        }
+    }
+}
+
+// AGP attaches a JdkImageInput argument provider to the unit-test
+// javac tasks that passes `--system <jdkImage>` pointing at a jlink image
+// carrying only java.base (the module list is hardcoded in AGP's
+// JdkImageTransform). The golden PNG fixtures of plan §17.12 step 10 are
+// decoded with javax.imageio.ImageIO from java.desktop, so drop that
+// provider on the unit-test compile tasks only: javac then uses the full
+// JDK 17 toolchain (the test JVM already runs on the full JDK).
+// The strip matches AGP internals by class name and survived the
+// 8.4.2 -> 8.5.2 bump of the unified android/ build (Q35 gate 1, the
+// first gate after the move).
+afterEvaluate {
+    tasks.withType(JavaCompile).configureEach { task ->
+        if (task.name.endsWith('UnitTestJavaWithJavac')) {
+            task.options.compilerArgumentProviders.removeIf { provider ->
+                provider.getClass().name == 'com.android.build.gradle.tasks.JdkImageInput'
+            }
+        }
+    }
+}
+
+dependencies {
+    // The shared library (owner decision Q35): the chart engine and the
+    // screen typefaces (reached through the io.llmhub.monitor.ui.Fonts
+    // facade). One-way project dependency: common knows nothing about
+    // the monitor; no external runtime dependency is added (plan §13.2
+    // still holds for third-party code).
+    implementation project(':common')
+    // Test-only dependencies — the runtime classpath stays the Android
+    // SDK plus the framework org.json only (plan §13.2). JUnit 4 runs
+    // the JVM unit tests of net/ and tools/ (plan §17.12 step 10); the
+    // test-only org.json artifact replaces the stubbed org.json of the
+    // mockable android.jar on the JVM test classpath (interpretation in
+    // the 4A report; it is not packaged into the APK).
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}

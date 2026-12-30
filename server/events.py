@@ -220,7 +220,7 @@ def history_points(window_s: float | None = None) -> list:
     """Compact chart history, oldest first. ``window_s`` (E-5 phase 3):
     the trailing slice within window_s seconds of the newest finite ts
     (``_slice_window``); None keeps the whole ring — the default
-    contract of kiosk/API.md."""
+    contract of android/rig-web-kiosk/docs/API.md."""
     return _slice_window(list(_HISTORY), window_s)
 
 
@@ -240,7 +240,7 @@ def _finite_or_none(value):
 
 def _slice_window(points: list, window_s: float | None) -> list:
     """The trailing slice of a chronological ring within a time window
-    (E-5 phase 3, kiosk/API.md «window_s»): the seed only needs its
+    (E-5 phase 3, android/rig-web-kiosk/docs/API.md «window_s»): the seed only needs its
     chart window, not the whole ring.
 
     The anchor is the newest finite ts in the ring — not wall-clock now:
@@ -335,7 +335,7 @@ def kiosk_history(window_s: float | None = None) -> list:
     into each point's rates block. Nested blocks are rebuilt, never
     mutated: the ring stays owned by the hub.
 
-    ``window_s`` (E-5 phase 3, kiosk/API.md): return only the trailing
+    ``window_s`` (E-5 phase 3, android/rig-web-kiosk/docs/API.md): return only the trailing
     slice within window_s seconds of the newest finite ts. The means are
     computed over the FULL ring before the slice, so every returned
     point carries exactly the mean of the full response — the window

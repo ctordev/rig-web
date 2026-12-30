@@ -1,5 +1,9 @@
 # rig-web — веб-интерфейс запуска моделей Strata и мониторинга рига
 
+> Note (2026-12-29): historical specification — the kiosk project moved
+> from `kiosk/` to `android/rig-web-kiosk/` (owner decision Q35); see
+> `android/README.md` for the current layout.
+
 Задача от 2026-12-06. Исходники живут в этом репозитории,
 деплой — на риг `<rig-host>` (EPYC 7413, 2×V100-32GB PCIe, 125 ГиБ RAM, Astra Linux).
 Здесь и далее: `<rig-host>` — хост рига, `<user>` — пользователь рига,

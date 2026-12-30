@@ -2,7 +2,10 @@
 
 ## What this is
 
-A standalone project (no shared modules and no imports from other projects):
+A standalone project (no shared modules and no imports from hub
+internals; the single exception is the one-way dependency of the Android
+monitor on the repo-level `android/common` library — owner decision Q35,
+2026-12-29):
 a local LLM hub — an OpenAI-compatible proxy with configurable gateways
 (including a local rig), health monitoring with failover, usage statistics, a
 web UI, an Android monitor app, and remote monitor access through a shared
@@ -13,6 +16,8 @@ Work plan: `docs/PLAN.md`.
 The Android monitor, the monitor API contract and the relay protocol are
 self-contained contracts kept separable from hub internals, so the monitor
 part can be extracted and embedded into another project later (plan §1.3).
+Extraction now carries `android/common` along with the monitor (the
+dependency is one-way: common knows nothing about the monitor).
 
 ## Rules
 
@@ -26,7 +31,9 @@ part can be extracted and embedded into another project later (plan §1.3).
   systemd unit `llm-hub.service` only — the shared relay is external
   infrastructure outside this repository, never built or deployed from it.
   The Go module root is `hub/` (module path `llm-hub`); the Android
-  project is `android/` (batch 4A).
+  monitor lives in the repo-level unified `android/` tree
+  (`android/llm-hub-kiosk/`, batch 4A; moved there by owner decision Q35)
+  and builds through `../android/build.sh`.
 - **Performance**: the proxy hot path makes no allocations per chunk
   (`sync.Pool`, incremental JSON scanner, asynchronous journal); there are no
   mutexes on the request path; the latency budget is §6 of the plan
@@ -69,7 +76,8 @@ part can be extracted and embedded into another project later (plan §1.3).
 .devcontainer/    devcontainer (Go, make, git, Android SDK)
 Makefile          targets dev/build|test|test-relay|lint|vuln|fmt|
                   android-test|android-lint|apk|shell (Go targets run
-                  from the module root hub/)
+                  from the module root hub/; the android targets
+                  DELEGATE to ../android/build.sh — Q35)
 docs/             PLAN.md, API.md, agents.md
 deploy/           llm-hub.service, config example, CA scripts, deploy README
 README.md         project README
@@ -79,5 +87,7 @@ hub/              the Go hub — module root (module llm-hub):
                     auth, events, web, relay (relay/: tunnel client + the
                     relaytest in-process reference relay)
   web/              static asset sources + web/embed.go (embedded into the binary)
-android/          separate Gradle monitor project (io.llmhub.monitor)
+(../android/      the monitor app (io.llmhub.monitor) lives in the
+ llm-hub-kiosk/)   repo-level unified Android tree — Q35; see
+                   android/README.md)
 ```

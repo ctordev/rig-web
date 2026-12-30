@@ -1,9 +1,9 @@
 """GET /api/kiosk/state: the kiosk projection of a hub snapshot.
 
-The Android kiosk app (subproject ``kiosk/``) polls a compact endpoint
+The Android kiosk app (subproject ``android/rig-web-kiosk/``) polls a compact endpoint
 whose shape belongs to the kiosk alone: ``/api/state`` may evolve for the
 web UI without touching it. :func:`project` implements the contract of
-``kiosk/API.md`` (the "projection rules" section) exactly:
+``android/rig-web-kiosk/docs/API.md`` (the "projection rules" section) exactly:
 
 * ``strata.engine`` -> ``engine`` without ``port``; ``loading`` stays as
   it is (null or ``{model_id, since, ttl_sec}``);

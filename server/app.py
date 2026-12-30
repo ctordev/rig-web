@@ -201,7 +201,7 @@ def api_state():
 
 @api.get("/api/kiosk/state")
 def api_kiosk_state():
-    """Compact projection for the Android kiosk (contract: kiosk/API.md).
+    """Compact projection for the Android kiosk (contract: android/rig-web-kiosk/docs/API.md).
 
     The cold path mirrors api_state exactly — hub snapshot, fresh collect,
     degraded fallback, load-guard stamp — then projects to the kiosk-only
@@ -234,7 +234,7 @@ def api_kiosk_state():
 @api.get("/api/kiosk/history")
 def api_kiosk_history(window_s: str | None = Query(None)):
     """The kiosk seed history: the chart ring without the dead core grid
-    and with the trailing 30 s means baked in (contract: kiosk/API.md).
+    and with the trailing 30 s means baked in (contract: android/rig-web-kiosk/docs/API.md).
 
     Optional ``window_s`` (E-5 phase 3): the trailing window in seconds
     anchored at the newest ring point; missing, junk or non-positive
@@ -322,7 +322,7 @@ def _opt_float(value: str | None) -> float | None:
 
 
 def _opt_window(value: str | None) -> float | None:
-    """window_s query parsing (E-5 phase 3, kiosk/API.md): positive
+    """window_s query parsing (E-5 phase 3, android/rig-web-kiosk/docs/API.md): positive
     finite floats only. Missing, junk, zero or negative falls back to
     None — the default contract is the full ring. Hand-parsed for the
     same reason as _opt_float: a float type in the route signature would

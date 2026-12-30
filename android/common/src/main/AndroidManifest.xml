@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Minimal manifest: the module namespace (org.rigweb.android.common)
+     is declared in build.gradle.kts (AGP 8+); the library ships no
+     components of its own — only Java classes and the bundled fonts. -->
+<manifest />

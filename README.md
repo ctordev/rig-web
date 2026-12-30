@@ -72,7 +72,7 @@ WebSocket. Тёмная и светлая темы; когда движок не
 - **Авторизация и TLS** — вход по секрету устройства с куки-сессией,
   одноразовый QR-провижининг с карточки «Доступ» (второй QR — провижининг
   через хаб, с релей-токеном), TLS с локальной CA (киоск пинит CA в APK,
-  на API 19 CA ставится вручную). Контракт — [kiosk/API.md](kiosk/API.md).
+  на API 19 CA ставится вручную). Контракт — [android/rig-web-kiosk/docs/API.md](android/rig-web-kiosk/docs/API.md).
 
 Работает от Android 4.4 (API 19) — проверено на старых планшетах, включая
 защитный режим «экран без рига» с приглушением до 5 % яркости.
@@ -95,16 +95,18 @@ WebSocket. Тёмная и светлая темы; когда движок не
   ногами (туннель рига + белый список HTTP-запросов киоска); самодостаточный
   (статический OpenSSL), деплоится `hub/deploy.sh` и **никогда не уезжает на
   риг**. Подробности — [hub/README.md](hub/README.md).
-- **Android-киоск** (`kiosk/`) — нативное приложение (минимальный API 19),
-  опрашивает риг или хаб; `kiosk/ARCHITECTURE.md`, `kiosk/API.md`.
+- **Android-киоск** (`android/rig-web-kiosk/`) — нативное приложение
+  (минимальный API 19), опрашивает риг или хаб;
+  `android/rig-web-kiosk/docs/ARCHITECTURE.md`,
+  `android/rig-web-kiosk/docs/API.md`.
 - **llm-hub** (`llm-hub/`) — локальный LLM-хаб: OpenAI-совместимый прокси с
   маршрутизацией шлюзов, мониторингом и фейловером, статистикой и своим
   Android-киоском-монитором. Самодостаточный подпроект: сборка только в его
   девконтейнере, на риг не деплоится. Разработка не начата — сошедшийся план:
   [llm-hub/docs/PLAN.md](llm-hub/docs/PLAN.md).
 - **Контракт API** — единая спецификация снапшота и эндпоинтов:
-  [TASK.md](TASK.md); киоск — [kiosk/ARCHITECTURE.md](kiosk/ARCHITECTURE.md)
-  и [kiosk/API.md](kiosk/API.md).
+  [TASK.md](TASK.md); киоск — [android/rig-web-kiosk/docs/ARCHITECTURE.md](android/rig-web-kiosk/docs/ARCHITECTURE.md)
+  и [android/rig-web-kiosk/docs/API.md](android/rig-web-kiosk/docs/API.md).
 
 ## Быстрый старт (рабочая станция)
 

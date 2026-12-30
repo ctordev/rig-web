@@ -29,11 +29,10 @@ deploy/deploy.conf
 # CA material never travel to the rig — the hub deploys to the VPS itself
 # (hub/deploy.sh), the rig deployment must not carry any of it.
 /hub/
-# Android kiosk build artifacts: never deploy the gradle output to the rig
-/kiosk/android/build/
-/kiosk/android/app/build/
-/kiosk/android/.gradle/
-/kiosk/android/bin/
+# Android build tree (both kiosk apps + the shared common library):
+# never deploy it to the rig — the APKs are installed on the kiosk
+# devices, not on the rig (same policy as /hub/ and /llm-hub/).
+/android/
 # llm-hub subproject: the local LLM hub runs on the workstation, not on the
 # rig — none of it ever travels with the rig deployment.
 /llm-hub/

@@ -759,7 +759,7 @@ VPN не переключать без явной просьбы пользов�
   внутри APK. **Не использовать.**
 
 Вывод зашит в
-`kiosk/android/app/src/main/java/org/rigweb/kiosk/sys/ScreenOffMechanism.java`:
+`android/rig-web-kiosk/app/src/main/java/org/rigweb/kiosk/sys/ScreenOffMechanism.java`:
 константа `MECH_DPM_LOCK_NOW` зарезервирована и никогда не выбирается,
 юнит-тесты пинят правило.
 
