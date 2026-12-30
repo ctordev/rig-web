@@ -23,6 +23,13 @@ TasksMax=64
 # a crash or a stray exit must not leave the kiosks without their relay
 Restart=always
 RestartSec=3
+# The hub is a stateless relay and needs no privileges: sandbox it like
+# llm-hub's unit — no new privileges, read-only system tree, private /tmp,
+# no capabilities.
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+CapabilityBoundingSet=
 
 [Install]
 WantedBy=multi-user.target

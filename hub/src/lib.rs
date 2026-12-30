@@ -92,6 +92,13 @@ pub async fn serve(
             Err(e) => {
                 // a transient accept error must not kill the hub
                 eprintln!("rig-web-hub: accept failed: {e}");
+                // Throttle the retry: a PERMANENT accept error (EMFILE/ENFILE,
+                // reachable when 10 s-held TLS handshakes exhaust the fd
+                // budget) makes accept() return Ready(Err) instantly — without
+                // this pause the loop hot-spins at 100% core and floods the
+                // journal. A fixed short sleep bounds both; the healthy path
+                // never reaches this branch.
+                tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
         };
