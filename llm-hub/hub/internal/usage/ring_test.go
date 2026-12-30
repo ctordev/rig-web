@@ -118,7 +118,7 @@ func TestSamplerPointFields(t *testing.T) {
 	now := time.Now().Unix()
 	seedRecords(t, j, Record{
 		TS: now, Gateway: "gateway-a", Model: "model-pro", Source: "real", Status: 200,
-		PromptTokens: 600, CompletionTokens: 400, TokS: 25, TTFTMs: 80,
+		PromptTokens: 600, CompletionTokens: 400, TokS: 25, TTFTMs: 80, TotalMs: 10080,
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -131,7 +131,9 @@ func TestSamplerPointFields(t *testing.T) {
 		t.Errorf("point ts = %d, want around %d", pt.TS, now)
 	}
 	// Per-model series: inflight and active_sessions from the router
-	// rows, tok_s_agg = tokens of the model over the ~10 s window / 10.
+	// rows, tok_s_agg = completion tokens spread over the generation
+	// interval: 400 completion tokens over 10 s read 40 tok/s over the
+	// ~10 s window (the 600 prompt tokens never enter the window).
 	if len(pt.Models) != 1 {
 		t.Fatalf("point models = %d, want 1", len(pt.Models))
 	}
@@ -139,7 +141,7 @@ func TestSamplerPointFields(t *testing.T) {
 	if mv.ID != "gateway-a/model-pro" || mv.Inflight != 2 || mv.ActiveSessions != 1 {
 		t.Errorf("model values = %+v", mv)
 	}
-	if want := 1000.0 / 10; mv.TokSAgg < want-1e-9 || mv.TokSAgg > want+1e-9 {
+	if want := 400.0 / 10; mv.TokSAgg < want-1e-9 || mv.TokSAgg > want+1e-9 {
 		t.Errorf("tok_s_agg = %v, want %v", mv.TokSAgg, want)
 	}
 	// Per-gateway series: rolling tok_s mean, ttft mean, per-minute
@@ -260,5 +262,144 @@ func TestGatewaySpeedsRollingMean(t *testing.T) {
 	// TTFT mean over the samples > 0: 100 / 1 = 100.
 	if gs.TTFTMs != 100 {
 		t.Errorf("ttft_ms = %v, want 100", gs.TTFTMs)
+	}
+}
+
+func TestModelTokSAggPromptDoesNotInflate(t *testing.T) {
+	// Regression (owner screenshot): the per-model speed window once
+	// fed prompt+completion tokens into the record's start second, so
+	// a large prompt read as a huge generation speed (a ~57k-token
+	// prompt displayed as ~5700 tok/s). The window now counts
+	// completion tokens only: 1000 completion tokens over a 10 s
+	// generation must read 100 tok/s, never thousands.
+	j, _ := newTestJournal(t, nil)
+	now := time.Now().Unix()
+	seedRecords(t, j, Record{
+		TS: now, Gateway: "gateway-a", Model: "model-pro", Source: "real", Status: 200,
+		PromptTokens: 57000, CompletionTokens: 1000, TotalMs: 10000,
+	})
+	for _, at := range []int64{now, now + 1} {
+		v, ok := j.win.modelTokSAgg(at)["gateway-a/model-pro"]
+		if !ok {
+			t.Fatalf("model missing from tok_s_agg at nowS=%d", at)
+		}
+		if v < 100-1e-9 || v > 100+1e-9 {
+			t.Errorf("tok_s_agg at nowS=%d = %v, want 100 (1000 completion tokens / 10 s window); the prompt-inflated reading would be 5800", at, v)
+		}
+	}
+}
+
+func TestModelTokSAggSpreadBuckets(t *testing.T) {
+	// §9.2: one record's completion tokens spread across the whole
+	// seconds of its generation interval — gen = (TotalMs - TTFTMs) /
+	// 1000 — instead of landing in the start second; the tail bucket
+	// clamps the remainder so the buckets total exactly the completion.
+	j, _ := newTestJournal(t, nil)
+	now := time.Now().Unix()
+	seedRecords(t, j,
+		Record{
+			TS: now, Gateway: "gateway-a", Model: "model-pro", Source: "real", Status: 200,
+			CompletionTokens: 1000, TTFTMs: 2000, TotalMs: 10000, // gen = 8 s
+		},
+		Record{
+			TS: now, Gateway: "gateway-b", Model: "model-x", Source: "real", Status: 200,
+			CompletionTokens: 1005, TotalMs: 10000, // gen = 10 s, tail clamps 5
+		},
+	)
+	// 1000 tokens over 8 s: eight buckets of exactly 125 at now..now+7.
+	buckets := j.win.mdl["gateway-a/model-pro"]
+	if len(buckets) != 8 {
+		t.Fatalf("model-pro buckets = %d, want 8", len(buckets))
+	}
+	for i, b := range buckets {
+		if b.sec != now+int64(i) || b.tokens != 125 {
+			t.Errorf("model-pro bucket %d = {sec:%d tokens:%d}, want {sec:%d tokens:125}", i, b.sec, b.tokens, now+int64(i))
+		}
+	}
+	// 1005 tokens over 10 s: ten buckets of 100, the tail clamps 5.
+	buckets = j.win.mdl["gateway-b/model-x"]
+	if len(buckets) != 10 {
+		t.Fatalf("model-x buckets = %d, want 10", len(buckets))
+	}
+	for i, b := range buckets {
+		want := int64(100)
+		if i == 9 {
+			want = 105
+		}
+		if b.sec != now+int64(i) || b.tokens != want {
+			t.Errorf("model-x bucket %d = {sec:%d tokens:%d}, want {sec:%d tokens:%d}", i, b.sec, b.tokens, now+int64(i), want)
+		}
+	}
+}
+
+func TestModelTokSAggSpreadCurve(t *testing.T) {
+	// The spread reads as a true generation-speed curve: the aggregate
+	// holds the real rate while the window covers the spread buckets,
+	// then decays with the window instead of spiking and staying high.
+	j, _ := newTestJournal(t, nil)
+	now := time.Now().Unix()
+	seedRecords(t, j, Record{
+		TS: now, Gateway: "gateway-a", Model: "model-pro", Source: "real", Status: 200,
+		CompletionTokens: 1000, TotalMs: 10000, // 100 tok/s over 10 s
+	})
+	// now+5: the window fully covers the spread — the true rate;
+	// now+15: four of the ten buckets left; now+25: gone entirely.
+	for _, tc := range []struct {
+		at   int64
+		want float64
+	}{
+		{now + 5, 100},
+		{now + 15, 40},
+		{now + 25, 0},
+	} {
+		v, ok := j.win.modelTokSAgg(tc.at)["gateway-a/model-pro"]
+		if !ok {
+			v = 0
+		}
+		if v < tc.want-1e-9 || v > tc.want+1e-9 {
+			t.Errorf("tok_s_agg at nowS=%d = %v, want %v", tc.at, v, tc.want)
+		}
+	}
+}
+
+func TestModelTokSAggCompletionOnly(t *testing.T) {
+	// Completion tokens only, and only when there is a generation time
+	// to spread them over: prompt-only records never enter the window,
+	// a completion without any timing has nothing to spread, and a TTFT
+	// larger than the total falls back to the total as gen.
+	j, _ := newTestJournal(t, nil)
+	now := time.Now().Unix()
+	seedRecords(t, j,
+		// Prompt-only record: must not appear in the window at all.
+		Record{TS: now, Gateway: "gateway-a", Model: "model-pro", Source: "real", Status: 200, PromptTokens: 9999, TotalMs: 5000},
+		// Completion without any generation time: nothing to spread.
+		Record{TS: now, Gateway: "gateway-a", Model: "model-pro", Source: "real", Status: 200, CompletionTokens: 50},
+		// Error record with a partial generation: spreads like any
+		// other completion (the old window counted its tokens too).
+		Record{TS: now, Gateway: "gateway-b", Model: "model-x", Source: "real", Status: 500, Error: "boom", CompletionTokens: 20, TotalMs: 2000},
+		// TTFT larger than the total: gen falls back to TotalMs = 3 s.
+		Record{TS: now, Gateway: "gateway-b", Model: "model-y", Source: "real", Status: 200, CompletionTokens: 300, TTFTMs: 5000, TotalMs: 3000},
+	)
+	agg := j.win.modelTokSAgg(now)
+	if _, ok := agg["gateway-a/model-pro"]; ok {
+		t.Errorf("prompt-only/no-timing model entered the window: %v", agg)
+	}
+	if v := agg["gateway-b/model-x"]; v < 2-1e-9 || v > 2+1e-9 {
+		t.Errorf("model-x tok_s_agg = %v, want 2 (20 completion tokens / 10 s window)", v)
+	}
+	if v := agg["gateway-b/model-y"]; v < 30-1e-9 || v > 30+1e-9 {
+		t.Errorf("model-y tok_s_agg = %v, want 30 (300 completion tokens / 10 s window)", v)
+	}
+	// model-x spread over its 2 s generation: two buckets of 10.
+	if buckets := j.win.mdl["gateway-b/model-x"]; len(buckets) != 2 ||
+		buckets[0].sec != now || buckets[0].tokens != 10 ||
+		buckets[1].sec != now+1 || buckets[1].tokens != 10 {
+		t.Errorf("model-x buckets = %+v, want two buckets of 10 at now, now+1", j.win.mdl["gateway-b/model-x"])
+	}
+	// model-y used the TotalMs fallback: three buckets of 100.
+	if buckets := j.win.mdl["gateway-b/model-y"]; len(buckets) != 3 ||
+		buckets[0].tokens != 100 || buckets[1].tokens != 100 || buckets[2].tokens != 100 ||
+		buckets[2].sec != now+2 {
+		t.Errorf("model-y buckets = %+v, want three buckets of 100 at now..now+2", j.win.mdl["gateway-b/model-y"])
 	}
 }

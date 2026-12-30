@@ -21,8 +21,9 @@ const (
 	// req_min/err_min directly readable as per-minute rates.
 	gatewayWindowS = 60
 	// modelWindowS is the sliding window of the per-model tok_s_agg
-	// series (§9.2: tokens of that model over a sliding ~10 s window
-	// divided by the window).
+	// series (§9.2: completion tokens of that model — spread across
+	// each second of their generation interval — over a sliding ~10 s
+	// window divided by the window).
 	modelWindowS = 10
 )
 
@@ -89,8 +90,11 @@ type gwBucket struct {
 	ttftN   int64
 }
 
-// mdlBucket is one second of one model's token completions (the tok_s_agg
-// window, §9.2).
+// mdlBucket is one second of one model's completion tokens (the tok_s_agg
+// window, §9.2): each record spreads its completion tokens across the
+// whole seconds of its generation interval (noteModelTokens), so a bucket
+// holds the tokens generated during that second — prompt tokens never
+// enter it.
 type mdlBucket struct {
 	sec    int64
 	tokens int64
@@ -153,16 +157,50 @@ func (w *windowSet) noteRecords(rs []Record) {
 		}
 		w.gw[r.Gateway] = gw
 
-		key := r.Gateway + "/" + r.Model
-		tokens := tokensOf(r)
-		if tokens > 0 {
-			mdl := pushMdlBucket(w.mdl[key], sec)
-			if len(mdl) > modelWindowS+8 {
-				mdl = mdl[len(mdl)-modelWindowS:]
-			}
-			mdl[len(mdl)-1].tokens += tokens
-			w.mdl[key] = mdl
+		w.noteModelTokens(r.Gateway+"/"+r.Model, r)
+	}
+}
+
+// noteModelTokens folds one record into the per-model speed window
+// (§9.2) with completion tokens only: prompt tokens never inflate the
+// generation speed. The completion is spread across the generation
+// interval instead of landing in the record's start second: gen is
+// (TotalMs - TTFTMs) / 1000 seconds, falling back to TotalMs when the
+// difference is not positive; every whole second of [TS, TS+gen)
+// receives completion/gen tokens and the tail bucket clamps the
+// remainder, so the spread totals exactly the completion. Records
+// without completion tokens — or without any generation time to
+// spread them over — contribute nothing. The caller holds w.mu.
+func (w *windowSet) noteModelTokens(key string, r *Record) {
+	if r.CompletionTokens <= 0 {
+		return
+	}
+	gen := (r.TotalMs - r.TTFTMs) / 1000.0
+	if gen <= 0 {
+		gen = r.TotalMs / 1000.0
+	}
+	if gen <= 0 {
+		return
+	}
+	secs := int64(gen)
+	if secs < 1 {
+		secs = 1 // sub-second generation: one bucket clamps all of it
+	}
+	per := r.CompletionTokens / secs
+	left := r.CompletionTokens - per*secs
+	for i := int64(0); i < secs; i++ {
+		tokens := per
+		if i == secs-1 {
+			tokens += left
 		}
+		mdl := pushMdlBucket(w.mdl[key], r.TS+i)
+		if len(mdl) > modelWindowS+8 {
+			// Write-side pruning keeps the memory bounded even when
+			// nobody reads the windows (the readers prune by time).
+			mdl = mdl[len(mdl)-modelWindowS:]
+		}
+		mdl[len(mdl)-1].tokens += tokens
+		w.mdl[key] = mdl
 	}
 }
 
@@ -229,8 +267,11 @@ func (w *windowSet) gatewayValues(nowS int64) map[string]gatewaySpeeds {
 }
 
 // modelTokSAgg returns the per-model aggregate generation speed (§9.2):
-// the tokens of that model over a sliding ~10 s window divided by the
-// window (sum across all its requests completed inside the window).
+// the completion tokens of that model over a sliding ~10 s window
+// divided by the window. noteModelTokens spreads each record's
+// completion across the seconds of its generation interval, so the
+// aggregate reads the true tokens-per-second rate of the generations
+// overlapping the window (prompt tokens never enter it).
 func (w *windowSet) modelTokSAgg(nowS int64) map[string]float64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
