@@ -391,15 +391,16 @@ public class StrataMonitorView extends View implements Chrome {
      *  Stats screen since 2026-12-28). */
     private static final long DOUBLE_TAP_TIMEOUT_MS = 300L;
 
-    // Chart glide ticker (web ticker.ts: the viewport edge rides WALL CLOCK,
-    // not the data arrival). The kiosk polls at 1 s (2 s eco floor), so
-    // redrawing only on snapshot arrival would freeze the chart edge for a
-    // whole poll interval — the user-reported «графики сильно запаздывают».
-    // The ticker steps the edge toward now − delay at ~5 Hz (eco 2 Hz while
-    // discharging below 30 % — the MonitorView BatteryMonitor#lowPower rule)
-    // with the MonitorView chartTick frame-skip: in eco mode no invalidate
-    // when neither the edge, the data nor the second moved. The delay is
-    // a constant poll-aware formula (kiosk-perf 0.6.18 — see
+    // Chart glide ticker (web ticker.ts: the viewport edge rides the DATA
+    // frontier — the newest ring ts, C2 charts unification — not the
+    // device wall clock). The ring refresh runs at its own 1 s cadence
+    // (RigClient), so redrawing only on its arrival would freeze the
+    // chart edge between refreshes — the ticker steps the edge toward
+    // frontier − delay at ~5 Hz (eco 2 Hz while discharging below 30 % —
+    // the MonitorView BatteryMonitor#lowPower rule) with the MonitorView
+    // chartTick frame-skip: in eco mode no invalidate when neither the
+    // edge, the data nor the second moved. The delay is a constant
+    // poll-aware formula (kiosk-perf 0.6.18 — see
     // SpeedCharts.stepViewEdge) so the curve reaches the right edge;
     // while the charts draw the edge always moves,
     // so the skip only bites in the idle/early-return states (no points,
@@ -441,7 +442,9 @@ public class StrataMonitorView extends View implements Chrome {
                 // wall clock through DebugClock: the pixel-diff fixtures
                 // freeze it (refactor plan §4.4.2)
                 long nowMs = DebugClock.nowMs();
-                charts.rebuild(nowMs);   // step the edge to wall clock
+                // the edge rides the data frontier now (C2): nowMs is
+                // only the crawl's elapsed-time source, not its target
+                charts.rebuild(nowMs);
                 if (!battery.lowPower()) {
                     invalidate();       // full mode: smooth 5 Hz glide
                 } else {
@@ -795,14 +798,27 @@ public class StrataMonitorView extends View implements Chrome {
     }
 
     /**
-     * Seeds the chart ring from GET /api/history (the Strata page has no
-     * history endpoint of its own). Only points OLDER than the live segment
-     * are prepended, so a late seed never clobbers fresher polls; the ring
+     * Seeds the chart ring from the wide-window history fetch (startup
+     * pre-fill). Only points OLDER than what the ring already holds are
+     * prepended, so a late seed never clobbers fresher points; the ring
      * and the rebuild live in SpeedCharts (wave B s9), the zero-fill rule
      * follows derive.ts speedHist.
      */
     public void seedHistory(HistoryPoint[] pts) {
         charts.seed(pts);
+    }
+
+    /**
+     * Replaces the chart ring with one server history response (C1,
+     * charts unification 2026-12-30): the Strata mini charts read the
+     * SERVER ring — RigClient refreshes GET /api/kiosk/history?window_s=60
+     * every second while this screen is registered — so every refresh
+     * swaps all series atomically (SpeedCharts.replaceRing). A failed
+     * refresh keeps the last good ring: the activity ignores the error
+     * callback and the stale banner covers the UX.
+     */
+    public void replaceHistory(HistoryPoint[] pts) {
+        charts.replaceRing(pts);
     }
 
     public void setConnectionErrors(int n) {

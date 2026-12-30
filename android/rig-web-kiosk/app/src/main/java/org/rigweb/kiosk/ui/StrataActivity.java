@@ -44,6 +44,13 @@ public class StrataActivity extends Activity {
     private LinearLayout header;
     private RigClient.Callback rigCallback;
     private RigClient.HistoryListener historyListener;
+    /** The ring refresh listener (C1, charts unification 2026-12-30): the
+     *  Strata charts read the server ring, refreshed by RigClient's poll
+     *  worker every second while this listener is registered (onResume/
+     *  onPause — the same visibility window as the snapshot callback).
+     *  A failed refresh keeps the last good ring (the error callback is a
+     *  no-op: the charts freeze behind the stale banner). */
+    private RigClient.HistoryListener ringListener;
     /** The theme this screen's view tree was built with (audit S6): the
      *  header bar bakes its palette into the widgets at create time, so
      *  a mismatch on resume recreates the screen — the same contract as
@@ -161,9 +168,10 @@ public class StrataActivity extends Activity {
             }
         };
 
-        // ---- seed the speed mini charts from the rig's history ring (the
-        // Strata page has no history endpoint of its own; errors are ignored,
-        // the charts fill up from live polls)
+        // ---- pre-fill the speed mini charts from the rig's history ring
+        // (the wide-window one-shot; the recurring source is the ring
+        // refresh below — errors are ignored, the next refresh fills the
+        // charts within a second)
         historyListener = new RigClient.HistoryListener() {
             @Override
             public void onHistory(HistoryPoint[] points) {
@@ -175,10 +183,30 @@ public class StrataActivity extends Activity {
 
             @Override
             public void onHistoryError(String detail) {
-                // charts fill from live polls; nothing to report here
+                // the ring refresh fills the charts; nothing to report
             }
         };
         RigClient.get(this).fetchHistory(historyListener);
+
+        // ---- the ring refresh listener (C1, charts unification): every
+        // due refresh swaps the chart ring atomically; registered in
+        // onResume / removed in onPause (a hidden screen must not rebuild
+        // its chart state)
+        ringListener = new RigClient.HistoryListener() {
+            @Override
+            public void onHistory(HistoryPoint[] points) {
+                if (isFinishing()) {
+                    return;   // refresh landed after onDestroy
+                }
+                monitorView.replaceHistory(points);
+            }
+
+            @Override
+            public void onHistoryError(String detail) {
+                // keep the last good ring: the charts freeze behind the
+                // stale banner (C1 failure rule)
+            }
+        };
     }
 
     @Override
@@ -212,6 +240,10 @@ public class StrataActivity extends Activity {
         // registers itself — and removed in onPause: it fires on every
         // poll, and a hidden screen must not rebuild its view tree.
         RigClient.get(this).addCallback(rigCallback);
+        // Ring refresh feed (C1, charts unification): the same visibility
+        // window as the snapshot callback — the 1 s history refresh only
+        // runs while this screen is open (and the poll worker is up).
+        RigClient.get(this).addHistoryListener(ringListener);
     }
 
     @Override
@@ -229,6 +261,9 @@ public class StrataActivity extends Activity {
         // Mirror of the onResume registration (finding 23): stop feeding
         // a screen the user cannot see.
         RigClient.get(this).removeCallback(rigCallback);
+        // Mirror of the onResume registration (C1): the ring refresh
+        // stops with the screen — the last good ring stays frozen.
+        RigClient.get(this).removeHistoryListener(ringListener);
     }
 
     /** The shared custom page header (K6): drawn back control + compact

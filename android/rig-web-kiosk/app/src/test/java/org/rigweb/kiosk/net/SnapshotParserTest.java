@@ -1072,6 +1072,8 @@ public class SnapshotParserTest {
         assertEquals(150.0, h.pcieMean30s(), EPS);
         assertEquals(40.0, h.answerMean30s, EPS);
         assertEquals(150.0, h.pcieMean30s, EPS);
+        // charts unification C1: the active series reads work.active
+        assertEquals(1.0, h.activeNow, EPS);
         // wave-2: the engine device set (PCIe-sum seed parity with web)
         assertArrayEquals(new int[]{0, 1}, h.engineDevs);
         // host idx per GPU (the seed resolves the engine set by idx)
@@ -1124,6 +1126,8 @@ public class SnapshotParserTest {
         // offload wave: no monitor -> no means, getters stay NaN-safe
         assertTrue(Double.isNaN(h.answerMean30s()));
         assertTrue(Double.isNaN(h.pcieMean30s()));
+        // no monitor -> no work block -> the active series is a gap
+        assertTrue(Double.isNaN(h.activeNow));
         assertEquals(0, h.engineDevs.length);
         // unproven point: no engine flag, no monitor -> seed stays a gap
         assertFalse(h.engineUp);
@@ -1248,6 +1252,38 @@ public class SnapshotParserTest {
     }
 
     @Test
+    public void parseHistoryActiveNowGapVariants() throws JSONException {
+        // charts unification C1: the active mini chart reads the ring's
+        // strata.monitor.work.active — every shape that carries no number
+        // there is a gap (NaN), never an invented zero
+        HistoryPoint[] p = SnapshotParser.parseHistory("{"
+                + " \"points\": ["
+                + "   {\"ts\": 100.0},"
+                + "   {\"ts\": 101.0, \"strata\": {\"monitor\": {}}},"
+                + "   {\"ts\": 102.0, \"strata\": {\"monitor\":"
+                + "     {\"work\": null}}},"
+                + "   {\"ts\": 103.0, \"strata\": {\"monitor\":"
+                + "     {\"work\": {\"slots\": []}}}},"
+                + "   {\"ts\": 104.0, \"strata\": {\"monitor\":"
+                + "     {\"work\": {\"active\": null}}}},"
+                + "   {\"ts\": 105.0, \"strata\": {\"monitor\":"
+                + "     {\"work\": {\"active\": \"junk\"}}}},"
+                + "   {\"ts\": 106.0, \"strata\": {\"monitor\":"
+                + "     {\"work\": \"junk\"}}},"
+                + "   {\"ts\": 107.0, \"strata\": {\"monitor\":"
+                + "     {\"work\": {\"active\": 7}}}}]}");
+
+        assertEquals(8, p.length);
+        for (int i = 0; i < 7; i++) {
+            assertTrue("point " + i + " has no active number -> gap",
+                    Double.isNaN(p[i].activeNow));
+        }
+        // the wire value passes through untouched (int on the wire ->
+        // double sample, exactly like the other rate fields)
+        assertEquals(7.0, p[7].activeNow, EPS);
+    }
+
+    @Test
     public void parseHistoryEmptyPoints() throws JSONException {
         HistoryPoint[] p = SnapshotParser.parseHistory("{\"points\": []}");
 
@@ -1277,6 +1313,8 @@ public class SnapshotParserTest {
         assertEquals(0, h0.gpuPcie.length);
         assertTrue(Double.isNaN(h0.ansTokS));
         assertTrue(Double.isNaN(h0.prefillTokS));
+        // no monitor -> no work block -> the active series is a gap
+        assertTrue(Double.isNaN(h0.activeNow));
         assertEquals(0, h0.engineDevs.length);
         assertTrue(Double.isNaN(h0.memUsedGiB));
         assertTrue(Double.isNaN(h0.memAvailGiB));

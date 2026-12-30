@@ -772,6 +772,9 @@ public final class SnapshotParser {
         JSONObject engine = strata == null ? null : strata.optJSONObject("engine");
         JSONObject monitor = strata == null ? null : strata.optJSONObject("monitor");
         JSONObject rates = monitor == null ? null : monitor.optJSONObject("rates");
+        // charts unification C1 (2026-12-30): the active mini chart reads
+        // the ring's work.active instead of the live poll's queue.active
+        JSONObject work = monitor == null ? null : monitor.optJSONObject("work");
         // speedHist zero-fill inputs (derive.ts): a point is only
         // zero-fillable when the engine is CONFIRMED up AND the monitor is
         // present; both flags travel with the point.
@@ -821,6 +824,7 @@ public final class SnapshotParser {
                 dbl(rates, "prefill_tok_s"),
                 dbl(rates, "answer_mean_30s"),
                 dbl(rates, "pcie_mean_30s"),
+                dbl(work, "active"),
                 ints(monitor == null ? null : arr(monitor, "engine_devs")),
                 engineUp,
                 hasMonitor,
@@ -846,6 +850,7 @@ public final class SnapshotParser {
                 new int[0],
                 Double.NaN, Double.NaN,
                 Double.NaN, Double.NaN,
+                Double.NaN,
                 new int[0],
                 false, false,
                 Double.NaN, Double.NaN, Double.NaN, Double.NaN,

@@ -61,6 +61,11 @@ public final class HistoryPoint {
     /** strata.monitor.rates.pcie_mean_30s: rx+tx sum over the point's
      *  engine device set, same window and gap semantics. NaN when absent. */
     public final double pcieMean30s;
+    /** strata.monitor.work.active — the active-request count at this
+     *  point (charts unification C1, 2026-12-30: the active mini chart
+     *  reads the server ring instead of the live poll's queue.active).
+     *  NaN when the point carries none (a gap, never a zero). */
+    public final double activeNow;
     /** strata.engine.up === true for this point (derive.ts speedHist: the
      *  engine state is only zero-fillable when it is CONFIRMED up). */
     public final boolean engineUp;
@@ -103,6 +108,7 @@ public final class HistoryPoint {
                         int[] gpuIdx,
                         double ansTokS, double prefillTokS,
                         double answerMean30s, double pcieMean30s,
+                        double activeNow,
                         int[] engineDevs,
                         boolean engineUp, boolean hasMonitor,
                         double memUsedGiB, double memAvailGiB,
@@ -124,6 +130,7 @@ public final class HistoryPoint {
         this.prefillTokS = prefillTokS;
         this.answerMean30s = answerMean30s;
         this.pcieMean30s = pcieMean30s;
+        this.activeNow = activeNow;
         this.engineDevs = engineDevs != null ? engineDevs : new int[0];
         this.engineUp = engineUp;
         this.hasMonitor = hasMonitor;

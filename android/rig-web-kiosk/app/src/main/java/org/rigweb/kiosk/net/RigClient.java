@@ -58,6 +58,10 @@ import javax.net.ssl.SSLSocketFactory;
  *   thread via {@link Handler}(main looper);
  * - the poll loop is one worker thread; start()/stop() are synchronized,
  *   stop() interrupts and joins the worker with a timeout;
+ * - the C1 ring refresh (charts unification 2026-12-30) runs on its OWN
+ *   worker at its OWN 1 s cadence, independent of the poll loop: start()/
+ *   stop() manage both threads the same way (generation guard, interrupt +
+ *   bounded join);
  * - pollNow() wakes the loop immediately (after a Wi-Fi change);
  * - setBaseUrl()/setIntervalMs() persist through {@link Prefs} and take
  *   effect immediately (the loop re-reads both on every tick and is woken).
@@ -99,6 +103,14 @@ public final class RigClient {
      *  full ring — the parser accepts any point count, so the seed
      *  degrades gracefully against a not-yet-updated rig. */
     private static final int HISTORY_WINDOW_S = 960;
+    /** C1 (charts unification 2026-12-30): the ring refresh runs on its
+     *  OWN cadence, independent of the state poll interval — the Strata
+     *  charts read the server ring (one slice for every device), so the
+     *  poll worker refreshes it every second even while the eco floor
+     *  stretches the state polls to 2 s. The refresh asks for the DRAWN
+     *  window (60 s); the seed keeps its wide one (HISTORY_WINDOW_S). */
+    private static final long HISTORY_REFRESH_MS = 1000L;
+    private static final int HISTORY_REFRESH_WINDOW_S = 60;
     private static final String MODELS_PATH = "/api/models";
     /** The usage journal aggregates (android/rig-web-kiosk/docs/API.md «Статистика»): the
      *  Stats screen asks for one period at a time (window=day|week|
@@ -205,6 +217,11 @@ public final class RigClient {
      */
     private volatile int generation;
     private Thread worker;
+    /** The C1 ring-refresh worker (charts unification 2026-12-30): the
+     *  1 s history cadence runs here, independent of the poll worker's
+     *  interval and backoff. Managed by start()/stop() like the poll
+     *  worker (generation guard, interrupt + bounded join). */
+    private Thread historyWorker;
 
     /** Perf (user 2026-12-20): when the rig returns a byte-identical state
      *  body (idle feed), skip the JSON parse and reuse the last Snapshot;
@@ -301,9 +318,50 @@ public final class RigClient {
             }
         }, "rigclient-poll");
         worker.start();
+
+        // C1 (charts unification 2026-12-30): the ring refresh runs on
+        // its OWN worker at its OWN 1 s cadence — independent of the poll
+        // interval and of the poll worker's backoff, so a slow history
+        // fetch never delays a state poll and a poll outage never
+        // stretches the ring cadence. It fetches only while a ring
+        // listener is registered (the Strata screen visible) and never
+        // while the framework reports memory pressure (the E-5 F4
+        // deferral — the one-shot seed's rule).
+        historyWorker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                // E-5 F3 discipline: degrade, never die — an Error inside
+                // one iteration is logged and the loop continues while
+                // this generation is current.
+                while (running && gen == generation) {
+                    try {
+                        if (!ringListeners.isEmpty() && !memoryPressure) {
+                            refreshHistoryRing();
+                        }
+                    } catch (Throwable t) {
+                        Log.e(TAG, "ring refresh iteration failed", t);
+                    }
+                    if (!running || gen != generation) {
+                        break;
+                    }
+                    // plain interruptible sleep, NOT sleepUntil: the wake
+                    // flag belongs to the poll loop (pollNow after a Wi-Fi
+                    // change) and the ring cadence is independent by
+                    // design — stealing a wake would delay a state poll.
+                    // stop() interrupts this thread; the loop head then
+                    // re-checks running/generation.
+                    try {
+                        Thread.sleep(HISTORY_REFRESH_MS);
+                    } catch (InterruptedException e) {
+                        // stop() interrupt: the loop head re-checks
+                    }
+                }
+            }
+        }, "rigclient-ring-refresh");
+        historyWorker.start();
     }
 
-    /** Stop the polling loop: interrupt the worker and join it with a bound. */
+    /** Stop the loops: interrupt both workers and join them with a bound. */
     public synchronized void stop() {
         running = false;
         synchronized (lock) {
@@ -316,6 +374,21 @@ public final class RigClient {
             try {
                 if (t != Thread.currentThread()) {
                     t.join(STOP_JOIN_MS);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        // C1: the ring-refresh worker shares the lifecycle (the same
+        // bound: a fetch stuck past it exits at its loop head on the
+        // generation check instead of outliving the client).
+        Thread h = historyWorker;
+        historyWorker = null;
+        if (h != null) {
+            h.interrupt();
+            try {
+                if (h != Thread.currentThread()) {
+                    h.join(STOP_JOIN_MS);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -823,10 +896,67 @@ public final class RigClient {
         void onHistoryError(String detail);
     }
 
+    /** The ring refresh listeners (C1, charts unification 2026-12-30):
+     *  the Strata screen registers while visible (onResume/onPause); the
+     *  ring-refresh worker delivers every due ring refresh to all of them
+     *  on the main thread. CopyOnWrite like the snapshot callbacks:
+     *  add/remove from the main thread, iteration on the worker. No
+     *  listener = no refresh requests at all (the dashboard keeps its own
+     *  buffers). */
+    private final CopyOnWriteArrayList<HistoryListener> ringListeners =
+            new CopyOnWriteArrayList<HistoryListener>();
+
+    /** Register a ring refresh listener (main thread): every due refresh
+     *  delivers onHistory/onHistoryError to it on the main thread while
+     *  it stays registered. */
+    public void addHistoryListener(HistoryListener l) {
+        if (l != null) {
+            ringListeners.addIfAbsent(l);
+        }
+    }
+
+    /** Unregister a ring refresh listener (the Strata screen's onPause):
+     *  no further refresh deliveries until it registers again. */
+    public void removeHistoryListener(HistoryListener l) {
+        ringListeners.remove(l);
+    }
+
+    /** The fan-out delivery target the ring-refresh worker feeds with
+     *  every due ring refresh (created once — the cadence must not
+     *  allocate): each registered listener is invoked on the main thread;
+     *  one broken listener never blocks the others. */
+    private final HistoryListener ringFan = new HistoryListener() {
+        @Override
+        public void onHistory(HistoryPoint[] points) {
+            for (HistoryListener l : ringListeners) {
+                try {
+                    l.onHistory(points);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "ring listener onHistory failed", e);
+                }
+            }
+        }
+
+        @Override
+        public void onHistoryError(String detail) {
+            for (HistoryListener l : ringListeners) {
+                try {
+                    l.onHistoryError(detail);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "ring listener onHistoryError failed", e);
+                }
+            }
+        }
+    };
+
     /**
      * GET /api/kiosk/history (async; safe to call repeatedly — every call
      * gets its own thread). Not part of the poll loop: the caller decides
-     * when to seed the charts (startup, connectivity recovery).
+     * when to seed the charts (startup, connectivity recovery). The
+     * recurring C1 ring refresh (charts unification 2026-12-30) does NOT
+     * go through this entry point — it runs on the dedicated ring-refresh
+     * worker ({@link #refreshHistoryRing()}) at its own 1 s cadence while
+     * a ring listener is registered.
      *
      * E-5 phase 2: the body is consumed as a STREAM ({@link
      * HistoryStreamParser}) straight into the {@link HistoryPoint} ring —
@@ -878,8 +1008,24 @@ public final class RigClient {
      * one-shot seed still disconnects: it runs rarely outside the poll
      * hot path, and a body aborted at the cap could not be reused
      * anyway — the disconnect frees the socket right away.
+     *
+     * <p>The C1 ring refresh reuses this worker on the poll worker
+     * thread (its own 1 s cadence — see {@link #refreshHistoryRing()})
+     * with the drawn-window path and the diagnostic logging off; the
+     * streaming parse keeps the bounded-memory contract even when an old
+     * server ignores window_s and answers the full ring.</p>
      */
     private void fetchHistoryStream(final HistoryListener l) {
+        fetchHistoryStream(historyPath(), l, true);
+    }
+
+    /** The streaming worker for an explicit request path; {@code log}
+     *  keeps the E-5 F5 selection lines on the rare one-shot seed and
+     *  silences them on the 1 s ring refresh (a log line per second
+     *  would flood logcat). */
+    private void fetchHistoryStream(final String path,
+                                    final HistoryListener l,
+                                    final boolean log) {
         HttpURLConnection c = null;
         try {
             String url = baseUrl();
@@ -887,7 +1033,7 @@ public final class RigClient {
                 postHistoryError(l, "rig URL not configured");
                 return;
             }
-            String full = url + historyPath();
+            String full = url + path;
             c = open(full, relayHeaderValue(full));
             c.setRequestMethod("GET");
             c.setUseCaches(false);
@@ -901,9 +1047,11 @@ public final class RigClient {
                 // E-5 F5: one line per selection — consumed chars, point
                 // count and the heap right after the parse peak (on
                 // Dalvik maxMemory() is the growth limit).
-                Log.i(TAG, "history parsed: chars=" + r.chars
-                        + " consumed, points=" + r.points.length + ", "
-                        + heapText());
+                if (log) {
+                    Log.i(TAG, "history parsed: chars=" + r.chars
+                            + " consumed, points=" + r.points.length + ", "
+                            + heapText());
+                }
                 final HistoryPoint[] points = r.points;
                 main.post(new Runnable() {
                     @Override
@@ -935,6 +1083,21 @@ public final class RigClient {
                 c.disconnect();
             }
         }
+    }
+
+    /**
+     * ONE ring refresh on the poll worker (C1, charts unification
+     * 2026-12-30): GET the drawn 60 s window and fan the parsed ring out
+     * to every registered ring listener (main thread). The fetch reuses
+     * the proven streaming worker with the refresh path and the
+     * diagnostic logging off — the 1 s cadence would flood logcat
+     * otherwise. A failure delivers onHistoryError; the listeners keep
+     * the last good ring (the charts freeze behind the stale banner —
+     * there is NO local accumulation fallback for these series anymore).
+     */
+    private void refreshHistoryRing() {
+        fetchHistoryStream(historyPath(HISTORY_REFRESH_WINDOW_S),
+                ringFan, false);
     }
 
     // ----------------------------------------------------------- poll loop
@@ -1303,14 +1466,20 @@ public final class RigClient {
     }
 
     /**
-     * The history request path with the window parameter (E-5 phase 3,
+     * History request path with the window parameter (E-5 phase 3,
      * API.md «GET /api/kiosk/history» → «window_s»): the seed asks for
      * its chart window instead of the whole ring. Package-private and
      * side-effect free so the JVM tests pin the exact wire shape (the
      * Prefs.coercePollMs pattern).
      */
     static String historyPath() {
-        return HISTORY_PATH + "?window_s=" + HISTORY_WINDOW_S;
+        return historyPath(HISTORY_WINDOW_S);
+    }
+
+    /** The same path for an explicit window: the C1 ring refresh asks
+     *  for the drawn 60 s window, the seed keeps its wide one. */
+    static String historyPath(int windowS) {
+        return HISTORY_PATH + "?window_s=" + windowS;
     }
 
     /**
