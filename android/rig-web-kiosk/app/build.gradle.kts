@@ -29,14 +29,10 @@ android {
         // exists on the device's API level). Version-specific behaviour
         // differences live in UiCompat only.
         targetSdk = 34
-        // 0.8.4: the real hub CA pinned in the APK's second trust anchor
-        // (res/raw/rigweb_hub_ca.pem was the build placeholder; fetched
-        // with android/rig-web-kiosk/tools/fetch-hub-ca.sh from the deployed hub, its
-        // fingerprint compared by hand with the hub deploy print) —
-        // versionCode 54, checked against the rig's release manifest
-        // (53/0.8.3) before the bump.
-        versionCode = 61
-        versionName = "0.9.1"
+        // 0.9.2 (charts-unify release round): versionCode 62, checked
+        // against the rig's release manifest (61/0.9.1) before the bump.
+        versionCode = 62
+        versionName = "0.9.2"
     }
 
     signingConfigs {
