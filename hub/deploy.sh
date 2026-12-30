@@ -293,15 +293,37 @@ fi
 
 _set_conf_value() {
   # _set_conf_value <file> <key> <value> — replace the first "KEY=" line
-  # (with or without the "export " prefix); append when the key is absent
+  # (with or without the "export " prefix); append when the key is absent.
+  # The value reaches awk on stdin, never through argv: a token must not
+  # appear in /proc/<pid>/cmdline or ps. The replacement file is 0600 from
+  # creation and atomically renamed over the config.
   local file=$1 key=$2 value=$3
-  if grep -q "^export ${key}=" "$file" 2>/dev/null; then
-    sed -i "0,/^export ${key}=.*/s//export ${key}=${value}/" "$file"
-  elif grep -q "^${key}=" "$file" 2>/dev/null; then
-    sed -i "0,/^${key}=.*/s//${key}=${value}/" "$file"
-  else
-    printf '%s=%s\n' "$key" "$value" >> "$file"
+  local tmp
+  if [ ! -e "$file" ]; then
+    (umask 077; printf '%s=%s\n' "$key" "$value" >> "$file")
+    return 0
   fi
+  tmp=$(mktemp "${file}.XXXXXX") || return 1
+  if ! printf '%s\n' "$value" | awk -v key="$key" '
+    NR == FNR { value = $0; next }
+    !done && index($0, "export " key "=") == 1 {
+      print "export " key "=" value
+      done = 1
+      next
+    }
+    !done && index($0, key "=") == 1 {
+      print key "=" value
+      done = 1
+      next
+    }
+    { print }
+    END { if (!done) print key "=" value }
+  ' - "$file" > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }
 }
 
 _ensure_tokens() {

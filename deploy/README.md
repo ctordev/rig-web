@@ -232,6 +232,7 @@ checkout сначала создаётся `server/.venv` и ставятся pi
 
 ```sh
 ssh <rig-host> 'echo "RIG_WEB_PORT=8091" | sudo -n tee /etc/rig-web.env >/dev/null && \
+  sudo -n chmod 600 /etc/rig-web.env && \
   sudo -n systemctl restart rig-web'
 ```
 
@@ -497,6 +498,9 @@ python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 -H 'content-type: application/json' -d '{"token":"<токен>"}'` — отдаёт
 сессионную куку `rigweb_session` (HttpOnly, SameSite=Strict, под TLS —
 ещё и Secure).
+
+Файл `/etc/rig-web.env` должен принадлежать `root` и иметь права `0600`
+(`sudo -n chmod 600 /etc/rig-web.env`) — иначе токен прочитают посторонние.
 
 ### Устройства
 
