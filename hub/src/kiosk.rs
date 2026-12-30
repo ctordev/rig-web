@@ -45,6 +45,11 @@ pub const MAX_HEAD_BYTES: usize = 64 * 1024;
 /// philosophy matches the tunnel's `hello_timeout`).
 const BODY_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Bound on one kiosk-leg response write: a client that stops reading must
+/// not park the connection task and its response buffer forever (the same
+/// philosophy as `BODY_READ_IDLE_TIMEOUT`; the peer is dropped on expiry).
+const RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// The headers forwarded from the kiosk request into the tunnel frame
 /// (lowercased names; plan §5.4 step 5).
 const PASSTHROUGH_REQUEST_HEADERS: &[&str] = &["cookie", "content-type", "accept"];
@@ -272,8 +277,22 @@ fn strip_cr(line: &[u8]) -> &[u8] {
 /// (including the terminator); the body follows on the stream. The context
 /// is borrowed (it lives in an Arc for the whole session — no per-connection
 /// clone of the CA PEM).
-pub async fn handle<S>(mut stream: S, head: Vec<u8>, peer: SocketAddr, ctx: &KioskCtx)
+pub async fn handle<S>(stream: S, head: Vec<u8>, peer: SocketAddr, ctx: &KioskCtx)
 where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    handle_bounded(stream, head, peer, ctx, RESPONSE_WRITE_TIMEOUT).await
+}
+
+/// `handle` with an injectable response-write bound (the tests use a short
+/// one instead of waiting the production 15 s).
+async fn handle_bounded<S>(
+    mut stream: S,
+    head: Vec<u8>,
+    peer: SocketAddr,
+    ctx: &KioskCtx,
+    response_timeout: Duration,
+) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let peer_ip = peer.ip().to_string();
@@ -281,7 +300,11 @@ where
         Ok(parsed) => parsed,
         Err(why) => {
             eprintln!("kiosk: malformed request from {peer}: {why}");
-            let _ = write_json_error(&mut stream, 400, "malformed request").await;
+            let _ = write_bounded(
+                response_timeout,
+                write_json_error(&mut stream, 400, "malformed request"),
+            )
+            .await;
             return;
         }
     };
@@ -293,7 +316,7 @@ where
     eprintln!(
         "kiosk: {} {} peer={}",
         method_for_log(&parsed.method),
-        sanitize_for_log(&raw_path),
+        crate::protocol::clip_for_log(&sanitize_for_log(&raw_path)),
         peer_ip
     );
 
@@ -302,14 +325,22 @@ where
         Some(value) => match value.parse::<usize>() {
             Ok(n) => n,
             Err(_) => {
-                let _ = write_json_error(&mut stream, 400, "malformed request").await;
+                let _ = write_bounded(
+                    response_timeout,
+                    write_json_error(&mut stream, 400, "malformed request"),
+                )
+                .await;
                 return;
             }
         },
         None => 0,
     };
     if header_value(&parsed.headers, "transfer-encoding").is_some() {
-        let _ = write_json_error(&mut stream, 400, "chunked encoding is not supported").await;
+        let _ = write_bounded(
+            response_timeout,
+            write_json_error(&mut stream, 400, "chunked encoding is not supported"),
+        )
+        .await;
         return;
     }
 
@@ -321,38 +352,52 @@ where
             // The LOCAL match ran on the NORMALIZED path, so compare that.
             let canonical = whitelist::normalize_path(&raw_path).unwrap_or_default();
             if canonical == "/healthz" {
-                let _ = write_response(
-                    &mut stream,
-                    200,
-                    &[("Content-Type".to_string(), "application/json".to_string())],
-                    br#"{"ok": true, "status": "alive"}"#,
+                let _ = write_bounded(
+                    response_timeout,
+                    write_response(
+                        &mut stream,
+                        200,
+                        &[("Content-Type".to_string(), "application/json".to_string())],
+                        br#"{"ok": true, "status": "alive"}"#,
+                    ),
                 )
                 .await;
             } else if canonical == "/ca" {
-                let _ = write_response(
-                    &mut stream,
-                    200,
-                    &[
-                        (
-                            "Content-Type".to_string(),
-                            "application/x-pem-file".to_string(),
-                        ),
-                        (
-                            "Content-Disposition".to_string(),
-                            "attachment; filename=\"rigweb_hub_ca.pem\"".to_string(),
-                        ),
-                    ],
-                    &ctx.ca_pem,
+                let _ = write_bounded(
+                    response_timeout,
+                    write_response(
+                        &mut stream,
+                        200,
+                        &[
+                            (
+                                "Content-Type".to_string(),
+                                "application/x-pem-file".to_string(),
+                            ),
+                            (
+                                "Content-Disposition".to_string(),
+                                "attachment; filename=\"rigweb_hub_ca.pem\"".to_string(),
+                            ),
+                        ],
+                        &ctx.ca_pem,
+                    ),
                 )
                 .await;
             } else {
                 // unreachable while the whitelist and LOCAL agree
-                let _ = write_json_error(&mut stream, 404, "not found").await;
+                let _ = write_bounded(
+                    response_timeout,
+                    write_json_error(&mut stream, 404, "not found"),
+                )
+                .await;
             }
             return;
         }
         Decision::NotFound => {
-            let _ = write_json_error(&mut stream, 404, "not found").await;
+            let _ = write_bounded(
+                response_timeout,
+                write_json_error(&mut stream, 404, "not found"),
+            )
+            .await;
             return;
         }
         Decision::Relay { .. } | Decision::RelayNoToken { .. } => {}
@@ -369,7 +414,11 @@ where
             presented.as_bytes(),
             ctx.kiosk_token.as_bytes(),
         ) {
-            let _ = write_json_error(&mut stream, 401, "relay token required").await;
+            let _ = write_bounded(
+                response_timeout,
+                write_json_error(&mut stream, 401, "relay token required"),
+            )
+            .await;
             return;
         }
     }
@@ -377,7 +426,11 @@ where
     // 3. the body cap on the DECLARED length (the exact read below cannot
     // exceed it; a client sending fewer bytes hits the EOF branch)
     if content_length > ctx.max_body_bytes {
-        let _ = write_json_error(&mut stream, 413, "request body too large").await;
+        let _ = write_bounded(
+            response_timeout,
+            write_json_error(&mut stream, 413, "request body too large"),
+        )
+        .await;
         return;
     }
     let mut body = Vec::with_capacity(content_length.min(ctx.max_body_bytes));
@@ -404,7 +457,11 @@ where
             Ok(0) => break, // the client vanished mid-body
             Ok(n) => n,
             Err(_) => {
-                let _ = write_json_error(&mut stream, 400, "malformed request").await;
+                let _ = write_bounded(
+                    response_timeout,
+                    write_json_error(&mut stream, 400, "malformed request"),
+                )
+                .await;
                 return;
             }
         };
@@ -417,13 +474,21 @@ where
         }
     }
     if body.len() < content_length {
-        let _ = write_json_error(&mut stream, 400, "malformed request").await;
+        let _ = write_bounded(
+            response_timeout,
+            write_json_error(&mut stream, 400, "malformed request"),
+        )
+        .await;
         return;
     }
 
     // 4. the per-IP rate limit
     if !ctx.rate.allow(&peer_ip) {
-        let _ = write_json_error(&mut stream, 429, "rate limit exceeded").await;
+        let _ = write_bounded(
+            response_timeout,
+            write_json_error(&mut stream, 429, "rate limit exceeded"),
+        )
+        .await;
         return;
     }
 
@@ -455,11 +520,14 @@ where
                     out_headers.push((name.to_string(), value.clone()));
                 }
             }
-            let _ = write_response(
-                &mut stream,
-                response.status,
-                &out_headers,
-                &response.body,
+            let _ = write_bounded(
+                response_timeout,
+                write_response(
+                    &mut stream,
+                    response.status,
+                    &out_headers,
+                    &response.body,
+                ),
             )
             .await;
             eprintln!(
@@ -478,7 +546,11 @@ where
                 DispatchError::RigError => (502, "rig error"),
                 DispatchError::ResponseTooLarge => (502, "response too large"),
             };
-            let _ = write_json_error(&mut stream, status, message).await;
+            let _ = write_bounded(
+                response_timeout,
+                write_json_error(&mut stream, status, message),
+            )
+            .await;
             eprintln!(
                 "kiosk: {} {} peer={} -> {} ({error})",
                 parsed.method,
@@ -552,6 +624,22 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
+/// Bound one kiosk-leg response write with `bound`. On expiry the write
+/// future is dropped and the caller drops the connection (the peer stopped
+/// reading). Every call site ignores the error and returns.
+async fn write_bounded<F>(bound: Duration, write: F) -> std::io::Result<()>
+where
+    F: std::future::Future<Output = std::io::Result<()>>,
+{
+    match tokio::time::timeout(bound, write).await {
+        Ok(result) => result,
+        Err(_elapsed) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "kiosk response write timed out",
+        )),
+    }
+}
+
 /// Write one complete HTTP answer: the status line, the allowlisted headers,
 /// the computed Content-Length and `Connection: close`, then the body. All
 /// in one write; write errors are ignored (the client is gone).
@@ -597,8 +685,48 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{method_for_log, RateLimiter, RATE_MAX_TRACKED};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use super::{handle_bounded, method_for_log, KioskCtx, RateLimiter, RATE_MAX_TRACKED};
+    use crate::tunnel::{Limits, TunnelHub};
+    use std::io;
+    use std::net::SocketAddr;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+    /// Test stream whose writes NEVER complete (the shape of a kiosk client
+    /// that stopped reading while the send buffer is full). Reads are not
+    /// exercised: `GET /healthz` has no body.
+    struct StalledWriter;
+
+    impl AsyncRead for StalledWriter {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for StalledWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Pending
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
 
     /// The same minute `RateLimiter::allow` stamps.
     fn current_minute() -> u64 {
@@ -656,5 +784,31 @@ mod tests {
         // a pathological method is clipped to the cap
         assert_eq!(method_for_log(&"P".repeat(100)), "P".repeat(16));
         assert_eq!(method_for_log(""), "");
+    }
+
+    /// A stalled response write is bounded: `handle_bounded` must return once
+    /// the bound expires instead of parking the connection task forever.
+    #[tokio::test]
+    async fn response_write_gives_up_on_a_stalled_client() {
+        let ctx = KioskCtx {
+            kiosk_token: "token".to_string(),
+            max_body_bytes: 4096,
+            ca_pem: b"pem".to_vec(),
+            hub: Arc::new(TunnelHub::new(Limits::production())),
+            rate: Arc::new(RateLimiter::new(100)),
+        };
+        let head = b"GET /healthz HTTP/1.1\r\nHost: hub\r\n\r\n".to_vec();
+        let peer: SocketAddr = "127.0.0.1:40000".parse().expect("valid peer addr");
+        // outer guard: without the bound inside handle the stalled socket
+        // would hang the task and this guard would fire
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            handle_bounded(StalledWriter, head, peer, &ctx, Duration::from_millis(50)),
+        )
+        .await;
+        assert!(
+            outcome.is_ok(),
+            "the response write must be bounded — the task parked on a stalled client"
+        );
     }
 }

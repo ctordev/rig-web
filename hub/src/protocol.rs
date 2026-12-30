@@ -70,7 +70,11 @@ impl fmt::Display for FrameError {
             // leg logs parse errors before hello; one huge value must not
             // become one huge log line)
             FrameError::UnknownType(t) => write!(f, "unknown frame type {:?}", clip_for_log(t)),
-            FrameError::Malformed(why) => write!(f, "malformed frame: {why}"),
+            // the serde error can echo a wrong-typed field value from an
+            // unauthenticated peer frame — clip it in Display only
+            FrameError::Malformed(why) => {
+                write!(f, "malformed frame: {}", clip_for_log(&why))
+            }
         }
     }
 }
@@ -78,7 +82,7 @@ impl fmt::Display for FrameError {
 /// Clip a peer-supplied value for a log line: at most 64 characters,
 /// longer values get a `...` suffix. Character-based, not byte-based, so
 /// the result is always a valid UTF-8 prefix.
-fn clip_for_log(value: &str) -> String {
+pub(crate) fn clip_for_log(value: &str) -> String {
     const MAX_CHARS: usize = 64;
     if value.chars().count() <= MAX_CHARS {
         return value.to_string();
@@ -211,6 +215,25 @@ mod tests {
             parse_frame(r#"{"t":"res","id":"x"}"#),
             Err(FrameError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn malformed_display_is_clipped() {
+        // a small frame with a multi-KB wrong-typed field: serde echoes the
+        // value in its error text, which the Display must clip for the log
+        let huge = "x".repeat(64 * 1024);
+        let text = format!(r#"{{"t":"res","id":"id-1","status":"{huge}"}}"#);
+        let err = parse_frame(&text).expect_err("a wrong-typed status is malformed");
+        assert!(matches!(err, FrameError::Malformed(_)));
+        let shown = err.to_string();
+        let max_chars = "malformed frame: ".len() + 64 + 3;
+        assert!(
+            shown.chars().count() <= max_chars,
+            "malformed Display must be clipped, got {} chars",
+            shown.chars().count()
+        );
+        assert!(shown.starts_with("malformed frame: "));
+        assert!(shown.ends_with("..."), "clipped value carries the ellipsis");
     }
 
     #[test]

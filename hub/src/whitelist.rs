@@ -42,10 +42,10 @@ pub const ENTRIES: &[Entry] = &[
     Entry { method: "POST", pattern: "/api/power",             token_required: true },
     Entry { method: "POST", pattern: "/api/auth/login",        token_required: true },
     Entry { method: "POST", pattern: "/api/auth/provision",    token_required: false },
-    // the release APK through the hub (user decision 2026-12-28: «гнать
-    // через хаб»): a phone on any network downloads the staged kiosk APK
-    // without adb and without a relay token. The response cap (8 MB by
-    // default) bounds what flows; the current APK is ~1.2 MB.
+    // the release APK through the hub (user decision 2026-12-28): a phone
+    // on any network downloads the staged kiosk APK without adb and without
+    // a relay token. The response cap (8 MB by default) bounds what flows;
+    // the current APK is ~1.2 MB.
     Entry { method: "GET",  pattern: "/api/kiosk/apk",          token_required: false },
     // the self-update manifest through the hub (user decision
     // 2026-12-28, second round): a hub-mode kiosk polls the version at

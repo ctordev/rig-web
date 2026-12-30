@@ -364,8 +364,7 @@ where
     .await;
     match outcome {
         Ok(Ok(())) => Ok(()),
-        // write errors stay silent: the old code never logged them either,
-        // and the verdict for the loop is the same
+        // write errors stay silent — the verdict for the loop is the same
         Ok(Err(())) => Err(()),
         Err(_elapsed) => {
             eprintln!("tunnel: write to {peer} timed out, closing the tunnel");
