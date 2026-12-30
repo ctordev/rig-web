@@ -1,9 +1,12 @@
 // Dashboard: live system metrics — CPU, per-GPU, RAM, disk (+ top processes),
-// network. uPlot charts over a rolling window fed by the SSE snapshot stream.
+// network. uPlot charts over a rolling window. The chart series come from the
+// SERVER ring via useRingHistory (charts-unification C1 — one slice for every
+// device); the SSE snapshot stream feeds the chips, the cards, the process
+// tables and the stale banner.
 
 import { useMemo, useState, type ReactNode } from "react";
 import type { DiskTopProc, HistoryPoint, StateSnapshot } from "../api";
-import { fmtCount, fmtNum, lastValue, speedHist } from "../api";
+import { fmtCount, fmtNum, lastValue } from "../api";
 import { Chart, type SeriesSpec } from "../components/Chart";
 import { CtxBar } from "../components/CtxBar";
 import { CpuCores } from "../components/CpuCores";
@@ -13,6 +16,7 @@ import {
   prefillSpec,
   useEngineActivity,
 } from "../components/engineActivity";
+import { useRingHistory } from "../hooks/useRingHistory";
 import { TaskChips } from "../components/TaskChips";
 import { heatGradient, tempColor } from "../components/heat";
 import { t, tPlural, useLang } from "../i18n";
@@ -174,19 +178,6 @@ function avg(arr: readonly (number | null | undefined)[] | undefined): number | 
   return n > 0 ? s / n : null;
 }
 
-// extra history kept to the LEFT of the window: the scrolling viewport edge
-// runs ahead of the newest sample, so a slice cut exactly at windowSec would
-// leave a stuttering bare strip at the left edge
-const LEAD_SEC = 6;
-
-function windowed(points: HistoryPoint[], windowSec: number): HistoryPoint[] {
-  if (points.length === 0) return points;
-  const t0 = points[points.length - 1].ts - windowSec - LEAD_SEC;
-  let i = points.length - 1;
-  while (i >= 0 && points[i].ts >= t0) i--;
-  return points.slice(i + 1);
-}
-
 export function Dashboard({
   points,
   latest,
@@ -202,8 +193,13 @@ export function Dashboard({
   useLang();
   const [windowSec, setWindowSec] = useState(60); // default window: 1 min
 
-  const win = useMemo(() => windowed(points, windowSec), [points, windowSec]);
-  const times = useMemo(() => win.map((p) => p.ts), [win]);
+  // every chart series comes from the SERVER ring through the shared hook
+  // (charts-unification C1): one slice for every device, fetched at 1 Hz,
+  // immediately on window change and on SSE reconnect; the fetch width
+  // carries the viewport lead and the mean lookback (useRingHistory.ts).
+  // The SSE buffer keeps feeding the cards, the per-core grid and the
+  // process tables — never the charts.
+  const ring = useRingHistory(windowSec);
 
   // A transient collector failure publishes `gpus: []`; keep the topology from
   // the newest non-empty snapshot so the cards do not vanish for one bad tick.
@@ -215,73 +211,6 @@ export function Dashboard({
     }
     return [];
   }, [latest, points]);
-
-  const d = useMemo(() => {
-    const cpuAvg: (number | null)[] = [];
-    const load1: (number | null)[] = [];
-    const load5: (number | null)[] = [];
-    const load15: (number | null)[] = [];
-    const cpuTemp: (number | null)[] = [];
-    const memUsed: (number | null)[] = [];
-    const memAvail: (number | null)[] = [];
-    const hugeGiB: (number | null)[] = [];
-    const dRead: (number | null)[] = [];
-    const dWrite: (number | null)[] = [];
-    const dIo: (number | null)[] = [];
-    const netRx: (number | null)[] = [];
-    const netTx: (number | null)[] = [];
-    // per-GPU series are pre-sized to the window's max GPU count and kept
-    // index-aligned with `times`: a snapshot whose collector failed reports
-    // fewer GPUs, and uPlot aligns series by index — a short array shifts
-    // every later sample one slot left and drops the newest one; pre-sizing
-    // also covers the recovery direction
-    // columns are keyed by the card's host idx, not position: a driver re-init
-    // reorders p.gpus between ticks and position-keyed history would slide
-    // between cards
-    const cols = gpus.map((g) => g.idx);
-    const gpuUtil: (number | null)[][] = Array.from({ length: cols.length }, () => []);
-    const gpuTemp: (number | null)[][] = Array.from({ length: cols.length }, () => []);
-    const gpuPcieSum: (number | null)[][] = Array.from({ length: cols.length }, () => []);
-
-    for (const p of win) {
-      cpuAvg.push(avg(p.cpu?.cores_pct));
-      load1.push(p.cpu?.load1 ?? null);
-      load5.push(p.cpu?.load5 ?? null);
-      load15.push(p.cpu?.load15 ?? null);
-      cpuTemp.push(p.cpu?.temp_c ?? null);
-
-      memUsed.push(p.mem?.used_gib ?? null);
-      memAvail.push(p.mem?.avail_gib ?? null);
-      // null stays a gap: missing hugepages is no reading, not zero
-      hugeGiB.push(p.mem?.hugepages_mib != null ? p.mem.hugepages_mib / 1024 : null);
-
-      dRead.push(p.disk?.read_mib_s ?? null);
-      dWrite.push(p.disk?.write_mib_s ?? null);
-      dIo.push(p.disk?.io_pct ?? null);
-
-      netRx.push(p.net?.rx_mib_s ?? null);
-      netTx.push(p.net?.tx_mib_s ?? null);
-
-      const byIdx = new Map((p.gpus ?? []).map((g) => [g.idx, g]));
-      for (let i = 0; i < cols.length; i++) {
-        const g = byIdx.get(cols[i]);
-        gpuUtil[i].push(g ? (g.util_pct ?? null) : null);
-        gpuTemp[i].push(g ? (g.temp_c ?? null) : null);
-        gpuPcieSum[i].push(
-          g && (g.pcie_rx_mib_s != null || g.pcie_tx_mib_s != null)
-            ? (g.pcie_rx_mib_s ?? 0) + (g.pcie_tx_mib_s ?? 0)
-            : null,
-        );
-      }
-    }
-    return {
-      cpuAvg, load1, load5, load15, cpuTemp,
-      memUsed, memAvail, hugeGiB,
-      dRead, dWrite, dIo,
-      netRx, netTx,
-      gpuUtil, gpuTemp, gpuPcieSum,
-    };
-  }, [win, gpus]);
 
   const topProcs = useMemo(() => {
     const top = [...(latest?.disk?.top ?? [])];
@@ -338,15 +267,11 @@ export function Dashboard({
 
   const cores = latest?.cpu?.cores_pct?.length ?? 0;
   const cpuNow = avg(latest?.cpu?.cores_pct);
+  // the temperature readout follows the chart series: the last finite ring
+  // sample, so the number on the graph and the chart cannot disagree
+  const cpuTempNow = lastValue(ring.cpuTemp);
 
-  // rates/active/PCIe history via speedHist (api.ts): the zero-filled rate
-  // series — a KNOWN engine state is verifiably not generating, so idle
-  // stretches draw a flat zero; only an unproven state (timed out) keeps the
-  // gap. The mean follows the plotted series; PCIe stays raw.
-  const strataHist = useMemo(() => speedHist(points), [points]);
-  const cpuTempNow = lastValue(d.cpuTemp);
-
-  // The speed tiles read the newest live frame only: a buffer-wide lastValue
+  // the speed tiles read the newest live frame only: a buffer-wide lastValue
   // kept the last pre-stop tok/s on screen for up to 20 minutes, so a stopped
   // engine read as a busy one.
   // engine state chips: the shared useEngineActivity hook — the same
@@ -450,8 +375,8 @@ export function Dashboard({
                       {cpuTempNow != null ? `${fmtNum(cpuTempNow, 0)} °C` : "—"}
                     </span>
                     <Chart
-                      times={times}
-                      values={[d.cpuTemp]}
+                      times={ring.times}
+                      values={[ring.cpuTemp]}
                       specs={cpuTempSpec()}
                       height={40}
                       windowSec={windowSec}
@@ -462,7 +387,7 @@ export function Dashboard({
                   </div>
                 </div>
               </div>
-              <Chart times={times} values={[d.cpuAvg, d.load1, d.load5, d.load15]} specs={cpuSpecs()} height={140} fill windowSec={windowSec} yRange={PCT_RANGE} legend={false} />
+              <Chart times={ring.times} values={[ring.cpuAvg, ring.load1, ring.load5, ring.load15]} specs={cpuSpecs()} height={140} fill windowSec={windowSec} yRange={PCT_RANGE} legend={false} />
             </div>
             <div className="cpu-col">
               <CpuCores points={points} />
@@ -520,10 +445,10 @@ export function Dashboard({
               anchor it back: its charts are fill-mode with a low shrink floor
               in the two-column row, so they stretch into the CPU's height */}
           <div className={`speed-mini-grid${pcieOk ? " speed-mini-grid-3" : " speed-mini-grid-2"}`}>
-            <Chart times={strataHist.times} values={[strataHist.ans0, strataHist.ansMean]} specs={answerSpec()} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
-            <Chart times={strataHist.times} values={[strataHist.pre0]} specs={prefillSpec()} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+            <Chart times={ring.times} values={[ring.ans0, ring.ansMean]} specs={answerSpec()} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
+            <Chart times={ring.times} values={[ring.pre0]} specs={prefillSpec()} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             {pcieOk && (
-              <Chart times={strataHist.times} values={[strataHist.pcieTotal, strataHist.pcieMean]} specs={pcieAvgSpec()} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+              <Chart times={ring.times} values={[ring.pcieTotal, ring.pcieMean]} specs={pcieAvgSpec()} height={235} fill windowSec={windowSec} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             )}
           </div>
         </Card>
@@ -536,7 +461,11 @@ export function Dashboard({
             // is set here from the actual number of cards
             style={{ gridTemplateColumns: `repeat(${gpus.length <= 3 ? gpus.length : 2}, minmax(0, 1fr))` }}
           >
-            {gpus.map((g, i) => {
+            {gpus.map((g) => {
+              // the card's history columns come from the ring slice, keyed by
+              // the card's host idx: a card the ring never saw draws an empty
+              // column (the old `d.gpu*[i] ?? []` fallback, same rule)
+              const gs = ring.gpus.find((s) => s.idx === g.idx);
               const memUsed = g.mem_used_mib;
               const memTotal = g.mem_total_mib;
               const memPct = memUsed != null && memTotal != null && memTotal > 0
@@ -589,8 +518,8 @@ export function Dashboard({
                           own, so the current value is read from the chart
                           legend */}
                       <Chart
-                        times={times}
-                        values={[d.gpuUtil[i] ?? []]}
+                        times={ring.times}
+                        values={[gs?.util ?? []]}
                         specs={[{ label: t("chart.loadPct"), color: heatGradient(), heat: true }]}
                         height={130}
                         windowSec={windowSec}
@@ -601,8 +530,8 @@ export function Dashboard({
                           where the card has a throughput source */}
                       <div className={`gpu-grid${g.pcie_counters ? "" : " gpu-grid-1"}`}>
                         <Chart
-                          times={times}
-                          values={[d.gpuTemp[i] ?? []]}
+                          times={ring.times}
+                          values={[gs?.temp ?? []]}
                           specs={[{ label: t("chart.tempC"), color: C.amber, colorAt: tempColor }]}
                           height={100}
                           windowSec={windowSec}
@@ -612,8 +541,8 @@ export function Dashboard({
                         />
                         {g.pcie_counters && (
                           <Chart
-                            times={times}
-                            values={[d.gpuPcieSum[i] ?? []]}
+                            times={ring.times}
+                            values={[gs?.pcie ?? []]}
                             specs={pcieSpecs()}
                             height={100}
                             windowSec={windowSec}
@@ -655,10 +584,10 @@ export function Dashboard({
           >
             <div className="duo-grid">
               <div>
-                <Chart times={times} values={[d.memUsed, d.memAvail, d.hugeGiB]} specs={memSpecs()} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} fill yMaxFixed={latest?.mem?.total_gib ?? null} />
+                <Chart times={ring.times} values={[ring.memUsed, ring.memAvail, ring.hugeGiB]} specs={memSpecs()} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 1)} fill yMaxFixed={latest?.mem?.total_gib ?? null} />
               </div>
               <div>
-                <Chart times={times} values={[d.netRx, d.netTx]} specs={netSpecs()} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} fill />
+                <Chart times={ring.times} values={[ring.netRx, ring.netTx]} specs={netSpecs()} height={110} windowSec={windowSec} fmt={(v) => fmtNum(v, 2)} fill />
               </div>
             </div>
           </Card>
@@ -753,7 +682,7 @@ export function Dashboard({
                 ))}
               </div>
             )}
-            <Chart times={times} values={[d.dRead, d.dWrite, d.dIo]} specs={diskSpecs()} height={110} windowSec={windowSec} y2Range={PCT_RANGE} fmt={(v) => fmtNum(v, 1)} />
+            <Chart times={ring.times} values={[ring.dRead, ring.dWrite, ring.dIo]} specs={diskSpecs()} height={110} windowSec={windowSec} y2Range={PCT_RANGE} fmt={(v) => fmtNum(v, 1)} />
             <Disclosure summary={t("dashboard.topProcs", { n: topProcs.length })}>
               <div className="table-wrap">
                 <table className="table">

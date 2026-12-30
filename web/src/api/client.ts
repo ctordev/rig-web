@@ -9,6 +9,7 @@ import { awaitLogin } from "./authFlow";
 import { clampStatsRange } from "./range";
 import type {
   ComfyStatus,
+  HistoryPoint,
   ModelLogChunk,
   ModelSettings,
   ModelSettingsPatch,
@@ -299,6 +300,28 @@ function withCallerDeadline<T>(
 
 export function fetchState(opts?: RequestOptions): Promise<StateSnapshot> {
   return request<StateSnapshot>("/api/state", {}, opts);
+}
+
+/** The GET /api/history body: the compact ring points (server/events.py
+ *  _compact), ascending by ts. */
+export interface HistoryRingResponse {
+  points: HistoryPoint[];
+}
+
+/** GET /api/history — the server-side chart ring, the single source every
+ *  device draws from (charts-unification C1, 2026-12-30). ``windowSec``:
+ *  trailing slice in seconds anchored at the newest finite ts; omitted or
+ *  non-positive keeps the whole ring (the route's own contract). */
+export function fetchHistory(
+  windowSec?: number | null,
+  opts?: RequestOptions,
+): Promise<HistoryRingResponse> {
+  const params = new URLSearchParams();
+  if (windowSec != null && Number.isFinite(windowSec) && windowSec > 0) {
+    params.set("window_s", String(windowSec));
+  }
+  const qs = params.toString();
+  return request<HistoryRingResponse>(`/api/history${qs ? `?${qs}` : ""}`, {}, opts);
 }
 
 export function fetchModels(opts?: RequestOptions): Promise<ModelsResponse> {

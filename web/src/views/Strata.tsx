@@ -2,6 +2,8 @@
 // queue, rates (with live history), slot grid with conversation-cache
 // occupancy, engine-side GPUs, layer topology and recent requests. Every
 // number refreshes with the SSE stream; the monitor snapshot refreshes at 1 Hz.
+// The speed CHARTS are the exception (charts-unification C1): they read the
+// server ring through useRingHistory — one slice for every device.
 
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -11,7 +13,6 @@ import {
   fmtNum,
   fmtUptime,
   monitorUrl,
-  speedHist,
   type HistoryPoint,
   type MonitorRequest,
   type MonitorSlot,
@@ -26,6 +27,7 @@ import {
   prefillSpec,
   useEngineActivity,
 } from "../components/engineActivity";
+import { useRingHistory } from "../hooks/useRingHistory";
 import { TaskChips } from "../components/TaskChips";
 import { Badge, Card, Disclosure, EmptyState, Stats, type BadgeTone } from "../components/ui";
 import { t, useLang } from "../i18n";
@@ -43,6 +45,9 @@ function activeSpec(): SeriesSpec[] {
 // the live-requests table caps its rows; the badge above still counts every
 // request, so the cap must say so instead of silently dropping the tail
 const LIVE_REQ_ROWS = 8;
+
+// the speed charts' viewport window (s): the ring fetch follows it
+const SPEED_WINDOW_SEC = 60;
 
 /**
  * Seconds a live request has been running, from the engine's own admission
@@ -116,10 +121,12 @@ export function Strata({
   // language subscription: every label below resolves t() at render time
   // (before the early returns below, so the hook order never changes)
   useLang();
-  // live history of rates / active slots for the chart (500 ms ticks) via
-  // speedHist (api.ts): a known engine state means nothing generates, so idle
-  // stretches read a flat zero; only an unproven state stays a gap
-  const hist = useMemo(() => speedHist(points), [points]);
+  // the speed charts read the SERVER ring through the shared hook (the
+  // charts-unification C1): one slice for every device, fetched at 1 Hz and
+  // re-fetched on window change and SSE reconnect. The zero-vs-gap semantics
+  // ride with the projection: a verifiably UP engine with no rate is a real
+  // idle zero; an unproven state stays a gap
+  const ring = useRingHistory(SPEED_WINDOW_SEC);
   // the PCIe charts exist only where a card has a throughput source (NVML
   // on NVIDIA, RSMI on AMD); elsewhere they are hidden, not drawn empty
   const pcieOk = (snapshot?.gpus ?? []).some((g) => g.pcie_counters === true);
@@ -148,8 +155,9 @@ export function Strata({
     // gets arrays of the same (zero) length instead of a mismatched pair
     if (maxSlot < 0) return { times: [] as number[], series: [] as number[][] };
     const n = maxSlot + 1;
-    // zero vs gap, same rule as the speed charts (api.ts speedHist): a
-    // verifiably UP engine reporting no slot rate is truly not generating →
+    // zero vs gap, the same rule as the speed charts (useRingHistory's
+    // mapRingPoints): a verifiably UP engine reporting no slot rate is truly
+    // not generating →
     // the line sits at the floor; DOWN or unproven state → a gap (an empty
     // stretch beats a fake zero)
     const series: (number | null)[][] = Array.from({ length: n }, () => []);
@@ -474,19 +482,19 @@ export function Strata({
             className={`speed-mini-grid${speedCols === 4 ? "" : speedCols === 3 ? " speed-mini-grid-3" : " speed-mini-grid-2"}`}
           >
             <div className="speed-mini">
-              <Chart times={hist.times} values={[hist.ans0, hist.ansMean]} specs={answerSpec()} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
+              <Chart times={ring.times} values={[ring.ans0, ring.ansMean]} specs={answerSpec()} height={80} fill windowSec={SPEED_WINDOW_SEC} fmt={(v) => fmtNum(v, 1)} yMinFixed={0} />
             </div>
             <div className="speed-mini">
-              <Chart times={hist.times} values={[hist.pre0]} specs={prefillSpec()} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+              <Chart times={ring.times} values={[ring.pre0]} specs={prefillSpec()} height={80} fill windowSec={SPEED_WINDOW_SEC} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
             </div>
             {!soloEngine && (
               <div className="speed-mini">
-                <Chart times={hist.times} values={[hist.act0]} specs={activeSpec()} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+                <Chart times={ring.times} values={[ring.act0]} specs={activeSpec()} height={80} fill windowSec={SPEED_WINDOW_SEC} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
               </div>
             )}
             {pcieOk && (
               <div className="speed-mini">
-                <Chart times={hist.times} values={[hist.pcieTotal, hist.pcieMean]} specs={pcieAvgSpec()} height={80} fill windowSec={60} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
+                <Chart times={ring.times} values={[ring.pcieTotal, ring.pcieMean]} specs={pcieAvgSpec()} height={80} fill windowSec={SPEED_WINDOW_SEC} fmt={(v) => fmtNum(v, 0)} yMinFixed={0} />
               </div>
             )}
           </div>

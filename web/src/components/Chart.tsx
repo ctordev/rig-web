@@ -17,6 +17,119 @@ import { ChartLegend } from "./chart/legend";
 
 export type { ChartProps, SeriesSpec } from "./chart/types";
 
+// ---------------------------------------------------------------------------
+// C3 — y-scale hysteresis (web half of the charts-unification contract,
+// 2026-12-30). The auto ceiling used to refit on every redraw: a spike
+// entering the visible window snapped the axis up at once and its exit let
+// the axis drop at once — the «scale jumps» of the fleet screenshots. The
+// ceiling now has momentum: it RISES immediately (a spike is visible at
+// once) and FALLS at a bounded rate, settling in a few seconds without
+// oscillating per spike. The constants are identical to the kiosk batch
+// (SpeedCharts) so the same data yields the same ceiling on every client.
+// ---------------------------------------------------------------------------
+
+/** the proportional term of the fall rate — identical to the kiosk batch */
+export const HYST_FALL_K = 0.35;
+
+/** the 1/2/5 nice tick step (kiosk SpeedCharts.niceStep, identical constants) */
+export function niceStep(raw: number): number {
+  if (raw <= 0) return 1;
+  const p10 = Math.pow(10, Math.floor(Math.log(raw) / Math.log(10)));
+  const err = raw / p10;
+  return p10 * (err < 1.5 ? 1 : err < 3 ? 2 : err < 7 ? 5 : 10);
+}
+
+/** The quantized ceiling target of the visible data max — the same
+ *  ceil(max/step)*step on the 1/2/5 grid the kiosk draws with, so identical
+ *  data yields identical ceilings on both platforms. An empty or all-zero
+ *  window gets 1: the floor both platforms already agree on (the kiosk's
+ *  yMax=1; plot.ts's yMinFixed fallback top of +1). */
+export function yMaxTarget(visibleMax: number): number {
+  if (!Number.isFinite(visibleMax) || visibleMax <= 0) return 1;
+  const step = niceStep(visibleMax / 3);
+  return Math.ceil(visibleMax / step) * step;
+}
+
+/** One adjustment of the displayed ceiling, pure. A rise (target >= displayed)
+ *  lands at once; a fall decays toward the target at a rate proportional to
+ *  the displayed ceiling and the axis step. dt is the seconds since the
+ *  previous adjustment: dt = 0 makes a repeated call a no-op, which keeps the
+ *  adjustment idempotent — uPlot may re-invoke a range function within one
+ *  frame (plot.ts documents the compounding), and the decay must depend on
+ *  wall time, not on the call count. */
+export function adjustYMax(
+  displayed: number | null,
+  target: number,
+  step: number,
+  dt: number,
+): number {
+  if (displayed == null || target >= displayed) return target;
+  return Math.max(target, displayed - dt * (HYST_FALL_K * displayed + step));
+}
+
+/** the displayed ceiling + the last-adjustment stamp (ms) of one chart */
+export interface YMaxHystState {
+  displayed: number | null;
+  at: number;
+}
+
+/** One chart's adjustment on its render-tick clock: dt comes from the same
+ *  performance.now timebase the ticker's rAF stamps ride on. A backwards
+ *  clock step cannot add negative decay. */
+export function stepYMax(
+  s: YMaxHystState,
+  target: number,
+  step: number,
+  nowMs: number,
+): number {
+  const dt = s.at > 0 ? Math.max(0, (nowMs - s.at) / 1000) : 0;
+  s.at = nowMs;
+  s.displayed = adjustYMax(s.displayed, target, step, dt);
+  return s.displayed;
+}
+
+/** Install the hysteresis wrapper on the y scale — ONLY for a data-driven
+ *  ceiling (no yRange array, no yMaxFixed): a fixed ceiling is data-
+ *  independent and keeps its byte-identical current behaviour. The FLOOR
+ *  side stays whatever buildScales computed (the yMinFixed pin, the yLowerAt
+ *  clamp) or the raw data min on a fully dynamic axis; only the ceiling is
+ *  damped. The wrapper rides the range function because that is the one
+ *  chokepoint every re-range passes through: uPlot re-ranges an auto scale
+ *  on every setData AND on every ticker setScale("x") step (a non-array
+ *  range keeps the scale auto), so the decay advances on the render-tick
+ *  clock even between data arrivals. */
+export function installYHysteresis(
+  scales: Record<string, uPlot.Scale>,
+  yMaxAtLeast: number | null,
+  state: { current: YMaxHystState },
+): void {
+  const existing = scales.y;
+  const inner = existing?.range;
+  const innerFn = typeof inner === "function" ? inner : null;
+  scales.y = {
+    ...existing,
+    range: (
+      _self: uPlot,
+      mn: number | null,
+      mx: number | null,
+    ): [number | null, number | null] => {
+      // no visible data: pass the empty range through (uPlot's own contract)
+      if (mn == null || mx == null) return [mn ?? null, null];
+      let lo: number | null = mn;
+      if (innerFn) {
+        const base = innerFn(_self, mn, mx, "y");
+        if (base[0] != null) lo = base[0];
+      }
+      let target = yMaxTarget(mx);
+      // the yMaxAtLeast clamp survives the quantization: the temperature
+      // charts never show less than their floor at the top
+      if (yMaxAtLeast != null && target < yMaxAtLeast) target = yMaxAtLeast;
+      const hi = stepYMax(state.current, target, niceStep(mx / 3), performance.now());
+      return [lo, hi];
+    },
+  };
+}
+
 export function Chart({
   times,
   values,
@@ -64,6 +177,11 @@ export function Chart({
   // without a rebuild, so the overlay reads the specs through this ref
   const specsRef = useRef(specs);
   specsRef.current = specs;
+  // C3: the displayed y ceiling of THIS chart + the last-adjust stamp. A ref,
+  // not state: the range wrapper mutates it inside uPlot's draw cycle, and
+  // the value survives chart rebuilds (a theme or key change must not snap
+  // the axis back to a bare auto-fit)
+  const yHystRef = useRef<YMaxHystState>({ displayed: null, at: 0 });
 
   const yKey = yRange ? yRange.join(":") : `cap:${yMaxAtLeast ?? ""}|${yLowerAt ?? ""}|${yMinFixed ?? ""}|${yMaxFixed ?? ""}`;
   const y2Key = y2Range ? y2Range.join(":") : "";
@@ -80,6 +198,11 @@ export function Chart({
 
     const axes = buildAxes({ compact, narrowAxis, hasY2 });
     const scales = buildScales({ yRange, yMinFixed, yMaxFixed, yMaxAtLeast, yLowerAt, y2Range });
+    // C3: damp the data-driven ceiling; a fixed ceiling (yRange array or
+    // yMaxFixed) keeps the exact buildScales behaviour — nothing to damp
+    if (yRange == null && yMaxFixed == null) {
+      installYHysteresis(scales, yMaxAtLeast, yHystRef);
+    }
 
     const opts: uPlot.Options = {
       width: el.clientWidth || 320,
