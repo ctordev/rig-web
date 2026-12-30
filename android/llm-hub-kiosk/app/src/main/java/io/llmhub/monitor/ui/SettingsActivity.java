@@ -7,13 +7,10 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
-import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
-import android.widget.Spinner;
-import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
@@ -49,11 +46,12 @@ public final class SettingsActivity extends Activity {
     /** Result code of the QR scan launched from settings. */
     private static final int REQ_SCAN_QR = 12;
 
-    private Spinner spinMode;
-    private Spinner spinKind;
-    private Spinner spinTheme;
-    private Spinner spinLang;
-    private Spinner spinOrient;
+    private SettingsView settingsView;
+    private CyclePill spinMode;
+    private CyclePill spinKind;
+    private CyclePill spinTheme;
+    private CyclePill spinLang;
+    private CyclePill spinOrient;
     private EditText editDirect;
     private EditText editRelay;
     private EditText editHeader;
@@ -63,8 +61,6 @@ public final class SettingsActivity extends Activity {
     private EditText editProfileHeader;
     private EditText editPoll;
     private SeekBar seekBrightness;
-    private TextView textCaStatus;
-    private TextView textStatus;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -75,40 +71,54 @@ public final class SettingsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         Themes.apply(this);
         super.onCreate(savedInstanceState);
-        setContentView(R.layout.activity_settings);
-        Fonts.apply(findViewById(android.R.id.content));
 
-        spinMode = findViewById(R.id.spin_mode);
-        spinKind = findViewById(R.id.spin_kind);
-        spinTheme = findViewById(R.id.spin_theme);
-        spinLang = findViewById(R.id.spin_lang);
-        spinOrient = findViewById(R.id.spin_orient);
-        editDirect = findViewById(R.id.edit_direct);
-        editRelay = findViewById(R.id.edit_relay);
-        editHeader = findViewById(R.id.edit_header);
-        editToken = findViewById(R.id.edit_token);
-        editProfileOrigin = findViewById(R.id.edit_profile_origin);
-        editProfileToken = findViewById(R.id.edit_profile_token);
-        editProfileHeader = findViewById(R.id.edit_profile_header);
-        editPoll = findViewById(R.id.edit_poll);
-        seekBrightness = findViewById(R.id.seek_brightness);
-        textCaStatus = findViewById(R.id.text_ca_status);
-        textStatus = findViewById(R.id.text_status);
+        // The canvas screen (R2 phase 2): the sections, captions and
+        // status lines are drawn; the inputs are real children of the
+        // canvas view (kiosk SettingsView precedent). The widget layout
+        // is gone (res/layout/ deleted with the port).
+        settingsView = new SettingsView(this, new Palette(this));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(settingsView, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT,
+                ScrollView.LayoutParams.WRAP_CONTENT));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setFitsSystemWindows(true);
+        root.setBackgroundColor(Themes.color(this, Themes.isLight(this)
+                ? R.color.llmhub_window_light : R.color.llmhub_window_dark));
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0f));
+        setContentView(root);
+        Fonts.apply(root);
 
-        bindModeSpinner();
-        bindKindSpinner();
-        bindThemeSpinner();
-        bindLangSpinner();
-        bindOrientSpinner();
+        spinMode = settingsView.modePill();
+        spinKind = settingsView.kindPill();
+        spinTheme = settingsView.themePill();
+        spinLang = settingsView.langPill();
+        spinOrient = settingsView.orientPill();
+        editDirect = settingsView.editDirect();
+        editRelay = settingsView.editRelay();
+        editHeader = settingsView.editHeader();
+        editToken = settingsView.editToken();
+        editProfileOrigin = settingsView.editProfileOrigin();
+        editProfileToken = settingsView.editProfileToken();
+        editProfileHeader = settingsView.editProfileHeader();
+        editPoll = settingsView.editPoll();
+        seekBrightness = settingsView.seekBrightness();
+
+        bindModeCycle();
+        bindKindCycle();
+        bindThemeCycle();
+        bindLangCycle();
+        bindOrientCycle();
 
         // The token is never shown in clear (§13.5): the field stays
         // empty with a masked hint; a typed value re-provisions it.
-        editToken.setHint(R.string.settings_token_hint);
+        // (The hint is set by the view at construction.)
 
         editPoll.setText(String.valueOf(Store.pollSeconds(this)));
-        seekBrightness.setMax(255);
         seekBrightness.setProgress(Store.brightness(this));
-        seekBrightness.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+        seekBrightness.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 // The value is stored here; the screen policy that applies
@@ -125,29 +135,25 @@ public final class SettingsActivity extends Activity {
             }
         });
 
-        Button btnSaveConnection = findViewById(R.id.btn_save_connection);
-        btnSaveConnection.setOnClickListener(new View.OnClickListener() {
+        settingsView.savePill().setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 saveConnection();
             }
         });
-        Button btnAddProfile = findViewById(R.id.btn_add_profile);
-        btnAddProfile.setOnClickListener(new View.OnClickListener() {
+        settingsView.addProfilePill().setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 addProfileManually();
             }
         });
-        Button btnImportCa = findViewById(R.id.btn_import_ca);
-        btnImportCa.setOnClickListener(new View.OnClickListener() {
+        settingsView.importCaPill().setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 importCa();
             }
         });
-        Button btnScan = findViewById(R.id.btn_scan);
-        btnScan.setOnClickListener(new View.OnClickListener() {
+        settingsView.scanPill().setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startActivityForResult(new Intent(SettingsActivity.this,
@@ -166,92 +172,63 @@ public final class SettingsActivity extends Activity {
         refreshCaStatus();
     }
 
-    // ---- spinners -------------------------------------------------------------
+    // ---- the cycle pills (the old Spinners) -------------------------------------------
 
-    private void bindModeSpinner() {
-        final String[] items = {
-                getString(R.string.mode_direct),
-                getString(R.string.mode_relay),
-                getString(R.string.mode_auto),
-        };
-        spinMode.setAdapter(simpleAdapter(items));
+    private void bindModeCycle() {
         Profiles.Mode mode = Store.profileMode(this);
-        spinMode.setSelection(mode == Profiles.Mode.DIRECT ? 0
+        spinMode.setIndex(mode == Profiles.Mode.DIRECT ? 0
                 : mode == Profiles.Mode.RELAY ? 1 : 2);
-        spinMode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+        spinMode.setCycleListener(new CyclePill.CycleListener() {
             @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+            public void onCycle(CyclePill pill) {
+                int position = pill.getSelectedIndex();
                 Store.setProfileMode(SettingsActivity.this,
                         position == 0 ? Profiles.Mode.DIRECT
                                 : position == 1 ? Profiles.Mode.RELAY
                                 : Profiles.Mode.AUTO);
             }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-            }
         });
     }
 
-    private void bindKindSpinner() {
-        spinKind.setAdapter(simpleAdapter(new String[]{
-                getString(R.string.settings_kind_direct),
-                getString(R.string.settings_kind_relay),
-        }));
+    private void bindKindCycle() {
+        // no listener: the add-profile action reads the selection
     }
 
-    private void bindThemeSpinner() {
-        spinTheme.setAdapter(simpleAdapter(new String[]{
-                getString(R.string.settings_theme_dark),
-                getString(R.string.settings_theme_light),
-        }));
-        spinTheme.setSelection(Themes.themeIndex(this));
-        spinTheme.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+    private void bindThemeCycle() {
+        spinTheme.setIndex(Themes.themeIndex(this));
+        spinTheme.setCycleListener(new CyclePill.CycleListener() {
             @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                Themes.setThemeIndex(SettingsActivity.this, position);
+            public void onCycle(CyclePill pill) {
+                Themes.setThemeIndex(SettingsActivity.this,
+                        pill.getSelectedIndex());
                 recreate();
             }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-            }
         });
     }
 
-    private void bindLangSpinner() {
-        spinLang.setAdapter(simpleAdapter(new String[]{
-                getString(R.string.settings_lang_en),
-                getString(R.string.settings_lang_ru),
-        }));
-        spinLang.setSelection(Strings.LANG_RU.equals(Strings.language(this)) ? 1 : 0);
-        spinLang.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+    private void bindLangCycle() {
+        spinLang.setIndex(Strings.LANG_RU.equals(Strings.language(this))
+                ? 1 : 0);
+        spinLang.setCycleListener(new CyclePill.CycleListener() {
             @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+            public void onCycle(CyclePill pill) {
                 Strings.setLanguage(SettingsActivity.this,
-                        position == 1 ? Strings.LANG_RU : Strings.LANG_EN);
+                        pill.getSelectedIndex() == 1 ? Strings.LANG_RU
+                                : Strings.LANG_EN);
                 recreate();
-            }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
             }
         });
     }
 
-    private void bindOrientSpinner() {
-        spinOrient.setAdapter(simpleAdapter(new String[]{
-                getString(R.string.settings_orient_system),
-                getString(R.string.settings_orient_landscape),
-                getString(R.string.settings_orient_portrait),
-        }));
+    private void bindOrientCycle() {
         String stored = Store.prefs(this).getString(Store.KEY_ORIENTATION,
                 Themes.ORIENT_LANDSCAPE);
-        spinOrient.setSelection(Themes.ORIENT_SYSTEM.equals(stored) ? 0
+        spinOrient.setIndex(Themes.ORIENT_SYSTEM.equals(stored) ? 0
                 : Themes.ORIENT_PORTRAIT.equals(stored) ? 2 : 1);
-        spinOrient.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+        spinOrient.setCycleListener(new CyclePill.CycleListener() {
             @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+            public void onCycle(CyclePill pill) {
+                int position = pill.getSelectedIndex();
                 Store.prefs(SettingsActivity.this).edit()
                         .putString(Store.KEY_ORIENTATION, position == 0
                                 ? Themes.ORIENT_SYSTEM
@@ -260,18 +237,7 @@ public final class SettingsActivity extends Activity {
                         .apply();
                 Themes.applyOrientation(SettingsActivity.this);
             }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-            }
         });
-    }
-
-    private ArrayAdapter<String> simpleAdapter(String[] items) {
-        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this,
-                android.R.layout.simple_spinner_item, items);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        return adapter;
     }
 
     // ---- actions ----------------------------------------------------------------
@@ -285,7 +251,7 @@ public final class SettingsActivity extends Activity {
         try {
             String token = tokenField != null ? tokenField : Store.loadToken(this);
             if (token == null) {
-                textStatus.setText(R.string.err_no_token);
+                settingsView.setStatusText(getString(R.string.err_no_token));
                 return;
             }
             if (tokenField != null) {
@@ -306,12 +272,12 @@ public final class SettingsActivity extends Activity {
                 return;
             }
             Store.setPollSeconds(this, poll);
-            textStatus.setText(R.string.settings_saved);
+            settingsView.setStatusText(getString(R.string.settings_saved));
             refreshTokenStatus();
         } catch (QrPayload.QrPayloadException e) {
-            textStatus.setText(getString(R.string.settings_invalid, e.getMessage()));
+            settingsView.setStatusText(getString(R.string.settings_invalid, e.getMessage()));
         } catch (TokenStore.TokenStoreException e) {
-            textStatus.setText(R.string.settings_storage_failed);
+            settingsView.setStatusText(getString(R.string.settings_storage_failed));
         }
     }
 
@@ -322,7 +288,7 @@ public final class SettingsActivity extends Activity {
      * fallback for devices without a camera and for recovery.
      */
     private void addProfileManually() {
-        QrPayload.Kind kind = spinKind.getSelectedItemPosition() == 1
+        QrPayload.Kind kind = spinKind.getSelectedIndex() == 1
                 ? QrPayload.Kind.RELAY : QrPayload.Kind.DIRECT;
         try {
             QrPayload payload = QrPayload.manual(kind,
@@ -331,12 +297,12 @@ public final class SettingsActivity extends Activity {
                     trimToNull(editProfileHeader.getText().toString()));
             Store.saveProfile(this, payload);
             editProfileToken.setText("");
-            textStatus.setText(R.string.settings_profile_added);
+            settingsView.setStatusText(getString(R.string.settings_profile_added));
             refreshTokenStatus();
         } catch (QrPayload.QrPayloadException e) {
-            textStatus.setText(getString(R.string.settings_invalid, e.getMessage()));
+            settingsView.setStatusText(getString(R.string.settings_invalid, e.getMessage()));
         } catch (TokenStore.TokenStoreException e) {
-            textStatus.setText(R.string.settings_storage_failed);
+            settingsView.setStatusText(getString(R.string.settings_storage_failed));
         }
     }
 
@@ -348,7 +314,7 @@ public final class SettingsActivity extends Activity {
         try {
             startActivityForResult(intent, REQ_IMPORT_CA);
         } catch (android.content.ActivityNotFoundException e) {
-            textStatus.setText(R.string.settings_no_picker);
+            settingsView.setStatusText(getString(R.string.settings_no_picker));
         }
     }
 
@@ -360,7 +326,7 @@ public final class SettingsActivity extends Activity {
             readCaUri(data.getData());
         } else if (requestCode == REQ_SCAN_QR && resultCode == RESULT_OK) {
             refreshTokenStatus();
-            textStatus.setText(R.string.settings_saved);
+            settingsView.setStatusText(getString(R.string.settings_saved));
         }
     }
 
@@ -369,7 +335,7 @@ public final class SettingsActivity extends Activity {
         try {
             in = getContentResolver().openInputStream(uri);
             if (in == null) {
-                textStatus.setText(R.string.settings_ca_invalid_0);
+                settingsView.setStatusText(getString(R.string.settings_ca_invalid_0));
                 return;
             }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -387,9 +353,9 @@ public final class SettingsActivity extends Activity {
             cert.checkValidity();
             Store.saveCaPem(this, pem);
             refreshCaStatus();
-            textStatus.setText(R.string.settings_ca_saved);
+            settingsView.setStatusText(getString(R.string.settings_ca_saved));
         } catch (Exception e) {
-            textStatus.setText(getString(R.string.settings_ca_invalid, e.getMessage()));
+            settingsView.setStatusText(getString(R.string.settings_ca_invalid, e.getMessage()));
         } finally {
             if (in != null) {
                 try {
@@ -402,13 +368,15 @@ public final class SettingsActivity extends Activity {
     }
 
     private void refreshCaStatus() {
-        textCaStatus.setText(Store.loadCaPem(this) == null
-                ? R.string.settings_ca_status_none : R.string.settings_ca_status_set);
+        settingsView.setCaStatusText(Store.loadCaPem(this) == null
+                ? getString(R.string.settings_ca_status_none)
+                : getString(R.string.settings_ca_status_set));
     }
 
     private void refreshTokenStatus() {
-        textStatus.setText(Store.hasToken(this)
-                ? R.string.settings_token_stored : R.string.settings_token_missing);
+        settingsView.setStatusText(Store.hasToken(this)
+                ? getString(R.string.settings_token_stored)
+                : getString(R.string.settings_token_missing));
     }
 
     /** The poll-period field; -1 when invalid (a toast says why). */

@@ -1,5 +1,7 @@
 package org.rigweb.kiosk.ui;
 
+import org.rigweb.android.common.HeatRamp;
+
 /**
  * Two immutable palettes for the kiosk UI (REQUIREMENTS 1.4, ARCHITECTURE
  * «Визуальный дизайн и темы»). Every color on screen comes from the active
@@ -14,9 +16,10 @@ package org.rigweb.kiosk.ui;
  * FILL softs) follows styles.css exactly; surfaces and inks match in both
  * sources.
  *
- * The heat / temperature ramps are precomputed here as 12-step lookup tables
- * (heat.ts DARK_STOPS / LIGHT_STOPS) so the canvas can color a line segment
- * without allocating a gradient per rebuild.
+ * The heat / temperature ramps are precomputed with the shared 12-step LUT
+ * builder of common (org.rigweb.android.common.HeatRamp — R2 phase 1.4:
+ * the ramp mechanics live in common, the theme OBJECTS stay per-app) so the
+ * canvas can color a line segment without allocating a gradient per rebuild.
  *
  * Dark is the default (kiosk wall display). The visual language: dark bg,
  * raised panels, thin borders, soft-tinted state pills, no shadows (HW-canvas
@@ -25,7 +28,7 @@ package org.rigweb.kiosk.ui;
 public final class Theme {
 
     /** Buckets of the precomputed heat / temperature ramps. */
-    public static final int LUT_STEPS = 12;
+    public static final int LUT_STEPS = HeatRamp.LUT_STEPS;
 
     // ------------------------------------------------------------- surfaces
 
@@ -193,10 +196,10 @@ public final class Theme {
             0xFF7C8698,
             0xFFE5C07B, 0xFFE06C75,
             0xFF0D131F, 0xFF1F2735, 0xFF98A2B3,
-            rampLut(new float[]{0f, 55f, 100f},
-                    new int[]{0x4ADE80, 0xFBBF24, 0xF87171}, 0f, 100f),
-            rampLut(new float[]{40f, 60f, 80f},
-                    new int[]{0x4ADE80, 0xFBBF24, 0xEF4444}, 40f, 80f),
+            HeatRamp.buildLut(HeatRamp.LOAD_STOPS, HeatRamp.LOAD_RGB_DARK,
+                    0f, 100f),
+            HeatRamp.buildLut(HeatRamp.TEMP_STOPS, HeatRamp.TEMP_RGB_DARK,
+                    HeatRamp.TEMP_LO, HeatRamp.TEMP_HI),
             0x38);
 
     /**
@@ -214,10 +217,10 @@ public final class Theme {
             0xFF6B7280,
             0xFFB45309, 0xFFDC2626,
             0xFFF7F9FB, 0xFFD8E0E8, 0xFF5B6472,
-            rampLut(new float[]{0f, 55f, 100f},
-                    new int[]{0x15803D, 0xB45309, 0xB91C1C}, 0f, 100f),
-            rampLut(new float[]{40f, 60f, 80f},
-                    new int[]{0x15803D, 0xB45309, 0xB91C1C}, 40f, 80f),
+            HeatRamp.buildLut(HeatRamp.LOAD_STOPS, HeatRamp.LOAD_RGB_LIGHT,
+                    0f, 100f),
+            HeatRamp.buildLut(HeatRamp.TEMP_STOPS, HeatRamp.TEMP_RGB_LIGHT,
+                    HeatRamp.TEMP_LO, HeatRamp.TEMP_HI),
             0x1A);
 
     private static final Theme DEFAULT = DARK;
@@ -232,48 +235,16 @@ public final class Theme {
     // heat.ts: the load ramp runs 0 % green -> 55 % amber -> 100 % red and
     // the light theme swaps in deeper stops of the same hue family; the
     // temperature ramp is calibrated between 40 and 80 °C. Both are
-    // quantized here into LUT_STEPS opaque colors so a canvas segment can
+    // quantized into LUT_STEPS opaque colors so a canvas segment can
     // pick its color with a single array index (no per-segment allocation).
-
-    private static int[] rampLut(float[] stops, int[] rgb, float lo, float hi) {
-        int[] out = new int[LUT_STEPS];
-        for (int i = 0; i < LUT_STEPS; i++) {
-            float v = lo + (hi - lo) * i / (LUT_STEPS - 1f);
-            out[i] = 0xFF000000 | rampColor(stops, rgb, v);
-        }
-        return out;
-    }
-
-    /** Linear interpolation across the stop list at {@code v} (clamped). */
-    private static int rampColor(float[] stops, int[] rgb, float v) {
-        if (v <= stops[0]) {
-            return rgb[0] & 0xFFFFFF;
-        }
-        int last = stops.length - 1;
-        if (v >= stops[last]) {
-            return rgb[last] & 0xFFFFFF;
-        }
-        int i = 0;
-        for (; i < last; i++) {
-            if (v <= stops[i + 1]) {
-                break;
-            }
-        }
-        float t = (v - stops[i]) / (stops[i + 1] - stops[i]);
-        int a = rgb[i];
-        int b = rgb[i + 1];
-        int r = (int) Math.round(((a >> 16) & 0xFF) + (((b >> 16) & 0xFF) - ((a >> 16) & 0xFF)) * t);
-        int g = (int) Math.round(((a >> 8) & 0xFF) + (((b >> 8) & 0xFF) - ((a >> 8) & 0xFF)) * t);
-        int bl = (int) Math.round((a & 0xFF) + ((b & 0xFF) - (a & 0xFF)) * t);
-        return (r << 16) | (g << 8) | bl;
-    }
+    // The builder and the stops live in common's HeatRamp (R2 phase 1.4);
+    // the theme keeps its own LUT fields and bucket accessors.
 
     /**
      * Bucket index of a load percent for the heat LUT (clamped to the ramp).
      */
     public static int heatBucket(float pct) {
-        int b = (int) (pct / 100f * LUT_STEPS);
-        return b < 0 ? 0 : (b >= LUT_STEPS ? LUT_STEPS - 1 : b);
+        return HeatRamp.heatBucket(pct);
     }
 
     /**
@@ -281,8 +252,6 @@ public final class Theme {
      * 40..80 °C; a cold or scorching reading pins to an end stop).
      */
     public static int tempBucket(double c) {
-        float v = (float) (c < 40 ? 40 : (c > 80 ? 80 : c));
-        int b = (int) ((v - 40f) / 40f * (LUT_STEPS - 1) + 0.5f);
-        return b < 0 ? 0 : (b >= LUT_STEPS ? LUT_STEPS - 1 : b);
+        return HeatRamp.tempBucket(c);
     }
 }

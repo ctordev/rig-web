@@ -24,12 +24,10 @@ public final class Draw {
 
     /** Stand-in for a missing sensor reading (NaN / null). The ui-layer
      *  twin of StatsMath.DASH (the net layer stays android-free for the
-     *  JVM tests, hence the duplication): change one, change the other. */
-    public static final String DASH = "\u2014";
-
-    private static final long[] POW10 = {
-            1L, 10L, 100L, 1000L, 10000L, 100000L, 1000000L,
-    };
+     *  JVM tests, hence the duplication): change one, change the other.
+     *  The canonical value lives in {@link Formatters#DASH} (R2 phase
+     *  1.5: one formatter engine in common). */
+    public static final String DASH = Formatters.DASH;
 
     /**
      * API-19-safe rounded rect: the 7-float Canvas.drawRoundRect overload
@@ -541,6 +539,9 @@ public final class Draw {
     // ----------------------------------------------------------- formatting
     // All formatters append into a caller-owned StringBuilder: no String is
     // created per frame. NaN/Infinity formats as DASH (never as zero).
+    // The canonical implementations live in Formatters (R2 phase 1.5 —
+    // one engine in common, pure JVM and unit-testable); the Draw facade
+    // keeps the historical names the kiosk call sites use.
 
     /** Fixed-decimal formatting; NaN/Inf -> DASH. The ui-layer twin of
      *  StatsMath.fixed — the two live in different layers on purpose
@@ -548,79 +549,20 @@ public final class Draw {
      *  on the boundary cases (-0, absurd magnitudes): change the
      *  rounding here only after checking StatsMath.fixed there. */
     public static void fmtFixed(StringBuilder sb, double v, int decimals) {
-        if (Double.isNaN(v) || Double.isInfinite(v)) {
-            sb.append(DASH);
-            return;
-        }
-        if (decimals <= 0) {
-            // round half-away-from-zero like the fractional path, never
-            // truncate (99.9 must not render as "99")
-            boolean neg = v < 0;
-            if (neg) {
-                sb.append('-');
-            }
-            sb.append(Math.round(Math.abs(v)));
-            return;
-        }
-        if (decimals > POW10.length - 1) {
-            decimals = POW10.length - 1;
-        }
-        long scale = POW10[decimals];
-        boolean neg = v < 0;
-        long scaled = Math.round(Math.abs(v) * scale);
-        if (neg) {
-            sb.append('-');
-        }
-        sb.append(scaled / scale);
-        sb.append('.');
-        long fr = scaled % scale;
-        // the fraction prints with exactly `decimals` digits: leading zeros
-        // up to the digit count of fr (append(fr) always yields at least
-        // one digit, 0 included), then fr itself
-        long digits = 1;
-        for (long d = fr; d >= 10; d /= 10) {
-            digits++;
-        }
-        for (long i = decimals - digits; i > 0; i--) {
-            sb.append('0');
-        }
-        sb.append(fr);
+        Formatters.fixed(sb, v, decimals);
     }
 
     /** Two-digit zero padding (minutes/seconds inside durations). */
     public static void pad2(StringBuilder sb, long v) {
-        if (v < 10L) {
-            sb.append('0');
-        }
-        sb.append(v);
+        Formatters.pad2(sb, v);
     }
 
     /**
-     * Duration in seconds: "5.2s" below 10 s, "42s", "3m 05s", "1h 04m".
+     * Duration in seconds: "5.2s" below 10 s, "42s", "3m25s", "1h02m".
      * NaN/negative -> DASH.
      */
     public static void fmtDur(StringBuilder sb, double sec) {
-        if (Double.isNaN(sec) || sec < 0) {
-            sb.append(DASH);
-            return;
-        }
-        if (sec < 10) {
-            fmtFixed(sb, sec, 1);
-            sb.append('s');
-            return;
-        }
-        long s = (long) sec;
-        if (sec < 60) {
-            sb.append(s).append('s');
-        } else if (sec < 3600) {
-            sb.append(s / 60).append('m');
-            pad2(sb, s % 60);
-            sb.append('s');
-        } else {
-            sb.append(s / 3600).append('h');
-            pad2(sb, (s % 3600) / 60);
-            sb.append('m');
-        }
+        Formatters.dur(sb, sec);
     }
 
     /**
@@ -630,22 +572,7 @@ public final class Draw {
      * exact), ≥1 K as K, otherwise the bare number.
      */
     public static void fmtContext(StringBuilder sb, double ctx) {
-        if (!(ctx > 0)) {
-            sb.append(DASH);
-            return;
-        }
-        if (ctx >= 1048576) {
-            boolean exact = ctx % 1048576 == 0;
-            fmtFixed(sb, ctx / 1048576, exact ? 0 : 1);
-            sb.append('M');
-            return;
-        }
-        if (ctx >= 1024) {
-            sb.append(Math.round(ctx / 1024));
-            sb.append('K');
-            return;
-        }
-        sb.append((long) ctx);
+        Formatters.context(sb, ctx);
     }
 
     /**
@@ -654,34 +581,6 @@ public final class Draw {
      * formats as DASH. Appends into the caller's StringBuilder.
      */
     public static void fmtCount(StringBuilder sb, double v) {
-        if (Double.isNaN(v) || Double.isInfinite(v)) {
-            sb.append(DASH);
-            return;
-        }
-        long n = Math.round(v);
-        if (n < 0) {
-            sb.append('-');
-            n = -n;
-        }
-        // digit count, then left-to-right digits with a space after every
-        // group of three («1 234 567»)
-        int digits = 1;
-        long t = n / 10L;
-        while (t > 0) {
-            digits++;
-            t /= 10L;
-        }
-        long div = 1;
-        for (int i = 1; i < digits; i++) {
-            div *= 10L;
-        }
-        for (int i = 0; i < digits; i++) {
-            sb.append((char) ('0' + (int) (n / div % 10L)));
-            div /= 10L;
-            // separator after this digit when three more digit groups follow
-            if (div > 0 && (digits - 1 - i) % 3 == 0) {
-                sb.append(' ');
-            }
-        }
+        Formatters.count(sb, v);
     }
 }

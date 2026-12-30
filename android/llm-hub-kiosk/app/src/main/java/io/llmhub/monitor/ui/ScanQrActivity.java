@@ -23,8 +23,7 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
-import android.widget.Button;
-import android.widget.TextView;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import java.nio.ByteBuffer;
@@ -54,14 +53,20 @@ import io.llmhub.monitor.tools.QrDecoder;
  * SDK-guarded in this class. On older devices, on a missing camera or on
  * a denied permission the screen says so and offers the manual-entry
  * form of the settings screen, the documented fallback (§13.3, §13.10).</p>
+ *
+ * <p>R2 phase 2 (Q35/Q39): the control plate is a drawn overlay
+ * ({@link ScanOverlayView}, the rig-web kiosk ScanActivity pattern);
+ * the widget layout is gone (res/layout/ deleted with the port). The
+ * Camera2 preview stays a SurfaceView — camera output is not UI canvas
+ * content (§2.3 of the batch brief; the dependency-free decoder of
+ * §13.2 is untouched).</p>
  */
 public final class ScanQrActivity extends Activity implements SurfaceHolder.Callback {
 
     private static final int REQ_CAMERA_PERMISSION = 31;
 
-    private SurfaceView preview;
     private SurfaceHolder holder;
-    private TextView hintText;
+    private ScanOverlayView overlay;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private HandlerThread decodeThread;
@@ -82,22 +87,34 @@ public final class ScanQrActivity extends Activity implements SurfaceHolder.Call
     protected void onCreate(Bundle savedInstanceState) {
         Themes.apply(this);
         super.onCreate(savedInstanceState);
-        setContentView(R.layout.activity_scan_qr);
-        Fonts.apply(findViewById(android.R.id.content));
-        preview = findViewById(R.id.preview);
-        hintText = findViewById(R.id.text_hint);
+
+        // The camera preview fills the screen; the drawn control plate
+        // (hint + manual-entry / close pills) rides on top — the
+        // rig-web kiosk ScanActivity pattern (R2 phase 2).
+        FrameLayout root = new FrameLayout(this);
+        root.setFitsSystemWindows(true);
+        root.setBackgroundColor(Themes.color(this, Themes.isLight(this)
+                ? R.color.llmhub_window_light : R.color.llmhub_window_dark));
+        SurfaceView preview = new SurfaceView(this);
+        root.addView(preview, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        overlay = new ScanOverlayView(this, new Palette(this));
+        root.addView(overlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        Fonts.apply(root);
         holder = preview.getHolder();
         holder.addCallback(this);
-        Button btnManual = findViewById(R.id.btn_manual);
-        btnManual.setOnClickListener(new View.OnClickListener() {
+        overlay.manualPill().setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startActivity(new Intent(ScanQrActivity.this,
                         SettingsActivity.class));
             }
         });
-        Button btnClose = findViewById(R.id.btn_close);
-        btnClose.setOnClickListener(new View.OnClickListener() {
+        overlay.closePill().setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finish();
@@ -110,7 +127,7 @@ public final class ScanQrActivity extends Activity implements SurfaceHolder.Call
         super.onResume();
         if (Build.VERSION.SDK_INT < 21) {
             // Camera2 is API 21+: the manual entry is the fallback (§13.10).
-            hintText.setText(R.string.qr_camera_unsupported);
+            overlay.setHint(getString(R.string.qr_camera_unsupported));
             return;
         }
         if (!hasCameraPermission()) {
@@ -119,7 +136,7 @@ public final class ScanQrActivity extends Activity implements SurfaceHolder.Call
                         new String[]{Manifest.permission.CAMERA},
                         REQ_CAMERA_PERMISSION);
             }
-            hintText.setText(R.string.qr_permission_denied);
+            overlay.setHint(getString(R.string.qr_permission_denied));
             return;
         }
         running = true;
@@ -159,7 +176,7 @@ public final class ScanQrActivity extends Activity implements SurfaceHolder.Call
             openCameraIfPossible();
         } else {
             // The manual entry stays available (§13.3, §13.10).
-            hintText.setText(R.string.qr_permission_denied);
+            overlay.setHint(getString(R.string.qr_permission_denied));
         }
     }
 
@@ -221,7 +238,7 @@ public final class ScanQrActivity extends Activity implements SurfaceHolder.Call
         main.post(new Runnable() {
             @Override
             public void run() {
-                hintText.setText(R.string.qr_scanning);
+                overlay.setHint(getString(R.string.qr_scanning));
             }
         });
     }
@@ -230,7 +247,7 @@ public final class ScanQrActivity extends Activity implements SurfaceHolder.Call
         main.post(new Runnable() {
             @Override
             public void run() {
-                hintText.setText(messageRes);
+                overlay.setHint(getString(messageRes));
             }
         });
     }

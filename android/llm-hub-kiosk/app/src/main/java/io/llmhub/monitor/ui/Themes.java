@@ -2,6 +2,8 @@ package io.llmhub.monitor.ui;
 
 import io.llmhub.monitor.R;
 
+import org.rigweb.android.common.Draw;
+
 import android.app.Activity;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
@@ -82,16 +84,6 @@ public final class Themes {
     /** True when the light theme is the active one. */
     public static boolean isLight(Context context) {
         return themeIndex(context) == LIGHT;
-    }
-
-    /**
-     * The card background drawable for the active theme: the panel
-     * surface + the themed 1px border (the kiosk card language — no
-     * shadow; the two drawables differ only in their color tokens).
-     */
-    public static int cardBg(Context context) {
-        return isLight(context)
-                ? R.drawable.card_bg_light : R.drawable.card_bg_dark;
     }
 
     /**
@@ -177,8 +169,13 @@ public final class Themes {
         return color(context, R.color.llmhub_status_misconfigured);
     }
 
-    /** The color with the given alpha byte applied. */
+    /**
+     * The color with the given alpha byte applied. Delegates to the
+     * shared engine (org.rigweb.android.common.Draw.withAlpha — R2
+     * phase 1.4: the alpha mechanics live in common, one implementation
+     * for both kiosks).
+     */
     public static int withAlpha(int color, int alpha) {
-        return (color & 0x00FFFFFF) | (alpha << 24);
+        return Draw.withAlpha(color, alpha);
     }
 }

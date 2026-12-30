@@ -7,10 +7,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.view.View;
-import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.TextView;
+import android.widget.ScrollView;
 
 import java.io.InputStream;
 import java.util.HashMap;
@@ -50,9 +48,11 @@ import org.rigweb.android.common.ChartEngine;
  * Android equivalent of the web rendering rule).</p>
  *
  * <p>The settings entry is hidden by a gesture (§13.3): a long press on
- * the dashboard title opens {@link SettingsActivity}.</p>
+ * the dashboard title opens {@link SettingsActivity} (the gesture lives
+ * in {@link DashboardView}, the canvas screen of this activity).</p>
  */
-public final class DashboardActivity extends Activity {
+public final class DashboardActivity extends Activity
+        implements DashboardView.Listener {
 
     /** The switchable chart windows (§13.4), seconds. */
     private static final int[] WINDOW_OPTIONS = {60, 300, 900, 3600};
@@ -84,13 +84,7 @@ public final class DashboardActivity extends Activity {
     private String activeModelKey = "";
     private int[] palette = new int[0];
 
-    private TextView textStatus;
-    private LinearLayout containerGateways;
-    private LinearLayout containerModels;
-    private LinearLayout containerRoutes;
-    private LinearLayout containerCharts;
-    private LinearLayout containerSwitches;
-    private Button[] windowButtons;
+    private DashboardView dashboard;
     private int selectedWindow;
 
     @Override
@@ -102,70 +96,26 @@ public final class DashboardActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         Themes.apply(this);
         super.onCreate(savedInstanceState);
-        setContentView(R.layout.activity_dashboard);
-        Fonts.apply(findViewById(android.R.id.content));
 
         palette = Themes.seriesPalette(this);
 
-        textStatus = findViewById(R.id.text_status);
-        containerGateways = findViewById(R.id.container_gateways);
-        containerModels = findViewById(R.id.container_models);
-        containerRoutes = findViewById(R.id.container_routes);
-        containerCharts = findViewById(R.id.container_charts);
-        containerSwitches = findViewById(R.id.container_switches);
-
-        TextView title = findViewById(R.id.text_title);
-        // The hidden settings entry (§13.3): long press on the title.
-        title.setOnLongClickListener(new View.OnLongClickListener() {
-            @Override
-            public boolean onLongClick(View v) {
-                startActivity(new Intent(DashboardActivity.this,
-                        SettingsActivity.class));
-                return true;
-            }
-        });
-        findViewById(R.id.btn_stats).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                startActivity(new Intent(DashboardActivity.this,
-                        StatisticsActivity.class));
-            }
-        });
-        findViewById(R.id.btn_switches).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                startActivity(new Intent(DashboardActivity.this,
-                        SwitchHistoryActivity.class));
-            }
-        });
-        findViewById(R.id.btn_models).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                startActivity(new Intent(DashboardActivity.this,
-                        ModelListActivity.class));
-            }
-        });
-        findViewById(R.id.btn_all_switches).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                startActivity(new Intent(DashboardActivity.this,
-                        SwitchHistoryActivity.class));
-            }
-        });
-
-        windowButtons = new Button[]{
-                findViewById(R.id.btn_win_60), findViewById(R.id.btn_win_300),
-                findViewById(R.id.btn_win_900), findViewById(R.id.btn_win_3600),
-        };
-        for (int i = 0; i < windowButtons.length; i++) {
-            final int index = i;
-            windowButtons[i].setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    selectWindow(index);
-                }
-            });
-        }
+        // The canvas screen (R2 phase 2): one custom-canvas view in a
+        // ScrollView — the widget layout is gone (res/layout/ deleted).
+        dashboard = new DashboardView(this, new Palette(this));
+        dashboard.setListener(this);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(dashboard, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT,
+                ScrollView.LayoutParams.WRAP_CONTENT));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setFitsSystemWindows(true);
+        root.setBackgroundColor(Themes.color(this, Themes.isLight(this)
+                ? R.color.llmhub_window_light : R.color.llmhub_window_dark));
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0f));
+        setContentView(root);
+        Fonts.apply(root);
 
         // The shared gateway chart: one tok/s series per gateway (§13.4).
         gatewayEngine = new ChartEngine();
@@ -173,11 +123,43 @@ public final class DashboardActivity extends Activity {
         gatewayChart.setEngine(gatewayEngine);
         gatewayChart.setTitle(getString(R.string.chart_gateway_title));
         gatewayChart.setEmptyText(getString(R.string.empty_no_data));
-        containerCharts.addView(chartCard(gatewayChart));
+        dashboard.addChart(gatewayChart);
 
         selectedWindow = windowIndexOf(
                 SettingsActivity.Store.chartWindowSeconds(this));
         applyWindow(WINDOW_OPTIONS[selectedWindow]);
+    }
+
+    // ---- the canvas screen's callbacks ----------------------------------------------
+
+    @Override
+    public void onStats() {
+        startActivity(new Intent(this, StatisticsActivity.class));
+    }
+
+    @Override
+    public void onSwitches() {
+        startActivity(new Intent(this, SwitchHistoryActivity.class));
+    }
+
+    @Override
+    public void onModels() {
+        startActivity(new Intent(this, ModelListActivity.class));
+    }
+
+    @Override
+    public void onAllSwitches() {
+        startActivity(new Intent(this, SwitchHistoryActivity.class));
+    }
+
+    @Override
+    public void onTitleLongPress() {
+        startActivity(new Intent(this, SettingsActivity.class));
+    }
+
+    @Override
+    public void onWindow(int index) {
+        selectWindow(index);
     }
 
     @Override
@@ -206,7 +188,7 @@ public final class DashboardActivity extends Activity {
             client = null;
         }
         if (client == null) {
-            textStatus.setText(R.string.err_no_token);
+            dashboard.setStatusText(getString(R.string.err_no_token));
             return;
         }
         profiles = new Profiles();
@@ -395,7 +377,7 @@ public final class DashboardActivity extends Activity {
 
     private void updateStatusLine() {
         if (!feedRunning || client == null) {
-            textStatus.setText(R.string.err_no_token);
+            dashboard.setStatusText(getString(R.string.err_no_token));
             return;
         }
         StringBuilder sb = new StringBuilder();
@@ -409,7 +391,7 @@ public final class DashboardActivity extends Activity {
         if (lastError != null) {
             sb.append(" · ").append(getString(R.string.transport_error, lastError));
         }
-        textStatus.setText(sb.toString());
+        dashboard.setStatusText(sb.toString());
     }
 
     private String modeLabel(Profiles.Mode mode) {
@@ -530,137 +512,91 @@ public final class DashboardActivity extends Activity {
     }
 
     private void renderGateways(SnapshotParser.Gateway[] gateways) {
-        containerGateways.removeAllViews();
         if (gateways == null || gateways.length == 0) {
-            containerGateways.addView(emptyLabel(R.string.empty_no_gateways));
+            dashboard.setGatewayRows(new DashboardView.GatewayRow[0]);
             return;
         }
-        for (SnapshotParser.Gateway gw : gateways) {
-            containerGateways.addView(gatewayCard(gw));
+        DashboardView.GatewayRow[] rows =
+                new DashboardView.GatewayRow[gateways.length];
+        for (int i = 0; i < gateways.length; i++) {
+            SnapshotParser.Gateway gw = gateways[i];
+            DashboardView.GatewayRow row = new DashboardView.GatewayRow();
+            row.name = gw.name == null ? gw.id : gw.name;
+            row.status = statusLabel(gw.status);
+            row.statusColor = Themes.statusColor(this, gw.status);
+            row.stats = getString(R.string.gw_stats_line,
+                    Format.count(gw.inflight), Format.rate(gw.tokS),
+                    Format.ms(gw.ttftMs));
+            row.paid = gw.paid;
+            row.external = gw.external;
+            rows[i] = row;
         }
-    }
-
-    private View gatewayCard(final SnapshotParser.Gateway gw) {
-        LinearLayout card = cardLayout();
-        int pad = getResources().getDimensionPixelSize(R.dimen.card_padding);
-        card.setPadding(pad, pad, pad, pad);
-
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        TextView name = new TextView(this);
-        name.setText(gw.name == null ? gw.id : gw.name);
-        name.setTextSize(15.0f);
-        name.setTypeface(Fonts.bold());
-        name.setLayoutParams(new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
-        head.addView(name);
-        if (gw.paid) {
-            head.addView(badge(R.string.badge_paid, true));
-        }
-        if (gw.external) {
-            head.addView(badge(R.string.badge_external, false));
-        }
-        card.addView(head);
-
-        TextView status = new TextView(this);
-        status.setText(statusLabel(gw.status));
-        status.setTextSize(12.0f);
-        status.setTypeface(Fonts.regular());
-        status.setTextColor(Themes.statusColor(this, gw.status));
-        card.addView(status);
-
-        TextView stats = new TextView(this);
-        stats.setText(getString(R.string.gw_stats_line,
-                Format.count(gw.inflight), Format.rate(gw.tokS),
-                Format.ms(gw.ttftMs)));
-        stats.setTextSize(13.0f);
-        stats.setTypeface(Fonts.regular());
-        stats.setTextColor(Themes.themeAttr(this, android.R.attr.textColorSecondary));
-        card.addView(stats);
-        return card;
+        dashboard.setGatewayRows(rows);
     }
 
     private void renderModels(SnapshotParser.Model[] models) {
-        containerModels.removeAllViews();
         if (models == null || models.length == 0) {
-            containerModels.addView(emptyLabel(R.string.empty_no_models));
+            dashboard.setModelRows(new DashboardView.ModelRow[0]);
             return;
         }
-        for (SnapshotParser.Model model : models) {
-            containerModels.addView(modelCard(model));
+        DashboardView.ModelRow[] rows =
+                new DashboardView.ModelRow[models.length];
+        for (int i = 0; i < models.length; i++) {
+            SnapshotParser.Model model = models[i];
+            DashboardView.ModelRow row = new DashboardView.ModelRow();
+            row.id = model.id == null ? Format.N_A : model.id;
+            row.status = getString(R.string.model_status_line,
+                    model.gateway == null ? Format.N_A : model.gateway,
+                    statusLabel(model.status));
+            row.statusColor = Themes.statusColor(this, model.status);
+            row.load = getString(R.string.model_load_line,
+                    String.valueOf(model.inflight),
+                    String.valueOf(model.activeSessions),
+                    Format.rate(model.tokSagg));
+            // Models inactive within the window are dimmed (§12.1).
+            row.active = model.inflight > 0 || model.activeSessions > 0
+                    || model.tokSagg > 0.0;
+            rows[i] = row;
         }
-    }
-
-    private View modelCard(SnapshotParser.Model model) {
-        LinearLayout card = cardLayout();
-        int pad = getResources().getDimensionPixelSize(R.dimen.card_padding);
-        card.setPadding(pad, pad, pad, pad);
-
-        TextView id = new TextView(this);
-        id.setText(model.id == null ? Format.N_A : model.id);
-        id.setTextSize(14.0f);
-        id.setTypeface(Fonts.bold());
-        card.addView(id);
-
-        TextView status = new TextView(this);
-        status.setText(getString(R.string.model_status_line,
-                model.gateway == null ? Format.N_A : model.gateway,
-                statusLabel(model.status)));
-        status.setTextSize(12.0f);
-        status.setTypeface(Fonts.regular());
-        status.setTextColor(Themes.statusColor(this, model.status));
-        card.addView(status);
-
-        TextView load = new TextView(this);
-        load.setText(getString(R.string.model_load_line,
-                String.valueOf(model.inflight),
-                String.valueOf(model.activeSessions),
-                Format.rate(model.tokSagg)));
-        load.setTextSize(12.0f);
-        load.setTypeface(Fonts.regular());
-        load.setTextColor(Themes.themeAttr(this, android.R.attr.textColorSecondary));
-        card.addView(load);
-
-        // Models inactive within the window are dimmed (§12.1).
-        boolean active = model.inflight > 0 || model.activeSessions > 0
-                || model.tokSagg > 0.0;
-        card.setAlpha(active ? 1.0f : 0.5f);
-        return card;
+        dashboard.setModelRows(rows);
     }
 
     private void renderRoutes(SnapshotParser.Route[] routes) {
-        containerRoutes.removeAllViews();
         if (routes == null || routes.length == 0) {
-            containerRoutes.addView(emptyLabel(R.string.empty_none));
+            dashboard.setRouteRows(new String[0]);
             return;
         }
-        for (SnapshotParser.Route route : routes) {
-            containerRoutes.addView(simpleCard(getString(R.string.route_line,
+        String[] rows = new String[routes.length];
+        for (int i = 0; i < routes.length; i++) {
+            SnapshotParser.Route route = routes[i];
+            rows[i] = getString(R.string.route_line,
                     route.alias == null ? "" : route.alias,
                     route.gateway == null ? Format.N_A : route.gateway,
                     route.model == null ? Format.N_A : route.model,
-                    route.reason == null ? "" : route.reason), 13.0f));
+                    route.reason == null ? "" : route.reason);
         }
+        dashboard.setRouteRows(rows);
     }
 
     private void renderSwitches(SnapshotParser.Switch[] switches) {
-        containerSwitches.removeAllViews();
         if (switches == null || switches.length == 0) {
-            containerSwitches.addView(emptyLabel(R.string.empty_no_switches));
+            dashboard.setSwitchRows(new String[0]);
             return;
         }
         int from = Math.max(0, switches.length - RECENT_SWITCHES);
+        String[] rows = new String[switches.length - from];
         for (int i = from; i < switches.length; i++) {
             SnapshotParser.Switch sw = switches[i];
             String fromId = sw.from == null || sw.from.isEmpty()
                     ? getString(R.string.first_switch) : sw.from;
-            containerSwitches.addView(simpleCard(getString(R.string.switch_line,
+            rows[i - from] = getString(R.string.switch_line,
                     sw.ts == null ? "" : sw.ts,
                     sw.alias == null ? "" : sw.alias,
                     getString(R.string.switch_route, fromId,
                             sw.to == null ? Format.N_A : sw.to),
-                    sw.reason == null ? "" : sw.reason), 12.0f));
+                    sw.reason == null ? "" : sw.reason);
         }
+        dashboard.setSwitchRows(rows);
     }
 
     // ---- model charts -------------------------------------------------------------------
@@ -687,7 +623,7 @@ public final class DashboardActivity extends Activity {
         while (it.hasNext()) {
             Map.Entry<String, ModelChart> entry = it.next();
             if (!active.contains(entry.getKey())) {
-                containerCharts.removeView(entry.getValue().card);
+                dashboard.removeChart(entry.getValue().view);
                 it.remove();
             }
         }
@@ -699,7 +635,7 @@ public final class DashboardActivity extends Activity {
                 }
                 ModelChart chart = new ModelChart(model.id);
                 modelCharts.put(model.id, chart);
-                containerCharts.addView(chart.card);
+                dashboard.addChart(chart.view);
                 chart.view.setLiveVisible(feedRunning);
             }
         }
@@ -709,7 +645,6 @@ public final class DashboardActivity extends Activity {
     private final class ModelChart {
         final ChartEngine engine = new ChartEngine();
         final ChartView view;
-        final LinearLayout card;
 
         ModelChart(String modelId) {
             engine.addSeries(palette[1], modelId, false, 0.0, 0);
@@ -720,7 +655,6 @@ public final class DashboardActivity extends Activity {
             view.setEngine(engine);
             view.setEmptyText(getString(R.string.empty_no_data));
             view.setTitle(getString(R.string.chart_model_title, modelId));
-            card = chartCard(view);
         }
     }
 
@@ -748,9 +682,7 @@ public final class DashboardActivity extends Activity {
     }
 
     private void applyWindow(int seconds) {
-        for (int i = 0; i < windowButtons.length; i++) {
-            windowButtons[i].setAlpha(i == selectedWindow ? 1.0f : 0.5f);
-        }
+        dashboard.setSelectedWindow(selectedWindow);
         gatewayEngine.setWindowSeconds(seconds);
         gatewayChart.windowChanged();
         for (ModelChart chart : modelCharts.values()) {
@@ -779,72 +711,6 @@ public final class DashboardActivity extends Activity {
             return getString(R.string.status_down);
         }
         return getString(R.string.status_misconfigured);
-    }
-
-    private LinearLayout cardLayout() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackgroundResource(Themes.cardBg(this));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = getResources().getDimensionPixelSize(R.dimen.card_gap);
-        card.setLayoutParams(lp);
-        return card;
-    }
-
-    private View badge(int textRes, boolean paid) {
-        TextView view = new TextView(this);
-        view.setText(textRes);
-        view.setTextSize(10.0f);
-        view.setTypeface(Fonts.regular());
-        // The chip recipe: tint background drawable + hue ink (per theme).
-        view.setTextColor(Themes.color(this, Themes.badgeInk(this, paid)));
-        view.setBackgroundResource(paid
-                ? R.drawable.badge_paid_bg : R.drawable.badge_external_bg);
-        int padH = getResources().getDimensionPixelSize(R.dimen.badge_padding_h);
-        int padV = getResources().getDimensionPixelSize(R.dimen.badge_padding_v);
-        view.setPadding(padH, padV, padH, padV);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = getResources().getDimensionPixelSize(R.dimen.card_gap);
-        view.setLayoutParams(lp);
-        return view;
-    }
-
-    private TextView emptyLabel(int textRes) {
-        TextView view = new TextView(this);
-        view.setText(textRes);
-        view.setTextSize(13.0f);
-        view.setTypeface(Fonts.regular());
-        view.setTextColor(Themes.themeAttr(this, android.R.attr.textColorSecondary));
-        int pad = getResources().getDimensionPixelSize(R.dimen.card_padding);
-        view.setPadding(pad, pad, pad, pad);
-        return view;
-    }
-
-    private View simpleCard(String text, float textSizeSp) {
-        LinearLayout card = cardLayout();
-        int pad = getResources().getDimensionPixelSize(R.dimen.card_padding);
-        card.setPadding(pad, pad, pad, pad);
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(textSizeSp);
-        view.setTypeface(Fonts.regular());
-        card.addView(view);
-        return card;
-    }
-
-    private LinearLayout chartCard(ChartView chart) {
-        LinearLayout card = cardLayout();
-        int pad = getResources().getDimensionPixelSize(R.dimen.card_padding);
-        card.setPadding(pad, pad, pad, pad);
-        chart.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-        card.addView(chart);
-        return card;
     }
 
     private static ApiClient.ProfileKind kindOf(Profiles.Profile profile) {

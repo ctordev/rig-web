@@ -63,20 +63,24 @@ public final class ChartEngine {
     // analytic three-stop interpolation: the view colors one color per
     // series per rebuild (never per segment), so a quantized LUT would
     // only lose fidelity — interpretation in the batch report.
+    //
+    // The anchors live in common's HeatRamp (R2 phase 1.4 — the
+    // visual-standard §1 stops, one source for both apps); the values
+    // here are the same numbers, opaque ARGB.
 
     /** Green end of the heat ramp, dark theme (idle load). */
-    public static final int HEAT_GREEN = 0xFF4ADE80;
+    public static final int HEAT_GREEN = 0xFF000000 | HeatRamp.LOAD_RGB_DARK[0];
     /** Amber end of the heat ramp, dark theme (~55 % of the reference). */
-    public static final int HEAT_AMBER = 0xFFFBBF24;
+    public static final int HEAT_AMBER = 0xFF000000 | HeatRamp.LOAD_RGB_DARK[1];
     /** Red end of the heat ramp, dark theme (full load / errors). */
-    public static final int HEAT_RED = 0xFFF87171;
+    public static final int HEAT_RED = 0xFF000000 | HeatRamp.LOAD_RGB_DARK[2];
     /** Green end of the heat ramp, light theme. */
-    public static final int HEAT_GREEN_LIGHT = 0xFF15803D;
+    public static final int HEAT_GREEN_LIGHT = 0xFF000000 | HeatRamp.LOAD_RGB_LIGHT[0];
     /** Amber end of the heat ramp, light theme. */
-    public static final int HEAT_AMBER_LIGHT = 0xFFB45309;
+    public static final int HEAT_AMBER_LIGHT = 0xFF000000 | HeatRamp.LOAD_RGB_LIGHT[1];
     /** Red end of the heat ramp, light theme. */
-    public static final int HEAT_RED_LIGHT = 0xFFB91C1C;
-    /** The amber knee position on the 0..1 ramp. */
+    public static final int HEAT_RED_LIGHT = 0xFF000000 | HeatRamp.LOAD_RGB_LIGHT[2];
+    /** The amber knee position on the 0..1 ramp (= HeatRamp.LOAD_STOPS[1] / 100). */
     public static final double HEAT_AMBER_AT = 0.55;
 
     private final ArrayList<SeriesState> series = new ArrayList<SeriesState>();

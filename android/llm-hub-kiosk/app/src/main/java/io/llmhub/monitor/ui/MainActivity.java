@@ -7,7 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
-import android.widget.Button;
+import android.widget.LinearLayout;
 
 /**
  * The launcher activity (plan §17.13 step 1): the entry point of the
@@ -16,6 +16,10 @@ import android.widget.Button;
  * otherwise it shows the provisioning entry — scan the provisioning QR
  * (§11.5) or use the manual-entry form of the settings screen, the
  * permanent fallback for camera-less devices (§13.10).
+ *
+ * <p>R2 phase 2 (Q35/Q39): the entry screen is one custom-canvas view
+ * ({@link MainView}) — the widget layout is gone (res/layout/ deleted
+ * with the port).</p>
  */
 public final class MainActivity extends Activity {
 
@@ -35,18 +39,25 @@ public final class MainActivity extends Activity {
             finish();
             return;
         }
-        setContentView(R.layout.activity_main);
-        Fonts.apply(findViewById(android.R.id.content));
-        Button btnScan = findViewById(R.id.btn_scan_qr);
-        btnScan.setOnClickListener(new View.OnClickListener() {
+        MainView mainView = new MainView(this, new Palette(this));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setFitsSystemWindows(true);
+        root.setBackgroundColor(Themes.color(this, Themes.isLight(this)
+                ? R.color.llmhub_window_light : R.color.llmhub_window_dark));
+        root.addView(mainView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        Fonts.apply(root);
+        mainView.scanPill().setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startActivityForResult(new Intent(MainActivity.this,
                         ScanQrActivity.class), REQ_PROVISION);
             }
         });
-        Button btnManual = findViewById(R.id.btn_manual_entry);
-        btnManual.setOnClickListener(new View.OnClickListener() {
+        mainView.manualPill().setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startActivityForResult(new Intent(MainActivity.this,
