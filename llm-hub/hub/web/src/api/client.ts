@@ -2,9 +2,10 @@
 // carries the X-Hub-UI: 1 CSRF header (the cookie-mutation triple: header +
 // same-site Origin — the browser sends Origin automatically for same-origin
 // fetches) and same-origin credentials. Errors are the B.20 envelope
-// {error, message} as a thrown ApiError with .status/.code. A 401 anywhere
-// routes to the login view (the vanilla behaviour: location.replace to the
-// login page — here through the registered unauthorized handler).
+// {error, message} as a thrown ApiError with .status/.code. An auth-scope
+// failure anywhere (isUnauthorizedError) routes to the login view (the
+// vanilla behaviour: location.replace to the login page — here through the
+// registered unauthorized handler).
 
 import type {
   AliasConfig,
@@ -46,11 +47,24 @@ export class ApiError extends Error {
   }
 }
 
-/** the app's reaction to a 401: the router parks every view on /login.
- *  Installed by App at mount; unset in tests (the 401 just throws). */
+/** the app's reaction to an auth-scope failure: the router parks every view
+ *  on /login. Installed by App at mount; unset in tests (the error just
+ *  throws). */
 let onUnauthorized: (() => void) | null = null;
 export function setUnauthorizedHandler(fn: (() => void) | null) {
   onUnauthorized = fn;
+}
+
+/** the auth-scope failure (the §10.1 envelope): the web session is gone or
+ *  rejected — the hub answers 401 unauthorized ("missing or wrong credential
+ *  for this scope"), and a deployment behind a status-rewriting proxy can
+ *  surface the same envelope as 400. Both mean one thing: park on the login
+ *  view. Any other status (403 forbidden, 503, a 400 "invalid" payload) is
+ *  NOT an auth failure and keeps its own error path. */
+export function isUnauthorizedError(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  if (err.status === 401) return true;
+  return err.status === 400 && err.code === "unauthorized";
 }
 
 interface TimeoutGuard {
@@ -156,9 +170,9 @@ export async function request<T>(
   try {
     return await attempt<T>(path, init, signal, timeoutMs);
   } catch (err) {
-    // the central 401 gate: park the app on the login view, then propagate
-    // (the views already swallow 401 toasts — the navigation is the answer)
-    if (err instanceof ApiError && err.status === 401 && onUnauthorized) onUnauthorized();
+    // the central auth gate: park the app on the login view, then propagate
+    // (the views swallow the auth errors — the navigation is the answer)
+    if (isUnauthorizedError(err) && onUnauthorized) onUnauthorized();
     throw err;
   }
 }

@@ -27,6 +27,7 @@ import {
   getSettings,
   getSessions,
   getToolPolicy,
+  isUnauthorizedError,
   listRoutingTokens,
   putPolicy,
   putPrices,
@@ -63,10 +64,6 @@ import {
 import { QrImage } from "../components/QrImage";
 import { TopBar } from "../components/TopBar";
 import { toast, toastErr } from "../components/Toasts";
-
-function swallow401(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 401;
-}
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -130,7 +127,7 @@ function GatewaysSection() {
         setLoaded(true);
       })
       .catch((err) => {
-        if (!swallow401(err)) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
   }, []);
 
@@ -403,7 +400,7 @@ function AliasesSection() {
         setLoaded(true);
       })
       .catch((err) => {
-        if (!swallow401(err)) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
     // the primary-gateway select of the form: the gateway list (vanilla)
     getGateways()
@@ -618,7 +615,7 @@ function HealthSection() {
         setProbesEnabled(!!s.health?.probes_enabled);
       })
       .catch((err) => {
-        if (!swallow401(err)) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
   }, []);
 
@@ -784,7 +781,7 @@ function PricesSection() {
         setLoaded(true);
       })
       .catch((err) => {
-        if (!swallow401(err)) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
   }, []);
 
@@ -900,7 +897,7 @@ function SessionsSection() {
         setLoaded(true);
       })
       .catch((err) => {
-        if (!swallow401(err)) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
   }, []);
 
@@ -995,7 +992,7 @@ function RoutingSection() {
         setAgents(Object.keys(ar).map((key) => ({ key, val: ar[key] })));
       })
       .catch((err) => {
-        if (!swallow401(err)) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
   }, []);
 
@@ -1006,7 +1003,7 @@ function RoutingSection() {
         setTokensLoaded(true);
       })
       .catch((err) => {
-        if (!swallow401(err)) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
   }, []);
 
@@ -1276,7 +1273,7 @@ function PolicySection() {
         setAllowRows(Object.keys(ac).map((gw) => ({ gw, classes: (ac[gw] || []).join(", ") })));
       })
       .catch((err) => {
-        if (!swallow401(err)) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
   }, []);
 
@@ -1461,7 +1458,7 @@ function ToolPolicySection() {
         setRulesLoaded(true);
       })
       .catch((err) => {
-        if (!swallow401(err)) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
   }, []);
 
@@ -1610,6 +1607,12 @@ function RemoteSection() {
   const [relay, setRelay] = useState<string | null>(null);
   const [relayPayload, setRelayPayload] = useState<QrRelayPayload | null>(null);
   const [qrError, setQrError] = useState<string | null>(null);
+  // GET /api/qr/relay answered 404 not_found: the relay is not configured —
+  // a normal disabled state, NOT an error (the status line above already
+  // reports «ретранслятор: …»): the QR block hides behind a neutral muted
+  // hint instead of a red message (owner request: no red styling for the
+  // disabled-relay state)
+  const [relayMissing, setRelayMissing] = useState(false);
 
   const loadStatus = useCallback(() => {
     getRelayStatus()
@@ -1625,8 +1628,19 @@ function RemoteSection() {
   const loadQr = useCallback(() => {
     setQrError(null);
     getQrRelay()
-      .then((p: QrRelayPayload) => setRelayPayload(p))
-      .catch((err) => setQrError(qrErrorText(err)));
+      .then((p: QrRelayPayload) => {
+        setRelayPayload(p);
+        setRelayMissing(false);
+      })
+      .catch((err) => {
+        if (err instanceof ApiError && err.code === "not_found") {
+          setRelayPayload(null);
+          setRelayMissing(true);
+          return;
+        }
+        setRelayMissing(false);
+        setQrError(qrErrorText(err));
+      });
   }, []);
 
   useEffect(() => {
@@ -1638,14 +1652,18 @@ function RemoteSection() {
     <Section title="Удалённый доступ">
       <div className="status-line">{relay ?? "…"}</div>
       <div className="qr-row">
-        <div className="qr-box">
-          {qrError ? (
-            <p className="error">{qrError}</p>
-          ) : (
-            <QrImage payload={relayPayload} alt="QR-код удалённого доступа" />
-          )}
-          <p className="muted">QR для подключения монитора через ретранслятор.</p>
-        </div>
+        {relayMissing ? (
+          <p className="muted">QR-код недоступен, пока ретранслятор не настроен.</p>
+        ) : (
+          <div className="qr-box">
+            {qrError ? (
+              <p className="error">{qrError}</p>
+            ) : (
+              <QrImage payload={relayPayload} alt="QR-код удалённого доступа" />
+            )}
+            <p className="muted">QR для подключения монитора через ретранслятор.</p>
+          </div>
+        )}
         <div className="rotate-notes">
           <h3>Смена общего токена</h3>
           <ol>

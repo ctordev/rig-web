@@ -1,4 +1,4 @@
-// The app root: the route switch and the global 401 gate. The router is a
+// The app root: the route switch and the global auth gate. The router is a
 // handful of pathname cases — the Go handler serves index.html for every
 // SPA route, so a direct load or a refresh lands here with the right path
 // and the view mounts fresh.
@@ -17,12 +17,16 @@ import { SettingsView } from "./views/SettingsView";
 export default function App() {
   const path = usePath();
 
-  // the global 401 gate (the vanilla api() redirect): any expired or
-  // rejected session parks the app on the login view; the views already
-  // swallow the 401 toast, the navigation is the answer
+  // the global auth gate (the vanilla api() redirect): any lost or rejected
+  // session parks the app on the login view with the ?session=expired banner
+  // (the views swallow the auth-error toasts — the navigation is the answer).
+  // Already parked on /login (e.g. a failed login attempt answering 401
+  // invalid_credentials): stay put — the banner names a LOST session, not a
+  // rejected credential.
   useEffect(() => {
     setUnauthorizedHandler(() => {
-      replace("/login");
+      if (window.location.pathname === "/login") return;
+      replace("/login?session=expired");
     });
     return () => setUnauthorizedHandler(null);
   }, []);

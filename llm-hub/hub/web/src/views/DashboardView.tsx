@@ -5,7 +5,7 @@
 // refetches the snapshot, every (re)open re-seeds the history (B.17).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, getStatus, getHistory } from "../api/client";
+import { getStatus, getHistory, isUnauthorizedError } from "../api/client";
 import type { Point, StatusResponse } from "../api/types";
 import { fmtInt, fmtNum, statusText, sseStateText } from "../format";
 import { appendSample, applyPointToStatus, buildModelSeries, type Sample } from "../logic";
@@ -67,7 +67,7 @@ export function DashboardView() {
         bump();
       })
       .catch((err) => {
-        if (!(err instanceof ApiError) || err.status !== 401) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
   }, [bump, ensureSlot]);
 
@@ -75,7 +75,7 @@ export function DashboardView() {
     getStatus()
       .then(setStatus)
       .catch((err) => {
-        if (!(err instanceof ApiError) || err.status !== 401) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
   }, []);
 

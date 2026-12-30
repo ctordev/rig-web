@@ -1,13 +1,14 @@
 // API client contract tests (plan §10.2, §12.1): the CSRF header and
 // same-origin credentials on every call, the B.20 {error, message} envelope
-// as a thrown ApiError, the central 401 gate and the timeout guard.
+// as a thrown ApiError, the central auth gate (any 401 + the 400
+// unauthorized envelope) and the timeout guard.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { loadTs } from "./helpers.mjs";
 
 const { mod, cleanup } = await loadTs("../src/api/client.ts");
 test.after(cleanup);
-const { request, ApiError, errorText, setUnauthorizedHandler } = mod;
+const { request, ApiError, errorText, setUnauthorizedHandler, isUnauthorizedError } = mod;
 
 let lastCall = null;
 
@@ -119,6 +120,52 @@ test("a 401 invokes the unauthorized handler, then throws", async (t) => {
     return true;
   });
   assert.equal(seen.length, 1);
+});
+
+test("a 400 unauthorized envelope invokes the unauthorized handler too", async (t) => {
+  // a deployment behind a status-rewriting proxy surfaces the §10.1
+  // auth-scope envelope as 400 — the session-lost state must still park
+  // the app on the login view instead of toasting every poll
+  installWindow(t);
+  installFetch(
+    t,
+    async () => mockResponse(400, '{"error":"unauthorized","message":"missing or wrong credential for this scope"}'),
+  );
+  const seen = [];
+  setUnauthorizedHandler(() => seen.push(1));
+  t.after(() => setUnauthorizedHandler(null));
+  await assert.rejects(request("GET", "/api/status"), (err) => {
+    assert.ok(err instanceof ApiError);
+    assert.equal(err.status, 400);
+    assert.equal(err.code, "unauthorized");
+    return true;
+  });
+  assert.equal(seen.length, 1);
+});
+
+test("a 400 with another code does NOT invoke the unauthorized handler", async (t) => {
+  installWindow(t);
+  installFetch(t, async () => mockResponse(400, '{"error":"invalid","message":"плохой id"}'));
+  const seen = [];
+  setUnauthorizedHandler(() => seen.push(1));
+  t.after(() => setUnauthorizedHandler(null));
+  await assert.rejects(request("GET", "/api/status"));
+  assert.equal(seen.length, 0);
+});
+
+test("isUnauthorizedError: any 401 and the 400 unauthorized envelope only", () => {
+  assert.ok(isUnauthorizedError(new ApiError(401, "unauthorized", "нет сессии")));
+  // a failed login itself answers 401 invalid_credentials — still an auth
+  // error for the gate (the App handler stays put when already on /login)
+  assert.ok(isUnauthorizedError(new ApiError(401, "invalid_credentials", "wrong admin token")));
+  assert.ok(isUnauthorizedError(new ApiError(400, "unauthorized", "missing or wrong credential")));
+  assert.ok(!isUnauthorizedError(new ApiError(400, "invalid", "плохой id")));
+  assert.ok(!isUnauthorizedError(new ApiError(403, "forbidden", "credential not allowed")));
+  assert.ok(!isUnauthorizedError(new ApiError(503, "no_admin_token", "нет токена")));
+  assert.ok(!isUnauthorizedError(new ApiError(0, "", "Запрос отменён")));
+  assert.ok(!isUnauthorizedError(new Error("сетевая")));
+  assert.ok(!isUnauthorizedError(null));
+  assert.ok(!isUnauthorizedError("401"));
 });
 
 test("the timeout guard aborts a hung request", async (t) => {

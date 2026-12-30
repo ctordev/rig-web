@@ -4,7 +4,7 @@
 // the toolcall section.
 
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, getStats, getToolcalls } from "../api/client";
+import { getStats, getToolcalls, isUnauthorizedError } from "../api/client";
 import type { StatsResponse, ToolcallsResponse } from "../api/types";
 import { fmtInt, fmtNum } from "../format";
 import { computeStatsSpan } from "../logic";
@@ -36,12 +36,12 @@ export function StatsView() {
     getStats(window_)
       .then(setStats)
       .catch((err) => {
-        if (!(err instanceof ApiError) || err.status !== 401) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
     getToolcalls(window_)
       .then(setTools)
       .catch((err) => {
-        if (!(err instanceof ApiError) || err.status !== 401) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
   }, []);
 

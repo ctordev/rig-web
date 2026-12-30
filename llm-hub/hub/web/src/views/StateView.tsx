@@ -4,7 +4,7 @@
 // /api/status — the vanilla refresh() timer.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, getStatus } from "../api/client";
+import { getStatus, isUnauthorizedError } from "../api/client";
 import type { StatusResponse } from "../api/types";
 import { fmtBytes, fmtInt, fmtNum, fmtTime, statusText, sseStateText } from "../format";
 import { gatewayFlags } from "../logic";
@@ -29,7 +29,7 @@ export function StateView() {
     getStatus()
       .then(setStatus)
       .catch((err) => {
-        if (!(err instanceof ApiError) || err.status !== 401) toastErr(err);
+        if (!isUnauthorizedError(err)) toastErr(err);
       });
   }, []);
 

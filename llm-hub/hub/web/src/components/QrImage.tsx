@@ -20,8 +20,11 @@ import { qrErrorText } from "../logic";
 
 /** the Android decoder's version ceiling (vanilla qr.js MAX v10) */
 const MAX_VERSION = 10;
-/** the image width in px (the vanilla canvas was 256×256) */
-const QR_PX = 256;
+/** the image width in px — the deliberate source size shared with the
+ *  rig-web web app (web/src/components/AccessCard.tsx, QR_PX = 800):
+ *  styles.css caps the DISPLAY size at the container width and the square
+ *  ratio holds while it shrinks, so narrow screens never overflow */
+const QR_PX = 800;
 
 /** the payload as a single pinned byte-mode segment (see the header note) */
 function byteSegment(json: string): QRCodeSegmentInput[] {

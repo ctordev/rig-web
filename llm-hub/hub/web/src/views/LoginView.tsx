@@ -1,6 +1,9 @@
 // The login view (vanilla login.html): the admin token form. Success (204 +
 // the hub_session cookie) routes to the dashboard; a 401 shows the vanilla
 // «Неверный токен администратора», anything else the envelope message.
+// Arriving through the auth gate (?session=expired — a lost session parked
+// the app here) shows the banner above the form explaining the redirect;
+// a successful login clears it with the navigation.
 
 import { useState, type FormEvent } from "react";
 import { ApiError, login } from "../api/client";
@@ -11,6 +14,10 @@ export function LoginView() {
   const [token, setToken] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // the auth gate parked here after a lost session (App installs the handler
+  // with ?session=expired): the banner names the reason once
+  const sessionExpired = new URLSearchParams(window.location.search).get("session") === "expired";
 
   function onSubmit(ev: FormEvent) {
     ev.preventDefault();
@@ -37,6 +44,7 @@ export function LoginView() {
       <main className="login-wrap">
         <form className="card login-card" onSubmit={onSubmit}>
           <h1>Вход</h1>
+          {sessionExpired && <p className="error">Сессия истекла — войдите снова</p>}
           <label htmlFor="admin-token">Токен администратора</label>
           <input
             id="admin-token"

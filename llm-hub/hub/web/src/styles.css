@@ -109,10 +109,40 @@ main section { margin-top: 1.6rem; }
   border-color: var(--violet-border);
 }
 
+/* the status badges (the «работает»/«недоступен» card-head pills) take the
+   solid text-on-tint hues from tokens.css (--ok-text/--warn-solid/--err-text,
+   theme-aware): the raw hue text of the shared recipe reads muddy on its own
+   soft tint — the light theme most of all — and these app rules win over the
+   zero-specificity :where(.badge-*) recipe. The status pills below carry the
+   same hues, so both families match in both themes. */
+.badge-ok { color: var(--ok-text); }
+.badge-warn { color: var(--warn-solid); }
+.badge-err { color: var(--err-text); }
+
+/* light-theme contrast floor: the canonical light text hues read below the
+   WCAG AA 4.5:1 line on their own soft tints (--ok-text 3.8:1, --warn-solid
+   4.3:1 measured), while the dark hues pass. The app stylesheet loads after
+   tokens.css, so these same-selector overrides win for llm-hub without
+   touching the shared web-common tokens (rig-web consumes them too); the
+   family identity stays (deep emerald / dark amber), and tests/
+   contrast.test.mjs pins the six computed ratios in both themes. */
+[data-theme="light"] {
+  --ok-text: #0a6e4d;
+  --warn-solid: #92400e;
+}
+
 /* --- status pills (the SSE state chip) --------------------------------- */
 
+/* the pill geometry mirrors the shared badge recipe (base.css :where(.badge))
+   exactly — the tight line box + the padding shifted down lift the ink to the
+   pill centre, inline-flex centres it — so the chip and the badges read as
+   one family */
 .pill {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
   padding: 4px 12px 6px;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -120,10 +150,12 @@ main section { margin-top: 1.6rem; }
   color: var(--text-dim);
   font-size: 12.5px;
   font-weight: 600;
+  letter-spacing: 0.02em;
   line-height: 1;
+  white-space: nowrap;
 }
-.pill.live { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
-.pill.broken { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
+.pill.live { background: var(--green-soft); color: var(--ok-text); border-color: var(--green-border); }
+.pill.broken { background: var(--red-soft); color: var(--err-text); border-color: var(--red-border); }
 
 .status-line { color: var(--text-dim); margin-bottom: 0.6rem; overflow-wrap: anywhere; }
 
@@ -260,9 +292,21 @@ main summary { cursor: pointer; color: var(--text-dim); margin-bottom: 0.5rem; }
 
 .qr-box img,
 .qr-box canvas { display: block; }
-/* the pre-render placeholder: the finished image is 256×256, the box must
-   not collapse while the data URL is generated */
-.qr-pending { width: 256px; height: 256px; }
+/* the deliberate display size (owner request, matched to the rig-web web
+   app's .access-qr recipe in web/src/styles.css): the source image is
+   QR_PX (800) wide, the display width caps at the container width and the
+   square ratio holds while it shrinks; pixelated keeps the modules crisp */
+.qr-img {
+  width: 800px;
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
+  image-rendering: pixelated;
+}
+/* the pre-render placeholder reserves the same display box as the finished
+   image (800px source, capped at the container width), so the card does not
+   collapse while the data URL is generated */
+.qr-pending { width: 800px; max-width: 100%; height: auto; aspect-ratio: 1 / 1; }
 .qr-box p { color: #333; margin: 0.5rem 0 0; font-size: 0.8rem; max-width: 260px; }
 .qr-box p.error { color: var(--qr-error); }
 
