@@ -38,12 +38,14 @@ trap cleanup EXIT
 
 # ---------------------------------------------------------------- shell syntax
 for f in deploy/deploy.sh scripts/check.sh scripts/deploy-conf.sh \
-         scripts/ensure-venv.sh scripts/gates.sh; do
+         scripts/ensure-venv.sh scripts/gates.sh scripts/relay_e2e.sh \
+         scripts/deps-check.sh; do
   if bash -n "$f"; then ok "bash -n $f"; else bad "bash -n $f"; fi
 done
 if command -v shellcheck >/dev/null 2>&1; then
   if shellcheck -x deploy/deploy.sh scripts/check.sh scripts/deploy-conf.sh \
-     scripts/ensure-venv.sh scripts/gates.sh; then
+     scripts/ensure-venv.sh scripts/gates.sh scripts/relay_e2e.sh \
+     scripts/deps-check.sh; then
     ok "shellcheck"
   else
     bad "shellcheck"

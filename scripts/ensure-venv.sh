@@ -4,21 +4,30 @@
 # rig-web keeps its OWN venv, never Strata's — the Strata checkout is read-only.
 #
 # The rebuild criterion is shared with the rig side (deploy.sh, _sync_venv;
-# the rig block runs over ssh and cannot call this script):
-#   - .venv/.rigweb-python stores two lines — "command=<interpreter command>"
-#     and "python=<version|implementation>"; rebuild when the actual
-#     .venv/bin/python interpreter does not run or its signature differs from
-#     the $PYTHON one, or when a stamp is stale;
-#   - .venv/.rigweb-requirements stores the CONTENT hash of requirements.txt
-#     ("sha256=<sum>", cksum fallback when sha256sum is missing — the same
-#     logic as the rig side); rebuild when the hash differs or the stamp is
-#     missing. A content hash instead of an mtime: a requirements.txt restored
-#     with an old mtime (rsync -a / tar -x / cp -p) must still rebuild.
-# A missing stamp is never "healthy": it is the only record of the install, so
-# it is rebuilt rather than trusted. Dependencies are not installed into the
-# live venv: a requirements.txt change is a staged rebuild too, exactly like
-# the rig side — .venv.new is built, then swapped into place and the old tree
-# is removed only after the new one is complete.
+# the rig block runs over ssh and cannot call this script) — the SAME rebuild
+# triggers, checked in the same order:
+#   - .venv missing → rebuild;
+#   - .venv present: rebuild when the actual .venv/bin/python interpreter does
+#     not run or its signature differs from the $PYTHON one;
+#   - .venv/.rigweb-python (two lines — "command=<interpreter command>" and
+#     "python=<version|implementation>") present but its CONTENT differs from
+#     the current "$PYTHON" + signature → rebuild (changing the interpreter
+#     command rebuilds, exactly like the rig side);
+#   - .venv/.rigweb-requirements (the CONTENT hash of requirements.txt,
+#     "sha256=<sum>", cksum fallback when sha256sum is missing — the same
+#     logic as the rig side) missing or differing → rebuild. A content hash
+#     instead of an mtime: a requirements.txt restored with an old mtime
+#     (rsync -a / tar -x / cp -p) must still rebuild.
+# A missing .rigweb-python stamp is NOT a trigger (the rig side never reads it
+# as one): the interpreter check already covers a venv that does not match
+# $PYTHON, and a venv whose stamps were never written is rebuilt through the
+# requirements stamp. .venv/.rigweb-stamp is likewise NOT a criterion — it is
+# make's "nothing to do" marker (the Makefile venv/dev/test targets): written
+# on every rebuild, and recreated without a rebuild when the venv is healthy
+# and the marker is missing. Dependencies are not installed into the live
+# venv: a requirements.txt change is a staged rebuild too, exactly like the
+# rig side — .venv.new is built, then swapped into place and the old tree is
+# removed only after the new one is complete.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 VENV_DIR=${VENV_DIR:-$HERE/server/.venv}
@@ -27,7 +36,7 @@ PYTHON=${PYTHON:-python3}
 
 PY_BIN="$VENV_DIR/bin/python"
 PY_STAMP="$VENV_DIR/.rigweb-python"
-STAMP="$VENV_DIR/.rigweb-stamp"
+STAMP="$VENV_DIR/.rigweb-stamp"   # make's marker, not a rebuild criterion — see the header
 REQ_STAMP="$VENV_DIR/.rigweb-requirements"
 NEW_DIR="$VENV_DIR.new"
 OLD_DIR="$VENV_DIR.old"
@@ -45,6 +54,12 @@ if [ -z "$want" ]; then
   exit 1
 fi
 
+# The stamp content compared against .venv/.rigweb-python (and written on
+# rebuild): the same two lines as the rig side (_sync_venv) — the interpreter
+# command plus its signature, so changing $PYTHON alone also rebuilds.
+stamp_want="command=$PYTHON
+python=$want"
+
 # Dependency criterion: the CONTENT hash of requirements.txt, the same logic
 # as the rig side (_sync_venv): sha256sum when available, cksum fallback.
 # The parameter expansions pick the hash/length fields without word splitting.
@@ -59,31 +74,35 @@ else
   req_want="cksum=${_req_hash%% *}-${_req_rest%% *}"
 fi
 
-# A broken venv (no binary), a changed interpreter or stale stamps mean a
-# rebuild. A missing stamp is not "healthy": it is the only record of the
-# dependency install, so it is rebuilt rather than trusted.
+# A missing .venv, a broken/changed interpreter, a changed stamp CONTENT or a
+# changed requirements hash mean a rebuild — the same triggers, in the same
+# order, as the rig side (_sync_venv). A missing .rigweb-python stamp is not
+# one of them (the rig side never reads it as one either); a missing
+# .rigweb-requirements stamp IS: it is the only record of the dependency
+# install, so it is rebuilt rather than trusted.
 rebuild=0
-if [ -e "$VENV_DIR" ]; then
-  if [ ! -x "$PY_BIN" ]; then
+if [ ! -e "$VENV_DIR" ]; then
+  rebuild=1
+elif [ ! -x "$PY_BIN" ]; then
+  rebuild=1
+else
+  have=$(_sig_cmd "$PY_BIN" 2>/dev/null || true)
+  if [ -z "$have" ] || [ "$have" != "$want" ]; then
+    echo "== Python changed — recreating $VENV_DIR"
     rebuild=1
-  else
-    have=$(_sig_cmd "$PY_BIN" 2>/dev/null || true)
-    if [ -z "$have" ] || [ "$have" != "$want" ]; then
-      echo "== Python changed — recreating $VENV_DIR"
-      rebuild=1
-    fi
-  fi
-fi
-if [ "$rebuild" = 0 ]; then
-  if [ ! -x "$PY_BIN" ] || [ ! -f "$STAMP" ] || [ ! -f "$PY_STAMP" ] \
-     || [ ! -f "$REQ_STAMP" ]; then
+  elif [ -f "$PY_STAMP" ] \
+     && [ "$(cat "$PY_STAMP" 2>/dev/null || true)" != "$stamp_want" ]; then
     rebuild=1
-  elif [ "$(cat "$REQ_STAMP" 2>/dev/null || true)" != "$req_want" ] \
-     || [ "$PY_STAMP" -nt "$STAMP" ]; then
+  elif [ ! -f "$REQ_STAMP" ] \
+     || [ "$(cat "$REQ_STAMP" 2>/dev/null || true)" != "$req_want" ]; then
     rebuild=1
   fi
 fi
 if [ "$rebuild" = 0 ]; then
+  # .rigweb-stamp is make's "nothing to do" marker (the Makefile venv/dev/test
+  # targets), not a rebuild criterion: the venv is healthy but the marker is
+  # missing — recreate it instead of rebuilding.
+  [ -f "$STAMP" ] || touch "$STAMP"
   exit 0
 fi
 
@@ -97,7 +116,9 @@ fi
 # but not a lock file placed next to it — a lock inside the tree would
 # travel with every deploy. Covers this workstation only — two
 # workstations are not serialized. The decision phase above stays outside
-# the lock: reading the criteria never mutates anything.
+# the lock: reading the criteria never mutates anything (the healthy exit
+# recreates make's marker with an idempotent touch when it is missing —
+# not a rebuild, so it does not need the lock).
 if command -v flock >/dev/null 2>&1; then
   _venv_abs=$(realpath -m -- "$VENV_DIR" 2>/dev/null || printf '%s' "$VENV_DIR")
   _lock_key=$(printf '%s' "$_venv_abs" | sha256sum | cut -c1-16)
@@ -118,9 +139,8 @@ rm -rf "$NEW_DIR"
 mkdir -p "$NEW_DIR"
 "$PYTHON" -m venv "$NEW_DIR"
 # The stamp uses the same two-line format as the rig side (_sync_venv): the
-# interpreter command plus its signature.
-stamp_want="command=$PYTHON
-python=$want"
+# interpreter command plus its signature (stamp_want — the decision phase
+# above compares the existing stamp against this same content).
 printf '%s\n' "$stamp_want" > "$NEW_DIR/.rigweb-python"
 # The dependency stamp mirrors the rig side (_sync_venv writes the same
 # .rigweb-requirements content hash): a requirements.txt CONTENT change

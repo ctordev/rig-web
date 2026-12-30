@@ -6,8 +6,8 @@
 # venv, which has its own scripts/ensure-venv.sh). Output is in English.
 #
 #   - workstation: bash, git, rsync, curl, sha256sum, openssl, python3,
-#     node, npm, docker (+ a reachable daemon); optional with WARN only:
-#     shellcheck, cargo/rustc, adb;
+#     node, npm, docker (+ a reachable daemon); optional with WARN only
+#     (shellcheck, cargo/rustc, adb);
 #   - rig (over ssh, READ-ONLY — a version check is not a mutation):
 #     python3 + the venv module, systemd, openssl, curl, rsync. RIG_HOST comes
 #     from deploy/deploy.conf (DATA parsing, like deploy/deploy.sh); without
@@ -129,14 +129,19 @@ else
   _warn "shellcheck is missing [optional] — install it for shell linting: apt install shellcheck / dnf install ShellCheck"
 fi
 
+# The hub crates' MSRV has ONE source: RUST_MSRV_MINOR in hub/deploy.sh (the
+# hub deploy script reads it from there). Parse it instead of hardcoding the
+# number here — a bump lands in hub/deploy.sh only.
+_hub_msrv_minor=$(sed -n 's/^RUST_MSRV_MINOR=\([0-9]\{1,\}\)[[:space:]]*$/\1/p' \
+  "$HERE/hub/deploy.sh" 2>/dev/null | head -n1)
 if command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1; then
   _rustcver=$(rustc --version 2>/dev/null | awk '{print $2}')
-  _rustc_minor=$(printf '%s' "${_rustcver:-0}" | cut -d. -f2)
-  _rustc_major=$(printf '%s' "${_rustcver:-0}" | cut -d. -f1)
-  if [ "${_rustc_major:-0}" -gt 1 ] || { [ "${_rustc_major:-0}" -eq 1 ] && [ "${_rustc_minor:-0}" -ge 77 ]; }; then
-    _ok "cargo/rustc $_rustcver (>= 1.77, the hub crates' MSRV) [optional]"
+  if [ -z "$_hub_msrv_minor" ]; then
+    _warn "RUST_MSRV_MINOR is missing from hub/deploy.sh — the rustc version check is skipped [optional]"
+  elif version_ge "${_rustcver:-0}" "1.$_hub_msrv_minor"; then
+    _ok "cargo/rustc $_rustcver (>= 1.$_hub_msrv_minor, the hub crates' MSRV) [optional]"
   else
-    _warn "rustc $_rustcver is older than the hub crates' MSRV (1.77) [optional] — no problem: the hub builds in the Docker rust:1 image (hub/deploy.sh)"
+    _warn "rustc $_rustcver is older than the hub crates' MSRV (1.$_hub_msrv_minor) [optional] — no problem: the hub builds in the Docker rust:1 image (hub/deploy.sh)"
   fi
 else
   _warn "cargo/rustc are missing [optional] — no problem: the hub builds in the Docker rust:1 image (hub/deploy.sh)"

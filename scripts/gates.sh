@@ -20,6 +20,30 @@ fi
 
 rc=0
 
+# version_ge <got> <want>: compare dotted numbers (missing/empty = older).
+# Same implementation as scripts/deps-check.sh — kept inline because sourcing
+# that script would run the whole dependency audit. The MSRV VALUE itself is
+# not duplicated here: it is parsed from hub/deploy.sh (see the hub gate).
+version_ge() {
+  [ -n "$1" ] || return 1
+  local g w
+  local -a gv wv
+  IFS=. read -r -a gv <<< "$1"
+  IFS=. read -r -a wv <<< "$2"
+  for i in 0 1 2 3; do
+    g=${gv[$i]:-0}
+    w=${wv[$i]:-0}
+    # strip any non-digit suffix (e.g. "13-1") for the comparison
+    g=${g%%[!0-9]*}
+    w=${w%%[!0-9]*}
+    g=${g:-0}
+    w=${w:-0}
+    if [ "$g" -gt "$w" ]; then return 0; fi
+    if [ "$g" -lt "$w" ]; then return 1; fi
+  done
+  return 0
+}
+
 echo "== backend: QA suite (server/tests/run_qa.py)"
 # run_qa.py isolates every file in its own process and raises the environment
 # via _bootstrap — no outer env wrapper is needed. A per-file timeout
@@ -121,8 +145,20 @@ echo "== hub: unit tests (cargo test)"
 # whitelist.json at a nonexistent path. If the anchor ever changes, wipe the
 # rigweb-hub-target volume once (docker run --rm -v rigweb-hub-target:/target
 # rust:1 sh -c 'rm -rf /target/* /target/.[!.]*').
+#
+# The hub crates' MSRV has ONE source: RUST_MSRV_MINOR in hub/deploy.sh (the
+# hub deploy script's own tool check reads it from there). Parse it instead of
+# hardcoding the number in this gate — a bump lands in hub/deploy.sh only.
+# Parse contract: a line "RUST_MSRV_MINOR=<digits>" (optional trailing
+# whitespace); anything else fails the gate loudly below, never a silent skip.
+_hub_msrv_minor=$(sed -n 's/^RUST_MSRV_MINOR=\([0-9]\{1,\}\)[[:space:]]*$/\1/p' \
+  "$HERE/hub/deploy.sh" 2>/dev/null | head -n1)
+
 if [ ! -f "$HERE/hub/Cargo.toml" ]; then
   echo "FAIL: hub/Cargo.toml is missing — the hub unit-test gate is mandatory" >&2
+  rc=1
+elif [ -z "$_hub_msrv_minor" ]; then
+  echo "FAIL: RUST_MSRV_MINOR is missing from hub/deploy.sh — the hub crates' MSRV has one source there; the toolchain check cannot run" >&2
   rc=1
 elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   docker image inspect rust:1 >/dev/null 2>&1 || docker pull rust:1
@@ -147,19 +183,14 @@ elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     rc=1
   fi
 elif command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1 &&
-     {
-       _rustc_ver=$(rustc --version 2>/dev/null | awk '{print $2}')
-       _rustc_major=${_rustc_ver%%.*}
-       _rustc_minor=$(printf '%s' "$_rustc_ver" | cut -d. -f2)
-       [ "${_rustc_major:-0}" -gt 1 ] ||
-         { [ "${_rustc_major:-0}" -eq 1 ] && [ "${_rustc_minor:-0}" -ge 77 ]; }
-     }; then
+     version_ge "$(rustc --version 2>/dev/null | awk '{print $2}')" \
+       "1.$_hub_msrv_minor"; then
   if ! (cd "$HERE/hub" && cargo test); then
     echo "FAIL: hub unit tests (cargo test)" >&2
     rc=1
   fi
 else
-  echo "FAIL: neither a reachable docker nor a cargo/rustc new enough for the hub crates (MSRV 1.77) — install docker (apt install docker.io / dnf install docker, then systemctl enable --now docker) or a current Rust toolchain" >&2
+  echo "FAIL: neither a reachable docker nor a cargo/rustc new enough for the hub crates (MSRV 1.$_hub_msrv_minor) — install docker (apt install docker.io / dnf install docker, then systemctl enable --now docker) or a current Rust toolchain" >&2
   rc=1
 fi
 

@@ -710,7 +710,7 @@ if [ -w "$envfile" ]; then
 elif sudo -n true 2>/dev/null; then
   if [ "$existed" = 1 ]; then sudo -n cp -p "$envfile" "$envfile.bak" 2>/dev/null || true; fi
   sudo -n tee "$envfile" >/dev/null < "$tmp"
-  [ "$existed" = 1 ] || sudo -n chmod 644 "$envfile" 2>/dev/null || true
+  [ "$existed" = 1 ] || sudo -n chmod 600 "$envfile" 2>/dev/null || true
 else
   echo "WARN: cannot write $envfile (not writable, no sudo -n) — add the TLS lines manually:" >&2
   echo "WARN:   echo $cert_line | sudo tee -a $envfile" >&2
