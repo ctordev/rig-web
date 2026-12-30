@@ -206,6 +206,7 @@ case "${1:-apk}" in
         build_image
         ;;
     apk)
+        "$ROOT/check-update-apk-parity.sh"
         require_docker
         build_image
         ensure_rigweb_ca
@@ -217,6 +218,7 @@ case "${1:-apk}" in
         echo "APK: rig-web-kiosk/bin/kiosk-debug.apk"
         ;;
     release)
+        "$ROOT/check-update-apk-parity.sh"
         require_docker
         require_keystore
         build_image
@@ -251,12 +253,14 @@ case "${1:-apk}" in
         # docker's argv (/proc/<pid>/cmdline). Inside the container keytool
         # reads it from the environment too (-storepass:env / -keypass:env),
         # keeping it out of keytool's own argv.
+        # umask 077 inside the container makes the keystore 0600 from creation;
+        # the outer chmod 600 stays as belt-and-braces.
         KS_PASS="$password" docker run --rm --user "$(id -u):$(id -g)" \
             -e KS_PASS \
             -e KS_NAME="$(basename "$KEYSTORE")" \
             -v "$KEYSTORE_DIR:/keystore" \
             "$IMAGE" \
-            sh -c 'keytool -genkeypair -keystore "/keystore/$KS_NAME" -keyalg RSA -keysize 2048 -validity 10000 -alias kiosk -storepass:env KS_PASS -keypass:env KS_PASS -dname "CN=rig-web kiosk"'
+            sh -c 'umask 077; exec keytool -genkeypair -keystore "/keystore/$KS_NAME" -keyalg RSA -keysize 2048 -validity 10000 -alias kiosk -storepass:env KS_PASS -keypass:env KS_PASS -dname "CN=rig-web kiosk"'
         chmod 600 "$KEYSTORE"
         (
             umask 077
