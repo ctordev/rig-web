@@ -382,6 +382,21 @@ public final class ScanQrActivity extends Activity implements SurfaceHolder.Call
                 new CameraDevice.StateCallback() {
                     @Override
                     public void onOpened(CameraDevice camera) {
+                        // Identity guard (the narrow reopen race):
+                        // closeCamera() nulls the field and closes, but
+                        // this callback — already posted on main — can
+                        // land AFTER onResume() set running=true again.
+                        // The running check alone then passes for the
+                        // OLD scanner, which would build a second
+                        // capture session on the same camera id
+                        // (CAMERA_IN_USE / wrong hint). The window is
+                        // narrow; the guard is two lines, so close the
+                        // stale camera and let the current scanner own
+                        // the device.
+                        if (activity.scanner != CameraQrScanner.this) {
+                            camera.close();
+                            return;
+                        }
                         if (!activity.running) {
                             camera.close();
                             return;
@@ -427,6 +442,14 @@ public final class ScanQrActivity extends Activity implements SurfaceHolder.Call
                 new CameraCaptureSession.StateCallback() {
                     @Override
                     public void onConfigured(CameraCaptureSession session) {
+                        // Same identity guard as onOpened: a stale
+                        // scanner's session callback must not configure
+                        // a session on the surface the current scanner
+                        // owns.
+                        if (activity.scanner != CameraQrScanner.this) {
+                            session.close();
+                            return;
+                        }
                         if (!activity.running) {
                             session.close();
                             return;

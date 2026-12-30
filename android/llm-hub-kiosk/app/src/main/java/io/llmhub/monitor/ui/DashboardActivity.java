@@ -72,6 +72,13 @@ public final class DashboardActivity extends Activity
     private SseClient sse;
     private Thread pollThread;
     private volatile boolean feedRunning;
+    /** Per-run generation of the state poller: stopFeed() and
+     *  startPoller() both bump it, so a poller still sleeping inside
+     *  its interval when the feed stops (or restarts) sees its
+     *  generation go stale and exits at its next check — a
+     *  pause→resume inside the sleep window must not leave the old
+     *  poll thread running alongside the new one. */
+    private volatile long feedGen;
     private volatile boolean sseConnected;
     private volatile String lastError;
     private ApiClient.ProfileKind lastProfileKind;
@@ -230,6 +237,10 @@ public final class DashboardActivity extends Activity
 
     private void stopFeed() {
         feedRunning = false;
+        // Retire this run's poller: without the generation bump a
+        // thread sleeping inside its interval would see feedRunning
+        // flip back on resume and re-enter its loop.
+        feedGen++;
         SseClient stopping = sse;
         sse = null;
         if (stopping != null) {
@@ -298,18 +309,23 @@ public final class DashboardActivity extends Activity
     }
 
     private void startPoller() {
+        // Capture this run's generation: the loop exits as soon as a
+        // later stop/start supersedes it, so an orphaned poller (the
+        // pause→resume-inside-sleep-window case) terminates instead
+        // of polling alongside the new run.
+        final long gen = ++feedGen;
         pollThread = new Thread(new Runnable() {
             @Override
             public void run() {
                 long interval = SettingsActivity.Store.pollMs(
                         DashboardActivity.this);
-                while (feedRunning) {
+                while (feedRunning && gen == feedGen) {
                     try {
                         Thread.sleep(interval);
                     } catch (InterruptedException e) {
                         break;
                     }
-                    if (!feedRunning) {
+                    if (!feedRunning || gen != feedGen) {
                         break;
                     }
                     pollOnce();

@@ -160,12 +160,14 @@ run_in_image() {
     # llm-hub monitor release signing (plan §13.9): the LLM_HUB_KEYSTORE_*
     # variables are forwarded when set — the android/ tree hosts both
     # apps (Q35), so the shared build script carries both signing flows;
-    # the kiosk targets never set them.
+    # the kiosk targets never set them. The -e form carries the NAME
+    # only: docker reads the value from the caller's environment, so a
+    # password never reaches docker's argv (/proc/<pid>/cmdline).
     local keystore_env=()
     local v
     for v in LLM_HUB_KEYSTORE_FILE LLM_HUB_KEYSTORE_PASSWORD \
              LLM_HUB_KEY_ALIAS LLM_HUB_KEY_PASSWORD; do
-        [ -n "${!v:-}" ] && keystore_env+=(-e "$v=${!v}")
+        [ -n "${!v:-}" ] && keystore_env+=(-e "$v")
     done
     docker run --rm "${tty[@]}" "${keystore_env[@]}" \
         -v "$ROOT:$WORKSPACE" \
@@ -242,12 +244,19 @@ case "${1:-apk}" in
         mkdir -p "$KEYSTORE_DIR"
         password=$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32)
         # Run keytool as the calling user so the keystore is not root-owned.
-        docker run --rm --user "$(id -u):$(id -g)" \
-            -e KS_PASS="$password" \
+        # $password is generated here, NOT in the caller's environment, so
+        # a bare "-e KS_PASS" would forward nothing: the value rides in via
+        # a command-prefix assignment on the docker client's environment and
+        # the -e flag carries the NAME only — the password never reaches
+        # docker's argv (/proc/<pid>/cmdline). Inside the container keytool
+        # reads it from the environment too (-storepass:env / -keypass:env),
+        # keeping it out of keytool's own argv.
+        KS_PASS="$password" docker run --rm --user "$(id -u):$(id -g)" \
+            -e KS_PASS \
             -e KS_NAME="$(basename "$KEYSTORE")" \
             -v "$KEYSTORE_DIR:/keystore" \
             "$IMAGE" \
-            sh -c 'keytool -genkeypair -keystore "/keystore/$KS_NAME" -keyalg RSA -keysize 2048 -validity 10000 -alias kiosk -storepass "$KS_PASS" -keypass "$KS_PASS" -dname "CN=rig-web kiosk"'
+            sh -c 'keytool -genkeypair -keystore "/keystore/$KS_NAME" -keyalg RSA -keysize 2048 -validity 10000 -alias kiosk -storepass:env KS_PASS -keypass:env KS_PASS -dname "CN=rig-web kiosk"'
         chmod 600 "$KEYSTORE"
         (
             umask 077
@@ -275,6 +284,9 @@ EOF
     test)
         # JVM unit tests (net layer: SnapshotParser etc.) — pure Java, no
         # emulator; the debug variant is the gate target.
+        # Host-side parity pin first: a drifted UpdateApkProvider copy
+        # must fail the gate before any image build.
+        "$ROOT/check-update-apk-parity.sh"
         require_docker
         build_image
         ensure_rigweb_ca
@@ -288,6 +300,8 @@ EOF
         # llm-hub Makefile's dev/android-test, dev/android-lint and
         # dev/apk delegate through here (owner decision Q35): e.g.
         # ./build.sh gradle :llm-hub-kiosk:app:testDebugUnitTest
+        # Host-side parity pin first (see the "test" target).
+        "$ROOT/check-update-apk-parity.sh"
         require_docker
         shift
         build_image

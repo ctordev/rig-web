@@ -46,12 +46,4 @@ public class FormatTest {
         assertEquals("1.0 GB", Format.bytes(1024L * 1024L * 1024L));
         assertEquals("-", Format.bytes(-1));
     }
-
-    @Test
-    public void maskSecretNeverShowsTheSecret() {
-        assertEquals("", Format.maskSecret(null));
-        assertEquals("", Format.maskSecret(""));
-        assertEquals("****", Format.maskSecret("abcd"));
-        assertEquals("*".repeat(Format.MASK_CAP), Format.maskSecret("x".repeat(100)));
-    }
 }

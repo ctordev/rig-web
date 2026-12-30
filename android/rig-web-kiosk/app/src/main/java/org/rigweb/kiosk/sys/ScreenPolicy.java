@@ -74,6 +74,14 @@ import java.io.FileOutputStream;
  * Threading: every entry point runs on the main thread (RigClient posts
  * its callbacks there; touch/key events arrive there), so the state
  * machine and the control-file writes need no locking.
+ *
+ * <p>Mirror note: the timing core below — STALE_MS,
+ * {@link #dimThresholdMs}, {@link #targetState} — is duplicated in the
+ * llm-hub monitor (llm-hub-kiosk/app/src/main/java/io/llmhub/monitor/
+ * shell/ScreenPolicy.java) with the same stale window, the same "dim
+ * threshold never below the poll period" rule and the same pure
+ * decision skeleton for its sleep mode. A timing-contract change
+ * belongs in both copies together.</p>
  */
 public final class ScreenPolicy {
 

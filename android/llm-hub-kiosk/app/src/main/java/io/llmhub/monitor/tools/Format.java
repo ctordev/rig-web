@@ -26,9 +26,6 @@ public final class Format {
     /** Fallback for values the UI cannot show as a number. */
     public static final String N_A = "-";
 
-    /** Longest mask length for {@link #maskSecret}. */
-    public static final int MASK_CAP = 24;
-
     private Format() {
     }
 
@@ -92,23 +89,6 @@ public final class Format {
             unit++;
         }
         return fixed(scaled, 1) + " " + units[unit];
-    }
-
-    /**
-     * Mask a secret for display (§13.5: the token is never shown in
-     * clear): every character becomes '*', the length preserved up to
-     * {@link #MASK_CAP}. Empty and null map to the empty string.
-     */
-    public static String maskSecret(String value) {
-        if (value == null || value.isEmpty()) {
-            return "";
-        }
-        int n = Math.min(value.length(), MASK_CAP);
-        StringBuilder sb = new StringBuilder(n);
-        for (int i = 0; i < n; i++) {
-            sb.append('*');
-        }
-        return sb.toString();
     }
 
     /**
