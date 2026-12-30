@@ -32,10 +32,14 @@ const sessionCookieName = "hub_session"
 //     the handler's read fails with 413 body_too_large);
 //  3. resolve the client IP (tunnel context value, else TCP peer);
 //  4. throttle check first — a blocked source answers 429 with
-//     Retry-After before anything else;
-//  5. scope split: /api/monitor/* → monitor token, /api/login → public
-//     (fail-closed + admin_ips), /debug/pprof/* → admin Bearer only,
-//     /v1/* → proxy scope, everything else → admin scope.
+//     Retry-After before anything else (public reads included: the
+//     split does not weaken the throttle);
+//  5. scope split (owner decision 2026-12-30, the publicReads table in
+//     scopes.go): public reads → no credential; /api/monitor/* →
+//     monitor scope; /api/login → login scope (fail-closed +
+//     admin_ips); /debug/pprof/* → admin Bearer only; /v1/* → proxy
+//     scope; everything else → admin scope. Deny-by-default: a route
+//     not in publicReads keeps its previous scope.
 func (s *Server) wrap(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del(clientIPHeader)
@@ -54,6 +58,8 @@ func (s *Server) wrap(h http.HandlerFunc) http.HandlerFunc {
 		var ok bool
 		p := r.URL.Path
 		switch {
+		case isPublicRead(r.Method, p):
+			r, ok = s.publicScope(w, r)
 		case strings.HasPrefix(p, "/api/monitor/"):
 			r, ok = s.monitorScope(w, r)
 		case p == "/api/login":
@@ -72,18 +78,31 @@ func (s *Server) wrap(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// monitorScope authorizes the read-only monitor contract (§10.6):
-// the monitor Bearer token only — no accounts, no cookies, no
-// mutations. Fail-closed: no monitor token configured → 503.
+// publicScope authorizes the public reads of the auth split (owner
+// decision 2026-12-30, the publicReads table): no credential is
+// required or verified, and NO actor is recorded on the request
+// context — the audit trail only ever carries credentialed actors, so
+// anonymous dashboard traffic never spams it. The header strip, body
+// cap and throttle already ran in wrap and stay in force here.
+func (s *Server) publicScope(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	return r, true
+}
+
+// monitorScope guards the monitor namespace (§10.6). The classified
+// public reads never reach it — publicReads answered them in wrap
+// (owner decision 2026-12-30: the kiosk reads are open). What arrives
+// here is a mutation (always rejected with 405) or a monitor route not
+// classified public, which keeps its previous monitor-token scope
+// (deny-by-default, fail-closed: no monitor token configured → 503).
 func (s *Server) monitorScope(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
-	if !s.deps.Auth.HasMonitor() {
-		writeError(w, http.StatusServiceUnavailable, "no_monitor_token",
-			"no monitor token configured; the monitor API is disabled")
-		return nil, false
-	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed",
 			"mutations are not allowed on the monitor namespace")
+		return nil, false
+	}
+	if !s.deps.Auth.HasMonitor() {
+		writeError(w, http.StatusServiceUnavailable, "no_monitor_token",
+			"no monitor token configured; the monitor API is disabled")
 		return nil, false
 	}
 	if bearer := bearerToken(r); bearer != "" && s.deps.Auth.VerifyMonitor(bearer) {
@@ -164,7 +183,10 @@ func (s *Server) proxyScope(w http.ResponseWriter, r *http.Request) (*http.Reque
 // token. Fail-closed: with no admin token configured every mutation
 // answers 503 no_admin_token. admin_ips applies to every admin
 // surface. Cookie mutations additionally require the §10.2 CSRF
-// triple; Bearer mutations skip it (CLI use).
+// triple; Bearer mutations skip it (CLI use). Under the owner decision
+// 2026-12-30 split this scope is unchanged — only the publicReads
+// table (scopes.go) answers without a credential, and everything that
+// is configuration stays here.
 func (s *Server) adminScope(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
 	mutation := r.Method != http.MethodGet && r.Method != http.MethodHead
 

@@ -136,14 +136,18 @@ func TestMonitorVersionAndAPK(t *testing.T) {
 	}
 }
 
-func TestMonitorRequiresMonitorToken(t *testing.T) {
+// TestMonitorReadsArePublic pins the owner decision 2026-12-30 split
+// for the monitor reads: they answer every caller — anonymous, a wrong
+// bearer and the admin token included — because the classified public
+// reads check no credential. (The admin token never unlocked the old
+// monitor scope; the split makes the question moot for reads. The
+// mutations stay 405 — TestMonitorScopeRejectsMutations.)
+func TestMonitorReadsArePublic(t *testing.T) {
 	ts := newStack(t, baseConfig(nil))
-	// The admin token does not unlock the monitor namespace... it
-	// actually does not: the monitor scope demands the monitor token.
-	if r := ts.do("GET", "/api/monitor/state", nil, ts.adminHdr()); r.status != http.StatusUnauthorized {
-		t.Fatalf("monitor state with admin token = %d, want 401", r.status)
+	if r := ts.do("GET", "/api/monitor/state", nil, nil); r.status != http.StatusOK {
+		t.Fatalf("monitor state without credential = %d, want 200 (public read)", r.status)
 	}
-	if r := ts.do("GET", "/api/monitor/state", nil, nil); r.status != http.StatusUnauthorized {
-		t.Fatalf("monitor state without credential = %d, want 401", r.status)
+	if r := ts.do("GET", "/api/monitor/state", nil, ts.adminHdr()); r.status != http.StatusOK {
+		t.Fatalf("monitor state with admin token = %d, want 200 (public read)", r.status)
 	}
 }

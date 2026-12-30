@@ -50,9 +50,11 @@ func TestStatusShape(t *testing.T) {
 	}
 }
 
-func TestStatusRequiresAdmin(t *testing.T) {
+// TestStatusPublicRead pins the owner decision 2026-12-30 split: GET
+// /api/status is a public read — it answers 200 without any credential.
+func TestStatusPublicRead(t *testing.T) {
 	ts := newStack(t, baseConfig(nil))
-	if r := ts.do("GET", "/api/status", nil, nil); r.status != http.StatusUnauthorized {
-		t.Fatalf("status without credential = %d, want 401", r.status)
+	if r := ts.do("GET", "/api/status", nil, nil); r.status != http.StatusOK {
+		t.Fatalf("status without credential = %d, want 200 (public read)", r.status)
 	}
 }

@@ -60,33 +60,37 @@ func TestThrottleAnswers429WithRetryAfter(t *testing.T) {
 	}
 }
 
+// TestMonitorScope pins the owner decision 2026-12-30 auth split for
+// the monitor namespace (§10.6): the reads are public — anonymous
+// requests answer 200 even with no monitor token configured — while
+// every mutation stays rejected (405) and the monitor token still does
+// not unlock the admin scope. A monitor route not classified public
+// would keep the old monitor-token scope (deny-by-default).
 func TestMonitorScope(t *testing.T) {
-	// Fail-closed: no monitor token configured.
+	// Reads are open even with no monitor token configured; mutations
+	// stay rejected.
 	closed := newStack(t, stackOpts{noMonitor: true})
-	resp := closed.do("GET", "/api/monitor/state", nil, nil)
-	if resp.status != http.StatusServiceUnavailable {
-		t.Fatalf("no monitor token = %d, want 503", resp.status)
+	if r := closed.do("GET", "/api/monitor/state", nil, nil); r.status != http.StatusOK {
+		t.Fatalf("anonymous monitor state without monitor token = %d, want 200", r.status)
 	}
-	var eb ErrorBody
-	decode(t, resp, &eb)
-	if eb.Error != "no_monitor_token" {
-		t.Fatalf("error code = %q, want no_monitor_token", eb.Error)
+	if r := closed.do("POST", "/api/monitor/state", nil, nil); r.status != http.StatusMethodNotAllowed {
+		t.Fatalf("anonymous monitor mutation without monitor token = %d, want 405", r.status)
 	}
 
 	ts := newStack(t, stackOpts{})
-	// Missing and wrong credentials answer 401.
-	if r := ts.do("GET", "/api/monitor/state", nil, nil); r.status != http.StatusUnauthorized {
-		t.Fatalf("missing monitor credential = %d, want 401", r.status)
+	// Anonymous reads answer 200; a wrong bearer cannot lock them out.
+	if r := ts.do("GET", "/api/monitor/state", nil, nil); r.status != http.StatusOK {
+		t.Fatalf("anonymous monitor state = %d, want 200", r.status)
 	}
 	wrong := map[string]string{"Authorization": "Bearer test-wrong-monitor-value"}
-	if r := ts.do("GET", "/api/monitor/state", nil, wrong); r.status != http.StatusUnauthorized {
-		t.Fatalf("wrong monitor credential = %d, want 401", r.status)
+	if r := ts.do("GET", "/api/monitor/state", nil, wrong); r.status != http.StatusOK {
+		t.Fatalf("wrong monitor credential on a public read = %d, want 200", r.status)
 	}
 	// The monitor token does NOT unlock the admin scope.
 	if r := ts.do("GET", "/api/gateways", nil, ts.monitorHdr()); r.status != http.StatusUnauthorized {
 		t.Fatalf("monitor token on admin scope = %d, want 401", r.status)
 	}
-	// Mutations are rejected inside the monitor scope.
+	// Mutations are rejected inside the monitor namespace.
 	r := ts.do("POST", "/api/monitor/state", nil, ts.monitorHdr())
 	if r.status != http.StatusMethodNotAllowed {
 		t.Fatalf("POST monitor state = %d, want 405", r.status)
@@ -357,25 +361,37 @@ func TestClientIPHeaderStrippedThrottleKeysOnPeer(t *testing.T) {
 	}
 }
 
-// TestWebEventsCookieAuth covers the SSE /api/events mount (§15.2 via
-// §17.9 step 11): the admin scope guards it — anonymous and monitor
-// credentials answer 401, while a valid session cookie and the admin
-// Bearer token pass the scope and reach the live hub, which opens the
-// stream (200 + text/event-stream) and holds it until the client closes.
-func TestWebEventsCookieAuth(t *testing.T) {
+// TestWebEventsPublicStream covers the SSE /api/events mount (§10.5
+// via §17.9 step 11) under the owner decision 2026-12-30 split: the
+// dashboard stream is a public read — anonymous requests, a monitor
+// token, a valid session cookie and the admin Bearer all reach the
+// live hub, which opens the stream (200 + text/event-stream) and holds
+// it until the client closes.
+func TestWebEventsPublicStream(t *testing.T) {
 	ts := newStack(t, baseConfig(nil))
-	if r := ts.do("GET", "/api/events", nil, nil); r.status != http.StatusUnauthorized {
-		t.Fatalf("anonymous /api/events = %d, want 401", r.status)
+	// Anonymous: the scope passes without any credential.
+	resp := ts.sseStream("/api/events", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("anonymous /api/events = %d, want 200", resp.StatusCode)
 	}
-	if r := ts.do("GET", "/api/events", nil, ts.monitorHdr()); r.status != http.StatusUnauthorized {
-		t.Fatalf("monitor token on /api/events = %d, want 401 (wrong scope)", r.status)
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("anonymous Content-Type = %q, want text/event-stream", ct)
 	}
-	// A valid session cookie passes the admin scope: the live hub opens
-	// the SSE stream. The body is never read — the stream stays open
-	// until the response is closed.
+	_ = resp.Body.Close()
+
+	// A monitor token is no longer needed but stays harmless.
+	resp = ts.sseStream("/api/events", ts.monitorHdr())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("monitor token on /api/events = %d, want 200", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	// A valid session cookie passes too: the live hub opens the SSE
+	// stream. The body is never read — the stream stays open until the
+	// response is closed.
 	cookie := loginCookie(t, ts)
 	hdr := map[string]string{"Cookie": "hub_session=" + cookie}
-	resp := ts.sseStream("/api/events", hdr)
+	resp = ts.sseStream("/api/events", hdr)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("session cookie on /api/events = %d, want 200 (past the scope)", resp.StatusCode)
 	}
@@ -414,5 +430,173 @@ func TestProxyScopeWithTokensRequiresCredential(t *testing.T) {
 	hdr := map[string]string{"Authorization": "Bearer test-proxy-token-value"}
 	if r := ts.do("GET", "/v1/models", nil, hdr); r.status != http.StatusOK {
 		t.Fatalf("configured proxy token = %d, want 200", r.status)
+	}
+}
+
+// ---------------------------------------------------------------------
+// the owner decision 2026-12-30 auth split: public reads vs admin scope
+// (the publicReads table lives in scopes.go; the route-table walk guard
+// that classifies every registered route lives in server_test.go)
+
+// publicReadTargets are the anonymous-200 targets of the split. The
+// two SSE streams are covered separately through sseStream — a
+// recorder would block on the open stream.
+var publicReadTargets = []string{
+	"/api/status",
+	"/api/history",
+	"/api/stats",
+	"/api/stats/sessions",
+	"/api/stats/speeds",
+	"/api/monitor/state",
+	"/api/monitor/history",
+}
+
+// TestPublicReadsAnonymous200 is the public half of the split: the
+// dashboard reads and the monitor reads answer 200 without any
+// credential. The monitor version/apk reads pass the scope too — with
+// no apk_path configured they answer the handler's own 404, never 401.
+func TestPublicReadsAnonymous200(t *testing.T) {
+	ts := newStack(t, baseConfig(nil))
+	for _, target := range publicReadTargets {
+		if r := ts.do("GET", target, nil, nil); r.status != http.StatusOK {
+			t.Fatalf("anonymous GET %s = %d, want 200 (public read)", target, r.status)
+		}
+	}
+	for _, target := range []string{"/api/monitor/version", "/api/monitor/apk"} {
+		if r := ts.do("GET", target, nil, nil); r.status != http.StatusNotFound {
+			t.Fatalf("anonymous GET %s = %d, want the handler 404 (scope passed)", target, r.status)
+		}
+	}
+}
+
+// TestPublicEventsStreamHeaders pins the SSE dashboard streams of the
+// split: anonymous headers answer 200 + text/event-stream (the body is
+// never read — the stream stays open until the client closes).
+func TestPublicEventsStreamHeaders(t *testing.T) {
+	ts := newStack(t, baseConfig(nil))
+	for _, target := range []string{"/api/events", "/api/monitor/events"} {
+		resp := ts.sseStream(target, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("anonymous %s = %d, want 200", target, resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+			t.Fatalf("%s Content-Type = %q, want text/event-stream", target, ct)
+		}
+		_ = resp.Body.Close()
+	}
+}
+
+// adminScopeTargets are the configuration surfaces that keep the admin
+// scope under the owner decision 2026-12-30 split: everything that is
+// configuration stays behind the token (the task table), including the
+// QR provisioning payloads (they carry secrets — never public) and the
+// audit trail.
+var adminScopeTargets = []struct{ method, target string }{
+	{"GET", "/api/settings"},
+	{"GET", "/api/gateways"},
+	{"GET", "/api/aliases"},
+	{"GET", "/api/qr/lan"},
+	{"GET", "/api/qr/relay"},
+	{"GET", "/api/relay/status"},
+	{"GET", "/api/audit"},
+	{"GET", "/api/sessions"},
+	{"GET", "/api/stats/prices"},
+	{"GET", "/api/toolcalls"},
+	{"POST", "/api/gateways"},
+	{"PUT", "/api/settings"},
+	{"POST", "/api/stats/reset"},
+	{"DELETE", "/api/sessions/x1"},
+}
+
+// TestAdminRoutesStayLockedAnonymous is the admin half of the split:
+// every configuration surface answers 401 without a credential. The
+// throttle budget is raised: the sweep of failed anonymous attempts
+// feeds the §10.1 throttle by design, and the test must not trip it.
+func TestAdminRoutesStayLockedAnonymous(t *testing.T) {
+	ts := newStack(t, baseConfig(func(cfg *config.Config) {
+		cfg.Limits.AuthThrottle.AttemptsPerMinute = 10000
+	}))
+	for _, c := range adminScopeTargets {
+		r := ts.do(c.method, c.target, nil, nil)
+		if r.status != http.StatusUnauthorized {
+			t.Fatalf("anonymous %s %s = %d, want 401 (admin scope)", c.method, c.target, r.status)
+		}
+	}
+}
+
+// TestAdminCookieFlowStillWorks pins the unchanged admin flows with a
+// valid cookie: login answers 204 + the session cookie, the cookie
+// mutation passes the admin scope with the CSRF triple (settings PUT
+// 200) and the cookie read works without the triple (GET only).
+func TestAdminCookieFlowStillWorks(t *testing.T) {
+	ts := newStack(t, baseConfig(nil))
+	cookie := loginCookie(t, ts)
+	hdr := map[string]string{
+		"Cookie":   "hub_session=" + cookie,
+		"X-Hub-UI": "1",
+		"Origin":   "http://example.com",
+	}
+	body := map[string]any{"health": ts.mgr.Snapshot().Health, "limits": ts.mgr.Snapshot().Limits}
+	if r := ts.do("PUT", "http://example.com/api/settings", body, hdr); r.status != http.StatusOK {
+		t.Fatalf("cookie settings PUT = %d, want 200 (body %q)", r.status, r.body)
+	}
+	// The cookie read works without the CSRF triple (reads are not
+	// mutations).
+	readHdr := map[string]string{"Cookie": "hub_session=" + cookie}
+	if r := ts.do("GET", "/api/settings", nil, readHdr); r.status != http.StatusOK {
+		t.Fatalf("cookie settings GET = %d, want 200", r.status)
+	}
+}
+
+// TestPublicReadsLeaveNoAuditRows pins the audit side of the split:
+// the anonymous dashboard reads never touch the audit trail — audit
+// rows only ever carry credentialed actors (and reads are not audited
+// at all; the actor tests in audit_test.go are unchanged).
+func TestPublicReadsLeaveNoAuditRows(t *testing.T) {
+	ts := newStack(t, baseConfig(nil))
+	for _, target := range publicReadTargets {
+		if r := ts.do("GET", target, nil, nil); r.status != http.StatusOK {
+			t.Fatalf("anonymous GET %s = %d, want 200", target, r.status)
+		}
+	}
+	resp := ts.do("GET", "/api/audit?limit=100", nil, ts.adminHdr())
+	if resp.status != http.StatusOK {
+		t.Fatalf("GET /api/audit = %d, want 200", resp.status)
+	}
+	var rows []auditJSON
+	decode(t, resp, &rows)
+	if len(rows) != 0 {
+		t.Fatalf("public reads audited %d rows, want 0: %+v", len(rows), rows)
+	}
+}
+
+// TestPublicReadsStillThrottled pins that the split does not weaken
+// the §10.1 throttle for the public routes: a source blocked by failed
+// login attempts answers 429 on the public reads too — the throttle
+// check runs in wrap before the scope dispatch.
+func TestPublicReadsStillThrottled(t *testing.T) {
+	ts := newStack(t, stackOpts{mutate: func(cfg *config.Config) {
+		cfg.Limits.AuthThrottle.AttemptsPerMinute = 2
+	}})
+	// Two failed logins fill one peer's budget.
+	for i := range 2 {
+		if r := doLoginFrom(ts, "192.0.2.20:5555", nil); r.status != http.StatusUnauthorized {
+			t.Fatalf("failed login %d = %d, want 401", i+1, r.status)
+		}
+	}
+	// The blocked peer now answers 429 even on the public reads.
+	req := httptest.NewRequest("GET", "/api/status", nil)
+	req.RemoteAddr = "192.0.2.20:5555"
+	rec := httptest.NewRecorder()
+	ts.srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("throttled public read = %d, want 429", rec.Code)
+	}
+	if got := rec.Header().Get("Retry-After"); got == "" {
+		t.Fatal("throttled public read carries no Retry-After")
+	}
+	// An untouched peer still reads anonymously.
+	if r := ts.do("GET", "/api/status", nil, nil); r.status != http.StatusOK {
+		t.Fatalf("anonymous status from an untouched peer = %d, want 200", r.status)
 	}
 }

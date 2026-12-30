@@ -1,8 +1,9 @@
 // monitor.go — the monitor contract (§10.6, B.18): the compact state
 // snapshot, the history seed, the SSE stream, the self-update manifest
-// and the APK. Read-only, monitor token only (the scope check ran in
-// the middleware). The contract is self-contained: it depends on no
-// hub-internal type beyond the wire forms (§1.3).
+// and the APK. Read-only: the reads are public since the owner
+// decision 2026-12-30 auth split (the scope dispatch ran in the
+// middleware); mutations stay rejected. The contract is self-contained:
+// it depends on no hub-internal type beyond the wire forms (§1.3).
 
 package api
 
@@ -98,8 +99,8 @@ func (s *Server) handleMonitorState(w http.ResponseWriter, _ *http.Request) {
 }
 
 // sseMonitor serves the monitor SSE stream (§10.5): the injected hub
-// handler under the monitor scope auth (already applied by the
-// middleware).
+// handler; the monitor reads are public since the owner decision
+// 2026-12-30 auth split (the scope dispatch ran in the middleware).
 func (s *Server) sseMonitor(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Hub == nil {
 		writeError(w, http.StatusServiceUnavailable, "sse_clients_max",
@@ -109,8 +110,9 @@ func (s *Server) sseMonitor(w http.ResponseWriter, r *http.Request) {
 	s.deps.Hub.MonitorHandler().ServeHTTP(w, r)
 }
 
-// sseWeb serves the web SSE stream (§10.5): the injected hub handler
-// under the admin scope auth.
+// sseWeb serves the web SSE stream (§10.5): the injected hub handler;
+// a public read since the owner decision 2026-12-30 — the dashboard
+// stream needs no credential.
 func (s *Server) sseWeb(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Hub == nil {
 		writeError(w, http.StatusServiceUnavailable, "sse_clients_max",

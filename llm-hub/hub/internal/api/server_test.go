@@ -392,3 +392,85 @@ func TestV1OpenModeWithoutCredentials(t *testing.T) {
 		t.Fatalf("open-mode /v1/models = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}
 }
+
+// ---------------------------------------------------------------------
+// the route-table walk guard (the rig-web test_qa13_auth.py spirit)
+
+// TestRouteClassificationGuard walks EVERY registered route pattern and
+// pins the owner decision 2026-12-30 auth split in one place: each
+// route must classify against the publicReads table (scopes.go); every
+// /api route lands on public or admin (the login entry keeps its
+// dedicated credential scope — the owner decision keeps it unchanged);
+// an unclassified pattern fails the test. The sweep then probes every
+// registered /api GET route anonymously: a public route must not answer
+// 401, a non-public route must answer 401 — a new route can never slip
+// into either side unnoticed.
+func TestRouteClassificationGuard(t *testing.T) {
+	// The throttle budget is raised: the sweep of failed anonymous
+	// attempts feeds the §10.1 throttle by design, and the walk must
+	// not trip it.
+	ts := newStack(t, stackOpts{mutate: func(cfg *config.Config) {
+		cfg.Limits.AuthThrottle.AttemptsPerMinute = 100000
+	}})
+
+	// 1. Classification of the registered tree.
+	registered := map[string]bool{}
+	for _, pattern := range ts.srv.routes {
+		if registered[pattern] {
+			t.Fatalf("route %q registered twice", pattern)
+		}
+		registered[pattern] = true
+
+		scope := routeScopeOf(pattern)
+		if scope == "" {
+			t.Fatalf("route %q is unclassified by the auth-split table (scopes.go)", pattern)
+		}
+		_, path, _ := strings.Cut(pattern, " ")
+		if !strings.HasPrefix(path, "/api") {
+			continue // /v1 (proxy) and /debug/pprof keep their dedicated scopes
+		}
+		switch scope {
+		case scopePublic, scopeAdmin:
+			// classified by the split table
+		case scopeLogin:
+			// the login entry keeps its dedicated credential scope —
+			// the owner decision keeps it on the admin side, unchanged
+		default:
+			t.Fatalf("route %q classifies as %q: the split admits only "+
+				"public or admin /api routes — classify it explicitly in "+
+				"publicReads or keep it locked", pattern, scope)
+		}
+	}
+
+	// 2. The table pins against the tree: every publicReads entry must
+	// be a registered route (a renamed route fails here until the
+	// table follows).
+	for key := range publicReads {
+		if !registered[key] {
+			t.Fatalf("publicReads carries %q, which is not a registered route", key)
+		}
+	}
+
+	// 3. The anonymous sweep of every registered /api GET route.
+	for _, pattern := range ts.srv.routes {
+		method, path, hasMethod := strings.Cut(pattern, " ")
+		if !hasMethod || method != http.MethodGet || !strings.HasPrefix(path, "/api") {
+			continue
+		}
+		// The two SSE streams are swept by TestPublicEventsStreamHeaders
+		// in middleware_test.go (a recorder would block on the stream).
+		if path == "/api/events" || path == "/api/monitor/events" {
+			continue
+		}
+		target := strings.ReplaceAll(path, "{id}", "x1")
+		r := ts.do("GET", target, nil, nil)
+		if publicReads[pattern] {
+			if r.status == http.StatusUnauthorized {
+				t.Fatalf("public route %q answered 401 anonymously, want a public outcome", pattern)
+			}
+		} else if r.status != http.StatusUnauthorized {
+			t.Fatalf("route %q keeps the admin scope but answered %d anonymously, want 401",
+				pattern, r.status)
+		}
+	}
+}

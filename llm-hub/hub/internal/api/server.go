@@ -72,9 +72,29 @@ const (
 type Server struct {
 	deps Deps
 	mux  *http.ServeMux
+	// routes records every registered route pattern (filled by the
+	// s.route / s.routeHandle helpers during register) —
+	// TestRouteClassificationGuard walks it against the publicReads
+	// auth-split table (scopes.go), so every registration must go
+	// through those helpers.
+	routes []string
 	// writeMu serializes the config read-modify-write cycles so two
 	// concurrent admins cannot lose each other's change.
 	writeMu sync.Mutex
+}
+
+// route registers one pattern on the mux and records it in s.routes
+// (the classification guard walks the recorded tree).
+func (s *Server) route(mux *http.ServeMux, pattern string, h http.HandlerFunc) {
+	s.routes = append(s.routes, pattern)
+	mux.HandleFunc(pattern, h)
+}
+
+// routeHandle is route for the method-less registrations (the /v1
+// proxy surface answers both "/v1" and "/v1/").
+func (s *Server) routeHandle(mux *http.ServeMux, pattern string, h http.Handler) {
+	s.routes = append(s.routes, pattern)
+	mux.Handle(pattern, h)
 }
 
 // NewServer constructs the server and registers the route tree.
@@ -95,101 +115,120 @@ func (s *Server) Mount(mux *http.ServeMux) { s.register(mux) }
 
 // register lists every endpoint of §10.4, §10.5, §10.6 and §14.1.
 // Every handler goes through s.wrap: the §10.1 pipeline (header strip,
-// body cap, throttle, scope auth) runs before the route handler.
+// body cap, throttle, scope auth) runs before the route handler. The
+// scope split is the owner decision 2026-12-30: the publicReads table
+// (scopes.go) opens the dashboard and monitor reads without any
+// credential; everything else keeps its previous scope (deny-by-
+// default). Every registration goes through s.route/s.routeHandle so
+// the classification guard sees the whole tree.
 func (s *Server) register(mux *http.ServeMux) {
 	// Web session endpoints (§10.2). Login is public inside the wrap
 	// (the body carries the admin token); logout is admin scope.
-	mux.HandleFunc("POST /api/login", s.wrap(s.handleLogin))
-	mux.HandleFunc("POST /api/logout", s.wrap(s.handleLogout))
+	s.route(mux, "POST /api/login", s.wrap(s.handleLogin))
+	s.route(mux, "POST /api/logout", s.wrap(s.handleLogout))
 
-	// Gateways (§10.4, B.3).
-	mux.HandleFunc("GET /api/gateways", s.wrap(s.handleListGateways))
-	mux.HandleFunc("POST /api/gateways", s.wrap(s.handleCreateGateway))
-	mux.HandleFunc("PUT /api/gateways/{id}", s.wrap(s.handleUpdateGateway))
-	mux.HandleFunc("DELETE /api/gateways/{id}", s.wrap(s.handleDeleteGateway))
-	mux.HandleFunc("POST /api/gateways/{id}/test", s.wrap(s.handleTestGateway))
+	// Gateways (§10.4, B.3): admin scope — configuration.
+	s.route(mux, "GET /api/gateways", s.wrap(s.handleListGateways))
+	s.route(mux, "POST /api/gateways", s.wrap(s.handleCreateGateway))
+	s.route(mux, "PUT /api/gateways/{id}", s.wrap(s.handleUpdateGateway))
+	s.route(mux, "DELETE /api/gateways/{id}", s.wrap(s.handleDeleteGateway))
+	s.route(mux, "POST /api/gateways/{id}/test", s.wrap(s.handleTestGateway))
 
-	// Aliases (§10.4, B.4).
-	mux.HandleFunc("GET /api/aliases", s.wrap(s.handleListAliases))
-	mux.HandleFunc("POST /api/aliases", s.wrap(s.handleCreateAlias))
-	mux.HandleFunc("PUT /api/aliases/{id}", s.wrap(s.handleUpdateAlias))
-	mux.HandleFunc("DELETE /api/aliases/{id}", s.wrap(s.handleDeleteAlias))
+	// Aliases (§10.4, B.4): admin scope — configuration.
+	s.route(mux, "GET /api/aliases", s.wrap(s.handleListAliases))
+	s.route(mux, "POST /api/aliases", s.wrap(s.handleCreateAlias))
+	s.route(mux, "PUT /api/aliases/{id}", s.wrap(s.handleUpdateAlias))
+	s.route(mux, "DELETE /api/aliases/{id}", s.wrap(s.handleDeleteAlias))
 
-	// Settings: only the health and limits blocks (§10.4, B.5).
-	mux.HandleFunc("GET /api/settings", s.wrap(s.handleGetSettings))
-	mux.HandleFunc("PUT /api/settings", s.wrap(s.handlePutSettings))
+	// Settings: only the health and limits blocks (§10.4, B.5): admin
+	// scope — configuration stays behind the token (owner decision
+	// 2026-12-30).
+	s.route(mux, "GET /api/settings", s.wrap(s.handleGetSettings))
+	s.route(mux, "PUT /api/settings", s.wrap(s.handlePutSettings))
 
-	// Status (§10.4, B.6).
-	mux.HandleFunc("GET /api/status", s.wrap(s.handleStatus))
+	// Status (§10.4, B.6): a public read (owner decision 2026-12-30).
+	s.route(mux, "GET /api/status", s.wrap(s.handleStatus))
 
-	// SSE hub for the web (§10.5): the injected hub handler under the
-	// admin scope auth (cookie or admin Bearer).
-	mux.HandleFunc("GET /api/events", s.wrap(s.sseWeb))
+	// SSE hub for the web (§10.5): the injected hub handler; a public
+	// read since the owner decision 2026-12-30 — the dashboard streams
+	// without any credential.
+	s.route(mux, "GET /api/events", s.wrap(s.sseWeb))
 
-	// Sessions (§10.4, B.7).
-	mux.HandleFunc("GET /api/sessions", s.wrap(s.handleListSessions))
-	mux.HandleFunc("DELETE /api/sessions/{id}", s.wrap(s.handleDropSession))
+	// Sessions (§10.4, B.7): admin scope (the listing and the manual
+	// pin reset stay behind the token).
+	s.route(mux, "GET /api/sessions", s.wrap(s.handleListSessions))
+	s.route(mux, "DELETE /api/sessions/{id}", s.wrap(s.handleDropSession))
 
-	// Agent routing and class tokens (§10.4, B.8).
-	mux.HandleFunc("GET /api/routing", s.wrap(s.handleGetRouting))
-	mux.HandleFunc("PUT /api/routing", s.wrap(s.handlePutRouting))
-	mux.HandleFunc("GET /api/routing/tokens", s.wrap(s.handleListRoutingTokens))
-	mux.HandleFunc("POST /api/routing/tokens", s.wrap(s.handleCreateRoutingToken))
-	mux.HandleFunc("DELETE /api/routing/tokens/{id}", s.wrap(s.handleDeleteRoutingToken))
+	// Agent routing and class tokens (§10.4, B.8): admin scope.
+	s.route(mux, "GET /api/routing", s.wrap(s.handleGetRouting))
+	s.route(mux, "PUT /api/routing", s.wrap(s.handlePutRouting))
+	s.route(mux, "GET /api/routing/tokens", s.wrap(s.handleListRoutingTokens))
+	s.route(mux, "POST /api/routing/tokens", s.wrap(s.handleCreateRoutingToken))
+	s.route(mux, "DELETE /api/routing/tokens/{id}", s.wrap(s.handleDeleteRoutingToken))
 
-	// Policy and tool policy (§10.4, B.9, B.10).
-	mux.HandleFunc("GET /api/policy", s.wrap(s.handleGetPolicy))
-	mux.HandleFunc("PUT /api/policy", s.wrap(s.handlePutPolicy))
-	mux.HandleFunc("GET /api/toolpolicy", s.wrap(s.handleGetToolPolicy))
-	mux.HandleFunc("PUT /api/toolpolicy", s.wrap(s.handlePutToolPolicy))
+	// Policy and tool policy (§10.4, B.9, B.10): admin scope.
+	s.route(mux, "GET /api/policy", s.wrap(s.handleGetPolicy))
+	s.route(mux, "PUT /api/policy", s.wrap(s.handlePutPolicy))
+	s.route(mux, "GET /api/toolpolicy", s.wrap(s.handleGetToolPolicy))
+	s.route(mux, "PUT /api/toolpolicy", s.wrap(s.handlePutToolPolicy))
 
-	// Statistics, prices, reset, toolcalls (§10.4, B.11, B.12).
-	mux.HandleFunc("GET /api/stats", s.wrap(s.handleStats))
-	mux.HandleFunc("GET /api/stats/sessions", s.wrap(s.handleStatsSessions))
-	mux.HandleFunc("GET /api/stats/speeds", s.wrap(s.handleStatsSpeeds))
-	mux.HandleFunc("GET /api/stats/prices", s.wrap(s.handleGetPrices))
-	mux.HandleFunc("PUT /api/stats/prices", s.wrap(s.handlePutPrices))
-	mux.HandleFunc("POST /api/stats/reset", s.wrap(s.handleStatsReset))
-	mux.HandleFunc("GET /api/toolcalls", s.wrap(s.handleToolCalls))
+	// Statistics, prices, reset, toolcalls (§10.4, B.11, B.12): the
+	// totals reads (stats, stats/sessions, stats/speeds) are public
+	// reads of the owner decision 2026-12-30 split; prices (GET+PUT),
+	// the reset and the toolcall stats keep the admin scope.
+	s.route(mux, "GET /api/stats", s.wrap(s.handleStats))
+	s.route(mux, "GET /api/stats/sessions", s.wrap(s.handleStatsSessions))
+	s.route(mux, "GET /api/stats/speeds", s.wrap(s.handleStatsSpeeds))
+	s.route(mux, "GET /api/stats/prices", s.wrap(s.handleGetPrices))
+	s.route(mux, "PUT /api/stats/prices", s.wrap(s.handlePutPrices))
+	s.route(mux, "POST /api/stats/reset", s.wrap(s.handleStatsReset))
+	s.route(mux, "GET /api/toolcalls", s.wrap(s.handleToolCalls))
 
-	// History ring seed (§10.4, B.13).
-	mux.HandleFunc("GET /api/history", s.wrap(s.handleHistory))
+	// History ring seed (§10.4, B.13): a public read (owner decision
+	// 2026-12-30).
+	s.route(mux, "GET /api/history", s.wrap(s.handleHistory))
 
-	// Relay status and the provisioning QR (§11.5, §11.6, B.14, B.15).
-	mux.HandleFunc("GET /api/relay/status", s.wrap(s.handleRelayStatus))
-	mux.HandleFunc("GET /api/qr/lan", s.wrap(s.handleQRLan))
-	mux.HandleFunc("GET /api/qr/relay", s.wrap(s.handleQRRelay))
+	// Relay status and the provisioning QR (§11.5, §11.6, B.14, B.15):
+	// admin scope — the QR payloads carry provisioning secrets and are
+	// NEVER public (the owner decision 2026-12-30 keeps them under the
+	// token).
+	s.route(mux, "GET /api/relay/status", s.wrap(s.handleRelayStatus))
+	s.route(mux, "GET /api/qr/lan", s.wrap(s.handleQRLan))
+	s.route(mux, "GET /api/qr/relay", s.wrap(s.handleQRRelay))
 
-	// Audit trail (§10.3, B.16).
-	mux.HandleFunc("GET /api/audit", s.wrap(s.handleAudit))
+	// Audit trail (§10.3, B.16): admin scope.
+	s.route(mux, "GET /api/audit", s.wrap(s.handleAudit))
 
-	// Monitor contract (§10.6, B.18). Every /api/monitor/* route runs
-	// the monitor scope inside s.wrap.
-	mux.HandleFunc("GET /api/monitor/state", s.wrap(s.handleMonitorState))
-	mux.HandleFunc("GET /api/monitor/history", s.wrap(s.handleMonitorHistory))
-	mux.HandleFunc("GET /api/monitor/events", s.wrap(s.sseMonitor))
-	mux.HandleFunc("GET /api/monitor/version", s.wrap(s.handleMonitorVersion))
-	mux.HandleFunc("GET /api/monitor/apk", s.wrap(s.handleMonitorAPK))
+	// Monitor contract (§10.6, B.18): the reads are public since the
+	// owner decision 2026-12-30 (publicReads); monitorScope inside
+	// s.wrap still rejects every mutation (405) and keeps the old
+	// monitor-token scope for any route not classified public.
+	s.route(mux, "GET /api/monitor/state", s.wrap(s.handleMonitorState))
+	s.route(mux, "GET /api/monitor/history", s.wrap(s.handleMonitorHistory))
+	s.route(mux, "GET /api/monitor/events", s.wrap(s.sseMonitor))
+	s.route(mux, "GET /api/monitor/version", s.wrap(s.handleMonitorVersion))
+	s.route(mux, "GET /api/monitor/apk", s.wrap(s.handleMonitorAPK))
 
 	// The /v1 proxy surface (§6.1, B.19): the injected proxy handler
-	// behind the proxy scope auth. Both the exact and the subtree form
-	// are registered so "/v1" itself reaches the proxy's own 404.
-	mux.Handle("/v1", s.wrap(s.handleV1))
-	mux.Handle("/v1/", s.wrap(s.handleV1))
+	// behind the proxy scope auth (unchanged by the owner decision
+	// 2026-12-30 split). Both the exact and the subtree form are
+	// registered so "/v1" itself reaches the proxy's own 404.
+	s.routeHandle(mux, "/v1", s.wrap(s.handleV1))
+	s.routeHandle(mux, "/v1/", s.wrap(s.handleV1))
 
 	// pprof: admin Bearer token only — never the session cookie (§10.1).
-	mux.HandleFunc("GET /debug/pprof/", s.wrap(s.handlePProf))
+	s.route(mux, "GET /debug/pprof/", s.wrap(s.handlePProf))
 
 	// Unknown /api paths answer the B.20 envelope inside the admin
 	// scope (method catch-alls; specific patterns always win).
 	notFound := s.wrap(s.handleNotFound)
-	mux.HandleFunc("GET /api/", notFound)
-	mux.HandleFunc("POST /api/", notFound)
-	mux.HandleFunc("PUT /api/", notFound)
-	mux.HandleFunc("DELETE /api/", notFound)
-	mux.HandleFunc("PATCH /api/", notFound)
+	s.route(mux, "GET /api/", notFound)
+	s.route(mux, "POST /api/", notFound)
+	s.route(mux, "PUT /api/", notFound)
+	s.route(mux, "DELETE /api/", notFound)
+	s.route(mux, "PATCH /api/", notFound)
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
-		mux.HandleFunc(method+" /api", notFound)
+		s.route(mux, method+" /api", notFound)
 	}
 }
 
