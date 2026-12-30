@@ -144,10 +144,22 @@ func (c *Client) supervise(ctx context.Context) {
 			c.setLastError("relay: no configuration snapshot")
 			c.setDisconnected()
 		} else if !snap.Relay.Enabled {
-			// The feature is fully off (relay.enabled=false): nothing
-			// to do — the hub never dials.
+			// The feature is fully off (relay.enabled=false): the
+			// hub never dials — but supervision stays alive. A
+			// SIGHUP reload publishes a new snapshot (§5.5) and a
+			// hot-enable must resume the tunnel without a process
+			// restart, so the loop waits with the reconnect
+			// backoff (a long-disabled relay never busy-polls)
+			// and re-reads the snapshot.
 			c.setDisconnected()
-			return
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.stop:
+				return
+			case <-time.After(delay):
+			}
+			continue
 		} else {
 			welcomed, err := c.runConnOnce(ctx)
 			if ctx.Err() != nil || c.isStopped() {
@@ -215,6 +227,18 @@ func (c *Client) runConnOnce(ctx context.Context) (welcomed bool, err error) {
 	tc := &tunnelConn{conn: conn}
 	defer func() { conn.Close() }()
 
+	// The per-connection context: every part of this attempt that can
+	// outlive the function body derives from it, and the deferred
+	// cancel frees them the moment the attempt ends. The dispatch of
+	// serveFrame follows the tunnel lifetime through it (in-flight
+	// tunneled requests, SSE streams included, unwind when the
+	// connection drops), and the reader below needs it too — a
+	// conn.Close() does NOT unblock a channel send, so without it a
+	// reader parked on a full event buffer would leak one goroutine
+	// per reconnect cycle (heartbeat timeout + flooded buffer).
+	connCtx, cancelConn := context.WithCancel(ctx)
+	defer cancelConn()
+
 	// The FIRST frame after the handshake is hello with the tunnel
 	// token only (§11.2) — no other credentials.
 	if err := tc.writeFrame(&HelloFrame{Type: "hello", TunnelToken: token}); err != nil {
@@ -246,6 +270,10 @@ func (c *Client) runConnOnce(ctx context.Context) (welcomed bool, err error) {
 			}
 			select {
 			case events <- frame:
+			case <-connCtx.Done():
+				// The attempt ended (or its context was canceled):
+				// free the blocked send instead of leaking.
+				return
 			case <-ctx.Done():
 				return
 			case <-c.stop:
@@ -292,12 +320,6 @@ welcome:
 	c.lastError = ""
 	c.mu.Unlock()
 	c.log.Info("relay: tunnel connected", "url", maskURL(u.String()))
-
-	// The dispatch context follows the tunnel lifetime: when this
-	// connection drops, in-flight tunneled requests (SSE streams
-	// included) unwind through their context.
-	connCtx, cancelConn := context.WithCancel(ctx)
-	defer cancelConn()
 
 	// Heartbeat: ping every heartbeat_s; 2 missed pongs → drop the
 	// connection and reconnect (§11.2).
@@ -554,26 +576,16 @@ func validateRelayConfig(r *config.Relay) (*url.URL, error) {
 	switch u.Scheme {
 	case "wss":
 	case "ws":
-		if !relayLoopback(u) {
+		if !config.RelayURLLoopback(u) {
 			return nil, fmt.Errorf("relay.url %q: ws:// is allowed only for loopback hosts (127.0.0.1, localhost, ::1)", r.URL)
 		}
 	default:
 		return nil, fmt.Errorf("relay.url %q: scheme must be wss (ws:// only for loopback development)", r.URL)
 	}
-	if u.Scheme == "wss" && !relayLoopback(u) && r.CAFile == "" {
+	if u.Scheme == "wss" && !config.RelayURLLoopback(u) && r.CAFile == "" {
 		return nil, errors.New("relay.ca_file: required for non-loopback wss:// URLs (the hub pins the relay CA; no system-trust fallback)")
 	}
 	return u, nil
-}
-
-// relayLoopback reports whether u points at a loopback host — the
-// exact set allowed for ws:// development URLs (§5.4).
-func relayLoopback(u *url.URL) bool {
-	switch u.Hostname() {
-	case "127.0.0.1", "localhost", "::1":
-		return true
-	}
-	return false
 }
 
 // relayTLSConfig builds the dial TLS config. The CA from ca_file is

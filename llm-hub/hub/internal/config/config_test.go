@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -712,6 +713,37 @@ func TestCheckToolPolicy(t *testing.T) {
 		}
 		expectNoErr(t, c.Validate())
 	})
+}
+
+// TestRelayURLLoopback pins the single §5.4 loopback predicate shared
+// by the config validation and the relay client (registry N57 — the
+// two enforcement points must not drift apart): the exact three-host
+// set, with ports and IPv6 brackets transparent.
+func TestRelayURLLoopback(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want bool
+	}{
+		{"ws://127.0.0.1:9000/tunnel", true},
+		{"ws://localhost/tunnel", true},
+		{"ws://[::1]:9000/tunnel", true},
+		{"wss://relay.example.invalid/tunnel", false},
+		{"ws://10.0.0.1:9000/tunnel", false},
+		// Only 127.0.0.1 is in the set — not the whole 127/8.
+		{"ws://127.0.0.2:9000/tunnel", false},
+		{"ws://relay.local/tunnel", false},
+		// An empty host is not a loopback host.
+		{"ws:///tunnel", false},
+	}
+	for _, tc := range tests {
+		u, err := url.Parse(tc.raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", tc.raw, err)
+		}
+		if got := RelayURLLoopback(u); got != tc.want {
+			t.Errorf("RelayURLLoopback(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
 }
 
 // TestCheckRelay covers the §5.4 relay bullet.

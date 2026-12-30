@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -475,6 +476,73 @@ func TestClientStatusDisabled(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// supervise survives a disabled snapshot: hot-enable resumes (§5.5)
+// ---------------------------------------------------------------------------
+
+// TestClientSuperviseResumesOnHotEnable covers registry N54: supervise()
+// used to return permanently while relay.enabled=false, so a SIGHUP
+// reload that hot-enabled the relay left it dead (enabled=true,
+// connected=false, no error) until a process restart. Supervision now
+// waits on the reconnect backoff and re-reads the snapshot, so flipping
+// the config to enabled must resume the tunnel without a restart. The
+// dial target is the in-process loopback tunnel double — no real
+// network.
+func TestClientSuperviseResumesOnHotEnable(t *testing.T) {
+	ht := newHostileTunnel(t)
+	ht.onConnect = func(conn *websocket.Conn, _ HelloFrame, _ int) {
+		if err := conn.WriteJSON(WelcomeFrame{Type: "welcome"}); err != nil {
+			return
+		}
+		// Hold the tunnel open: the client must not reconnect and
+		// rerun the script while the test asserts.
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}
+	off := config.Defaults() // relay disabled, no URL
+	off.Relay.BackoffMinS = 0.05
+	off.Relay.BackoffMaxS = 0.2
+	src := &fakeSource{cfg: &off}
+	c := New(src, discardLogger())
+	c.SetHandler(http.NewServeMux())
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		c.Stop()
+	})
+	c.Start(ctx)
+
+	// While the snapshot says disabled the supervisor waits — it
+	// never dials, and the wait is the backoff (no busy-polling).
+	time.Sleep(200 * time.Millisecond)
+	if n := ht.attempts(); n != 0 {
+		t.Fatalf("dial attempts while disabled = %d, want 0", n)
+	}
+	if c.Status().Connected {
+		t.Fatal("status reports connected while the relay is disabled")
+	}
+
+	// The hot-enable: a config reload publishes the new snapshot
+	// (SIGHUP → mgr.Reload in the composition root); the running
+	// supervisor must pick it up and proceed to dial.
+	on := config.Defaults()
+	on.Relay = config.Relay{
+		Enabled:         true,
+		URL:             ht.url(),
+		TunnelTokenFile: writeTokenFile(t, "fake-tunnel-token"),
+		HeartbeatS:      15,
+		BackoffMinS:     0.05,
+		BackoffMaxS:     0.2,
+		ClientHeader:    "X-Hub-Relay",
+	}
+	src.set(&on)
+	waitConnected(t, c, 5*time.Second)
+}
+
+// ---------------------------------------------------------------------------
 // heartbeat: 2 missed pongs → drop the connection and reconnect
 // ---------------------------------------------------------------------------
 
@@ -515,6 +583,86 @@ func TestClientHeartbeatDrop(t *testing.T) {
 	waitLastError(t, c, "heartbeat", 5*time.Second)
 	if pings.Load() < 2 {
 		t.Errorf("pings received by the relay = %d, want >= 2", pings.Load())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// the reader goroutine exits when the connection attempt ends (N59)
+// ---------------------------------------------------------------------------
+
+// TestClientReaderExitsAfterHeartbeatDrop is the B20 A/B guard (registry
+// N59): the reader goroutine parks on `events <- frame` whenever the
+// 64-slot event buffer is full, and a conn.Close() does NOT unblock a
+// channel send — before the per-connection context fix one goroutine
+// leaked per reconnect cycle under a heartbeat timeout with a full
+// buffer. The scripted leg welcomes, floods the buffer and then goes
+// silent: the client drops after two missed pings while the flood is
+// still draining (the pong writes keep the main loop slower than the
+// frame arrival), and the reader must be gone by the time the attempt
+// ends. The tunnel double is in-process loopback — no real network.
+func TestClientReaderExitsAfterHeartbeatDrop(t *testing.T) {
+	const floodFrames = 6000
+	ht := newHostileTunnel(t)
+	ht.onConnect = func(conn *websocket.Conn, _ HelloFrame, _ int) {
+		// The scripted leg's sole reader (gorilla allows one
+		// concurrent reader per conn): it drains the client's
+		// pings and pongs so the client's writes never block.
+		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		gone := make(chan struct{})
+		go func() {
+			defer close(gone)
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+		if err := conn.WriteJSON(WelcomeFrame{Type: "welcome"}); err != nil {
+			return
+		}
+		// Flood: far more frames than the event buffer and the
+		// drop window can absorb.
+		for i := 0; i < floodFrames; i++ {
+			if err := conn.WriteJSON(PingFrame{Type: "ping"}); err != nil {
+				return
+			}
+		}
+		// Hold until the connection dies: the client's drop closes
+		// it (the drainer's read fails, gone fires), and the test
+		// teardown closes the server.
+		<-gone
+	}
+	// Heartbeat 10 ms: the drop fires ~30 ms in, while the flood is
+	// still draining. Backoff 60 s: no reconnect inside the window.
+	c, _ := newTestClient(t, ht.url(), "fake-tunnel-token", http.NewServeMux(), 0.01, 60, 60)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		c.Stop()
+	})
+	// Baseline before Start: the test goroutine, the tunnel server
+	// (listener included — it is already up) and the runtime's own.
+	// After the drop exactly the supervisor may remain (it sleeps on
+	// the 60 s backoff); pre-fix the leaked reader keeps the count
+	// one higher, forever.
+	base := runtime.NumGoroutine()
+	c.Start(ctx)
+
+	waitLastError(t, c, "heartbeat", 5*time.Second)
+	// Settle: every goroutine the attempt spawned either exited
+	// already or is doomed — a reader parked on a full-buffer send
+	// cannot free itself (only the per-connection cancel can).
+	time.Sleep(500 * time.Millisecond)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for n := runtime.NumGoroutine(); n > base+1 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+		n = runtime.NumGoroutine()
+	}
+	if n := runtime.NumGoroutine(); n > base+1 {
+		t.Fatalf("goroutine count = %d, want <= %d (baseline + the supervisor): "+
+			"the reader goroutine leaked — it survived the connection close "+
+			"while blocked on the full event buffer", n, base+1)
 	}
 }
 

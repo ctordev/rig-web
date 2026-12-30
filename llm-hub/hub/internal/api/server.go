@@ -145,6 +145,7 @@ func (s *Server) register(mux *http.ServeMux) {
 
 	// Statistics, prices, reset, toolcalls (§10.4, B.11, B.12).
 	mux.HandleFunc("GET /api/stats", s.wrap(s.handleStats))
+	mux.HandleFunc("GET /api/stats/sessions", s.wrap(s.handleStatsSessions))
 	mux.HandleFunc("GET /api/stats/speeds", s.wrap(s.handleStatsSpeeds))
 	mux.HandleFunc("GET /api/stats/prices", s.wrap(s.handleGetPrices))
 	mux.HandleFunc("PUT /api/stats/prices", s.wrap(s.handlePutPrices))

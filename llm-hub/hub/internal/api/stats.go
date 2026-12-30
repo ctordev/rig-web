@@ -1,7 +1,7 @@
 // stats.go — the statistics endpoints (§10.4, B.11, B.12): totals and
-// series, speeds, prices, the journal reset and the toolcall stats.
-// Prices are the canonical endpoint for the prices map; /api/settings
-// manages nothing else (§10.4).
+// series, session aggregates, speeds, prices, the journal reset and the
+// toolcall stats. Prices are the canonical endpoint for the prices map;
+// /api/settings manages nothing else (§10.4).
 
 package api
 
@@ -12,21 +12,36 @@ import (
 	"llm-hub/internal/usage"
 )
 
-// handleStats answers GET /api/stats?window=&from=&to=&include_probes
-// with the §9.3 totals, series and breakdowns.
-func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
-	q := usage.StatsQuery{
+// statsQuery reads the §9.3 window query parameters shared by the
+// stats endpoints (window/from/to/include_probes).
+func statsQuery(r *http.Request) usage.StatsQuery {
+	return usage.StatsQuery{
 		Window:        r.URL.Query().Get("window"),
 		From:          r.URL.Query().Get("from"),
 		To:            r.URL.Query().Get("to"),
 		IncludeProbes: r.URL.Query().Get("include_probes") == "true",
 	}
-	res, err := s.deps.Usage.Stats(q)
+}
+
+// handleStats answers GET /api/stats?window=&from=&to=&include_probes
+// with the §9.3 totals, series and breakdowns.
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	res, err := s.deps.Usage.Stats(statsQuery(r))
 	if err != nil {
 		writeErrorf(w, http.StatusBadRequest, "malformed_request", "%v", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// handleStatsSessions answers
+// GET /api/stats/sessions?window=&from=&to=&include_probes with the
+// §9.1 session aggregates: the top dialogs of the window — requests,
+// tokens and cost per masked hash prefix, no content. The body is the
+// journal method's own JSON shape (the A.3-sanctioned SessionAggregate
+// envelope); an empty window answers [] (never null).
+func (s *Server) handleStatsSessions(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.deps.Usage.SessionAggregates(statsQuery(r)))
 }
 
 // speedsResponse is the B.11 envelope of GET /api/stats/speeds.

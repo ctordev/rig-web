@@ -695,22 +695,26 @@ func (c *Config) checkRelay() []error {
 	switch u.Scheme {
 	case "wss":
 	case "ws":
-		if !relayURLLoopback(u) {
+		if !RelayURLLoopback(u) {
 			errs = append(errs, fmt.Errorf("relay.url %q: ws:// is allowed only for loopback hosts (127.0.0.1, localhost, ::1)", r.URL))
 		}
 	default:
 		errs = append(errs, fmt.Errorf("relay.url %q: scheme must be wss (ws:// only for loopback development)", r.URL))
 		return errs
 	}
-	if u.Scheme == "wss" && !relayURLLoopback(u) && r.CAFile == "" {
+	if u.Scheme == "wss" && !RelayURLLoopback(u) && r.CAFile == "" {
 		errs = append(errs, errors.New("relay.ca_file: required for non-loopback wss:// URLs (the hub pins the relay CA; no system-trust fallback)"))
 	}
 	return errs
 }
 
-// relayURLLoopback reports whether u points at a loopback host — the
-// exact set allowed for ws:// development URLs (§5.4).
-func relayURLLoopback(u *url.URL) bool {
+// RelayURLLoopback reports whether u points at a loopback host — the
+// exact set allowed for ws:// development URLs (§5.4). This is the
+// single source of the rule: the relay client validates with the same
+// predicate, so the ws:// allowance and the non-loopback wss:// CA
+// requirement can never drift apart between the two enforcement
+// points.
+func RelayURLLoopback(u *url.URL) bool {
 	switch u.Hostname() {
 	case "127.0.0.1", "localhost", "::1":
 		return true
