@@ -81,6 +81,25 @@ type Server struct {
 	// writeMu serializes the config read-modify-write cycles so two
 	// concurrent admins cannot lose each other's change.
 	writeMu sync.Mutex
+	// readLimiter is the per-IP rate limit of the public reads (audit
+	// cycle 3, N129): the publicReads table opens the dashboard and
+	// monitor reads anonymously, so successful public reads are counted
+	// per source IP over a trailing window. Constructed by NewServer.
+	readLimiter *publicReadsLimiter
+	// runtimeMu/runtimeAt/runtimeCache cache the status runtime block
+	// (ReadMemStats briefly stops the world) for runtimeCacheTTL
+	// (audit cycle 3, N129); status.go owns the refresh.
+	runtimeMu    sync.Mutex
+	runtimeAt    time.Time
+	runtimeCache statusRuntime
+	// apkMu/apkMtime/apkSize/apkSum cache the monitor APK sha256/size
+	// keyed on the file's (mtime, size) (audit cycle 3, N129): the
+	// whole-APK hash runs only when the file changes; monitor.go owns
+	// the refresh.
+	apkMu    sync.Mutex
+	apkMtime time.Time
+	apkSize  int64
+	apkSum   string
 }
 
 // route registers one pattern on the mux and records it in s.routes
@@ -100,6 +119,7 @@ func (s *Server) routeHandle(mux *http.ServeMux, pattern string, h http.Handler)
 // NewServer constructs the server and registers the route tree.
 func NewServer(deps Deps) *Server {
 	s := &Server{deps: deps, mux: http.NewServeMux()}
+	s.readLimiter = newPublicReadsLimiter(publicReadsPerMinute)
 	s.register(s.mux)
 	return s
 }

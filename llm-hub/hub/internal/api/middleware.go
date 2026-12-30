@@ -84,7 +84,20 @@ func (s *Server) wrap(h http.HandlerFunc) http.HandlerFunc {
 // context — the audit trail only ever carries credentialed actors, so
 // anonymous dashboard traffic never spams it. The header strip, body
 // cap and throttle already ran in wrap and stay in force here.
+//
+// The per-IP rate limit of the public reads runs here too (audit cycle
+// 3, N129): one public request is counted once — a long-lived SSE
+// stream is ONE HTTP request, so it counts at connection establishment,
+// never per event. A source over its budget answers 429 with the B.20
+// envelope (the limit applies to the public reads only — the
+// admin-scoped routes neither consume nor suffer it).
 func (s *Server) publicScope(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	if !s.readLimiter.Allow(ipFrom(r.Context()), time.Now()) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(publicReadsWindow.Seconds())))
+		writeError(w, http.StatusTooManyRequests, "rate_limited",
+			"too many requests from this address")
+		return nil, false
+	}
 	return r, true
 }
 

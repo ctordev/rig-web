@@ -62,7 +62,8 @@ func (s *Server) handleGetPrices(w http.ResponseWriter, _ *http.Request) {
 }
 
 // handlePutPrices answers PUT /api/stats/prices: the same map shape
-// replaces the prices (config file + journal table, audited).
+// replaces the prices (config file — the config snapshot is the source
+// of truth; prices have no table of their own — audited).
 func (s *Server) handlePutPrices(w http.ResponseWriter, r *http.Request) {
 	var req map[string]config.Price
 	if err := decodeJSONBody(r, &req); err != nil {
@@ -80,8 +81,10 @@ func (s *Server) handlePutPrices(w http.ResponseWriter, r *http.Request) {
 		respondError(w, he)
 		return
 	}
-	// The journal keeps its own copy of the price table for the cost
-	// math (§9): sync it with the written config.
+	// The journal keeps an in-memory copy of the price map for the
+	// cost math (§9); prices have no table of their own — the config
+	// snapshot is the source of truth — so sync the map with the
+	// written config.
 	if err := s.deps.Usage.SetPrices(req); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "price store update failed")
 		return

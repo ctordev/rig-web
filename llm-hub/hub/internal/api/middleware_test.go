@@ -102,6 +102,25 @@ func TestMonitorScope(t *testing.T) {
 	}
 }
 
+// TestHeadOnPublicReadsAnswers200 is the N153 pin (audit cycle 3):
+// ServeMux routes a HEAD request to its GET pattern, and the relay
+// tunnel whitelist promises GET or HEAD under /api/monitor/ — so an
+// anonymous HEAD on a public read must answer like its GET twin (200),
+// never 401. An admin route keeps the 401: the deny-by-default split
+// is unchanged.
+func TestHeadOnPublicReadsAnswers200(t *testing.T) {
+	ts := newStack(t, stackOpts{})
+	for _, path := range []string{"/api/status", "/api/history", "/api/monitor/state", "/api/monitor/history"} {
+		if r := ts.do("HEAD", path, nil, nil); r.status != http.StatusOK {
+			t.Fatalf("HEAD %s = %d, want 200", path, r.status)
+		}
+	}
+	// The admin scope stays locked for HEAD too.
+	if r := ts.do("HEAD", "/api/gateways", nil, nil); r.status != http.StatusUnauthorized {
+		t.Fatalf("HEAD /api/gateways = %d, want 401 (admin scope unchanged)", r.status)
+	}
+}
+
 func TestLoginScopeFailClosed(t *testing.T) {
 	ts := newStack(t, stackOpts{noAdmin: true})
 	resp := ts.do("POST", "/api/login", map[string]string{"admin_token": "whatever"}, nil)

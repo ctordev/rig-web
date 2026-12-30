@@ -83,9 +83,13 @@ func (s *Server) assembleStatus() statusResponse {
 		ServerTime: now.Format(time.RFC3339),
 		Gateways:   make([]statusGateway, 0, len(snapR.Gateways)),
 		Models:     snapR.Models,
-		Routes:     s.deps.Router.Routes(),
-		Switches:   s.switchesJSON(),
-		Relay:      statusRelaySummary{},
+		// The routes block carries the resolved variant of every alias
+		// (audit cycle 3, N132): the hidden-models listing filter drops
+		// the rows whose model the gateway hides, exactly like the
+		// Models rows above.
+		Routes:   s.dropHiddenRoutes(s.deps.Router.Routes()),
+		Switches: s.switchesJSON(),
+		Relay:    statusRelaySummary{},
 	}
 	if resp.Models == nil {
 		resp.Models = []router.ModelStatus{}
@@ -126,20 +130,10 @@ func (s *Server) assembleStatus() statusResponse {
 		resp.Gateways = append(resp.Gateways, row)
 	}
 
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	overhead := s.deps.Proxy.Overhead()
-	gcPauseAvg := 0.0
-	if ms.NumGC > 0 {
-		gcPauseAvg = float64(ms.PauseTotalNs) / float64(ms.NumGC) / 1e6
-	}
-	resp.Runtime = statusRuntime{
-		Goroutines:    runtime.NumGoroutine(),
-		HeapBytes:     ms.HeapAlloc,
-		GCPauseMsAvg:  gcPauseAvg,
-		OverheadP50Ms: overhead.P50Ms,
-		OverheadP99Ms: overhead.P99Ms,
-	}
+	// The runtime block is served from the short-lived cache (audit
+	// cycle 3, N129): anonymous status polls must not trigger a
+	// ReadMemStats stop-the-world pause per request.
+	resp.Runtime = s.runtimeStats()
 	st := s.deps.Relay.Status()
 	resp.Relay.Enabled = st.Enabled
 	resp.Relay.Connected = st.Connected
@@ -174,6 +168,45 @@ func (s *Server) latestTokSAgg() map[string]float64 {
 		out[m.ID] = m.TokSAgg
 	}
 	return out
+}
+
+// runtimeCacheTTL is the freshness window of the runtime metrics cache
+// (audit cycle 3, N129): ReadMemStats briefly stops the world, so the
+// anonymous status polls must not trigger one per request. Settings-
+// based tuning is a future item; until then the value lives in the
+// named constant (owner rule: constants that change behavior must be
+// visible).
+const runtimeCacheTTL = 5 * time.Second
+
+// runtimeStats returns the runtime metrics block of B.6, cached for
+// runtimeCacheTTL (audit cycle 3, N129): ReadMemStats briefly stops the
+// world and the overhead percentiles feed every anonymous poll, so the
+// whole block is recomputed at most once per window. The response shape
+// is unchanged; the mutex serializes the (brief) recompute, so a poll
+// burst triggers exactly one ReadMemStats per window.
+func (s *Server) runtimeStats() statusRuntime {
+	s.runtimeMu.Lock()
+	defer s.runtimeMu.Unlock()
+	now := time.Now()
+	if now.Sub(s.runtimeAt) < runtimeCacheTTL {
+		return s.runtimeCache
+	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	overhead := s.deps.Proxy.Overhead()
+	gcPauseAvg := 0.0
+	if ms.NumGC > 0 {
+		gcPauseAvg = float64(ms.PauseTotalNs) / float64(ms.NumGC) / 1e6
+	}
+	s.runtimeAt = now
+	s.runtimeCache = statusRuntime{
+		Goroutines:    runtime.NumGoroutine(),
+		HeapBytes:     ms.HeapAlloc,
+		GCPauseMsAvg:  gcPauseAvg,
+		OverheadP50Ms: overhead.P50Ms,
+		OverheadP99Ms: overhead.P99Ms,
+	}
+	return s.runtimeCache
 }
 
 // discoveryStale reports the §8.1 staleness flag of one gateway: the
@@ -262,6 +295,46 @@ func (s *Server) dropHiddenModels(rows []router.ModelStatus) []router.ModelStatu
 	for _, row := range rows {
 		if gw, ok := byID[row.Gateway]; ok &&
 			upstream.ModelHidden(*gw, strings.TrimPrefix(row.ID, row.Gateway+"/")) {
+			continue // hidden by hidden_models: gone from every listing
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// dropHiddenRoutes removes the route rows whose resolved model the
+// gateway hides via its hidden_models list (audit cycle 3, N132):
+// RouteInfo.Model carries the variant an alias currently resolves to,
+// refreshed on every routing decision — without this filter a hidden
+// model an alias resolves to leaks to anonymous clients through the
+// routes block of the two public reads (GET /api/status,
+// GET /api/monitor/state) while the Models rows drop it. Same
+// semantics as dropHiddenModels: hiding is a listing filter, NOT an
+// admission rule — routing keeps working for hidden ids — and both
+// entry forms match (upstream.ModelHidden). A gateway without a hidden
+// list never hides; the no-configuration path returns the rows
+// untouched (no allocation, no change).
+func (s *Server) dropHiddenRoutes(rows []router.RouteInfo) []router.RouteInfo {
+	snap := s.deps.Cfg.Snapshot()
+	if snap == nil {
+		return rows
+	}
+	byID := make(map[string]*config.Gateway, len(snap.Gateways))
+	anyHidden := false
+	for i := range snap.Gateways {
+		gw := &snap.Gateways[i]
+		byID[gw.ID] = gw
+		if len(gw.HiddenModels) > 0 {
+			anyHidden = true
+		}
+	}
+	if !anyHidden {
+		return rows
+	}
+	out := make([]router.RouteInfo, 0, len(rows))
+	for _, row := range rows {
+		if gw, ok := byID[row.Gateway]; ok &&
+			upstream.ModelHidden(*gw, strings.TrimPrefix(row.Model, row.Gateway+"/")) {
 			continue // hidden by hidden_models: gone from every listing
 		}
 		out = append(out, row)

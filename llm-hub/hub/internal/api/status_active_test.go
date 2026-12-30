@@ -5,7 +5,9 @@
 // asserts the projections agree — resolved state, state-fetch fallback
 // and the gateway-down gate. It also pins the hidden_models parity on
 // the external gateway rows: the status rows, GET /v1/models and the
-// monitor state drop exactly the hidden models, in both entry forms.
+// monitor state drop exactly the hidden models, in both entry forms —
+// and the routes block of both public reads drops the rows whose
+// resolved model is hidden (audit cycle 3, N132).
 
 package api
 
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"llm-hub/internal/config"
+	"llm-hub/internal/router"
 )
 
 // loadedRigState is the fake rig-web /api/state body of a loaded engine
@@ -277,5 +280,123 @@ func TestStatusHiddenExternalParity(t *testing.T) {
 	}
 	if got := monitorVariants(t, ts, "gateway-b"); len(got) != 1 || got[0] != "gateway-b/model-x" {
 		t.Fatalf("monitor gateway-b rows = %v, want [gateway-b/model-x] (model-y hidden)", got)
+	}
+}
+
+// TestStatusHiddenRoutesParity is the routes-block half of the
+// hidden-models parity (audit cycle 3, N132): RouteInfo.Model carries
+// the variant an alias currently resolves to, refreshed on every
+// routing decision — a hidden model an alias routes to must be absent
+// from the routes block of BOTH public reads (exactly as its Models
+// rows are absent), while the visible routes stay listed and the rig
+// path is unchanged. Both entry forms hide: gateway-a hides
+// «gateway-a/model-x» qualified, gateway-b hides «model-y» bare.
+func TestStatusHiddenRoutesParity(t *testing.T) {
+	gwURL, state := newRigStack(t)
+	// The fake external gateway serves the same catalog to both
+	// external gateways: model-x and model-y.
+	ext := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"model-x"},{"id":"model-y"}]}`)
+	}))
+	t.Cleanup(ext.Close)
+
+	ts := newStack(t, baseConfig(func(cfg *config.Config) {
+		cfg.Gateways[0].BaseURL = ext.URL + "/v1"
+		cfg.Gateways[0].HiddenModels = []string{"gateway-a/model-x"}
+		cfg.Gateways[1].BaseURL = ext.URL + "/v1"
+		cfg.Gateways[1].HiddenModels = []string{"model-y"}
+		cfg.Gateways = append(cfg.Gateways, config.Gateway{
+			ID: "local-rig", Name: "Local rig", Kind: "rig",
+			BaseURL: gwURL, Enabled: true, StateURL: state.server.URL + "/api/state",
+			TimeoutS: 10, ConnectTimeoutS: 5, Weight: 1,
+		})
+		// One alias per assertion: two route to a model their gateway
+		// hides (both entry forms), one to a visible model, one to the
+		// rig.
+		cfg.Aliases = []config.Alias{
+			{ID: "route-hidden", Strategy: "priority",
+				Chain: []string{"gateway-a/model-x"}},
+			{ID: "route-hidden-bare", Strategy: "priority",
+				Chain: []string{"gateway-b/model-y"}},
+			{ID: "route-visible", Strategy: "priority",
+				Chain: []string{"gateway-b/model-x"}},
+			{ID: "rig-alias", Strategy: "priority",
+				Chain: []string{"local-rig/model-b"}},
+		}
+	}))
+	ts.clients.Apply(ts.mgr.Snapshot().Gateways, nil)
+	ts.discovery.Refresh(t.Context())
+
+	// Record one routing decision per alias — the call the proxy makes
+	// per request — so the routes block carries all four rows before
+	// the filter sees them.
+	for _, alias := range []string{"route-hidden", "route-hidden-bare", "route-visible", "rig-alias"} {
+		if _, err := ts.router.Select(alias, router.SessionKeyResult{}); err != nil {
+			t.Fatalf("router.Select(%q): %v", alias, err)
+		}
+	}
+
+	// Both public reads carry the same filtered routes block and the
+	// same hidden-free model rows — anonymously, the leak surface of
+	// N132.
+	for _, ep := range []string{"/api/status", "/api/monitor/state"} {
+		resp := ts.do("GET", ep, nil, nil)
+		if resp.status != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", ep, resp.status)
+		}
+		var payload struct {
+			Routes []router.RouteInfo   `json:"routes"`
+			Models []router.ModelStatus `json:"models"`
+		}
+		decode(t, resp, &payload)
+
+		// The hidden routes are gone — both entry forms.
+		for _, row := range payload.Routes {
+			if (row.Gateway == "gateway-a" && row.Model == "model-x") ||
+				(row.Gateway == "gateway-b" && row.Model == "model-y") {
+				t.Errorf("%s routes leak the hidden model: %+v", ep, row)
+			}
+		}
+		aliasOf := map[string]string{}
+		for _, row := range payload.Routes {
+			aliasOf[row.Alias] = row.Gateway + "/" + row.Model
+		}
+		if _, ok := aliasOf["route-hidden"]; ok {
+			t.Errorf("%s keeps the hidden route-hidden row", ep)
+		}
+		if _, ok := aliasOf["route-hidden-bare"]; ok {
+			t.Errorf("%s keeps the hidden route-hidden-bare row", ep)
+		}
+		// The visible route stays listed ...
+		if got := aliasOf["route-visible"]; got != "gateway-b/model-x" {
+			t.Errorf("%s visible route = %q, want gateway-b/model-x", ep, got)
+		}
+		// ... and the rig path is unchanged.
+		if got := aliasOf["rig-alias"]; got != "local-rig/model-b" {
+			t.Errorf("%s rig route = %q, want local-rig/model-b (unchanged)", ep, got)
+		}
+
+		// The Models rows drop the hidden models too (the existing
+		// listing filter, pinned together with the routes block), the
+		// visible and the rig models stay listed.
+		var seenVisible, seenRig bool
+		for _, m := range payload.Models {
+			if (m.Gateway == "gateway-a" && m.ID == "gateway-a/model-x") ||
+				(m.Gateway == "gateway-b" && m.ID == "gateway-b/model-y") {
+				t.Errorf("%s models leak the hidden model: %+v", ep, m)
+			}
+			seenVisible = seenVisible || m.ID == "gateway-b/model-x"
+			seenRig = seenRig || m.ID == "local-rig/model-b"
+		}
+		if !seenVisible {
+			t.Errorf("%s models miss the visible gateway-b/model-x", ep)
+		}
+		if !seenRig {
+			t.Errorf("%s models miss the rig model local-rig/model-b", ep)
+		}
 	}
 }

@@ -69,7 +69,11 @@ func (s *Server) handleMonitorState(w http.ResponseWriter, _ *http.Request) {
 		ServerTime: time.Now().Format(time.RFC3339),
 		Gateways:   make([]monitorGateway, 0, len(snapR.Gateways)),
 		Models:     snapR.Models,
-		Routes:     s.deps.Router.Routes(),
+		// The routes block carries the resolved variant of every alias
+		// (audit cycle 3, N132): the hidden-models listing filter drops
+		// the rows whose model the gateway hides, exactly like the
+		// Models rows.
+		Routes:     s.dropHiddenRoutes(s.deps.Router.Routes()),
 		Switches:   s.switchesJSON(),
 		StatsBrief: s.deps.Usage.DayBrief(),
 	}
@@ -129,13 +133,24 @@ func (s *Server) sseWeb(w http.ResponseWriter, r *http.Request) {
 // handleMonitorVersion answers GET /api/monitor/version with the
 // self-update manifest (§13.8, B.18): version_code and version_name
 // come from the sidecar JSON next to the APK, sha256 and size_bytes
-// are computed from the APK bytes at request time. A missing or
-// unreadable configuration answers 404 with an explanatory body (§5.4:
-// no startup failure).
+// are computed from the APK bytes — cached on the file's (mtime, size)
+// (audit cycle 3, N129), so the whole-APK hash runs only when the file
+// changes and anonymous polls never re-hash it per request. A missing
+// or unreadable configuration answers 404 with an explanatory body
+// (§5.4: no startup failure).
 func (s *Server) handleMonitorVersion(w http.ResponseWriter, _ *http.Request) {
 	apkPath, manifest, err := s.loadAPK()
 	if err != nil {
 		writeErrorf(w, http.StatusNotFound, "not_found", "%v", err)
+		return
+	}
+	if sum, size, ok := s.apkHashCached(apkPath); ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"version_code": manifest.VersionCode,
+			"version_name": manifest.VersionName,
+			"sha256":       sum,
+			"size_bytes":   size,
+		})
 		return
 	}
 	f, err := os.Open(apkPath)
@@ -145,8 +160,8 @@ func (s *Server) handleMonitorVersion(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	defer f.Close()
-	sum := sha256.New()
-	if _, err := io.Copy(sum, f); err != nil {
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "reading the monitor APK failed")
 		return
 	}
@@ -155,12 +170,42 @@ func (s *Server) handleMonitorVersion(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "stat of the monitor APK failed")
 		return
 	}
+	hexSum := hex.EncodeToString(hash.Sum(nil))
+	s.apkHashStore(info, hexSum)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version_code": manifest.VersionCode,
 		"version_name": manifest.VersionName,
-		"sha256":       hex.EncodeToString(sum.Sum(nil)),
+		"sha256":       hexSum,
 		"size_bytes":   info.Size(),
 	})
+}
+
+// apkHashCached reports the cached sha256/size of the APK when the
+// cache key — the file's (mtime, size) — still describes the file at
+// path (audit cycle 3, N129).
+func (s *Server) apkHashCached(path string) (sum string, size int64, ok bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", 0, false
+	}
+	s.apkMu.Lock()
+	defer s.apkMu.Unlock()
+	if s.apkSum != "" && s.apkMtime.Equal(info.ModTime()) && s.apkSize == info.Size() {
+		return s.apkSum, info.Size(), true
+	}
+	return "", 0, false
+}
+
+// apkHashStore caches a freshly computed sha256 under the file's
+// (mtime, size) key (the post-read stat — the key describes the bytes
+// that were hashed): the next request with an unchanged file hits the
+// cache; a changed file (new mtime or size) recomputes.
+func (s *Server) apkHashStore(info os.FileInfo, sum string) {
+	s.apkMu.Lock()
+	defer s.apkMu.Unlock()
+	s.apkMtime = info.ModTime()
+	s.apkSize = info.Size()
+	s.apkSum = sum
 }
 
 // handleMonitorAPK answers GET /api/monitor/apk: the APK bytes as

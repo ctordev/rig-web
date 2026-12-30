@@ -16,7 +16,10 @@
 
 package api
 
-import "strings"
+import (
+	"net/http"
+	"strings"
+)
 
 // publicReads maps the "METHOD /path" patterns that need NO credential
 // at all. Keys must match the registration patterns of Server.register
@@ -56,7 +59,15 @@ const (
 // isPublicRead reports whether a method+path pair is one of the public
 // reads above. Deny-by-default: everything else keeps its previous
 // scope — the table is the only place that opens a route.
+// HEAD counts as its GET twin (audit cycle 3, N153): ServeMux routes a
+// HEAD request to a GET pattern, and the relay tunnel whitelist
+// (relay/whitelist.go tunnelAllowed) promises GET or HEAD under
+// /api/monitor/ — without this normalization a tunneled anonymous HEAD
+// on a public read would answer 401 where the GET twin answers 200.
 func isPublicRead(method, path string) bool {
+	if method == http.MethodHead {
+		method = http.MethodGet
+	}
 	return publicReads[method+" "+path]
 }
 
