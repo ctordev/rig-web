@@ -2,7 +2,7 @@ package usage
 
 // readers.go — the read side of the two stores batch 1C shipped with a
 // write side only (plan §17.9 batch 3A sanctioned extension): the
-// prices table and the audit log. Both methods are sanctioned
+// prices map and the audit log. Both methods are sanctioned
 // extensions of the usage package's exported surface (A.3 fence plus
 // exactly these two names); every batch-1 usage file stays
 // byte-identical.
@@ -12,7 +12,7 @@ import (
 	"llm-hub/internal/config"
 )
 
-// Prices returns the current price table (empty map when unset).
+// Prices returns the current prices map (empty when unset).
 // Read side of the prices store; SetPrices is the write side.
 // Sanctioned extension of batch 3A (GET /api/stats/prices).
 func (j *Journal) Prices() map[string]config.Price {

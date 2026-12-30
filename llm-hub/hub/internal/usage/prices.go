@@ -1,16 +1,16 @@
 package usage
 
 import (
-	"database/sql"
-	"fmt"
-
 	"llm-hub/internal/config"
 )
 
-// loadPricesFromSnapshot loads the `prices` table from the config
-// snapshot at Open (§17.4 step 5) and seeds the in-memory price map the
-// cost computation reads. A config reload does not re-sync the map: the
-// canonical write path is SetPrices (PUT /api/stats/prices, §9.3).
+// loadPricesFromSnapshot seeds the in-memory price map the cost
+// computation reads from the config snapshot at Open (§17.4 step 5).
+// The config file is the single source of truth for prices: a restart
+// re-seeds the map from the snapshot (a restart without a prior
+// SetPrices still serves costs); a config reload does not re-sync the
+// map — the canonical write path is SetPrices (PUT /api/stats/prices,
+// §9.3), which swaps the map right after the config file was written.
 func (j *Journal) loadPricesFromSnapshot() {
 	snap := j.snapshot()
 	if len(snap.Prices) == 0 {
@@ -23,65 +23,23 @@ func (j *Journal) loadPricesFromSnapshot() {
 	j.pricesMu.Lock()
 	j.prices = prices
 	j.pricesMu.Unlock()
-	// Persist the snapshot prices so the table and the memory map agree
-	// from the first request on (a restart without a prior SetPrices
-	// still serves costs).
-	tx, err := j.db.Begin()
-	if err != nil {
-		logf("usage: persist prices at open: %v", err)
-		return
-	}
-	if err := writePricesTable(tx, snap.Prices); err != nil {
-		tx.Rollback() // best-effort path
-		logf("usage: persist prices at open: %v", err)
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		logf("usage: commit prices at open: %v", err)
-	}
 }
 
-// SetPrices writes the `prices` table (used by PUT /api/stats/prices,
-// §9.3) and swaps the in-memory map the cost computation reads. The map
-// replaces the previous one wholesale: a key absent from the new map
-// loses its price (cost becomes 0 for it, §5.2 "missing entry = 0").
+// SetPrices swaps the in-memory price map the cost computation reads
+// (used by PUT /api/stats/prices, §9.3, right after the config file was
+// written). The map replaces the previous one wholesale: a key absent
+// from the new map loses its price (cost becomes 0 for it, §5.2
+// "missing entry = 0"). Prices have no table of their own — the config
+// snapshot is the source of truth — so the swap cannot fail; the error
+// return is kept for the exported contract.
 func (j *Journal) SetPrices(prices map[string]config.Price) error {
 	next := make(map[string]config.Price, len(prices))
 	for k, v := range prices {
 		next[k] = v
 	}
-	tx, err := j.db.Begin()
-	if err != nil {
-		return fmt.Errorf("usage: begin set prices: %w", err)
-	}
-	defer tx.Rollback()
-	if err := writePricesTable(tx, next); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("usage: commit set prices: %w", err)
-	}
 	j.pricesMu.Lock()
 	j.prices = next
 	j.pricesMu.Unlock()
-	return nil
-}
-
-func writePricesTable(tx *sql.Tx, prices map[string]config.Price) error {
-	if _, err := tx.Exec(`DELETE FROM prices`); err != nil {
-		return fmt.Errorf("usage: clear prices: %w", err)
-	}
-	stmt, err := tx.Prepare(`INSERT INTO prices (model_key, in_per_m, out_per_m, cache_per_m)
-		VALUES (?, ?, ?, ?)`)
-	if err != nil {
-		return fmt.Errorf("usage: prepare price insert: %w", err)
-	}
-	defer stmt.Close()
-	for key, p := range prices {
-		if _, err := stmt.Exec(key, p.InPerM, p.OutPerM, p.CachePerM); err != nil {
-			return fmt.Errorf("usage: insert price %s: %w", key, err)
-		}
-	}
 	return nil
 }
 

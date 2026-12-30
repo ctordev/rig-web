@@ -111,8 +111,9 @@ func TestOpenCreatesSchemaAndFileMode(t *testing.T) {
 		t.Errorf("db file mode = %o, want 600", perm)
 	}
 
-	// Every table of §9.1 exists.
-	for _, table := range []string{"requests", "agg_hour", "agg_day", "prices", "audit_log", "meta"} {
+	// Every table of §9.1 exists (prices have no table of their own:
+	// the config snapshot is their source of truth).
+	for _, table := range []string{"requests", "agg_hour", "agg_day", "audit_log", "meta"} {
 		var name string
 		err := j.db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name)
 		if err != nil {
@@ -129,21 +130,13 @@ func TestOpenCreatesSchemaAndFileMode(t *testing.T) {
 		t.Errorf("dropped_records = %q, want 0", v)
 	}
 
-	// Prices loaded from the config snapshot at Open (§17.4 step 5).
-	var n int
-	if err := j.db.QueryRow(`SELECT COUNT(*) FROM prices`).Scan(&n); err != nil {
-		t.Fatalf("count prices: %v", err)
+	// Prices loaded from the config snapshot at Open (§17.4 step 5):
+	// the in-memory map holds the snapshot entries.
+	if got := j.Prices(); len(got) != 2 {
+		t.Errorf("prices map = %d entries, want 2", len(got))
 	}
-	if n != 2 {
-		t.Errorf("prices rows = %d, want 2", n)
-	}
-	var inPerM float64
-	err = j.db.QueryRow(`SELECT in_per_m FROM prices WHERE model_key = 'gateway-a/model-pro'`).Scan(&inPerM)
-	if err != nil {
-		t.Fatalf("read price: %v", err)
-	}
-	if inPerM != 3.0 {
-		t.Errorf("gateway-a/model-pro in_per_m = %v, want 3", inPerM)
+	if p := j.priceFor("gateway-a", "model-pro"); p != (config.Price{InPerM: 3.0, OutPerM: 15.0, CachePerM: 0.3}) {
+		t.Errorf("gateway-a/model-pro price = %v, want 3/15/0.3", p)
 	}
 }
 
@@ -358,22 +351,14 @@ func TestPricesRoundTrip(t *testing.T) {
 	if diff := res.Totals.CostUSD - want; diff > 1e-9 || diff < -1e-9 {
 		t.Errorf("cost after SetPrices = %v, want %v", res.Totals.CostUSD, want)
 	}
-	// The table holds exactly the new map (SetPrices replaces wholesale).
-	var keys []string
-	rows, err := j.db.Query(`SELECT model_key FROM prices`)
-	if err != nil {
-		t.Fatalf("read prices: %v", err)
+	// The map holds exactly the new entries (SetPrices replaces
+	// wholesale): the old gateway-b entry is gone.
+	got := j.Prices()
+	if len(got) != 1 {
+		t.Errorf("prices map = %v, want exactly one entry", got)
 	}
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			t.Fatalf("scan price: %v", err)
-		}
-		keys = append(keys, k)
-	}
-	rows.Close()
-	if len(keys) != 1 || keys[0] != "gateway-a/model-pro" {
-		t.Errorf("prices table = %v, want [gateway-a/model-pro]", keys)
+	if _, ok := got["gateway-a/model-pro"]; !ok {
+		t.Errorf("prices map = %v, want [gateway-a/model-pro]", got)
 	}
 	// A model without a price entry costs 0 (§5.2).
 	if p := j.priceFor("gateway-b", "model-x"); p != (config.Price{}) {
@@ -400,16 +385,17 @@ func TestReset(t *testing.T) {
 			t.Errorf("%s rows = %d after reset, want 0", table, n)
 		}
 	}
-	// Prices and the audit trail survive the statistics reset.
-	var prices, audit int
-	if err := j.db.QueryRow(`SELECT COUNT(*) FROM prices`).Scan(&prices); err != nil {
-		t.Fatalf("count prices: %v", err)
+	// Prices (the in-memory map seeded from the config snapshot) and
+	// the audit trail survive the statistics reset.
+	if prices := j.Prices(); len(prices) != 2 {
+		t.Errorf("after reset: prices = %d entries (want 2)", len(prices))
 	}
+	var audit int
 	if err := j.db.QueryRow(`SELECT COUNT(*) FROM audit_log`).Scan(&audit); err != nil {
 		t.Fatalf("count audit: %v", err)
 	}
-	if prices != 2 || audit != 1 {
-		t.Errorf("after reset: prices = %d (want 2), audit = %d (want 1)", prices, audit)
+	if audit != 1 {
+		t.Errorf("after reset: audit = %d (want 1)", audit)
 	}
 	// In-memory state cleared.
 	if pts := j.Points(0); len(pts) != 0 {

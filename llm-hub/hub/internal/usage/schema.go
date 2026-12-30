@@ -33,7 +33,6 @@ const (
 //     `tokens` on the wire is prompt+completion (cached is a subset of
 //     prompt). Aggregates cover source=real records only; the probe
 //     delta of include_probes queries comes from `requests` directly.
-//   - `prices` is keyed by "gateway/model" (§5.2 prices block).
 const schemaDDL = `
 CREATE TABLE IF NOT EXISTS requests (
 	id INTEGER PRIMARY KEY,
@@ -100,13 +99,6 @@ CREATE TABLE IF NOT EXISTS agg_day (
 );
 CREATE INDEX IF NOT EXISTS idx_agg_day_gw ON agg_day(gateway, day);
 CREATE INDEX IF NOT EXISTS idx_agg_day_key ON agg_day(gateway, model, day);
-
-CREATE TABLE IF NOT EXISTS prices (
-	model_key TEXT PRIMARY KEY,
-	in_per_m REAL NOT NULL DEFAULT 0,
-	out_per_m REAL NOT NULL DEFAULT 0,
-	cache_per_m REAL NOT NULL DEFAULT 0
-);
 
 CREATE TABLE IF NOT EXISTS audit_log (
 	id INTEGER PRIMARY KEY,
