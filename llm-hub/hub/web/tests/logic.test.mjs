@@ -14,6 +14,9 @@ const {
   appendSample,
   buildModelSeries,
   buildGatewayBody,
+  buildAliasBody,
+  aliasToForm,
+  buildChainGroups,
   gatewayFlags,
   applyPointToStatus,
   relayStatusLine,
@@ -117,6 +120,94 @@ test("buildGatewayBody: create keeps the id, trims, rounds and drops empties", (
 test("buildGatewayBody: edit drops the id (the PUT path value wins)", () => {
   const body = buildGatewayBody(GW_FORM, "gw1");
   assert.equal("id" in body, false);
+});
+
+const ALIAS_FORM = {
+  id: " backup ",
+  strategy: "weighted",
+  chain: ["gateway-a/model-pro", "gateway-b/model-pro"],
+  affinity: "off",
+  ttlIdle: "1800",
+  ttlMax: "",
+  primary: "gateway-a",
+};
+
+test("buildAliasBody: create keeps the id, the chain order and the session block", () => {
+  const body = buildAliasBody(ALIAS_FORM, null);
+  assert.equal(body.id, "backup"); // trimmed
+  assert.equal(body.strategy, "weighted");
+  // the chain keeps its priority order verbatim (the wire format is the
+  // ordered []string — the graphical builder changes the input, not the encoding)
+  assert.deepEqual(body.chain, ["gateway-a/model-pro", "gateway-b/model-pro"]);
+  assert.deepEqual(body.session, { affinity: "off", ttl_idle_s: 1800, ttl_max_s: 0 });
+  assert.equal(body.primary_gateway, "gateway-a");
+});
+
+test("buildAliasBody: edit drops the id and an empty primary is omitted", () => {
+  const body = buildAliasBody({ ...ALIAS_FORM, primary: "" }, "backup");
+  assert.equal("id" in body, false);
+  assert.equal("primary_gateway" in body, false);
+});
+
+test("buildAliasBody: an empty chain is rejected (null) and blanks are dropped", () => {
+  assert.equal(buildAliasBody({ ...ALIAS_FORM, chain: [] }, null), null);
+  assert.equal(buildAliasBody({ ...ALIAS_FORM, chain: ["  ", ""] }, null), null);
+  // whitespace around entries is trimmed, empties filtered
+  const body = buildAliasBody({ ...ALIAS_FORM, chain: [" gateway-a/m ", ""] }, null);
+  assert.deepEqual(body.chain, ["gateway-a/m"]);
+});
+
+test("aliasToForm: the wire object prefills the form (chain order kept)", () => {
+  const f = aliasToForm({
+    id: "backup",
+    strategy: "fastest",
+    chain: ["gateway-b/model-pro", "gateway-a/model-pro"],
+    primary_gateway: "gateway-b",
+    session: { affinity: "off", ttl_idle_s: 60, ttl_max_s: 0 },
+  });
+  assert.equal(f.id, "backup");
+  assert.equal(f.strategy, "fastest");
+  assert.deepEqual(f.chain, ["gateway-b/model-pro", "gateway-a/model-pro"]);
+  assert.equal(f.primary, "gateway-b");
+  assert.equal(f.affinity, "off");
+  assert.equal(f.ttlIdle, "60");
+  assert.equal(f.ttlMax, "0"); // a stored zero shows as "0", not ""
+});
+
+test("aliasToForm: missing fields fall back to the form defaults", () => {
+  const f = aliasToForm({ id: "x", strategy: "", chain: null, session: null });
+  assert.equal(f.strategy, "priority");
+  assert.deepEqual(f.chain, []);
+  assert.equal(f.affinity, "auto");
+  assert.equal(f.ttlIdle, "");
+  assert.equal(f.primary, "");
+});
+
+test("buildChainGroups: models of enabled gateways only, grouped and sorted", () => {
+  const groups = buildChainGroups(
+    [
+      { id: "gateway-b", enabled: true },
+      { id: "gateway-a", enabled: true },
+      { id: "gateway-off", enabled: false },
+    ],
+    [
+      { id: "gateway-b/model-pro", gateway: "gateway-b" },
+      { id: "gateway-a/model-z", gateway: "gateway-a" },
+      { id: "gateway-a/model-a", gateway: "gateway-a" },
+      { id: "gateway-off/model-x", gateway: "gateway-off" }, // disabled: excluded
+      { id: "gateway-x/model-y", gateway: "gateway-x" }, // unknown gateway: excluded
+    ],
+  );
+  // groups follow the gateway list order, entries sort inside a group
+  assert.deepEqual(groups, [
+    { gateway: "gateway-b", entries: ["gateway-b/model-pro"] },
+    { gateway: "gateway-a", entries: ["gateway-a/model-a", "gateway-a/model-z"] },
+  ]);
+});
+
+test("buildChainGroups: a bare model id is qualified with its gateway", () => {
+  const groups = buildChainGroups([{ id: "gw", enabled: true }], [{ id: "model-pro", gateway: "gw" }]);
+  assert.deepEqual(groups, [{ gateway: "gw", entries: ["gw/model-pro"] }]);
 });
 
 test("gatewayFlags: the vanilla flag list in order", () => {

@@ -3,7 +3,14 @@
 // (no DOM, no network). Every function here mirrors a vanilla app.js
 // behaviour one-to-one (plan §12.1 parity).
 
-import type { GatewayStatus, ModelStatus, Point, RelayStatusInfo, StatusResponse } from "./api/types";
+import type {
+  AliasConfig,
+  GatewayStatus,
+  ModelStatus,
+  Point,
+  RelayStatusInfo,
+  StatusResponse,
+} from "./api/types";
 import { fmtNum, fmtTime } from "./format";
 
 /** "a, b ,, c" -> ["a", "b", "c"] (the vanilla csvToList) */
@@ -112,6 +119,108 @@ export function buildGatewayBody(f: GatewayFormValues, editing: string | null): 
   const classes = csvToList(f.allowClasses);
   if (classes.length) body.allow_classes = classes;
   return body;
+}
+
+/** the alias modal's form state: the graphical chain builder keeps the
+ *  chain as an ordered array — the wire format verbatim (owner decision
+ *  2026-12-30) */
+export interface AliasFormValues {
+  id: string;
+  strategy: string;
+  /** the chain entries in priority order (top = first tried) */
+  chain: string[];
+  affinity: string;
+  ttlIdle: string;
+  ttlMax: string;
+  primary: string;
+}
+
+/** the alias modal's request body (POST create / PUT update): the chain is
+ *  the ordered []string of «шлюз/модель» elements the backend expects
+ *  (§5.2, checkAliasChains) — the builder changes the input, never the
+ *  encoding. Returns null when the chain is empty (the client-side
+ *  validation; the backend rejects it too). When `editing` is set the id
+ *  is dropped (the PUT path value wins). */
+export function buildAliasBody(f: AliasFormValues, editing: string | null): Record<string, unknown> | null {
+  const chain = f.chain.map((s) => s.trim()).filter((s) => s.length > 0);
+  if (chain.length === 0) return null;
+  const body: Record<string, unknown> = {
+    strategy: f.strategy,
+    chain,
+    session: {
+      affinity: f.affinity,
+      ttl_idle_s: numOrNull(f.ttlIdle) || 0,
+      ttl_max_s: numOrNull(f.ttlMax) || 0,
+    },
+  };
+  if (!editing) body.id = f.id.trim();
+  if (f.primary) body.primary_gateway = f.primary;
+  return body;
+}
+
+/** the wire alias object prefilled into the modal form (the edit path):
+ *  the stored chain keeps its order verbatim — including dangling entries
+ *  the inventory no longer knows (the builder renders those warn-muted) */
+export function aliasToForm(a: AliasConfig): AliasFormValues {
+  return {
+    id: a.id || "",
+    strategy: a.strategy || "priority",
+    chain: [...(a.chain || [])],
+    affinity: a.session?.affinity || "auto",
+    ttlIdle:
+      a.session?.ttl_idle_s !== undefined && a.session?.ttl_idle_s !== null
+        ? String(a.session.ttl_idle_s)
+        : "",
+    ttlMax:
+      a.session?.ttl_max_s !== undefined && a.session?.ttl_max_s !== null
+        ? String(a.session.ttl_max_s)
+        : "",
+    primary: a.primary_gateway || "",
+  };
+}
+
+/** one gateway group of the chain builder's selectable inventory */
+export interface ChainGroup {
+  gateway: string;
+  /** the qualified «шлюз/модель» entries, sorted */
+  entries: string[];
+}
+
+/** the chain builder's selectable inventory: the models the hub knows
+ *  (the /api/status rows the SPA already loads) that belong to an ENABLED
+ *  gateway, qualified «шлюз/модель». Groups follow the gateway list order;
+ *  entries sort inside a group for a stable list. Models of disabled
+ *  gateways are excluded — stored chains keep referencing them (the builder
+ *  renders those entries as dangling), but they are not offered for new
+ *  picks. */
+export function buildChainGroups(
+  gateways: Array<{ id: string; enabled?: boolean }>,
+  models: Array<{ id: string; gateway?: string }>,
+): ChainGroup[] {
+  const enabled = new Set<string>();
+  for (const g of gateways) if (g.enabled !== false) enabled.add(g.id);
+  const byGw = new Map<string, Set<string>>();
+  for (const m of models) {
+    const gw = m.gateway || "";
+    if (!gw || !enabled.has(gw)) continue;
+    // the status rows carry the qualified variant in id; fall back to the
+    // gateway + bare id join when a payload ever splits them
+    const entry = m.id.includes("/") ? m.id : gw + "/" + m.id;
+    let set = byGw.get(gw);
+    if (!set) {
+      set = new Set();
+      byGw.set(gw, set);
+    }
+    set.add(entry);
+  }
+  const out: ChainGroup[] = [];
+  for (const g of gateways) {
+    if (g.enabled === false) continue;
+    const entries = byGw.get(g.id);
+    if (!entries || entries.size === 0) continue;
+    out.push({ gateway: g.id, entries: [...entries].sort() });
+  }
+  return out;
 }
 
 /** the gateway flag list of the state table («платный, внешний, …») */

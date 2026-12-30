@@ -9,6 +9,7 @@ import type { StatsResponse, ToolcallsResponse } from "../api/types";
 import { fmtInt, fmtNum } from "../format";
 import { computeStatsSpan } from "../logic";
 import { Chart } from "../components/Chart";
+import { Hint } from "../components/Hint";
 import { TopBar } from "../components/TopBar";
 import { toastErr } from "../components/Toasts";
 
@@ -80,7 +81,10 @@ export function StatsView() {
         <div className="page-head">
           <h1>Статистика</h1>
           <div className="controls">
-            <label htmlFor="stats-window">Окно</label>
+            <label htmlFor="stats-window">
+              Окно
+              <Hint text="Период агрегации статистики: сегодня, вчера, неделя, месяц или всё время; таблицы и графики пересчитываются под него." />
+            </label>
             <select
               id="stats-window"
               value={win}
@@ -96,7 +100,10 @@ export function StatsView() {
         </div>
 
         <section>
-          <h2>Итоги</h2>
+          <h2>
+            Итоги
+            <Hint text="Сводка за окно: запросы, ошибки, переключения (срабатывания резервирования), prompt- и completion-токены, стоимость по ценам из «Настроек»; внешние запросы/токены/стоимость — разрез по внешним шлюзам." />
+          </h2>
           <div className="cards">
             <Metric k="запросы" v={fmtInt(totals?.requests)} />
             <Metric k="ошибки" v={fmtInt(totals?.errors)} />
@@ -116,7 +123,10 @@ export function StatsView() {
         </section>
 
         <section>
-          <h2>Графики</h2>
+          <h2>
+            Графики
+            <Hint text="Три ряда за окно: число запросов, скорость генерации (ток/с) и TTFT (мс) по временным корзинам; ширина графика выводится из данных." />
+          </h2>
           {hasSeries ? (
             <div className="chart-grid">
               {chartData.map(({ spec, times, values, span }) => (
@@ -141,7 +151,10 @@ export function StatsView() {
         </section>
 
         <section>
-          <h2>По шлюзам</h2>
+          <h2>
+            По шлюзам
+            <Hint text="Разрез за окно по каждому шлюзу: запросы, ошибки, токены, средняя скорость, средний TTFT, стоимость; «Признаки» — внешний/платный." />
+          </h2>
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -183,7 +196,10 @@ export function StatsView() {
         </section>
 
         <section>
-          <h2>По моделям</h2>
+          <h2>
+            По моделям
+            <Hint text="Разрез за окно по каждой модели «шлюз/модель»: запросы, ошибки, токены, средняя скорость, средний TTFT, стоимость." />
+          </h2>
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -218,7 +234,10 @@ export function StatsView() {
         </section>
 
         <section>
-          <h2>По классам агентов</h2>
+          <h2>
+            По классам агентов
+            <Hint text="Разрез за окно по классам агентов (определяются резолверами из «Маршрутизации»): запросы, токены, скорость, стоимость; «(без класса)» — запросы без определённого класса." />
+          </h2>
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -249,7 +268,10 @@ export function StatsView() {
         </section>
 
         <section>
-          <h2>Инструменты</h2>
+          <h2>
+            Инструменты
+            <Hint text="Вызовы инструментов из ответов моделей: всего вызовов и заблокировано правилами; таблицы — по инструментам, топ и блокировки (какое правило сработало и почему)." />
+          </h2>
           <div className="cards">
             <Metric k="вызовы" v={fmtInt(toolTotals?.calls)} />
             <Metric k="заблокировано" v={fmtInt(toolTotals?.blocked)} />

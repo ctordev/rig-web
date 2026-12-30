@@ -211,8 +211,25 @@ main section { margin-top: 1.6rem; }
 
 .form-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-top: 0.7rem; }
 
-main details { margin-top: 0.8rem; }
-main summary { cursor: pointer; color: var(--text-dim); margin-bottom: 0.5rem; }
+/* a form-field label with a popup hint: the text and the hint trigger
+   share one row above the control (the hint itself is a .tip popup) */
+.form-grid .field-head,
+.row-editor .field-head {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+/* the chain-builder field and the other non-label grid cells keep the
+   label rhythm (column, dim caption text) */
+.form-grid > .wide {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--text-dim);
+}
 
 .editor-list { margin-bottom: 0.4rem; }
 
@@ -288,6 +305,10 @@ main summary { cursor: pointer; color: var(--text-dim); margin-bottom: 0.5rem; }
   border-radius: var(--radius);
   padding: 0.8rem;
   width: fit-content;
+  /* the 800px image inside a fit-content box resolves its percentage
+     max-width against the box itself (circular): cap the box so a narrow
+     viewport can never overflow horizontally */
+  max-width: 100%;
 }
 
 .qr-box img,
@@ -334,3 +355,212 @@ main summary { cursor: pointer; color: var(--text-dim); margin-bottom: 0.5rem; }
   z-index: 100;
   max-width: min(420px, 90vw);
 }
+
+/* --- hint popups (owner decision 2026-12-30: «нужны подсказки… везде») ---- */
+
+/* the .tip family (NOT .hint — base.css carries a .hint recipe for helper
+   text blocks): an info-icon trigger + a passive floating popup. The popup
+   is positioned below the trigger, passive (pointer-events: none) and sits
+   above the modal backdrop (z-50) inside it; canonical tokens in both
+   themes, no red anywhere (a hint is never an error). */
+.tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+}
+
+.tip-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 50%;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.tip-trigger:hover { color: var(--accent); }
+.tip-trigger:focus-visible { outline: 1px solid var(--accent); color: var(--accent); }
+
+.tip-pop {
+  position: absolute;
+  z-index: 70;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 300px;
+  padding: 0.45rem 0.6rem;
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+  pointer-events: none; /* passive: never intercepts clicks */
+}
+
+/* the hint icon sits tight beside the heading/label text it explains */
+main h2 > .tip,
+main h3 > .tip { margin-left: 0.35rem; }
+.controls > .tip { margin-left: 0.1rem; }
+
+/* --- dashboard: merged model cards + the window chip group ---------------- */
+
+/* the chart area inside a merged model card: the fill mode reserves the
+   16:9 box, so no layout jump when the first samples arrive */
+.model-chart { margin-top: 0.5rem; }
+
+/* the window control: the rig-web chip look (base.css .chip recipe) in a
+   keyboard-focusable group with aria-pressed on the active button */
+.chip-group { display: inline-flex; gap: 0.4rem; flex-wrap: wrap; }
+
+.controls-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--text-dim);
+}
+
+/* --- the graphical chain builder (alias modal) ----------------------------- */
+
+.chain-builder {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.9rem;
+  align-items: start;
+}
+
+@media (max-width: 640px) {
+  .chain-builder { grid-template-columns: 1fr; }
+}
+
+.chain-side {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--card-2);
+  padding: 0.5rem 0.6rem;
+  min-width: 0;
+}
+
+.chain-side-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  margin-bottom: 0.4rem;
+}
+
+.chain-group + .chain-group { margin-top: 0.5rem; }
+.chain-group-title { font-size: 0.8rem; }
+
+.chain-entry {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.1rem 0;
+  font-size: 0.8rem;
+  color: var(--text);
+}
+
+.chain-order {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.chain-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--border-soft);
+  min-width: 0;
+}
+
+.chain-pos {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  min-width: 1.1em;
+  text-align: right;
+}
+
+.chain-name {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+/* a stored entry the inventory no longer knows (a model removed from a
+   gateway): warn-muted, still editable — the alias never loses data */
+.chain-item.dangling .chain-name { color: var(--text-faint); font-style: italic; }
+.chain-note { color: var(--amber); font-size: 0.7rem; white-space: nowrap; }
+
+.chain-item .row-actions { margin-left: auto; display: flex; gap: 0.25rem; }
+.chain-item .btn { padding: 1px 7px; font-size: 0.75rem; }
+
+/* --- «Интерфейс» section (width presets) ---------------------------------- */
+
+.iface-row {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  flex-wrap: wrap;
+}
+
+.iface-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--text-dim);
+  font-size: 0.85rem;
+}
+
+.iface-seg { margin-left: auto; flex-wrap: wrap; }
+
+/* --- content-width presets («Интерфейс» section of Настройки) --------------
+   owner decision 2026-12-30, mirroring the rig-web mechanism: the
+   data-width attribute on <html> (whitelist-resolved by widthPrefs.ts,
+   applied before first paint by prepaint.js) caps the page containers.
+   "full" (the default) leaves the attribute absent — today's 1200px
+   layout. Every value rule mirrors a WIDTH_PRESETS entry — nothing else
+   can reach them. max-width is inert below the preset value, so narrow
+   screens keep the current layout. */
+html[data-width] .main,
+html[data-width] .landing { width: 100%; }
+
+html[data-width="960"] .main,
+html[data-width="960"] .landing { max-width: 960px; }
+
+html[data-width="1200"] .main,
+html[data-width="1200"] .landing { max-width: 1200px; }
+
+html[data-width="1440"] .main,
+html[data-width="1440"] .landing { max-width: 1440px; }
+
+html[data-width="1920"] .main,
+html[data-width="1920"] .landing { max-width: 1920px; }
+
+html[data-width="2560"] .main,
+html[data-width="2560"] .landing { max-width: 2560px; }
+
+html[data-width="3440"] .main,
+html[data-width="3440"] .landing { max-width: 3440px; }
+
+html[data-width="3840"] .main,
+html[data-width="3840"] .landing { max-width: 3840px; }
+

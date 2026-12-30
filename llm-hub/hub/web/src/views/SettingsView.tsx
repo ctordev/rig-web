@@ -1,12 +1,17 @@
 // The settings view (vanilla settings.html + the pageSettings controller):
-// ten sections — gateways (the list plus the editor that doubles as the
-// create form), aliases and chains, health and resource limits, prices,
-// sessions, agent routing with class tokens, policy, toolcall rules, remote
-// access (relay status + QR + rotation notes) and the LAN provisioning QR.
-// Every mutation carries the CSRF header through the API client; deletes
-// confirm first (the vanilla confirm() flow); results toast.
+// the client-side «Интерфейс» width presets plus ten sections — gateways
+// (the list; the create/edit forms open in a modal popup, owner decision
+// 2026-12-30), aliases and chains (the same modal pattern; the chain is a
+// graphical builder: checkbox inventory + priority order), health and
+// resource limits, prices, sessions, agent routing with class tokens,
+// policy, toolcall rules, remote access (relay status + QR + rotation
+// notes) and the LAN provisioning QR. Every mutation carries the CSRF
+// header through the API client; deletes confirm first (the vanilla
+// confirm() flow); results toast, modal save errors stay inside the modal.
+// Contextual hints are popup windows (the Hint component), never inline
+// helper text.
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ApiError,
   createAlias,
@@ -16,6 +21,7 @@ import {
   deleteGateway,
   deleteRoutingToken,
   dropSession,
+  errorText,
   getAliases,
   getGateways,
   getPolicy,
@@ -26,6 +32,7 @@ import {
   getRouting,
   getSettings,
   getSessions,
+  getStatus,
   getToolPolicy,
   isUnauthorizedError,
   listRoutingTokens,
@@ -35,11 +42,13 @@ import {
   putSettings,
   putToolPolicy,
   testGateway,
+  updateAlias,
   updateGateway,
 } from "../api/client";
 import type {
   AliasConfig,
   GatewayConfig,
+  ModelStatus,
   PolicyResponse,
   PricesMap,
   QrLanPayload,
@@ -53,24 +62,60 @@ import type {
 } from "../api/types";
 import { fmtInt, fmtTime } from "../format";
 import {
+  aliasToForm,
+  buildAliasBody,
+  buildChainGroups,
   buildGatewayBody,
   csvToList,
   gatewayTestText,
   numOrNull,
   qrErrorText,
   relayStatusLine,
+  type AliasFormValues,
   type GatewayFormValues,
 } from "../logic";
+import { applyWidth, loadWidth, saveWidth, WIDTH_PRESETS, type WidthPref } from "../widthPrefs";
+import { ChainBuilder } from "../components/ChainBuilder";
+import { Hint } from "../components/Hint";
+import { Modal } from "../components/Modal";
 import { QrImage } from "../components/QrImage";
 import { TopBar } from "../components/TopBar";
 import { toast, toastErr } from "../components/Toasts";
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
   return (
     <section className="card">
-      <h2>{title}</h2>
+      <h2>
+        {title}
+        {hint && <Hint text={hint} />}
+      </h2>
       {children}
     </section>
+  );
+}
+
+/** a form-field label with a popup hint: the text and the hint trigger
+ *  share one row above the control (checkbox labels keep the input-first
+ *  layout and wrap their text in the same .field-head span manually) */
+function FieldLabel({
+  text,
+  hint,
+  wide,
+  children,
+}: {
+  text: string;
+  hint: string;
+  wide?: boolean;
+  children?: React.ReactNode;
+}) {
+  return (
+    <label className={wide ? "wide" : undefined}>
+      <span className="field-head">
+        {text}
+        <Hint text={hint} />
+      </span>
+      {children}
+    </label>
   );
 }
 
@@ -80,6 +125,7 @@ export function SettingsView() {
       <TopBar page="/settings" />
       <main className="main">
         <h1>Настройки</h1>
+        <InterfaceSection />
         <GatewaysSection />
         <AliasesSection />
         <HealthSection />
@@ -92,6 +138,43 @@ export function SettingsView() {
         <LanQrSection />
       </main>
     </>
+  );
+}
+
+// ---------------------------------------------------------------- interface
+
+function InterfaceSection() {
+  const [width, setWidth] = useState<WidthPref>(() => loadWidth());
+
+  function change(p: WidthPref) {
+    setWidth(applyWidth(saveWidth(p)));
+  }
+
+  return (
+    <Section
+      title="Интерфейс"
+      hint="Клиентские настройки интерфейса: хранятся в этом браузере и применяются сразу — это не серверная конфигурация хаба."
+    >
+      <div className="iface-row">
+        <span className="iface-label">
+          Ширина содержимого
+          <Hint text="Ограничение ширины страниц на большом мониторе: пресет задаёт максимальную ширину содержимого, «вся ширина» — как сегодня (1200 пикселей по центру). Выбор хранится в этом браузере." />
+        </span>
+        <div className="segmented iface-seg" role="group" aria-label="Пресет ширины содержимого">
+          {WIDTH_PRESETS.map((p) => (
+            <button
+              key={p}
+              type="button"
+              className={"seg-btn" + (width === p ? " seg-btn-active" : "")}
+              aria-pressed={width === p}
+              onClick={() => change(p)}
+            >
+              {p === "full" ? "вся ширина" : p + " px"}
+            </button>
+          ))}
+        </div>
+      </div>
+    </Section>
   );
 }
 
@@ -119,6 +202,10 @@ function GatewaysSection() {
   const [loaded, setLoaded] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState<GatewayFormValues>(EMPTY_GW);
+  // the modal popup (owner decision 2026-12-30): both actions open it —
+  // «Изменить» prefilled, «Добавить шлюз» empty; save errors stay inside
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const reload = useCallback(() => {
     getGateways()
@@ -161,9 +248,20 @@ function GatewaysSection() {
       allowClasses: (g.allow_classes || []).join(", "),
     });
     setEditing(g.id);
+    setModalError(null);
+    setModalOpen(true);
   }
 
-  function resetForm() {
+  function startCreate() {
+    setForm(EMPTY_GW);
+    setEditing(null);
+    setModalError(null);
+    setModalOpen(true);
+  }
+
+  function closeModal() {
+    setModalOpen(false);
+    setModalError(null);
     setForm(EMPTY_GW);
     setEditing(null);
   }
@@ -177,10 +275,10 @@ function GatewaysSection() {
     promise
       .then(() => {
         toast(editing ? "Шлюз обновлён" : "Шлюз создан", "ok");
-        resetForm();
+        closeModal();
         reload();
       })
-      .catch(toastErr);
+      .catch((err) => setModalError(errorText(err)));
   }
 
   function test(id: string) {
@@ -197,14 +295,22 @@ function GatewaysSection() {
     deleteGateway(g.id)
       .then(() => {
         toast("Шлюз удалён", "ok");
-        if (editing === g.id) resetForm();
+        if (editing === g.id) {
+          setModalOpen(false);
+          setModalError(null);
+          setForm(EMPTY_GW);
+          setEditing(null);
+        }
         reload();
       })
       .catch(toastErr);
   }
 
   return (
-    <Section title="Шлюзы">
+    <Section
+      title="Шлюзы"
+      hint="Шлюзы — источники моделей: внешние OpenAI-совместимые и локальный стенд. Хаб выбирает шлюзы по цепочкам псевдонимов; выключенный шлюз из выбора исключается."
+    >
       <div className="editor-list">
         {list.map((g) => {
           const flags: string[] = [];
@@ -237,150 +343,191 @@ function GatewaysSection() {
         })}
       </div>
       {loaded && list.length === 0 && <p className="empty">Нет данных</p>}
-      <details open>
-        <summary>{editing ? "Изменить шлюз" : "Новый шлюз"}</summary>
-        <form className="form-grid" onSubmit={onSubmit}>
-          <label>
-            Идентификатор
-            <input
-              required
-              pattern="[a-z0-9-]+"
-              value={form.id}
-              disabled={!!editing}
-              onChange={(ev) => set("id", ev.target.value)}
-            />
-          </label>
-          <label>
-            Название
-            <input required value={form.name} onChange={(ev) => set("name", ev.target.value)} />
-          </label>
-          <label>
-            Тип
-            <select value={form.kind} onChange={(ev) => set("kind", ev.target.value)}>
-              <option value="openai">openai</option>
-              <option value="rig">rig</option>
-            </select>
-          </label>
-          <label>
-            Базовый URL
-            <input
-              type="url"
-              placeholder="https://gateway-a.example.invalid/v1"
-              required
-              value={form.baseUrl}
-              onChange={(ev) => set("baseUrl", ev.target.value)}
-            />
-          </label>
-          <label>
-            Файл ключа
-            <input
-              placeholder="/etc/llm-hub/keys/gateway-a.key"
-              value={form.keyFile}
-              onChange={(ev) => set("keyFile", ev.target.value)}
-            />
-          </label>
-          <label>
-            Макс. запросов в работе
-            <input
-              type="number"
-              min="1"
-              placeholder="8"
-              value={form.maxInflight}
-              onChange={(ev) => set("maxInflight", ev.target.value)}
-            />
-          </label>
-          <label>
-            Вес
-            <input
-              type="number"
-              min="0"
-              placeholder="100"
-              value={form.weight}
-              onChange={(ev) => set("weight", ev.target.value)}
-            />
-          </label>
-          <label>
-            Таймаут, с
-            <input
-              type="number"
-              min="1"
-              step="0.1"
-              placeholder="120"
-              value={form.timeout}
-              onChange={(ev) => set("timeout", ev.target.value)}
-            />
-          </label>
-          <label>
-            Таймаут подключения, с
-            <input
-              type="number"
-              min="0.1"
-              step="0.1"
-              placeholder="5"
-              value={form.connectTimeout}
-              onChange={(ev) => set("connectTimeout", ev.target.value)}
-            />
-          </label>
-          <label>
-            Допустимые классы (через запятую)
-            <input
-              placeholder="scout, verify"
-              value={form.allowClasses}
-              onChange={(ev) => set("allowClasses", ev.target.value)}
-            />
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={form.paid}
-              onChange={(ev) => set("paid", ev.target.checked)}
-            />{" "}
-            Платный
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={form.external}
-              onChange={(ev) => set("external", ev.target.checked)}
-            />{" "}
-            Внешний
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={form.enabled}
-              onChange={(ev) => set("enabled", ev.target.checked)}
-            />{" "}
-            Включён
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={form.allowModelStart}
-              onChange={(ev) => set("allowModelStart", ev.target.checked)}
-            />{" "}
-            Разрешить запуск моделей
-          </label>
-          <div className="form-actions">
-            <button className="btn btn-primary" type="submit">
-              {editing ? "Сохранить шлюз" : "Создать шлюз"}
-            </button>
-            <button className="btn" type="button" onClick={resetForm}>
-              Очистить
-            </button>
-          </div>
-        </form>
-      </details>
+      <div className="form-actions">
+        <button type="button" className="btn btn-primary" onClick={startCreate}>
+          Добавить шлюз
+        </button>
+      </div>
+      {modalOpen && (
+        <Modal
+          title={editing ? "Изменить шлюз" : "Новый шлюз"}
+          sub={editing ?? undefined}
+          onClose={closeModal}
+        >
+          {modalError && <p className="error">{modalError}</p>}
+          <form className="form-grid" onSubmit={onSubmit}>
+            <FieldLabel
+              text="Идентификатор"
+              hint="Уникальный идентификатор шлюза (строчные латинские буквы, цифры, дефис). Используется в цепочках как «шлюз/модель»; после создания не изменяется."
+            >
+              <input
+                required
+                pattern="[a-z0-9-]+"
+                value={form.id}
+                disabled={!!editing}
+                onChange={(ev) => set("id", ev.target.value)}
+              />
+            </FieldLabel>
+            <FieldLabel text="Название" hint="Понятное имя шлюза — отображается в карточках дашборда и в таблице состояния.">
+              <input required data-autofocus value={form.name} onChange={(ev) => set("name", ev.target.value)} />
+            </FieldLabel>
+            <label>
+              <span className="field-head">
+                Тип
+                <Hint text="openai — внешний OpenAI-совместимый шлюз; rig — локальный стенд Strata (список Models — активные модели рига)." />
+              </span>
+              <select value={form.kind} onChange={(ev) => set("kind", ev.target.value)}>
+                <option value="openai">openai</option>
+                <option value="rig">rig</option>
+              </select>
+            </label>
+            <FieldLabel
+              text="Базовый URL"
+              hint="Адрес шлюза с версией API, например https://gateway-a.example.invalid/v1. Хаб отправляет запросы по этому адресу."
+            >
+              <input
+                type="url"
+                placeholder="https://gateway-a.example.invalid/v1"
+                required
+                value={form.baseUrl}
+                onChange={(ev) => set("baseUrl", ev.target.value)}
+              />
+            </FieldLabel>
+            <FieldLabel
+              text="Файл ключа"
+              hint="Путь к 0600-файлу с API-ключом шлюза. Ключ не хранится в конфигурации — только путь к файлу."
+            >
+              <input
+                placeholder="/etc/llm-hub/keys/gateway-a.key"
+                value={form.keyFile}
+                onChange={(ev) => set("keyFile", ev.target.value)}
+              />
+            </FieldLabel>
+            <FieldLabel
+              text="Макс. запросов в работе"
+              hint="Сколько запросов может выполняться параллельно; при достижении лимита шлюз исключается из выбора, пока не освободится."
+            >
+              <input
+                type="number"
+                min="1"
+                placeholder="8"
+                value={form.maxInflight}
+                onChange={(ev) => set("maxInflight", ev.target.value)}
+              />
+            </FieldLabel>
+            <FieldLabel
+              text="Вес"
+              hint="Вес шлюза для стратегии weighted: больше вес — чаще выбирается; 0 или пусто считается единицей."
+            >
+              <input
+                type="number"
+                min="0"
+                placeholder="100"
+                value={form.weight}
+                onChange={(ev) => set("weight", ev.target.value)}
+              />
+            </FieldLabel>
+            <FieldLabel
+              text="Таймаут, с"
+              hint="Сколько секунд хаб ждёт ответ шлюза (дробные значения допустимы); по истечении запрос считается ошибкой и уходит следующий по цепочке."
+            >
+              <input
+                type="number"
+                min="1"
+                step="0.1"
+                placeholder="120"
+                value={form.timeout}
+                onChange={(ev) => set("timeout", ev.target.value)}
+              />
+            </FieldLabel>
+            <FieldLabel
+              text="Таймаут подключения, с"
+              hint="Сколько секунд хаб ждёт установки соединения со шлюзом."
+            >
+              <input
+                type="number"
+                min="0.1"
+                step="0.1"
+                placeholder="5"
+                value={form.connectTimeout}
+                onChange={(ev) => set("connectTimeout", ev.target.value)}
+              />
+            </FieldLabel>
+            <FieldLabel
+              text="Допустимые классы (через запятую)"
+              hint="Классы агентов, которым разрешён этот шлюз; пусто — шлюз доступен всем классам. Список шлюза переопределяет общий список в «Политике»."
+            >
+              <input
+                placeholder="scout, verify"
+                value={form.allowClasses}
+                onChange={(ev) => set("allowClasses", ev.target.value)}
+              />
+            </FieldLabel>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={form.paid}
+                onChange={(ev) => set("paid", ev.target.checked)}
+              />{" "}
+              <span className="field-head">
+                Платный
+                <Hint text="Шлюз платный: его токены учитываются в стоимости запросов и могут исчерпать бюджет." />
+              </span>
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={form.external}
+                onChange={(ev) => set("external", ev.target.checked)}
+              />{" "}
+              <span className="field-head">
+                Внешний
+                <Hint text="Внешний шлюз: запросы к нему попадают во внешнюю статистику (доля внешних, %)." />
+              </span>
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={form.enabled}
+                onChange={(ev) => set("enabled", ev.target.checked)}
+              />{" "}
+              <span className="field-head">
+                Включён
+                <Hint text="Выключенный шлюз не участвует в выборе: хаб не отправляет туда запросы, но сохранённые цепочки его не теряют." />
+              </span>
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={form.allowModelStart}
+                onChange={(ev) => set("allowModelStart", ev.target.checked)}
+              />{" "}
+              <span className="field-head">
+                Разрешить запуск моделей
+                <Hint text="Зарезервированный флаг: хаб никогда не запускает модели на риге сам, поэтому в текущей версии флаг ни на что не влияет." />
+              </span>
+            </label>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit">
+                {editing ? "Сохранить шлюз" : "Создать шлюз"}
+              </button>
+              <button className="btn" type="button" onClick={closeModal}>
+                Отмена
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </Section>
   );
 }
 
 // ---------------------------------------------------------------- aliases
 
-const EMPTY_ALIAS = {
+const EMPTY_ALIAS: AliasFormValues = {
   id: "",
   strategy: "priority",
-  chain: "",
+  chain: [],
   affinity: "auto",
   ttlIdle: "",
   ttlMax: "",
@@ -390,8 +537,19 @@ const EMPTY_ALIAS = {
 function AliasesSection() {
   const [list, setList] = useState<AliasConfig[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [gateways, setGateways] = useState<string[]>([]);
-  const [form, setForm] = useState(EMPTY_ALIAS);
+  const [gatewayList, setGatewayList] = useState<GatewayConfig[]>([]);
+  const [models, setModels] = useState<ModelStatus[]>([]);
+  const [form, setForm] = useState<AliasFormValues>(EMPTY_ALIAS);
+  // the modal popup (owner decision 2026-12-30): «Новый псевдоним» и
+  // «Изменить» открывают одно и то же окно — пустое или предзаполненное
+  const [editing, setEditing] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  // the chain builder's selectable inventory: the models of the enabled
+  // gateways (the /api/status rows the SPA already loads) + the gateway
+  // list for the enabled filter
+  const inventory = useMemo(() => buildChainGroups(gatewayList, models), [gatewayList, models]);
 
   const reload = useCallback(() => {
     getAliases()
@@ -402,9 +560,14 @@ function AliasesSection() {
       .catch((err) => {
         if (!isUnauthorizedError(err)) toastErr(err);
       });
-    // the primary-gateway select of the form: the gateway list (vanilla)
+    // the primary-gateway select of the form and the chain builder's
+    // enabled-gateway filter: the gateway list (vanilla)
     getGateways()
-      .then((gws) => setGateways((gws ?? []).map((g) => g.id)))
+      .then((gws) => setGatewayList(gws ?? []))
+      .catch(() => {});
+    // the chain builder's inventory: the model rows of the live status
+    getStatus()
+      .then((st) => setModels(st?.models ?? []))
       .catch(() => {});
   }, []);
 
@@ -412,34 +575,44 @@ function AliasesSection() {
     reload();
   }, [reload]);
 
+  function startCreate() {
+    setForm(EMPTY_ALIAS);
+    setEditing(null);
+    setModalError(null);
+    setModalOpen(true);
+  }
+
+  function startEdit(a: AliasConfig) {
+    setForm(aliasToForm(a));
+    setEditing(a.id);
+    setModalError(null);
+    setModalOpen(true);
+  }
+
+  function closeModal() {
+    setModalOpen(false);
+    setModalError(null);
+    setForm(EMPTY_ALIAS);
+    setEditing(null);
+  }
+
   function onSubmit(ev: FormEvent) {
     ev.preventDefault();
-    const chain = form.chain
-      .split("\n")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    if (!chain.length) {
-      toast("Цепочка пуста: укажите хотя бы одну модель «шлюз/модель»", "err");
+    const body = buildAliasBody(form, editing);
+    if (!body) {
+      // the client-side validation: the error stays inside the modal
+      setModalError("Цепочка пуста: укажите хотя бы одну модель «шлюз/модель»");
       return;
     }
-    const body: Record<string, unknown> = {
-      id: form.id.trim(),
-      strategy: form.strategy,
-      chain,
-      session: {
-        affinity: form.affinity,
-        ttl_idle_s: numOrNull(form.ttlIdle) || 0,
-        ttl_max_s: numOrNull(form.ttlMax) || 0,
-      },
-    };
-    if (form.primary) body.primary_gateway = form.primary;
-    createAlias(body)
+    setModalError(null);
+    const promise = editing ? updateAlias(editing, body) : createAlias(body);
+    promise
       .then(() => {
-        toast("Псевдоним создан", "ok");
-        setForm(EMPTY_ALIAS);
+        toast(editing ? "Псевдоним обновлён" : "Псевдоним создан", "ok");
+        closeModal();
         reload();
       })
-      .catch(toastErr);
+      .catch((err) => setModalError(errorText(err)));
   }
 
   function remove(a: AliasConfig) {
@@ -447,13 +620,17 @@ function AliasesSection() {
     deleteAlias(a.id)
       .then(() => {
         toast("Псевдоним удалён", "ok");
+        if (editing === a.id) closeModal();
         reload();
       })
       .catch(toastErr);
   }
 
   return (
-    <Section title="Псевдонимы и цепочки">
+    <Section
+      title="Псевдонимы и цепочки"
+      hint="Псевдоним — имя, которым агенты запрашивают модели: цепочка «шлюз/модель» задаёт приоритет и резерв, стратегия — способ выбора внутри цепочки."
+    >
       <div className="editor-list">
         {list.map((a) => (
           <div className="row-editor" key={a.id}>
@@ -465,6 +642,9 @@ function AliasesSection() {
                 (a.primary_gateway ? " · основной: " + a.primary_gateway : "")}
             </span>
             <div className="row-actions">
+              <button type="button" className="btn" onClick={() => startEdit(a)}>
+                Изменить
+              </button>
               <button type="button" className="btn btn-danger" onClick={() => remove(a)}>
                 Удалить
               </button>
@@ -473,90 +653,121 @@ function AliasesSection() {
         ))}
       </div>
       {loaded && list.length === 0 && <p className="empty">Нет данных</p>}
-      <details>
-        <summary>Новый псевдоним</summary>
-        <form className="form-grid" onSubmit={onSubmit}>
-          <label>
-            Идентификатор
-            <input
-              required
-              pattern="[a-z0-9-]+"
-              value={form.id}
-              onChange={(ev) => setForm({ ...form, id: ev.target.value })}
-            />
-          </label>
-          <label>
-            Стратегия
-            <select
-              value={form.strategy}
-              onChange={(ev) => setForm({ ...form, strategy: ev.target.value })}
+      <div className="form-actions">
+        <button type="button" className="btn btn-primary" onClick={startCreate}>
+          Добавить псевдоним
+        </button>
+      </div>
+      {modalOpen && (
+        <Modal
+          title={editing ? "Изменить псевдоним" : "Новый псевдоним"}
+          sub={editing ?? undefined}
+          onClose={closeModal}
+        >
+          {modalError && <p className="error">{modalError}</p>}
+          <form className="form-grid" onSubmit={onSubmit}>
+            <FieldLabel
+              text="Идентификатор"
+              hint="Уникальный идентификатор псевдонима (строчные латинские буквы, цифры, дефис). Классы агентов и правила ссылаются на псевдонимы, а не на шлюзы напрямую."
             >
-              <option value="priority">priority</option>
-              <option value="weighted">weighted</option>
-              <option value="fastest">fastest</option>
-            </select>
-          </label>
-          <label className="wide">
-            Цепочка (по одной модели «шлюз/модель» в строке)
-            <textarea
-              rows={3}
-              required
-              placeholder={"gateway-a/model-pro\ngateway-b/model-pro"}
-              value={form.chain}
-              onChange={(ev) => setForm({ ...form, chain: ev.target.value })}
-            />
-          </label>
-          <label>
-            Основной шлюз
-            <select
-              value={form.primary}
-              onChange={(ev) => setForm({ ...form, primary: ev.target.value })}
+              <input
+                required
+                pattern="[a-z0-9-]+"
+                value={form.id}
+                disabled={!!editing}
+                onChange={(ev) => setForm({ ...form, id: ev.target.value })}
+              />
+            </FieldLabel>
+            <label>
+              <span className="field-head">
+                Стратегия
+                <Hint text="Способ выбора внутри цепочки: priority — первая доступная модель; weighted — с учётом весов шлюзов; fastest — по текущей скорости (EWMA ток/с)." />
+              </span>
+              <select
+                value={form.strategy}
+                onChange={(ev) => setForm({ ...form, strategy: ev.target.value })}
+              >
+                <option value="priority">priority</option>
+                <option value="weighted">weighted</option>
+                <option value="fastest">fastest</option>
+              </select>
+            </label>
+            <div className="wide chain-field">
+              <span className="field-head">
+                Цепочка
+                <Hint text="Модели в порядке приоритета: верхняя пробзуется первой, остальные — резерв при отказе или недоступности. Порядок сохраняется в конфигурации как список «шлюз/модель»." />
+              </span>
+              <ChainBuilder
+                chain={form.chain}
+                onChange={(chain) => setForm((f) => ({ ...f, chain }))}
+                inventory={inventory}
+              />
+            </div>
+            <label>
+              <span className="field-head">
+                Основной шлюз
+                <Hint text="Шлюз, который хаб старается выбрать первым, пока он доступен; должен присутствовать в цепочке." />
+              </span>
+              <select
+                value={form.primary}
+                onChange={(ev) => setForm({ ...form, primary: ev.target.value })}
+              >
+                <option value="">— не задан —</option>
+                {gatewayList.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.id}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span className="field-head">
+                Сессии
+                <Hint text="Привязка сессий: auto — сессия закрепляется за выбранной моделью цепочки; off — следующий запрос балансируется заново." />
+              </span>
+              <select
+                value={form.affinity}
+                onChange={(ev) => setForm({ ...form, affinity: ev.target.value })}
+              >
+                <option value="auto">auto</option>
+                <option value="off">off</option>
+              </select>
+            </label>
+            <FieldLabel
+              text="TTL простоя, с"
+              hint="Сколько секунд сессия хранится без запросов, прежде чем закрепление сбрасывается; 0 — значение по умолчанию (1800 с)."
             >
-              <option value="">— не задан —</option>
-              {gateways.map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Сессии
-            <select
-              value={form.affinity}
-              onChange={(ev) => setForm({ ...form, affinity: ev.target.value })}
+              <input
+                type="number"
+                min="0"
+                placeholder="1800"
+                value={form.ttlIdle}
+                onChange={(ev) => setForm({ ...form, ttlIdle: ev.target.value })}
+              />
+            </FieldLabel>
+            <FieldLabel
+              text="Макс. TTL, с"
+              hint="Максимальный срок жизни закрепления сессии, даже при активности; 0 — значение по умолчанию (86400 с)."
             >
-              <option value="auto">auto</option>
-              <option value="off">off</option>
-            </select>
-          </label>
-          <label>
-            TTL простоя, с
-            <input
-              type="number"
-              min="0"
-              placeholder="1800"
-              value={form.ttlIdle}
-              onChange={(ev) => setForm({ ...form, ttlIdle: ev.target.value })}
-            />
-          </label>
-          <label>
-            Макс. TTL, с
-            <input
-              type="number"
-              min="0"
-              placeholder="86400"
-              value={form.ttlMax}
-              onChange={(ev) => setForm({ ...form, ttlMax: ev.target.value })}
-            />
-          </label>
-          <div className="form-actions">
-            <button className="btn btn-primary" type="submit">
-              Создать псевдоним
-            </button>
-          </div>
-        </form>
-      </details>
+              <input
+                type="number"
+                min="0"
+                placeholder="86400"
+                value={form.ttlMax}
+                onChange={(ev) => setForm({ ...form, ttlMax: ev.target.value })}
+              />
+            </FieldLabel>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit">
+                {editing ? "Сохранить псевдоним" : "Создать псевдоним"}
+              </button>
+              <button className="btn" type="button" onClick={closeModal}>
+                Отмена
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </Section>
   );
 }
@@ -665,86 +876,85 @@ function HealthSection() {
   );
 
   return (
-    <Section title="Здоровье и ресурсы">
+    <Section
+      title="Здоровье и ресурсы"
+      hint="Зонды — периодические пробные запросы, показывающие живость шлюзов; лимиты — ограничения тела запроса, таймаутов, потока и числа SSE-клиентов."
+    >
       <form className="form-grid" onSubmit={onSubmit}>
-        <h3>Зонды</h3>
+        <h3>
+          Зонды
+          <Hint text="Зонд — короткий пробный запрос к шлюзу: его результат показывает живость (статусы «работает/деградировал/недоступен») и обновляет список моделей." />
+        </h3>
         <label className="check">
           <input
             type="checkbox"
             checked={probesEnabled}
             onChange={(ev) => setProbesEnabled(ev.target.checked)}
           />{" "}
-          Зонды включены
+          <span className="field-head">
+            Зонды включены
+            <Hint text="Выключите, чтобы не отправлять пробные запросы: статусы шлюзов будут обновляться только по реальным запросам агентов." />
+          </span>
         </label>
-        <label>
-          Интервал зонда, с
+        <FieldLabel text="Интервал зонда, с" hint="Период цикла зондов; 0 — значение по умолчанию (60 с).">
           {field("st-probe-interval", { type: "number", min: "1", step: "0.1" })}
-        </label>
-        <label>
-          Макс. токенов зонда
+        </FieldLabel>
+        <FieldLabel text="Макс. токенов зонда" hint="Сколько токенов генерации разрешено зонду на запрос (ограничивает расход); 0 — значение по умолчанию (16).">
           {field("st-probe-max-tokens", { type: "number", min: "1" })}
-        </label>
-        <label>
-          Дневной лимит токенов зондов
+        </FieldLabel>
+        <FieldLabel text="Дневной лимит токенов зондов" hint="Суточная квота токенов на пробные запросы: после исчерпания зонды не отправляются до следующего дня.">
           {field("st-probe-daily-cap", { type: "number", min: "0" })}
-        </label>
-        <label>
-          Порог отказа
+        </FieldLabel>
+        <FieldLabel text="Порог отказа" hint="Сколько подряд неудачных проверок делают шлюз «недоступен»; меньше 1 — значение по умолчанию.">
           {field("st-fail-threshold", { type: "number", min: "1" })}
-        </label>
-        <label>
-          Порог восстановления
+        </FieldLabel>
+        <FieldLabel text="Порог восстановления" hint="Сколько подряд успешных проверок возвращают шлюз в строй; меньше 1 — значение по умолчанию.">
           {field("st-recover-threshold", { type: "number", min: "1" })}
-        </label>
-        <label className="wide">
-          Статусы повтора (через запятую)
+        </FieldLabel>
+        <FieldLabel
+          wide
+          text="Статусы повтора (через запятую)"
+          hint="HTTP-коды ответа, которые хаб считает временными отказами и повторяет запрос (по умолчанию 429, 500, 502, 503, 504)."
+        >
           {field("st-retry-statuses", { placeholder: "429, 500, 502, 503, 504" })}
-        </label>
-        <label>
-          Обновление моделей, с
+        </FieldLabel>
+        <FieldLabel text="Обновление моделей, с" hint="Период обновления списка моделей шлюзов (обнаружение); 0 — значение по умолчанию.">
           {field("st-models-refresh", { type: "number", min: "0", step: "0.1" })}
-        </label>
-        <label>
-          Порог деградации, %
+        </FieldLabel>
+        <FieldLabel text="Порог деградации, %" hint="Доля ошибок за окно, при которой шлюз помечается «деградировал» (жёлтый статус).">
           {field("st-degraded-rate", { type: "number", min: "0", step: "0.1" })}
-        </label>
-        <label>
-          Окно деградации, с
+        </FieldLabel>
+        <FieldLabel text="Окно деградации, с" hint="Длительность окна, в котором считается доля ошибок деградации.">
           {field("st-degraded-window", { type: "number", min: "1", step: "0.1" })}
-        </label>
-        <h3>Лимиты</h3>
-        <label>
-          Макс. размер тела, байт
+        </FieldLabel>
+        <h3>
+          Лимиты
+          <Hint text="Ограничения приёма запросов: размер тела, таймауты, длительность и объём потока, число SSE-клиентов и троттлинг входов." />
+        </h3>
+        <FieldLabel text="Макс. размер тела, байт" hint="Максимальный размер тела запроса в байтах; большие запросы отклоняются.">
           {field("lm-max-body", { type: "number", min: "1" })}
-        </label>
-        <label>
-          Таймаут заголовков, с
+        </FieldLabel>
+        <FieldLabel text="Таймаут заголовков, с" hint="Сколько секунд хаб ждёт заголовки запроса от клиента.">
           {field("lm-read-header", { type: "number", min: "1", step: "0.1" })}
-        </label>
-        <label>
-          Таймаут простоя, с
+        </FieldLabel>
+        <FieldLabel text="Таймаут простоя, с" hint="Сколько секунд соединение может простаивать без данных, прежде чем хаб его закрывает.">
           {field("lm-idle", { type: "number", min: "1", step: "0.1" })}
-        </label>
-        <label>
-          Макс. длительность потока, с
+        </FieldLabel>
+        <FieldLabel text="Макс. длительность потока, с" hint="Максимальная длительность SSE-стрима в секундах; после — поток закрывается.">
           {field("lm-stream-duration", { type: "number", min: "1" })}
-        </label>
-        <label>
-          Макс. размер потока, байт
+        </FieldLabel>
+        <FieldLabel text="Макс. размер потока, байт" hint="Максимальный объём SSE-стрима в байтах; после — поток закрывается.">
           {field("lm-stream-bytes", { type: "number", min: "1" })}
-        </label>
-        <label>
-          Макс. SSE-клиентов
+        </FieldLabel>
+        <FieldLabel text="Макс. SSE-клиентов" hint="Сколько одновременно подключённых SSE-клиентов (мониторы, дашборды) допускает хаб.">
           {field("lm-sse-max", { type: "number", min: "1" })}
-        </label>
-        <label>
-          Попыток входа в минуту
+        </FieldLabel>
+        <FieldLabel text="Попыток входа в минуту" hint="Сколько попыток входа с одного адреса в минуту допускает троттлинг авторизации.">
           {field("lm-throttle-attempts", { type: "number", min: "1" })}
-        </label>
-        <label>
-          Пауза после отказов, с
+        </FieldLabel>
+        <FieldLabel text="Пауза после отказов, с" hint="На сколько секунд блокируется адрес после серии неудачных попыток входа.">
           {field("lm-throttle-retry", { type: "number", min: "1" })}
-        </label>
+        </FieldLabel>
         <div className="form-actions">
           <button className="btn btn-primary" type="submit">
             Сохранить
@@ -813,12 +1023,18 @@ function PricesSection() {
   }
 
   return (
-    <Section title="Цены (USD за миллион токенов)">
+    <Section
+      title="Цены (USD за миллион токенов)"
+      hint="Цены, по которым хаб считает стоимость запросов и бюджет: отдельно входные (prompt), выходные (completion) и кэш-токены. Ключ строки — «шлюз/модель»."
+    >
       <div className="editor-list">
         {rows.map((r, i) => (
           <div className="row-editor" key={i}>
             <label>
-              Модель
+              <span className="field-head">
+                Модель
+                <Hint text="Модель в формате «шлюз/модель» — как в цепочках псевдонимов." />
+              </span>
               <input
                 placeholder="шлюз/модель"
                 value={r.model}
@@ -826,7 +1042,10 @@ function PricesSection() {
               />
             </label>
             <label>
-              $/млн вх.
+              <span className="field-head">
+                $/млн вх.
+                <Hint text="Цена входных (prompt) токенов в USD за миллион." />
+              </span>
               <input
                 type="number"
                 step="0.01"
@@ -836,7 +1055,10 @@ function PricesSection() {
               />
             </label>
             <label>
-              $/млн исх.
+              <span className="field-head">
+                $/млн исх.
+                <Hint text="Цена выходных (completion) токенов в USD за миллион." />
+              </span>
               <input
                 type="number"
                 step="0.01"
@@ -846,7 +1068,10 @@ function PricesSection() {
               />
             </label>
             <label>
-              $/млн кэш
+              <span className="field-head">
+                $/млн кэш
+                <Hint text="Цена кэш-чтения токенов в USD за миллион." />
+              </span>
               <input
                 type="number"
                 step="0.01"
@@ -915,7 +1140,10 @@ function SessionsSection() {
   }
 
   return (
-    <Section title="Сессии">
+    <Section
+      title="Сессии"
+      hint="Активные сессии за последние 10 минут: закреплённая модель, шлюз, класс агента, счётчики запросов и токенов."
+    >
       <div className="table-wrap">
         <table className="table">
           <thead>
@@ -1104,8 +1332,14 @@ function RoutingSection() {
     ));
 
   return (
-    <Section title="Маршрутизация агентов">
-      <h3>Разрешители (порядок и включённость)</h3>
+    <Section
+      title="Маршрутизация агентов"
+      hint="Разрешители определяют, какому псевдониму соответствует запрос агента; токены классов — файлы доступа, по которым агент получает свой класс."
+    >
+      <h3>
+        Разрешители (порядок и включённость)
+        <Hint text="Резолверы — способы сопоставить запрос с псевдонимом-уровнем: заголовок класса, заголовок уровня, класс прокси-токена, имя агента (поле user). Список применяется по порядку; пустой список отключает маршрутизацию." />
+      </h3>
       <div className="editor-list">
         {resolvers.map((r, i) => (
           <div className="row-editor" key={r.name}>
@@ -1145,9 +1379,15 @@ function RoutingSection() {
           </div>
         ))}
       </div>
-      <h3>Класс → псевдоним</h3>
+      <h3>
+        Класс → псевдоним
+        <Hint text="Классу агента (заголовок X-Hub-Agent-Class или класс прокси-токена) сопоставлен псевдоним-уровень: запросы этого класса идут через его цепочку." />
+      </h3>
       <div className="editor-list">{pairRows(classDefaults, setClassDefaults)}</div>
-      <h3>Агент → псевдоним</h3>
+      <h3>
+        Агент → псевдоним
+        <Hint text="Имени агента (поле user в теле запроса) сопоставлен псевдоним-уровень — срабатывает резолвер user_agent." />
+      </h3>
       <div className="editor-list">{pairRows(agents, setAgents)}</div>
       <div className="form-actions">
         <button
@@ -1168,7 +1408,10 @@ function RoutingSection() {
           Сохранить маршрутизацию
         </button>
       </div>
-      <h3>Токены классов</h3>
+      <h3>
+        Токены классов
+        <Hint text="Прокси-токены: агент предъявляет файл токена, хаб узнаёт его класс, и дальше работает карта «Класс → псевдоним»." />
+      </h3>
       <div className="table-wrap">
         <table className="table">
           <thead>
@@ -1197,32 +1440,29 @@ function RoutingSection() {
       </div>
       {tokensLoaded && tokens.length === 0 && <p className="empty">Нет данных</p>}
       <form className="form-grid" onSubmit={createToken}>
-        <label>
-          Идентификатор
+        <FieldLabel text="Идентификатор" hint="Имя токена (строчные латинские буквы, цифры, дефис); по нему токен видно в списке.">
           <input
             required
             pattern="[a-z0-9-]+"
             value={tokForm.id}
             onChange={(ev) => setTokForm({ ...tokForm, id: ev.target.value })}
           />
-        </label>
-        <label>
-          Класс
+        </FieldLabel>
+        <FieldLabel text="Класс" hint="Класс агента, который получает этот токен; должен быть ключом карты «Класс → псевдоним».">
           <input
             required
             value={tokForm.class}
             onChange={(ev) => setTokForm({ ...tokForm, class: ev.target.value })}
           />
-        </label>
-        <label>
-          Файл токена
+        </FieldLabel>
+        <FieldLabel text="Файл токена" hint="Путь 0600-файла, который агент предъявляет при входе; хаб хранит только путь, не сам токен.">
           <input
             required
             placeholder="/etc/llm-hub/keys/verify.token"
             value={tokForm.file}
             onChange={(ev) => setTokForm({ ...tokForm, file: ev.target.value })}
           />
-        </label>
+        </FieldLabel>
         <div className="form-actions">
           <button className="btn btn-primary" type="submit">
             Создать токен
@@ -1317,21 +1557,33 @@ function PolicySection() {
   );
 
   return (
-    <Section title="Политика">
+    <Section
+      title="Политика"
+      hint="Бюджеты (токены в день, доллары в месяц) и допустимые классы: какие шлюзы доступны какому классу агентов и что делать при исчерпании бюджета."
+    >
       <form className="form-grid" onSubmit={(ev) => ev.preventDefault()}>
         <label className="check">
           <input type="checkbox" checked={external} onChange={(ev) => setExternal(ev.target.checked)} />{" "}
-          Внешние шлюзы разрешены
+          <span className="field-head">
+            Внешние шлюзы разрешены
+            <Hint text="Общий выключатель внешних шлюзов (kill-switch): выключено — запросы к внешним шлюзам не уходят." />
+          </span>
         </label>
         <label>
-          При исчерпании бюджета
+          <span className="field-head">
+            При исчерпании бюджета
+            <Hint text="fallback — при исчерпании бюджета хаб продолжает пробовать остальные модели цепочки; reject — запрос отклоняется с ошибкой бюджета." />
+          </span>
           <select value={onExhausted} onChange={(ev) => setOnExhausted(ev.target.value)}>
             <option value="fallback">fallback</option>
             <option value="reject">reject</option>
           </select>
         </label>
       </form>
-      <h3>Бюджеты</h3>
+      <h3>
+        Бюджеты
+        <Hint text="Лимиты на шлюз: токенов в день и долларов в месяц; при исчерпании срабатывает «При исчерпании бюджета»." />
+      </h3>
       <div className="editor-list">
         {budgets.map((b, i) => (
           <div className="row-editor" key={i}>
@@ -1373,7 +1625,10 @@ function PolicySection() {
           </div>
         ))}
       </div>
-      <h3>Допустимые классы по шлюзам</h3>
+      <h3>
+        Допустимые классы по шлюзам
+        <Hint text="Какие классы агентов доступны этому шлюзу; список, заданный у самого шлюза в «Шлюзах», переопределяет этот." />
+      </h3>
       <div className="editor-list">
         {allowRows.map((r, i) => (
           <div className="row-editor" key={i}>
@@ -1484,10 +1739,16 @@ function ToolPolicySection() {
   }
 
   return (
-    <Section title="Правила вызова инструментов">
+    <Section
+      title="Правила вызова инструментов"
+      hint="Контроль вызовов инструментов из потока модели: правила по областям, режимы и лимиты. observe — только журнал, enforce — применять правила."
+    >
       <form className="form-grid" onSubmit={(ev) => ev.preventDefault()}>
         <label>
-          Режим
+          <span className="field-head">
+            Режим
+            <Hint text="off — сквозной проход без анализа; observe — только писать журнал вызовов; enforce — применять правила и лимиты." />
+          </span>
           <select value={mode} onChange={(ev) => setMode(ev.target.value)}>
             <option value="off">off</option>
             <option value="observe">observe</option>
@@ -1495,7 +1756,10 @@ function ToolPolicySection() {
           </select>
         </label>
         <label>
-          При блокировке
+          <span className="field-head">
+            При блокировке
+            <Hint text="Действие при срабатывании правила deny: abort — прервать поток с ошибкой; finish — завершить поток с пометкой; strip — убрать вызов инструмента из потока." />
+          </span>
           <select value={onBlocked} onChange={(ev) => setOnBlocked(ev.target.value)}>
             <option value="abort">abort</option>
             <option value="finish">finish</option>
@@ -1503,14 +1767,16 @@ function ToolPolicySection() {
           </select>
         </label>
         <label>
-          Неизвестный инструмент
+          <span className="field-head">
+            Неизвестный инструмент
+            <Hint text="Что делать, если модель вызвала инструмент, которого нет в списке запроса (галлюцинация): deny — блокировать, allow — пропустить." />
+          </span>
           <select value={unknownTool} onChange={(ev) => setUnknownTool(ev.target.value)}>
             <option value="deny">deny</option>
             <option value="allow">allow</option>
           </select>
         </label>
-        <label>
-          Лимит на запрос
+        <FieldLabel text="Лимит на запрос" hint="Сколько вызовов инструментов разрешено на один запрос; 0 блокирует все вызовы.">
           <input
             type="number"
             min="0"
@@ -1518,9 +1784,8 @@ function ToolPolicySection() {
             value={limits.perRequest}
             onChange={(ev) => setLimits({ ...limits, perRequest: ev.target.value })}
           />
-        </label>
-        <label>
-          Лимит на сессию, в час
+        </FieldLabel>
+        <FieldLabel text="Лимит на сессию, в час" hint="Сколько вызовов инструментов разрешено сессии в час; 0 — без ограничения.">
           <input
             type="number"
             min="0"
@@ -1528,9 +1793,8 @@ function ToolPolicySection() {
             value={limits.perSessionHour}
             onChange={(ev) => setLimits({ ...limits, perSessionHour: ev.target.value })}
           />
-        </label>
-        <label>
-          Повтор подряд
+        </FieldLabel>
+        <FieldLabel text="Повтор подряд" hint="Сколько одинаковых вызовов подряд допускаются, прежде чем правило их остановит; 0 — без ограничения.">
           <input
             type="number"
             min="0"
@@ -1538,9 +1802,12 @@ function ToolPolicySection() {
             value={limits.repeatStreak}
             onChange={(ev) => setLimits({ ...limits, repeatStreak: ev.target.value })}
           />
-        </label>
+        </FieldLabel>
       </form>
-      <h3>Правила</h3>
+      <h3>
+        Правила
+        <Hint text="Строка правила: область («*» — все, или «класс:», «шлюз:», «модель:», «псевдоним:»), инструменты (шаблоны через запятую: точное имя, префикс* или *суффикс) и действие." />
+      </h3>
       <div className="editor-list">
         {rules.map((r, i) => (
           <div className="row-editor" key={i}>
@@ -1649,7 +1916,10 @@ function RemoteSection() {
   }, [loadStatus, loadQr]);
 
   return (
-    <Section title="Удалённый доступ">
+    <Section
+      title="Удалённый доступ"
+      hint="QR-код для подключения монитора через внешний ретранслятор: приложение сканирует код и получает адрес туннеля и токен."
+    >
       <div className="status-line">{relay ?? "…"}</div>
       <div className="qr-row">
         {relayMissing ? (
@@ -1661,11 +1931,13 @@ function RemoteSection() {
             ) : (
               <QrImage payload={relayPayload} alt="QR-код удалённого доступа" />
             )}
-            <p className="muted">QR для подключения монитора через ретранслятор.</p>
           </div>
         )}
         <div className="rotate-notes">
-          <h3>Смена общего токена</h3>
+          <h3>
+            Смена общего токена
+            <Hint text="Токен ретранслятора и токен монитора — одно значение: замена в двух местах меняет оба плеча сразу." />
+          </h3>
           <ol>
             <li>
               Сгенерируйте новый токен и запишите его в файл монитора хаба
@@ -1684,10 +1956,6 @@ function RemoteSection() {
               «подключено»; переподключите приложение-монитор по новому QR.
             </li>
           </ol>
-          <p className="muted">
-            Токен ретранслятора и токен монитора — одно значение: замена в двух
-            местах меняет оба плеча сразу.
-          </p>
         </div>
       </div>
       <div className="form-actions">
@@ -1722,7 +1990,10 @@ function LanQrSection() {
   }, [load]);
 
   return (
-    <Section title="QR для локальной сети">
+    <Section
+      title="QR для локальной сети"
+      hint="QR-код для приложения-монитора в локальной сети: прямой профиль, адрес берётся из заголовка браузера."
+    >
       <div className="qr-row">
         <div className="qr-box">
           {error ? (
@@ -1730,10 +2001,6 @@ function LanQrSection() {
           ) : (
             <QrImage payload={payload} alt="QR-код локального подключения" />
           )}
-          <p className="muted">
-            QR для приложения-монитора (прямой профиль, адрес из заголовка
-            браузера).
-          </p>
         </div>
       </div>
       <div className="form-actions">

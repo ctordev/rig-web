@@ -7,6 +7,12 @@ import App from "./App";
 import "../../../../web-common/tokens.css";
 import "../../../../web-common/base.css";
 import "./styles.css";
+// apply the stored content-width preset the moment the bundle evaluates
+// (public/prepaint.js already did it before first paint; this re-applies it
+// idempotently so the attribute is correct even if prepaint did not run)
+import { applyWidth, loadWidth } from "./widthPrefs";
+
+applyWidth(loadWidth());
 
 const el = document.getElementById("root");
 if (el) {

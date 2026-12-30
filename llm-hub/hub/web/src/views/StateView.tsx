@@ -9,6 +9,7 @@ import type { StatusResponse } from "../api/types";
 import { fmtBytes, fmtInt, fmtNum, fmtTime, statusText, sseStateText } from "../format";
 import { gatewayFlags } from "../logic";
 import { connect, type SseState } from "../sse";
+import { Hint } from "../components/Hint";
 import { TopBar } from "../components/TopBar";
 import { toastErr } from "../components/Toasts";
 
@@ -68,15 +69,18 @@ export function StateView() {
           <div className="controls">
             <span
               className={"pill" + (sseState === "live" ? " live" : sseState === "closed" || sseState === "reconnecting" ? " broken" : "")}
-              title="Состояние потока событий"
             >
               {sseStateText(sseState)}
             </span>
+            <Hint text="Состояние потока событий хаба: таблицы обновляются после каждого события (с задержкой 250 мс)." />
           </div>
         </div>
 
         <section>
-          <h2>Шлюзы</h2>
+          <h2>
+            Шлюзы
+            <Hint text="Живое состояние шлюзов: статус, число запросов в работе, ток/с и TTFT (задержка до первого токена, мс); «Признаки» — платный, внешний, устаревшие модели, исчерпанный бюджет." />
+          </h2>
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -113,7 +117,10 @@ export function StateView() {
         </section>
 
         <section>
-          <h2>Модели</h2>
+          <h2>
+            Модели
+            <Hint text="Живое состояние моделей: статус, запросы в работе, активные сессии и агрегатная скорость генерации (ток/с)." />
+          </h2>
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -146,7 +153,10 @@ export function StateView() {
         </section>
 
         <section>
-          <h2>Маршруты</h2>
+          <h2>
+            Маршруты
+            <Hint text="Текущий выбор маршрутизации: какой псевдоним сейчас обслуживается каким шлюзом и моделью, и почему (причина выбора)." />
+          </h2>
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -173,7 +183,10 @@ export function StateView() {
         </section>
 
         <section>
-          <h2>Переключения маршрутов</h2>
+          <h2>
+            Переключения маршрутов
+            <Hint text="История фактических смен маршрута псевдонима: когда, с какого шлюза/модели на какой и по какой причине (отказ, насыщение, бюджет)." />
+          </h2>
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -202,7 +215,10 @@ export function StateView() {
         </section>
 
         <section>
-          <h2>Сервер</h2>
+          <h2>
+            Сервер
+            <Hint text="Метрики самого хаба: число горутин, размер кучи, средняя пауза сборщика мусора и оверхед обработки запроса (перцентили p50/p99)." />
+          </h2>
           <div className="cards">
             <div className="metric">
               <div className="k">горутины</div>

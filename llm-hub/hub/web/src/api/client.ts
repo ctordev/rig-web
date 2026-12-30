@@ -246,6 +246,11 @@ export function createAlias(body: Record<string, unknown>, opts?: RequestOptions
   return request<null>("POST", "/api/aliases", body, opts);
 }
 
+/** PUT carries the alias object without id (the path value wins) */
+export function updateAlias(id: string, body: Record<string, unknown>, opts?: RequestOptions): Promise<null> {
+  return request<null>("PUT", `/api/aliases/${encodeURIComponent(id)}`, body, opts);
+}
+
 export function deleteAlias(id: string, opts?: RequestOptions): Promise<null> {
   return request<null>("DELETE", `/api/aliases/${encodeURIComponent(id)}`, undefined, opts);
 }

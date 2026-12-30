@@ -1,26 +1,31 @@
 // The dashboard view (vanilla dashboard.html + the pageDashboard controller):
-// gateway and model cards, the per-model speed charts (plan §12.2 pipeline,
-// cap 8 blocks), the chart-window select and the SSE pill. Live updates:
+// gateway cards, the MERGED model cards — each carries its stats AND its own
+// generation-speed chart (owner decision 2026-12-30: «карточки объединить с
+// графиками») — the chart-window chip group and the SSE pill. Live updates:
 // `point` patches the card numbers and appends chart samples, `status`
-// refetches the snapshot, every (re)open re-seeds the history (B.17).
+// refetches the snapshot, every (re)open re-seeds the history (B.17). No
+// model is dropped from the charts by any cap (owner bug report 2026-12-30):
+// every inventory model renders its own card + chart, in the order the
+// inventory provides.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getStatus, getHistory, isUnauthorizedError } from "../api/client";
 import type { Point, StatusResponse } from "../api/types";
 import { fmtInt, fmtNum, statusText, sseStateText } from "../format";
 import { appendSample, applyPointToStatus, buildModelSeries, type Sample } from "../logic";
 import { connect, type SseState } from "../sse";
 import { Chart } from "../components/Chart";
+import { Hint } from "../components/Hint";
 import { TopBar } from "../components/TopBar";
 import { toastErr } from "../components/Toasts";
 
-/** the canonical series palette (tokens.css): the chart slots cycle through
+/** the canonical series palette (tokens.css): the card charts cycle through
  *  it exactly like the vanilla palette slots (seriesIndex) */
 const PALETTE = ["var(--blue)", "var(--cyan)", "var(--violet)", "var(--pink)"];
 
-/** the vanilla CHART_CAP: at most eight model charts on the page */
-const CHART_CAP = 8;
-
+// the chart-window choices — the same three windows the vanilla dashboard
+// offered (1/5/15 минут), now rendered as a chip button group (the rig-web
+// window control look, owner decision 2026-12-30)
 const WINDOWS: Array<{ value: number; label: string }> = [
   { value: 60, label: "1 мин" },
   { value: 300, label: "5 мин" },
@@ -40,36 +45,23 @@ export function DashboardView() {
   // the chart rings live in refs (mutable, trimmed on append); `rev` bumps
   // so the render reads the fresh buffers
   const seriesRef = useRef(new Map<string, Sample[]>());
-  const orderRef = useRef<string[]>([]);
-  const [rev, setRev] = useState(0);
+  const [, setRev] = useState(0);
   const winRef = useRef(winS);
   winRef.current = winS;
 
   const bump = useCallback(() => setRev((r) => r + 1), []);
 
-  /** reserve a chart slot for a model id (the vanilla ensureChart + cap) */
-  const ensureSlot = useCallback((id: string): boolean => {
-    if (seriesRef.current.has(id)) return true;
-    if (orderRef.current.length >= CHART_CAP) return false;
-    orderRef.current.push(id);
-    seriesRef.current.set(id, []);
-    return true;
-  }, []);
-
   const seedHistory = useCallback(() => {
     getHistory(winRef.current)
       .then((points) => {
         const series = buildModelSeries(points);
-        for (const [id, samples] of series) {
-          ensureSlot(id);
-          seriesRef.current.set(id, samples);
-        }
+        for (const [id, samples] of series) seriesRef.current.set(id, samples);
         bump();
       })
       .catch((err) => {
         if (!isUnauthorizedError(err)) toastErr(err);
       });
-  }, [bump, ensureSlot]);
+  }, [bump]);
 
   const refreshStatus = useCallback(() => {
     getStatus()
@@ -84,13 +76,18 @@ export function DashboardView() {
       setStatus((st) => (st ? applyPointToStatus(st, pt) : st));
       const edge = pt.ts;
       for (const m of pt.models ?? []) {
-        if (!ensureSlot(m.id)) continue;
-        const arr = seriesRef.current.get(m.id);
-        if (arr) appendSample(arr, pt.ts, m.tok_s_agg, edge, winRef.current);
+        // every model gets its ring — no cap, no silent drop (the merged
+        // cards render one chart per inventory model)
+        let arr = seriesRef.current.get(m.id);
+        if (!arr) {
+          arr = [];
+          seriesRef.current.set(m.id, arr);
+        }
+        appendSample(arr, pt.ts, m.tok_s_agg, edge, winRef.current);
       }
       bump();
     },
-    [bump, ensureSlot],
+    [bump],
   );
 
   // the event stream: one connection for the page lifetime (the vanilla
@@ -112,29 +109,11 @@ export function DashboardView() {
     refreshStatus();
   }, [refreshStatus]);
 
-  function onWindowChange(value: string) {
-    const next = parseInt(value, 10) || 300;
-    setWinS(next);
-    winRef.current = next;
+  function onWindowChange(value: number) {
+    setWinS(value);
+    winRef.current = value;
     seedHistory(); // the vanilla change handler re-seeds every chart
   }
-
-  // chart buffers: recomputed only when a ring bumps (the 10 Hz ticker runs
-  // inside Chart, not here)
-  const chartBlocks = useMemo(() => {
-    void rev;
-    return orderRef.current.map((id, i) => {
-      const arr = seriesRef.current.get(id) ?? [];
-      const color = PALETTE[i % PALETTE.length];
-      return {
-        id,
-        color,
-        times: arr.map((s) => s.t),
-        values: [arr.map((s) => s.v)] as (number | null)[][],
-      };
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rev]);
 
   const gateways = status?.gateways ?? [];
   const models = status?.models ?? [];
@@ -146,25 +125,37 @@ export function DashboardView() {
         <div className="page-head">
           <h1>Дашборд</h1>
           <div className="controls">
-            <label htmlFor="win">Окно графиков</label>
-            <select id="win" value={winS} onChange={(ev) => onWindowChange(ev.target.value)}>
+            <span className="controls-label">
+              Окно графиков
+              <Hint text="Длина окна графиков и серверной истории: чем больше окно, тем длиннее хвост данных на карточках моделей." />
+            </span>
+            <div className="chip-group" role="group" aria-label="Окно графиков">
               {WINDOWS.map((w) => (
-                <option key={w.value} value={w.value}>
+                <button
+                  key={w.value}
+                  type="button"
+                  className={"chip" + (winS === w.value ? " chip-active" : "")}
+                  aria-pressed={winS === w.value}
+                  onClick={() => onWindowChange(w.value)}
+                >
                   {w.label}
-                </option>
+                </button>
               ))}
-            </select>
+            </div>
             <span
               className={"pill" + (sseState === "live" ? " live" : sseState === "closed" || sseState === "reconnecting" ? " broken" : "")}
-              title="Состояние потока событий"
             >
               {sseStateText(sseState)}
             </span>
+            <Hint text="Состояние потока событий хаба: пока соединение живо, карточки и графики обновляются автоматически." />
           </div>
         </div>
 
         <section>
-          <h2>Шлюзы</h2>
+          <h2>
+            Шлюзы
+            <Hint text="Карточки шлюзов: статус, ток/с, TTFT (задержка до первого токена, мс) и число запросов в работе; значки — платный, внешний, исчерпанный бюджет, устаревший список моделей." />
+          </h2>
           <div className="cards">
             {gateways.map((g) => (
               <div className="card" key={g.id}>
@@ -203,55 +194,54 @@ export function DashboardView() {
         </section>
 
         <section>
-          <h2>Модели</h2>
+          <h2>
+            Модели
+            <Hint text="Карточки моделей: ток/с (агрегат), запросы в работе, активные сессии — и график скорости генерации за выбранное окно. Порядок — как в состоянии хаба, без обрезки списка." />
+          </h2>
           <div className="cards">
-            {models.map((m) => (
-              <div className="card" key={m.id}>
-                <div className="block-head">
-                  <span className="block-title">{m.id}</span>
-                  <span className={statusBadgeClass(m.status)}>{statusText(m.status)}</span>
+            {models.map((m, i) => {
+              const arr = seriesRef.current.get(m.id) ?? [];
+              const color = PALETTE[i % PALETTE.length];
+              return (
+                <div className="card" key={m.id}>
+                  <div className="block-head">
+                    <span className="block-title">{m.id}</span>
+                    <span className={statusBadgeClass(m.status)}>{statusText(m.status)}</span>
+                  </div>
+                  <div className="block-sub">шлюз: {m.gateway || "—"}</div>
+                  <div className="metrics">
+                    <div className="metric">
+                      <div className="k">ток/с</div>
+                      <div className="v">{fmtNum(m.tok_s_agg, 1)}</div>
+                    </div>
+                    <div className="metric">
+                      <div className="k">в работе</div>
+                      <div className="v">{fmtInt(m.inflight)}</div>
+                    </div>
+                    <div className="metric">
+                      <div className="k">сессии</div>
+                      <div className="v">{fmtInt(m.active_sessions)}</div>
+                    </div>
+                  </div>
+                  {/* the chart area is always rendered (fill reserves the
+                      16:9 box): no layout jump when the first samples arrive */}
+                  <div className="model-chart" role="img" aria-label={"График скорости генерации модели " + m.id}>
+                    <Chart
+                      fill
+                      times={arr.map((s) => s.t)}
+                      values={[arr.map((s) => s.v)]}
+                      specs={[{ label: m.id, color: color, fill: color }]}
+                      windowSec={winS}
+                      yMinFixed={0}
+                      fmt={(v) => fmtNum(v, 1)}
+                      emptyHint="Нет данных"
+                    />
+                  </div>
                 </div>
-                <div className="block-sub">шлюз: {m.gateway || "—"}</div>
-                <div className="metrics">
-                  <div className="metric">
-                    <div className="k">ток/с</div>
-                    <div className="v">{fmtNum(m.tok_s_agg, 1)}</div>
-                  </div>
-                  <div className="metric">
-                    <div className="k">в работе</div>
-                    <div className="v">{fmtInt(m.inflight)}</div>
-                  </div>
-                  <div className="metric">
-                    <div className="k">сессии</div>
-                    <div className="v">{fmtInt(m.active_sessions)}</div>
-                  </div>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
           {status !== null && models.length === 0 && <p className="empty">Нет данных</p>}
-        </section>
-
-        <section>
-          <h2>Скорость генерации по моделям (токенов/с)</h2>
-          <div className="chart-grid">
-            {chartBlocks.map((b) => (
-              <div className="chart-block" key={b.id}>
-                <h3>{b.id}</h3>
-                <Chart
-                  fill
-                  times={b.times}
-                  values={b.values}
-                  specs={[{ label: b.id, color: b.color, fill: b.color }]}
-                  windowSec={winS}
-                  yMinFixed={0}
-                  fmt={(v) => fmtNum(v, 1)}
-                  emptyHint="Нет данных"
-                />
-              </div>
-            ))}
-          </div>
-          {chartBlocks.length === 0 && <p className="empty">Нет данных</p>}
         </section>
       </main>
     </>
