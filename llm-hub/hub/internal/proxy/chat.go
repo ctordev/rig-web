@@ -537,7 +537,12 @@ func (f *lineForwarder) writeLine(line []byte) {
 	_, _ = f.w.Write(line)
 }
 
-func (f *lineForwarder) writeTail(b []byte) { _, _ = f.w.Write(b) }
+func (f *lineForwarder) writeTail(b []byte) {
+	if len(f.st.stripped) > 0 && bytes.Contains(b, markerToolCalls) {
+		b = rewriteStrip(b, f.st.stripped)
+	}
+	_, _ = f.w.Write(b)
+}
 
 // streamBuffered handles one non-SSE answer: the body is read whole
 // (bounded by stream_max_bytes), the tool policy runs over the parsed

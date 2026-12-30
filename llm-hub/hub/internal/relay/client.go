@@ -40,6 +40,12 @@ const handshakeTimeout = 10 * time.Second
 // errTunnelStopped marks a clean shutdown (Stop or context cancel).
 var errTunnelStopped = errors.New("relay: stopped")
 
+// errTunnelDisabled is the sentinel returned by the serve loop when a
+// hot reload disables the relay: runConnOnce unwinds (the deferred
+// cancel+Close tears the socket down) and supervise parks in its
+// disabled wait instead of reconnecting.
+var errTunnelDisabled = errors.New("relay: disabled")
+
 // Client is the hub-side tunnel client (§11.2).
 type Client struct {
 	cfg config.Source
@@ -343,6 +349,9 @@ welcome:
 		case <-c.stop:
 			return welcomed, errTunnelStopped
 		case <-ticker.C:
+			if snap := c.cfg.Snapshot(); snap == nil || !snap.Relay.Enabled {
+				return welcomed, errTunnelDisabled
+			}
 			if missedPongs.Load() >= 2 {
 				return welcomed, errors.New("relay: heartbeat timeout: two consecutive pings without pong")
 			}

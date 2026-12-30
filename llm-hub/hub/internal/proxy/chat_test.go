@@ -8,6 +8,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -175,4 +176,37 @@ func TestChatExplicitModelSingleAttempt(t *testing.T) {
 	if fuA.requests() != 1 || fuB.requests() != 0 {
 		t.Fatalf("upstream calls a=%d b=%d, want 1/0 (the explicit single attempt)", fuA.requests(), fuB.requests())
 	}
+}
+
+// TestLineForwarderWriteTailStripsToolCalls covers registry N82: the
+// truncated SSE tail flushed at the end of a stream must pass through
+// the same rewriteStrip guard as complete lines. A stripped tool call
+// in the tail is removed; an incomplete array copies through unchanged
+// (rewriteStrip is truncation-safe).
+func TestLineForwarderWriteTailStripsToolCalls(t *testing.T) {
+	st := &streamScan{stripped: map[int]bool{0: true}}
+
+	t.Run("complete tool call in truncated tail is stripped", func(t *testing.T) {
+		tail := []byte(`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"shell","arguments":"{}"}}]}}]}`)
+		var out bytes.Buffer
+		f := &lineForwarder{w: &out, st: st}
+		f.writeTail(tail)
+		if bytes.Contains(out.Bytes(), []byte(`"id":"call_1"`)) {
+			t.Fatalf("stripped tool call leaked through writeTail: %s", out.String())
+		}
+		want := rewriteStrip(tail, st.stripped)
+		if !bytes.Equal(out.Bytes(), want) {
+			t.Fatalf("writeTail = %s, want %s", out.String(), want)
+		}
+	})
+
+	t.Run("incomplete array in truncated tail copies through unchanged", func(t *testing.T) {
+		tail := []byte(`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1"`)
+		var out bytes.Buffer
+		f := &lineForwarder{w: &out, st: st}
+		f.writeTail(tail)
+		if !bytes.Equal(out.Bytes(), tail) {
+			t.Fatalf("incomplete tail rewritten: got %q, want %q", out.String(), tail)
+		}
+	})
 }

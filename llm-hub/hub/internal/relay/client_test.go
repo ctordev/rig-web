@@ -542,6 +542,80 @@ func TestClientSuperviseResumesOnHotEnable(t *testing.T) {
 	waitConnected(t, c, 5*time.Second)
 }
 
+// TestClientHotDisableTearsDownTunnel covers registry N81: a hot
+// disable (relay.enabled=false published by a config reload) must tear
+// down the active tunnel within one heartbeat instead of leaving the
+// socket open with enabled=false and connected=true. The serve loop
+// re-reads the snapshot on each heartbeat tick and returns on disabled;
+// supervise then parks in its disabled wait — no reconnect while
+// disabled. The loopback tunnel double answers pings so the heartbeat
+// timeout cannot mask the disable path.
+func TestClientHotDisableTearsDownTunnel(t *testing.T) {
+	ht := newHostileTunnel(t)
+	ht.onConnect = func(conn *websocket.Conn, _ HelloFrame, _ int) {
+		if err := conn.WriteJSON(WelcomeFrame{Type: "welcome"}); err != nil {
+			return
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var env struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(data, &env) == nil && env.Type == "ping" {
+				if err := conn.WriteJSON(PongFrame{Type: "pong"}); err != nil {
+					return
+				}
+			}
+		}
+	}
+	on := config.Defaults()
+	on.Relay = config.Relay{
+		Enabled:         true,
+		URL:             ht.url(),
+		TunnelTokenFile: writeTokenFile(t, "fake-tunnel-token"),
+		HeartbeatS:      0.1,
+		BackoffMinS:     0.05,
+		BackoffMaxS:     0.2,
+		ClientHeader:    "X-Hub-Relay",
+	}
+	src := &fakeSource{cfg: &on}
+	c := New(src, discardLogger())
+	c.SetHandler(http.NewServeMux())
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		c.Stop()
+	})
+	c.Start(ctx)
+	waitConnected(t, c, 5*time.Second)
+
+	// Hot-disable: the snapshot flips to disabled while the tunnel is
+	// connected. One heartbeat (100 ms) is enough to tear it down.
+	off := config.Defaults()
+	off.Relay.BackoffMinS = 0.05
+	off.Relay.BackoffMaxS = 0.2
+	src.set(&off)
+	waitDisconnected(t, c, 2*time.Second)
+	if st := c.Status(); st.Enabled || st.Connected {
+		t.Fatalf("status after hot-disable = %+v, want enabled=false connected=false", st)
+	}
+
+	// No reconnect storm and no busy-poll: the supervisor parks in the
+	// disabled wait and never dials while the snapshot stays disabled.
+	attempts := ht.attempts()
+	time.Sleep(300 * time.Millisecond)
+	if got := ht.attempts(); got != attempts {
+		t.Fatalf("dial attempts while disabled = %d, want %d", got, attempts)
+	}
+	if c.Status().Connected {
+		t.Fatal("status reports connected while the relay is disabled")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // heartbeat: 2 missed pongs → drop the connection and reconnect
 // ---------------------------------------------------------------------------
