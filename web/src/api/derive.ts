@@ -2,44 +2,7 @@
 // to turn snapshots into chart series and display values. Type-only import
 // from ./types; no React, no network.
 
-import type {
-  GpuState,
-  HistoryPoint,
-  MonitorLive,
-  MonitorRequest,
-  MonitorSnapshot,
-  StateSnapshot,
-} from "./types";
-
-/** The GPUs the engine actually uses, as a set of host idx: topology's
- *  selected devices → layer stages → the engine's device list; null when the
- *  monitor carries none (the caller then falls back to the whole host). The
- *  PCIe chart sums over this set: a second GPU carries traffic that is not
- *  the model's. Module-internal: only speedHist below reads it. */
-function engineDeviceIndices(
-  monitor: MonitorSnapshot | null | undefined,
-): Set<number> | null {
-  // the compact history carries the set per point (events.py _compact):
-  // without it the pcie series would switch meaning mid-chart
-  const carried = monitor?.engine_devs ?? null;
-  if (carried && carried.length > 0) return new Set(carried);
-  const topo = monitor?.topology ?? null;
-  const sel = topo?.selected_devices ?? null;
-  if (sel && sel.length > 0) return new Set(sel);
-  const stages = topo?.stages ?? null;
-  if (stages && stages.length > 0) {
-    const idx = stages
-      .map((s) => s.device_index)
-      .filter((v): v is number => v != null);
-    if (idx.length > 0) return new Set(idx);
-  }
-  const devs = monitor?.devices ?? null;
-  if (devs && devs.length > 0) {
-    const idx = devs.map((d) => d.index).filter((v): v is number => v != null);
-    if (idx.length > 0) return new Set(idx);
-  }
-  return null;
-}
+import type { GpuState, MonitorLive, MonitorRequest, StateSnapshot } from "./types";
 
 /** Summed PCIe link throughput across the host's GPUs (or `used` when a
  *  device set is given); null when no card reported the counters — a missing
@@ -90,65 +53,6 @@ export function trailingMean(
     out.push(cnt > 0 ? sum / cnt : null);
   }
   return out;
-}
-
-/** Rate / active-request / PCIe history for the speed blocks. Chart
- *  semantics: a point where the engine is verifiably UP zero-fills (`ans0`,
- *  `pre0`, `act0`) — an idle or mid-load engine is genuinely generating
- *  nothing, so the line sits at the bottom rather than tearing. A point where
- *  the engine is DOWN or unproven stays a gap — nothing was measured. The
- *  means skip gaps and blank at once when the engine stops. */
-export function speedHist(points: HistoryPoint[]) {
-  const times: number[] = [];
-  const ans: (number | null)[] = [];
-  const pre: (number | null)[] = [];
-  const act: (number | null)[] = [];
-  const ans0: (number | null)[] = [];
-  const pre0: (number | null)[] = [];
-  const act0: (number | null)[] = [];
-  const pcieTotal: (number | null)[] = [];
-  for (const p of points) {
-    times.push(p.ts);
-    const mon = p.strata?.monitor ?? null;
-    const r = mon?.rates ?? null;
-    const a = r?.answer_tok_s ?? null;
-    const pr = r?.prefill_tok_s ?? null;
-    const ac = mon?.work?.active ?? null;
-    ans.push(a);
-    pre.push(pr);
-    act.push(ac);
-    // zero only when the monitor is present AND the engine is verifiably up:
-    // then a missing rate is a real idle tick. monitor=null (even with
-    // engine.up) is unproven — nothing was measured — and stays a gap, as
-    // does an engine that is down
-    const up = p.strata?.engine?.up === true;
-    const measured = up && mon != null;
-    ans0.push(measured ? a ?? 0 : null);
-    pre0.push(measured ? pr ?? 0 : null);
-    act0.push(measured ? ac ?? 0 : null);
-    // PCIe over the engine's GPUs only: a second card carries traffic that
-    // is not the model's. No monitor → chart stays EMPTY (a whole-host
-    // fallback would draw traffic of a model that is not loaded).
-    const pc = pcieSum(p.gpus, engineDeviceIndices(mon));
-    const pcie = pc.rx == null && pc.tx == null ? null : (pc.rx ?? 0) + (pc.tx ?? 0);
-    pcieTotal.push(mon ? pcie : null);
-  }
-  return {
-    times,
-    ans,
-    pre,
-    act,
-    ans0,
-    // the mean of the PLOTTED series: idle (zero-filled) periods drag it
-    // down; a gap blanks it at once — no line over unmeasured time
-    ansMean: trailingMean(times, ans0, 30).map((m, i) => (ans0[i] == null ? null : m)),
-    pre0,
-    act0,
-    // rx+tx sum: the one number the PCI chart shows (both null = gap)
-    pcieTotal,
-    // same blanking rule as ansMean
-    pcieMean: trailingMean(times, pcieTotal, 30).map((m, i) => (pcieTotal[i] == null ? null : m)),
-  };
 }
 
 /** An active operation: the engine is reading a prompt or answering. */

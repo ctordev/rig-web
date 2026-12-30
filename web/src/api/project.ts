@@ -22,9 +22,11 @@ function intOrNull(value: unknown): number | null {
   return null;
 }
 
-/** engine GPU indices with the same precedence as derive.engineDeviceIndices
- *  and events.py::_compact: carried set → topology selection → stages →
- *  the monitor's device table. */
+/** engine GPU indices, the client mirror of events.py::_compact (the same
+ *  precedence: carried set → topology selection → stages → the monitor's
+ *  device table); the resolved set rides into HistoryMonitor.engine_devs
+ *  (projectMonitor below), which the ring-history consumer reads back
+ *  (hooks/useRingHistory.ts engineDevsOf). */
 function engineDeviceIndices(mon: MonitorSnapshot): number[] {
   const carried = mon.engine_devs;
   if (Array.isArray(carried) && carried.length > 0) {

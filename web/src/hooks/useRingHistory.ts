@@ -1,9 +1,8 @@
 // Ring-driven chart history — the web half of the charts-unification contract
-// (2026-12-30, spec.md C1): every chart series below is drawn from the SERVER
-// ring (GET /api/history) — one slice for every device — instead of a per-tab
-// accumulation buffer fed by the SSE stream. The SSE stream keeps feeding the
-// chips, the stale banner and the live-only readouts (procs.top); the charts
-// never read its buffer again.
+// C1. Invariant: every chart series is drawn from the SERVER ring via
+// GET /api/history — one slice for every device; the SSE stream feeds only
+// the chips, the stale banner and the live-only readouts; the charts never
+// read the SSE buffer.
 //
 // Cadence: one fetch every 1000 ms, immediately on window change and on SSE
 // reconnect (the shared snapshot channel's onOpen — one extra listener on the
@@ -121,13 +120,14 @@ function avg(arr: readonly (number | null | undefined)[] | undefined): number | 
 }
 
 /** The engine device set of a ring point, for the PCIe sum — the same
- *  precedence as the live chain (derive.ts engineDeviceIndices) reduced to
- *  the one link the compact projection carries: events.py _compact already
- *  resolved the topology chain (engine_devs → selected_devices → stages →
- *  devices) server-side when it stored the point, so a ring point without the
- *  set falls through to the whole host exactly like the chain's null
- *  terminus. The further links are unreachable data here (HistoryMonitor is
- *  the compact shape — they are not even type-visible). */
+ *  precedence as the live chain (api/project.ts engineDeviceIndices, the
+ *  client mirror of events.py _compact) reduced to the one link the compact
+ *  projection carries: events.py _compact already resolved the topology chain
+ *  (engine_devs → selected_devices → stages → devices) server-side when it
+ *  stored the point, so a ring point without the set falls through to the
+ *  whole host exactly like the chain's null terminus. The further links are
+ *  unreachable data here (HistoryMonitor is the compact shape — they are not
+ *  even type-visible). */
 function engineDevsOf(mon: HistoryMonitor | null | undefined): Set<number> | null {
   const carried = mon?.engine_devs ?? null;
   if (carried && carried.length > 0) return new Set(carried);
@@ -135,9 +135,9 @@ function engineDevsOf(mon: HistoryMonitor | null | undefined): Set<number> | nul
 }
 
 /** Map one ring slice (GET /api/history points, ascending by ts) onto every
- *  chart series the views draw. The semantics are the ones the SSE-fed
- *  buffers had (derive.ts speedHist + the Dashboard's local builder), point
- *  for point:
+ *  chart series the views draw. The semantics are the ones the old SSE-fed
+ *  buffers had, point for point (this mapping is their single home now,
+ *  pinned by tests/ring-history.test.mjs):
  *  - a point where the engine is verifiably UP zero-fills the rate series —
  *    an idle or mid-load engine is genuinely generating nothing, so the line
  *    sits at the bottom rather than tearing;
@@ -187,8 +187,9 @@ export function mapRingPoints(points: readonly HistoryPoint[]): RingSeries {
     const pre = rates?.prefill_tok_s ?? null;
     const act = mon?.work?.active ?? null;
     // zero only when the monitor is present AND the engine is verifiably up
-    // (the speedHist rule): monitor=null (even with engine.up) is unproven —
-    // nothing was measured — and stays a gap, as does a down engine
+    // (the zero-vs-gap rule, pinned by tests/ring-history.test.mjs):
+    // monitor=null (even with engine.up) is unproven — nothing was measured —
+    // and stays a gap, as does a down engine
     const measured = p.strata?.engine?.up === true && mon != null;
     ans0.push(measured ? a ?? 0 : null);
     pre0.push(measured ? pre ?? 0 : null);
