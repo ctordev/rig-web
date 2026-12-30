@@ -2,7 +2,11 @@
 // the app via src/components/heat.ts) must produce byte-identical colours to
 // the pre-delegation heat.ts constants, in both themes. The reference below
 // is a frozen copy of the original heat.ts algorithm + stop tables — it is
-// the regression anchor the delegation is checked against.
+// the regression anchor the delegation is checked against. The frozen
+// constants are a migration/regression anchor, not a colour spec: a
+// deliberate retune of the shared ramp WILL fail this gate, and that failure
+// is the conscious-update signal — retune the reference stops below in the
+// same commit; never weaken the gate itself.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { loadTs } from "./helpers.mjs";

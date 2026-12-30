@@ -1402,7 +1402,8 @@ async def api_auth_token_reveal(token_id: str, request: Request):
 @api.post("/api/auth/tokens/{token_id}/pair-url")
 async def api_auth_token_pair_url(token_id: str, request: Request):
     """Mint a FRESH browser pair URL for an EXISTING device (user request
-    2026-12-26: the «Доступ» reveal dialog grows a «URL для браузера» row).
+    2026-12-26: the «Доступ» reveal dialog grows a «URL для браузера» row —
+    the quoted labels are verbatim Russian UI strings, kept by design).
     The URL carries a one-time pair code (TTL 60 s): a browser that opens it
     signs in as this device through the same pair flow the creation answer's
     pair_url feeds. Same recovery contract as reveal — 404 unknown/revoked,

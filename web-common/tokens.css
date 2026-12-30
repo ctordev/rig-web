@@ -3,10 +3,11 @@
 
    `:root` carries the dark theme (the default); the `[data-theme="light"]`
    block overrides the same variable names on <html> for the light theme.
-   Consumption is transitional (owner decisions Q36/Q38): rig-web imports
-   this file through its Vite build, before its own stylesheet; the llm-hub
-   dashboard consumes a synced copy until the W3 React rewrite retires it
-   (the sync script is transitional too). One palette, one naming scheme.
+   Consumption is direct source imports (owner decisions Q36/Q38, landed
+   with W2/W3): both apps — rig-web (`web/`) and the llm-hub dashboard
+   (`llm-hub/hub/web/`) — import the web-common sources through their Vite
+   builds, each before its own stylesheet. No synced copy exists or is
+   planned. One palette, one naming scheme.
 
    Naming rules: canonical names only, NO aliases (owner decision Q36).
    Semantic states use the colour names (--green/--amber/--red), surfaces

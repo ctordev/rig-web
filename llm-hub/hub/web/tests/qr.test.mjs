@@ -12,7 +12,7 @@ import QRCode from "qrcode";
 import jsQR from "jsqr";
 
 /** the two provisioning payloads of the API (GET /api/qr/lan, /api/qr/relay) */
-const LAN_PAYLOAD = { v: 1, server: "http://192.168.1.6:8095", token: "d41d8cd98f00b204e9800998ecf8427e" };
+const LAN_PAYLOAD = { v: 1, server: "http://local-rig:8095", token: "d41d8cd98f00b204e9800998ecf8427e" };
 const RELAY_PAYLOAD = {
   v: 1,
   relay: "wss://hub.example.invalid:443/ws",

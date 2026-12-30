@@ -11,6 +11,7 @@ Source lives here; the rig only receives deploys.
 
 - `server/`  FastAPI backend (runs on the rig; own venv, never Strata's)
 - `web/`     Vite 5 + React 18 + TS frontend, built to `web/dist`, served by the backend
+- `web-common/` shared web foundation (owner decision Q36): the canonical design tokens, component recipes and theme/heat/vars helpers both web apps consume via direct source imports (`web/`, `llm-hub/hub/web/`) — no synced copy; `/web-common/` is rsync-excluded (build-time only)
 - `deploy/`  deploy.sh (rsync + venv + systemd unit + restart), rig-web.service
             (system unit: автозапуск при загрузке, User=`<rig-user>`, port 8090),
             `rsync-excludes.txt` (the single exclude list deploy.sh and check.sh
