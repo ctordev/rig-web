@@ -74,6 +74,14 @@ export interface StatusResponse {
   switches: SwitchInfo[];
   runtime: RuntimeInfo;
   relay: RelayLink;
+  /** the subproject version stamp (VERSION-CORE batch, owner directive
+   *  2026-12-31 — «введи версионирование ... чтобы было понятно какая
+   *  версия раскатана»): the public header badge renders nothing when it
+   *  is absent (an older build), so the field stays optional */
+  version?: string;
+  /** the build commit, omitempty on the wire: the badge appends it in
+   *  parentheses only when present */
+  commit?: string;
 }
 
 // ------------------------------------------------------------- SSE / history
@@ -119,6 +127,18 @@ export interface ToolCallEvent {
 }
 
 // ---------------------------------------------------------------- stats
+
+/** the query shape shared by the stats endpoints (plan §9.3): a named
+ *  window, explicit RFC3339 bounds, or both — the backend applies from/to
+ *  AFTER the named window, bounds half-open [from, to) */
+export interface StatsQueryParams {
+  /** named window: today|yesterday|week|month|all (absent = today) */
+  window?: string;
+  /** RFC3339 lower bound (inclusive), local zone offset */
+  from?: string;
+  /** RFC3339 upper bound (EXCLUSIVE), local zone offset */
+  to?: string;
+}
 
 export interface StatsWindow {
   name: string;

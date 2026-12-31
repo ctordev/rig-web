@@ -1,15 +1,30 @@
 // The settings view (vanilla settings.html + the pageSettings controller):
-// the client-side «Интерфейс» width presets plus ten sections — gateways
-// (the list; the create/edit forms open in a modal popup, owner decision
-// 2026-12-30), aliases and chains (the same modal pattern; the chain is a
-// graphical builder: checkbox inventory + priority order), health and
-// resource limits, prices, sessions, agent routing with class tokens,
-// policy, toolcall rules, remote access (relay status + QR + rotation
-// notes) and the LAN provisioning QR. Every mutation carries the CSRF
-// header through the API client; deletes confirm first (the vanilla
-// confirm() flow); results toast, modal save errors stay inside the modal.
-// Contextual hints are popup windows (the Hint component), never inline
-// helper text.
+// the admin-gated sections — gateways (the list; the create/edit forms open
+// in a modal popup, owner decision 2026-12-30), aliases and chains (the same
+// modal pattern; the chain is a graphical builder: checkbox inventory +
+// priority order), health and resource limits, prices, sessions, agent
+// routing with class tokens, policy, toolcall rules, remote access (relay
+// status + QR + rotation notes) and the LAN provisioning QR. Every mutation
+// carries the CSRF header through the API client; deletes confirm first (the
+// vanilla confirm() flow); results toast, modal save errors stay inside the
+// modal. Contextual hints are popup windows (the Hint component), never
+// inline helper text.
+//
+// The client-side «Интерфейс» width presets are NOT a settings section any
+// more (owner directive 2026-12-31: interface options are visible to
+// everyone — «все что касается интерфейса веб»): the control lives in the
+// public header (components/TopBar.tsx) and reuses widthPrefs.ts as-is.
+//
+// Session-loss handling (AUTH-CLIENT verification, owner directive
+// 2026-12-31): this view carries NO polling loops — every section loads
+// its admin reads once on mount (the refresh buttons are user-driven), so
+// there is no interval to clear and no retry storm after a lost cookie:
+// each in-flight read answers 401 once, the central gate parks the app on
+// /login?session=expired exactly once (the App handler stays put on
+// /login), and the sections unmount with the view. Keep it that way: a
+// polling section must stop on the first 401 instead of retrying into the
+// gate, and an admin view never opts out of the gate (it IS the answer
+// here).
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
@@ -41,10 +56,12 @@ import {
   putRouting,
   putSettings,
   putToolPolicy,
+  revokeOtherSessions,
   testGateway,
   updateAlias,
   updateGateway,
 } from "../api/client";
+import { forgetLogin } from "../api/sessionState";
 import type {
   AliasConfig,
   GatewayConfig,
@@ -79,7 +96,6 @@ import {
   type AliasFormValues,
   type GatewayFormValues,
 } from "../logic";
-import { applyWidth, loadWidth, saveWidth, WIDTH_PRESETS, type WidthPref } from "../widthPrefs";
 import { ChainBuilder } from "../components/ChainBuilder";
 import { Hint } from "../components/Hint";
 import { Modal } from "../components/Modal";
@@ -130,7 +146,6 @@ export function SettingsView() {
       <TopBar page="/settings" />
       <main className="main">
         <h1>Настройки</h1>
-        <InterfaceSection />
         <GatewaysSection />
         <AliasesSection />
         <HealthSection />
@@ -144,43 +159,6 @@ export function SettingsView() {
         <LanQrSection />
       </main>
     </>
-  );
-}
-
-// ---------------------------------------------------------------- interface
-
-function InterfaceSection() {
-  const [width, setWidth] = useState<WidthPref>(() => loadWidth());
-
-  function change(p: WidthPref) {
-    setWidth(applyWidth(saveWidth(p)));
-  }
-
-  return (
-    <Section
-      title="Интерфейс"
-      hint="Клиентские настройки интерфейса: хранятся в этом браузере и применяются сразу — это не серверная конфигурация хаба."
-    >
-      <div className="iface-row">
-        <span className="iface-label">
-          Ширина содержимого
-          <Hint text="Ограничение ширины страниц на большом мониторе: пресет задаёт максимальную ширину содержимого, «вся ширина» — как сегодня (1200 пикселей по центру). Выбор хранится в этом браузере." />
-        </span>
-        <div className="segmented iface-seg" role="group" aria-label="Пресет ширины содержимого">
-          {WIDTH_PRESETS.map((p) => (
-            <button
-              key={p}
-              type="button"
-              className={"seg-btn" + (width === p ? " seg-btn-active" : "")}
-              aria-pressed={width === p}
-              onClick={() => change(p)}
-            >
-              {p === "full" ? "вся ширина" : p + " px"}
-            </button>
-          ))}
-        </div>
-      </div>
-    </Section>
   );
 }
 
@@ -1320,6 +1298,26 @@ function SessionsSection() {
       .catch(toastErr);
   }
 
+  // The revocation kill switch (§10.2, owner directive: «токен я задаю,
+  // надо поменять - поменяю сам!»): with session_ttl_s = 0 no web
+  // session expires on its own, so this button is the only admin-side
+  // way to end a stolen cookie — rotating the admin token does NOT kill
+  // live sessions. Every web session except the caller's own goes; the
+  // listing reloads afterwards.
+  function revokeOthers() {
+    if (!window.confirm("Отозвать все остальные веб-сессии?")) return;
+    revokeOtherSessions()
+      .then(() => {
+        // the remembered-login flag goes through the session-state
+        // module — it owns the localStorage key (never fork the
+        // string); the caller's own session survives server-side
+        forgetLogin();
+        toast("Остальные сессии отозваны", "ok");
+        reload();
+      })
+      .catch(toastErr);
+  }
+
   return (
     <Section
       title="Сессии"
@@ -1366,6 +1364,10 @@ function SessionsSection() {
         <button type="button" className="btn" onClick={reload}>
           Обновить
         </button>
+        <button type="button" className="btn btn-danger" onClick={revokeOthers}>
+          Отозвать остальные сессии
+        </button>
+        <Hint text="Отзыв убивает все веб-сессии, кроме текущей: другие устройства и угнанные cookie теряют доступ. При TTL=0 это единственный админский kill switch — смена админ-токена живые сессии не завершает." />
       </div>
     </Section>
   );

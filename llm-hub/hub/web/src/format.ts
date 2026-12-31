@@ -60,6 +60,17 @@ export function sseStateText(state: string): string {
   return SSE_STATE_RU[state] || "поток: " + state;
 }
 
+/** The quiet build-version badge text (VERSION-CORE batch, owner directive
+ *  2026-12-31): «v1.2.0», or «v1.2.0 (abc1234)» when the build carries a
+ *  commit; the empty string when the payload has no version — the badge
+ *  renders nothing then (the wire fields are omitempty). */
+export function versionBadgeText(version?: string | null, commit?: string | null): string {
+  const v = (version ?? "").trim();
+  if (!v) return "";
+  const c = (commit ?? "").trim();
+  return c ? "v" + v + " (" + c + ")" : "v" + v;
+}
+
 /** The newest sample only, and only when it is a real number: a trailing
  *  null means «no reading now», not «show the last value we ever saw». */
 export function lastValue(values: ArrayLike<number | null | undefined> | null | undefined): number | null {

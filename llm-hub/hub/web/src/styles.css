@@ -99,6 +99,17 @@ main section { margin-top: 1.6rem; }
   overflow-wrap: anywhere;
 }
 
+/* the model-card ledger line (owner report 2026-12-31): the three metrics
+   on ONE line in the rig-web dashboard tok-hints look, rendered as plain
+   markup — llm-hub has no data-tip hover bubbles, so no .hint/data-tip
+   wrapper. The metric words take the named series hues (canonical
+   web-common tokens, both themes), the values inherit --text. */
+.tok-line { color: var(--text); margin: 2px 0; }
+.tok-line .tok { font-weight: 600; }
+.tok-line .tok-cyan { color: var(--cyan); }
+.tok-line .tok-amber { color: var(--amber); }
+.tok-line .tok-violet { color: var(--violet); }
+
 .badges { display: flex; gap: 0.3rem; flex-wrap: wrap; }
 
 /* the external-gateway badge: the vanilla violet tint (base.css carries no
@@ -409,6 +420,27 @@ main h3 > .tip { margin-left: 0.35rem; }
 
 /* --- dashboard: merged model cards + the window chip group ---------------- */
 
+/* the model-card status pictogram (owner directive 2026-12-31: the text
+   pills «недоступен»/«работает» clipped on narrow cards): a 16 px
+   currentColor inline SVG per kind, the full Russian label riding in the
+   title/aria-label attributes. Canonical web-common tokens only, verified
+   present in tokens.css for BOTH themes (--red/--green/--amber, the muted
+   text hue --text-dim). NO pulse animation — the kiosk webview rendering
+   stays calm. The gateway cards keep the shared badge recipe (base.css). */
+.status-glyph {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0; /* a long card title never squeezes the glyph */
+  vertical-align: middle;
+}
+
+.status-glyph svg { display: block; width: 16px; height: 16px; }
+
+.status-glyph-unavailable { color: var(--red); }
+.status-glyph-idle { color: var(--text-dim); }
+.status-glyph-active { color: var(--green); }
+.status-glyph-degraded { color: var(--amber); }
+
 /* the chart area inside a merged model card: the fill mode reserves the
    16:9 box, so no layout jump when the first samples arrive */
 .model-chart { margin-top: 0.5rem; }
@@ -423,6 +455,27 @@ main h3 > .tip { margin-left: 0.35rem; }
   gap: 0.3rem;
   color: var(--text-dim);
 }
+
+/* --- stats period: the custom-range date pair (owner task 2026-12-31) ----
+   the rig-web range-edit recipe (web/src/styles.css .range-edit/.range-arrow/
+   .field-date) adapted to the llm-hub input styling: the pair sits inline
+   with the period chips; the date inputs keep their natural width inside
+   .controls (the base input recipe above carries the look). Canonical
+   web-common tokens only (--text-faint exists in both themes). */
+.range-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.range-arrow { color: var(--text-faint); }
+
+.range-edit input[type="date"] { width: auto; min-width: 0; }
+
+/* the «данные за период» line under the period control: the REAL window the
+   response covers (the backend envelope may differ from the request) */
+.period-note { margin: 0.5rem 0 0; }
 
 /* --- the graphical chain builder (alias modal) ----------------------------- */
 
@@ -506,35 +559,76 @@ main h3 > .tip { margin-left: 0.35rem; }
 .chain-item .row-actions { margin-left: auto; display: flex; gap: 0.25rem; }
 .chain-item .btn { padding: 1px 7px; font-size: 0.75rem; }
 
-/* --- «Интерфейс» section (width presets) ---------------------------------- */
+/* --- width presets popover (public header) ---------------------------------
+   The presets left the admin-gated settings for the public TopBar (owner
+   directive 2026-12-31: interface options are visible to everyone — «все
+   что касается интерфейса веб»): a compact trigger showing the current
+   choice next to the theme toggle, a menu with the whitelist in display
+   order. The persistence itself stays in widthPrefs.ts (unchanged); the
+   menu rides the canonical card tokens. */
 
-.iface-row {
+.width-pop { position: relative; display: inline-flex; }
+
+.width-pop-trigger { white-space: nowrap; }
+
+.width-pop-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
   display: flex;
-  align-items: center;
-  gap: 0.8rem;
-  flex-wrap: wrap;
+  flex-direction: column;
+  min-width: 150px;
+  padding: 4px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
 }
 
-.iface-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
+.width-pop-item {
+  padding: 5px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--text-dim);
-  font-size: 0.85rem;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
 }
 
-.iface-seg { margin-left: auto; flex-wrap: wrap; }
+.width-pop-item:hover { background: var(--card-2); color: var(--text); }
 
-/* --- content-width presets («Интерфейс» section of Настройки) --------------
+.width-pop-item-active { background: var(--accent-soft); color: var(--accent); }
+
+/* --- the build-version badge (public header) --------------------------------
+   The quiet VERSION-CORE badge: muted tokens only, nothing interactive —
+   the version rides the single public status read TopBar makes on mount. */
+
+.version-badge {
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* --- content-width presets (public header control) -------------------------
    owner decision 2026-12-30, mirroring the rig-web mechanism: the
    data-width attribute on <html> (whitelist-resolved by widthPrefs.ts,
    applied before first paint by prepaint.js) caps the page containers.
-   "full" (the default) leaves the attribute absent — today's 1200px
-   layout. Every value rule mirrors a WIDTH_PRESETS entry — nothing else
-   can reach them. max-width is inert below the preset value, so narrow
-   screens keep the current layout. */
+   The attribute is ALWAYS set — "full" (the default) included — so the
+   base 1200px column rules above only apply before the JS runs (no-JS
+   fallback). Every value rule mirrors a WIDTH_PRESETS entry — nothing
+   else can reach them. max-width is inert below the preset value, so
+   narrow screens keep the current layout. */
 html[data-width] .main,
 html[data-width] .landing { width: 100%; }
+
+/* «вся ширина» means literally full-width (owner bug report 2026-12-31):
+   the attribute is always present, so "full" must lift the base column
+   cap instead of inheriting it */
+html[data-width="full"] .main,
+html[data-width="full"] .landing { max-width: none; }
 
 html[data-width="960"] .main,
 html[data-width="960"] .landing { max-width: 960px; }

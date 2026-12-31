@@ -9,6 +9,7 @@ import type {
   ModelStatus,
   Point,
   RelayStatusInfo,
+  StatusEvent,
   StatusResponse,
 } from "./api/types";
 import { fmtNum, fmtTime } from "./format";
@@ -44,14 +45,26 @@ export interface Sample {
   v: number;
 }
 
-/** append one point with the vanilla ring rules (charts.js appendPoint):
- *  points arrive in order — a t that does not advance is dropped; the ring
- *  is trimmed to the window plus a margin (edge - windowS*2 - 30 s), always
- *  keeping at least two samples. `edge` is the viewport frontier (data
- *  seconds); mutates and returns `arr`. */
+/** append one point with the ring rules: the wire ts is integer unix
+ *  seconds while the hub publishes live points every 500 ms (the named
+ *  constant livePublishInterval in internal/usage/ring.go), so two
+ *  publishes inside one wall-clock second share the same ts. A t equal to
+ *  the last sample's t therefore REPLACES its value (last-write-wins, the
+ *  t is kept) — the chart stays in step with the card numbers instead of
+ *  dropping every same-second publish; an older t is dropped (out of
+ *  order), a newer one appends. The ring is trimmed to the window plus a
+ *  margin (edge - windowS*2 - 30 s), always keeping at least two samples.
+ *  `edge` is the viewport frontier (data seconds); mutates and returns
+ *  `arr`. */
 export function appendSample(arr: Sample[], t: number, v: number, edge: number, windowS: number): Sample[] {
   const last = arr.length ? arr[arr.length - 1] : null;
-  if (last && t <= last.t) return arr; // points arrive in order
+  if (last) {
+    if (t < last.t) return arr; // out of order: dropped
+    if (t === last.t) {
+      last.v = v; // same second: last-write-wins, the kept t stays
+      return arr;
+    }
+  }
   arr.push({ t, v });
   const cut = edge - windowS * 2 - 30;
   while (arr.length > 2 && arr[0].t < cut) arr.shift();
@@ -72,6 +85,41 @@ export function buildModelSeries(points: Point[] | null | undefined): Map<string
     }
   }
   return series;
+}
+
+/** the model-card display order (owner request 2026-12-31: «активные
+ *  карточки должны подниматься наверх списка»): tier 0 = currently active
+ *  (inflight or active sessions), then the status rank among the inactive
+ *  (up, degraded, everything else); within a tier the inventory order is
+ *  preserved (Array.prototype.sort is stable). Returns a NEW array — the
+ *  input is never mutated. */
+export function orderModelCards(models: ModelStatus[]): ModelStatus[] {
+  const tier = (m: ModelStatus): number => {
+    if (m.inflight > 0 || m.active_sessions > 0) return 0; // the active tier
+    if (m.status === "up") return 1;
+    if (m.status === "degraded") return 2;
+    return 3;
+  };
+  return [...models].sort((a, b) => tier(a) - tier(b));
+}
+
+/** the four display states of the model-card status pictogram (owner
+ *  directive 2026-12-31: the text pills «недоступен»/«работает» clipped on
+ *  narrow cards — the owner's three-state wording replaces them: «недоступен»
+ *  / «доступен (не активен) — модель простаивает» / «доступен (активен) —
+ *  модель используется», plus the retained degraded state). Precedence
+ *  mirrors the old text-pill mapping exactly: degraded first (the old
+ *  badge-warn), then unavailable for every status the old code rendered as
+ *  an error (down, misconfigured — anything not up), then active when the
+ *  model carries work (inflight or active sessions — the same test
+ *  orderModelCards tiers on), else idle. Pure: the input is never mutated. */
+export type ModelStatusKind = "unavailable" | "idle" | "active" | "degraded";
+
+export function modelStatusKind(m: ModelStatus): ModelStatusKind {
+  if (m.status === "degraded") return "degraded";
+  if (m.status !== "up") return "unavailable";
+  if (m.inflight > 0 || m.active_sessions > 0) return "active";
+  return "idle";
 }
 
 /** the gateway editor's request body (the vanilla readForm): the optional
@@ -393,6 +441,37 @@ function dropUndefined<T extends object>(o: T): T {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(o)) if (v !== undefined) out[k] = v;
   return out as T;
+}
+
+/** fold one SSE status event — a health transition (plan §8.3) — into the
+ *  status snapshot (the state view's live status column between the slow
+ *  refreshes: the point patches carry numbers only, the status events carry
+ *  the up/degraded/down transitions the tables show — N129). The event names
+ *  one entity by id (a gateway id when kind is "gateway", the qualified
+ *  «шлюз/модель» id when kind is "model") and patches that entity's
+ *  `status` field only; an event whose kind/target the snapshot does not
+ *  know is a no-op (the next slow refresh corrects). Everything else keeps
+ *  its previous value. Returns a NEW snapshot — the input is never
+ *  mutated. */
+export function applyStatusEventToStatus(st: StatusResponse, ev: StatusEvent): StatusResponse {
+  const target = ev.target ?? "";
+  if (!target) return st;
+  let changed = false;
+  const gateways = st.gateways.map((g) => {
+    if (ev.kind === "gateway" && g.id === target && g.status !== ev.status) {
+      changed = true;
+      return { ...g, status: ev.status };
+    }
+    return g;
+  });
+  const models = st.models.map((m) => {
+    if (ev.kind === "model" && m.id === target && m.status !== ev.status) {
+      changed = true;
+      return { ...m, status: ev.status };
+    }
+    return m;
+  });
+  return changed ? { ...st, gateways, models } : st;
 }
 
 /** the «ретранслятор: …» status line (the vanilla remoteSection) */

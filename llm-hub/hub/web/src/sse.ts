@@ -2,8 +2,9 @@
 // manual reconnect with exponential backoff and a silence watchdog. The
 // heartbeat is an SSE comment, which EventSource consumes without
 // dispatching, so the client watches the NAMED events instead — the ring
-// sampler emits a point every ~2 s unconditionally, therefore a silence
-// longer than WATCHDOG_SILENCE_MS means the link is broken. On every
+// sampler publishes a live point every 500 ms without appending (the
+// history ring gains an append every 2 s), therefore a silence longer
+// than WATCHDOG_SILENCE_MS means the link is broken. On every
 // (re)connect the onOpen callback fires so the page re-seeds its history
 // from GET /api/history (B.17).
 //

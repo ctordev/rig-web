@@ -11,8 +11,10 @@
 // The same script applies the stored content-width preset (owner decision
 // 2026-12-30, the rig-web width mechanism) before the first paint: the
 // whitelist below mirrors WIDTH_PRESETS in src/widthPrefs.ts — anything
-// else (garbage, a foreign key) resolves to the default and leaves the
-// attribute absent.
+// else (garbage, a foreign key) resolves to the default. The attribute is
+// ALWAYS set, "full" included (owner bug report 2026-12-31: «вся ширина»
+// must be literally full-width — the styles.css rule lifts the column cap
+// for data-width="full"; the base 1200px rules are the no-JS fallback).
 (function () {
   "use strict";
 
@@ -35,8 +37,7 @@
     var w = localStorage.getItem("llmhub.width");
     if (WIDTH_PRESETS.indexOf(w) !== -1) width = w;
   } catch (e) {
-    // storage blocked: keep the default (attribute absent)
+    // storage blocked: keep the default
   }
-  if (width === "full") document.documentElement.removeAttribute("data-width");
-  else document.documentElement.setAttribute("data-width", width);
+  document.documentElement.setAttribute("data-width", width);
 })();

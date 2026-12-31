@@ -1,26 +1,45 @@
-// The stats view (vanilla stats.html + the pageStats controller): the window
-// select, the totals/external metric blocks, the three series charts (a span
-// derived from the data — computeStatsSpan), the three breakdown tables and
-// the toolcall section.
+// The stats view (vanilla stats.html + the pageStats controller): the period
+// chips + the manual date range (owner task 2026-12-31, rig-web look), the
+// totals/external metric blocks, the three series charts (a span derived
+// from the data — computeStatsSpan), the three breakdown tables and the
+// toolcall section. Every section honors the same period: the named-window
+// chips and the custom range go to both /api/stats and /api/toolcalls as
+// one query (statsLogic.buildStatsParams); under a custom range the page
+// states the REAL window the response covers (the Window envelope).
+//
+// The reads are PUBLIC reads (owner directive 2026-12-31, AUTH-CLIENT):
+// they pass skipAuthGate and fail silently into the inline ConnBanner — no
+// toast per load, no ejection to /login.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getStats, getToolcalls, isUnauthorizedError } from "../api/client";
+import { publicPollDecision } from "../api/pollState";
 import type { StatsResponse, ToolcallsResponse } from "../api/types";
 import { fmtInt, fmtNum } from "../format";
 import { computeStatsSpan } from "../logic";
 import { linkProps } from "../router";
+import { buildStatsParams, clampRange, describeWindowSpan, todayYmd, ymd } from "../statsLogic";
 import { Chart } from "../components/Chart";
+import { ConnBanner } from "../components/ConnBanner";
 import { Hint } from "../components/Hint";
 import { TopBar } from "../components/TopBar";
-import { toastErr } from "../components/Toasts";
 
+// the chip labels: the rig-web ru locale strings (Неделя/Месяц/Всё/
+// Диапазон) + «Вчера» kept from the llm-hub controls (owner scope
+// «контроль + ручной диапазон», not feature removal)
 const WINDOWS: Array<{ value: string; label: string }> = [
-  { value: "today", label: "Сегодня" },
+  { value: "today", label: "День" },
   { value: "yesterday", label: "Вчера" },
   { value: "week", label: "Неделя" },
   { value: "month", label: "Месяц" },
-  { value: "all", label: "Всё время" },
+  { value: "all", label: "Всё" },
 ];
+
+/** the custom range as picked days (YYYY-MM-DD, browser-local zone) */
+interface CustomRange {
+  fromDay: string;
+  toDay: string;
+}
 
 /** the three chart series of the vanilla ensureCharts (palette slots 0/1/2) */
 const CHART_SPECS = [
@@ -30,41 +49,108 @@ const CHART_SPECS = [
 ] as const;
 
 export function StatsView() {
+  // the default window stays «today» (the existing llm-hub behavior)
   const [win, setWin] = useState("today");
+  // the applied custom range (null under any named window); the drafts are
+  // the <input type="date"> values, kept in sync with the applied range
+  const [range, setRange] = useState<CustomRange | null>(null);
+  const [draftFrom, setDraftFrom] = useState(() => todayYmd());
+  const [draftTo, setDraftTo] = useState(() => todayYmd());
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [tools, setTools] = useState<ToolcallsResponse | null>(null);
   // the toolcall stats are admin-scoped while the stats page itself is
   // public: an anonymous visitor gets a section hint instead of the table
   // (and instead of being ejected to /login by the central auth gate)
   const [toolsDenied, setToolsDenied] = useState(false);
+  // a fast period switch can resolve an older fetch last: only the newest
+  // request may touch the state (sequence guard, the rig-web pattern)
+  const reqSeq = useRef(0);
 
-  const load = useCallback((window_: string) => {
-    getStats(window_)
-      .then(setStats)
-      .catch((err) => {
-        if (!isUnauthorizedError(err)) toastErr(err);
-      });
-    // skipAuthGate: this read is optional on a public page — a 401 must
-    // not fire the central gate (that would replace the page with /login
-    // behind a false «session expired» banner); the section degrades
-    // silently below instead
-    getToolcalls(window_, { skipAuthGate: true })
-      .then((r) => {
-        setTools(r);
-        setToolsDenied(false);
-      })
-      .catch((err) => {
-        if (isUnauthorizedError(err)) {
-          setToolsDenied(true); // no toast: the section renders the hint
-          return;
-        }
-        toastErr(err);
-      });
+  // the quiet connection banner of the public reads (AUTH-CLIENT): a failed
+  // read switches it on, the first success switches it off — the reads never
+  // toast and never fire the central auth gate (the decision is pinned by
+  // api/pollState.ts)
+  const [connDown, setConnDown] = useState(false);
+  const applyPoll = useCallback((err: unknown) => {
+    setConnDown(publicPollDecision(err).banner);
   }, []);
 
+  const load = useCallback((winName: string, r: CustomRange | null) => {
+    const seq = ++reqSeq.current;
+    const params = buildStatsParams(winName, r?.fromDay ?? "", r?.toDay ?? "");
+    // both reads are PUBLIC reads on a public page: they pass skipAuthGate
+    // (a 401 must not fire the central gate — that would replace the page
+    // with /login behind a false «session expired» banner) and fail
+    // silently into the banner instead of toasting
+    getStats(params, { skipAuthGate: true })
+      .then((res) => {
+        if (seq !== reqSeq.current) return;
+        setStats(res);
+        applyPoll(null);
+      })
+      .catch((err) => {
+        if (seq === reqSeq.current) applyPoll(err);
+      });
+    // the toolcall read is an OPTIONAL admin section on a public page: its
+    // 401 degrades to the section hint below (not the banner — the hub
+    // answered, the connection is fine), any other failure joins the banner
+    getToolcalls(params, { skipAuthGate: true })
+      .then((r2) => {
+        if (seq !== reqSeq.current) return;
+        setTools(r2);
+        setToolsDenied(false);
+        applyPoll(null);
+      })
+      .catch((err) => {
+        if (seq !== reqSeq.current) return;
+        if (isUnauthorizedError(err)) {
+          setToolsDenied(true); // no toast, no banner: the section renders the hint
+          return;
+        }
+        applyPoll(err);
+      });
+  }, [applyPoll]);
+
   useEffect(() => {
-    load(win);
-  }, [win, load]);
+    load(win, range);
+  }, [win, range, load]);
+
+  // ---------------------------------------------------------------- period
+
+  // apply-on-change (the rig-web behavior): both ends are clamped to now,
+  // swapped when backwards and the «to» day covers its whole day inside
+  // clampRange; the inputs are rewritten to the normalized days. An
+  // emptied/half-typed field keeps the draft as typed and fires nothing —
+  // the previous range stays applied until both dates parse again.
+  const applyRange = (fStr: string, tStr: string) => {
+    setDraftFrom(fStr);
+    setDraftTo(tStr);
+    const r = clampRange(fStr, tStr, Math.floor(Date.now() / 1000));
+    if (!r) return;
+    const next: CustomRange = { fromDay: ymd(r.from), toDay: ymd(r.to - 1) };
+    setDraftFrom(next.fromDay);
+    setDraftTo(next.toDay);
+    setRange(next);
+    setWin("custom");
+  };
+
+  const selectWindow = (id: string) => {
+    if (id === "custom") {
+      // the range chip: re-apply the stored range, or seed it with the
+      // default day («today» — the range never changes the data on open)
+      if (range) applyRange(range.fromDay, range.toDay);
+      else applyRange(todayYmd(), todayYmd());
+      return;
+    }
+    setWin(id);
+  };
+
+  const today = todayYmd();
+  // the REAL window the response covers under a custom range (the backend
+  // clamps the bounds; the envelope never lies about them)
+  const realSpan = win === "custom" && stats?.window
+    ? describeWindowSpan(stats.window.from, stats.window.to)
+    : "";
 
   // the series charts: unix seconds from the RFC3339 buckets, span from the
   // data (the vanilla renderStats chart section)
@@ -94,26 +180,62 @@ export function StatsView() {
     <>
       <TopBar page="/stats" />
       <main className="main">
+        <ConnBanner visible={connDown} />
         <div className="page-head">
           <h1>Статистика</h1>
           <div className="controls">
-            <label htmlFor="stats-window">
-              Окно
-              <Hint text="Период агрегации статистики: сегодня, вчера, неделя, месяц или всё время; таблицы и графики пересчитываются под него." />
-            </label>
-            <select
-              id="stats-window"
-              value={win}
-              onChange={(ev) => setWin(ev.target.value)}
-            >
+            <span className="controls-label">
+              Период
+              <Hint text="Период агрегации статистики: день, вчера, неделя, месяц, всё время или свой диапазон; таблицы и графики пересчитываются под него." />
+            </span>
+            <div className="chip-group" role="group" aria-label="Период">
               {WINDOWS.map((w) => (
-                <option key={w.value} value={w.value}>
+                <button
+                  key={w.value}
+                  type="button"
+                  className={"chip" + (win === w.value ? " chip-active" : "")}
+                  aria-pressed={win === w.value}
+                  onClick={() => selectWindow(w.value)}
+                >
                   {w.label}
-                </option>
+                </button>
               ))}
-            </select>
+              <button
+                type="button"
+                className={"chip" + (win === "custom" ? " chip-active" : "")}
+                aria-pressed={win === "custom"}
+                onClick={() => selectWindow("custom")}
+              >
+                Диапазон
+              </button>
+            </div>
+            {win === "custom" && (
+              <span className="range-edit">
+                <input
+                  type="date"
+                  value={draftFrom}
+                  max={today}
+                  aria-label="Дата начала"
+                  onChange={(ev) => applyRange(ev.target.value, draftTo)}
+                />
+                <span className="range-arrow">→</span>
+                <input
+                  type="date"
+                  value={draftTo}
+                  max={today}
+                  aria-label="Дата окончания"
+                  onChange={(ev) => applyRange(draftFrom, ev.target.value)}
+                />
+              </span>
+            )}
           </div>
         </div>
+
+        {realSpan !== "" && (
+          <p className="muted period-note">
+            Данные за период: {realSpan}
+          </p>
+        )}
 
         <section>
           <h2>

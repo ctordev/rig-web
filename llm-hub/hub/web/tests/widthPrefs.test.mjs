@@ -38,3 +38,22 @@ test("applyWidth: no document (node) is a no-op that still resolves", () => {
   assert.equal(applyWidth("1920"), "1920");
   assert.equal(applyWidth("garbage"), DEFAULT_WIDTH);
 });
+
+test("applyWidth: the data-width attribute is always set, full included", () => {
+  // owner bug report 2026-12-31: «вся ширина» must be literally
+  // full-width — the attribute can no longer be deleted for "full", the
+  // CSS max-width: none rule needs it to match
+  const el = { documentElement: { dataset: {} } };
+  globalThis.document = el;
+  try {
+    assert.equal(applyWidth("full"), "full");
+    assert.equal(el.documentElement.dataset.width, "full");
+    assert.equal(applyWidth("1920"), "1920");
+    assert.equal(el.documentElement.dataset.width, "1920");
+    // garbage still resolves to the default before it reaches the DOM
+    assert.equal(applyWidth("garbage"), DEFAULT_WIDTH);
+    assert.equal(el.documentElement.dataset.width, DEFAULT_WIDTH);
+  } finally {
+    delete globalThis.document;
+  }
+});

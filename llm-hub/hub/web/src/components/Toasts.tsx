@@ -1,10 +1,12 @@
 // The toast layer (base.css .toast recipe): a module-level store any
 // module can push into, rendered by <Toasts/> at the app root. A toast
 // removes itself after 6 s (the vanilla lifetime). toastErr carries the
-// vanilla «code: message» format via errorText.
+// humanized form via humanError: the known envelope codes read as Russian
+// sentences, everything else keeps the vanilla «code: message» format.
+// The public views' polling loops never toast at all (api/pollState.ts).
 
 import { useSyncExternalStore } from "react";
-import { errorText } from "../api/client";
+import { humanError } from "../api/client";
 
 export interface Toast {
   id: number;
@@ -45,9 +47,10 @@ export function toast(text: string, kind: Toast["kind"] = "") {
   }, TOAST_MS);
 }
 
-/** the vanilla toastErr: an ApiError reads «code: message» */
+/** the user-action error toast: known envelope codes map to human Russian
+ *  messages, unknown ones keep the «code: message» format */
 export function toastErr(err: unknown) {
-  toast(errorText(err), "err");
+  toast(humanError(err), "err");
 }
 
 export function Toasts() {

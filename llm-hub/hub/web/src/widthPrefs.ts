@@ -9,7 +9,9 @@
 // stored string ever reaches CSS; public/prepaint.js mirrors the whitelist
 // and applies the choice before the first paint. The ladder spans
 // phones→4K (960–2560) and the ultrawide natives (3440, 3840); "full" (the
-// default) keeps today's 1200px layout and leaves the attribute absent.
+// default) is literal full-screen: the attribute is ALWAYS set, "full"
+// included (owner bug report 2026-12-31 — «вся ширина» must mean exactly
+// that, no centered column).
 
 export type WidthPref =
   | "960"
@@ -35,8 +37,8 @@ export const WIDTH_PRESETS: readonly WidthPref[] = [
 
 const KEY = "llmhub.width";
 
-/** the default keeps today's behavior for existing users: they opt in by
- *  choosing a preset */
+/** the default: "full" = literal full-screen content (owner bug report
+ *  2026-12-31); users opt into a narrower column by choosing a preset */
 export const DEFAULT_WIDTH: WidthPref = "full";
 
 /** whitelist resolution: anything else (garbage, null, unknown) is "full" */
@@ -67,15 +69,16 @@ export function saveWidth(p: WidthPref): WidthPref {
   return value;
 }
 
-/** apply the choice to <html>: the data-width attribute carries the
- *  whitelist-resolved value; "full" removes the attribute (the CSS rules in
- *  styles.css mirror the whitelist — nothing else can reach them). Returns
- *  the applied value. */
+/** apply the choice to <html>: the data-width attribute ALWAYS carries the
+ *  whitelist-resolved value — "full" included (owner bug report
+ *  2026-12-31: «вся ширина» must be literally full-width, so the attribute
+ *  has to be present for the CSS max-width: none rule to match). The CSS
+ *  rules in styles.css mirror the whitelist — nothing else can reach them.
+ *  Returns the applied value. */
 export function applyWidth(p: WidthPref): WidthPref {
   const value = resolveWidth(p);
   if (typeof document !== "undefined") {
-    if (value === DEFAULT_WIDTH) delete document.documentElement.dataset.width;
-    else document.documentElement.dataset.width = value;
+    document.documentElement.dataset.width = value;
   }
   return value;
 }

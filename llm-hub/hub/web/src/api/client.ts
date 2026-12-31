@@ -23,6 +23,7 @@ import type {
   RoutingToken,
   SessionInfo,
   SettingsResponse,
+  StatsQueryParams,
   StatsResponse,
   StatusResponse,
   ToolPolicy,
@@ -197,6 +198,35 @@ export function errorText(e: unknown): string {
   return String(e);
 }
 
+/** The known B.20 envelope codes with their human Russian message (owner
+ *  directive 2026-12-31, AUTH-CLIENT): the raw «code: message» format leaks
+ *  internal jargon to the visitor — the motivating example is the public
+ *  dashboard toasting «auth_throttled: too many failed authentication
+ *  attempts» while the throttle window was armed. Codes WITHOUT an entry
+ *  here (method_not_allowed, not_found, …) stay on the generic fallback. */
+const HUMAN_ERRORS: Record<string, string> = {
+  unauthorized: "Сессия истекла, войдите заново",
+  auth_throttled: "Слишком много попыток входа, подождите минуту",
+  rate_limited: "Слишком много запросов, подождите",
+  no_admin_token: "Админ-доступ не настроен",
+};
+
+/** Human-readable error for the USER-ACTION toast sites (Toasts.toastErr):
+ *  the known envelope codes map to Russian sentences, everything else
+ *  (unknown codes, code-less errors, plain Error/string values) falls back
+ *  to errorText's raw form. errorText itself stays for the places that
+ *  still need the raw shape (the settings modal error lines). */
+export function humanError(e: unknown): string {
+  if (e instanceof ApiError) {
+    const known = e.code ? HUMAN_ERRORS[e.code] : undefined;
+    if (known !== undefined) return known;
+    // a 401 (or the 400 unauthorized envelope) without a mapped code still
+    // means a lost session
+    if (isUnauthorizedError(e)) return HUMAN_ERRORS["unauthorized"];
+  }
+  return errorText(e);
+}
+
 // ---------------------------------------------------------------------------
 // typed helpers — one per endpoint of the frozen route tree (§10.4)
 // ---------------------------------------------------------------------------
@@ -217,12 +247,24 @@ export function getHistory(windowS: number, opts?: RequestOptions): Promise<Poin
   return request<Point[]>("GET", `/api/history?window_s=${windowS}`, undefined, opts);
 }
 
-export function getStats(window: string, opts?: RequestOptions): Promise<StatsResponse> {
-  return request<StatsResponse>("GET", `/api/stats?window=${encodeURIComponent(window)}`, undefined, opts);
+/** the shared window query string of the stats endpoints (§9.3): the named
+ *  window and/or the explicit RFC3339 bounds (from/to apply after the named
+ *  window); an empty query when nothing is set */
+function statsQueryPath(query: StatsQueryParams): string {
+  const q = new URLSearchParams();
+  if (query.window) q.set("window", query.window);
+  if (query.from) q.set("from", query.from);
+  if (query.to) q.set("to", query.to);
+  const s = q.toString();
+  return s === "" ? "" : `?${s}`;
 }
 
-export function getToolcalls(window: string, opts?: RequestOptions): Promise<ToolcallsResponse> {
-  return request<ToolcallsResponse>("GET", `/api/toolcalls?window=${encodeURIComponent(window)}`, undefined, opts);
+export function getStats(query: StatsQueryParams, opts?: RequestOptions): Promise<StatsResponse> {
+  return request<StatsResponse>("GET", `/api/stats${statsQueryPath(query)}`, undefined, opts);
+}
+
+export function getToolcalls(query: StatsQueryParams, opts?: RequestOptions): Promise<ToolcallsResponse> {
+  return request<ToolcallsResponse>("GET", `/api/toolcalls${statsQueryPath(query)}`, undefined, opts);
 }
 
 export function getGateways(opts?: RequestOptions): Promise<GatewayConfig[]> {
@@ -285,6 +327,15 @@ export function getSessions(windowS = 600, opts?: RequestOptions): Promise<Sessi
 
 export function dropSession(key: string, opts?: RequestOptions): Promise<null> {
   return request<null>("DELETE", `/api/sessions/${encodeURIComponent(key)}`, undefined, opts);
+}
+
+/** POST /api/sessions/revoke (§10.2): revoke every web session EXCEPT
+ *  the caller's own — the admin kill switch for the no-expiry sessions
+ *  (session_ttl_s = 0); rotating the admin token does not kill live
+ *  sessions. The caller's cookie survives; answers 204. Distinct from
+ *  dropSession (a router pin reset, a different concept). */
+export function revokeOtherSessions(opts?: RequestOptions): Promise<null> {
+  return request<null>("POST", "/api/sessions/revoke", undefined, opts);
 }
 
 export function getRouting(opts?: RequestOptions): Promise<RoutingResponse> {

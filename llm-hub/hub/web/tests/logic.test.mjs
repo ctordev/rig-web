@@ -13,12 +13,15 @@ const {
   computeStatsSpan,
   appendSample,
   buildModelSeries,
+  orderModelCards,
+  modelStatusKind,
   buildGatewayBody,
   buildAliasBody,
   aliasToForm,
   buildChainGroups,
   gatewayFlags,
   applyPointToStatus,
+  applyStatusEventToStatus,
   relayStatusLine,
   qrErrorText,
   gatewayTestText,
@@ -50,15 +53,31 @@ test("computeStatsSpan: span = max(60, lastT - firstT + 10)", () => {
   assert.equal(computeStatsSpan(0, 50), 60);
 });
 
-test("appendSample: a point that does not advance is dropped", () => {
+test("appendSample: a same-ts point replaces the last value (last-write-wins)", () => {
+  // the wire ts is integer seconds while the live publish cadence is 500 ms
+  // (livePublishInterval, internal/usage/ring.go): two publishes inside one
+  // wall-clock second share the same ts — the value replaces, the array does
+  // not grow, the kept t stays the original
   const arr = appendSample([], 10, 1, 10, 60);
   assert.deepEqual(arr, [{ t: 10, v: 1 }]);
-  // t <= last.t: dropped (the ring receives points in order)
   appendSample(arr, 10, 2, 10, 60);
+  assert.equal(arr.length, 1); // no growth
+  assert.deepEqual(arr[0], { t: 10, v: 2 }); // value replaced, t kept
+  appendSample(arr, 10, 3, 10, 60); // a third publish inside the same second
+  assert.equal(arr.length, 1);
+  assert.deepEqual(arr[0], { t: 10, v: 3 });
+});
+
+test("appendSample: an older ts is dropped, a newer ts appends", () => {
+  const arr = appendSample([], 10, 1, 10, 60);
+  // t < last.t: out of order, dropped
   appendSample(arr, 9, 3, 10, 60);
   assert.equal(arr.length, 1);
+  assert.deepEqual(arr[0], { t: 10, v: 1 });
+  // t > last.t: appended as before
   appendSample(arr, 11, 4, 11, 60);
   assert.equal(arr.length, 2);
+  assert.deepEqual(arr[1], { t: 11, v: 4 });
 });
 
 test("appendSample: the ring trims to window*2 + 30 s past the edge, keeping >= 2", () => {
@@ -89,6 +108,109 @@ test("buildModelSeries groups history points per model id", () => {
   assert.deepEqual(series.get("m2"), [{ t: 1, v: 7 }]);
   assert.equal(series.has("m3"), false);
   assert.equal(buildModelSeries(null).size, 0);
+});
+
+/** a minimal ModelStatus row for the orderModelCards tests */
+function model(id, status, inflight = 0, activeSessions = 0) {
+  return { id, gateway: "gateway-a", status, inflight, active_sessions: activeSessions, tok_s_agg: 1 };
+}
+
+test("orderModelCards: active cards come first regardless of status", () => {
+  // owner request 2026-12-31: «активные карточки должны подниматься наверх
+  // списка» — a busy DOWN model outranks an idle UP model; a session-only
+  // model counts as active too
+  const input = [
+    model("idle-up", "up"),
+    model("busy-down", "down", 3),
+    model("idle-degraded", "degraded"),
+    model("session-up", "up", 0, 2),
+  ];
+  assert.deepEqual(orderModelCards(input).map((m) => m.id), [
+    "busy-down",
+    "session-up",
+    "idle-up",
+    "idle-degraded",
+  ]);
+});
+
+test("orderModelCards: inactive cards keep the status rank (up, degraded, rest)", () => {
+  const input = [
+    model("m-down", "down"),
+    model("m-misconfigured", "misconfigured"),
+    model("m-degraded", "degraded"),
+    model("m-up", "up"),
+  ];
+  assert.deepEqual(orderModelCards(input).map((m) => m.id), [
+    "m-up",
+    "m-degraded",
+    "m-down",
+    "m-misconfigured",
+  ]);
+});
+
+test("orderModelCards: the inventory order is stable within each tier", () => {
+  const input = [
+    model("up-1", "up"),
+    model("busy-1", "up", 1),
+    model("degraded-1", "degraded"),
+    model("busy-2", "down", 2),
+    model("up-2", "up"),
+    model("degraded-2", "degraded"),
+  ];
+  // Array.prototype.sort is stable: busy-1 before busy-2 (inventory order),
+  // up-1 before up-2, degraded-1 before degraded-2
+  assert.deepEqual(orderModelCards(input).map((m) => m.id), [
+    "busy-1",
+    "busy-2",
+    "up-1",
+    "up-2",
+    "degraded-1",
+    "degraded-2",
+  ]);
+});
+
+test("orderModelCards: the input array is not mutated", () => {
+  const input = [model("b", "down"), model("a", "up")];
+  const snapshot = input.map((m) => m.id);
+  const out = orderModelCards(input);
+  assert.deepEqual(input.map((m) => m.id), snapshot); // untouched
+  assert.notEqual(out, input); // a new array
+  assert.deepEqual(out.map((m) => m.id), ["a", "b"]);
+});
+
+// modelStatusKind (owner directive 2026-12-31: the three-state pictogram
+// wording + the retained degraded state); ASCII test names only — the node
+// 18.13 TAP lexer breaks on non-ASCII names
+
+test("modelStatusKind: degraded takes precedence over any activity", () => {
+  assert.equal(modelStatusKind(model("m", "degraded", 5, 2)), "degraded");
+  assert.equal(modelStatusKind(model("m", "degraded")), "degraded");
+});
+
+test("modelStatusKind: unavailable takes precedence over activity", () => {
+  // the old error-pill statuses (down, misconfigured) stay unavailable even
+  // when the model still reports work
+  assert.equal(modelStatusKind(model("m", "down", 5, 2)), "unavailable");
+  assert.equal(modelStatusKind(model("m", "down")), "unavailable");
+  assert.equal(modelStatusKind(model("m", "misconfigured", 0, 1)), "unavailable");
+});
+
+test("modelStatusKind: an up model with inflight or sessions is active", () => {
+  assert.equal(modelStatusKind(model("m", "up", 3, 0)), "active");
+  assert.equal(modelStatusKind(model("m", "up", 0, 2)), "active");
+  assert.equal(modelStatusKind(model("m", "up", 1, 1)), "active");
+});
+
+test("modelStatusKind: an up model without work is idle", () => {
+  assert.equal(modelStatusKind(model("m", "up")), "idle");
+  assert.equal(modelStatusKind(model("m", "up", 0, 0)), "idle");
+});
+
+test("modelStatusKind: the input model is not mutated", () => {
+  const m = model("m", "up", 2, 1);
+  const snapshot = { ...m };
+  assert.equal(modelStatusKind(m), "active");
+  assert.deepEqual(m, snapshot);
 });
 
 const GW_FORM = {
@@ -294,6 +416,67 @@ test("applyPointToStatus patches only the whitelisted fields", () => {
   // the input is not mutated
   assert.equal(st.gateways[0].tok_s, 0);
   assert.equal(st.models[0].tok_s_agg, 0);
+});
+
+test("applyStatusEventToStatus patches the transitioned entity only", () => {
+  const st = {
+    server_time: "t",
+    gateways: [
+      { id: "gw1", name: "n1", kind: "openai", status: "up", inflight: 0, tok_s: 0, ttft_ms: 0, paid: false, external: false, discovery_stale: false, budget: null },
+      { id: "gw2", name: "n2", kind: "rig", status: "up", inflight: 1, tok_s: 2, ttft_ms: 3, paid: false, external: false, discovery_stale: false, budget: null },
+    ],
+    models: [
+      { id: "m1", gateway: "gw1", status: "up", inflight: 0, active_sessions: 0, tok_s_agg: 0 },
+      { id: "m2", gateway: "gw2", status: "up", inflight: 0, active_sessions: 0, tok_s_agg: 0 },
+    ],
+    routes: [{ alias: "a", gateway: "gw1", model: "m1", reason: "r" }],
+    switches: [],
+    runtime: { goroutines: 1, heap_bytes: 2, gc_pause_ms_avg: 3, hub_overhead_ms_p50: 4, hub_overhead_ms_p99: 5 },
+    relay: { enabled: false, connected: false },
+  };
+  const next = applyStatusEventToStatus(st, { ts: 100, kind: "gateway", target: "gw1", status: "down" });
+  // patched
+  assert.equal(next.gateways[0].status, "down");
+  // untouched entities keep their identity; the other fields ride through
+  assert.equal(next.gateways[1], st.gateways[1]);
+  assert.equal(next.models[0], st.models[0]);
+  assert.equal(next.models[1], st.models[1]);
+  assert.equal(next.routes, st.routes);
+  assert.equal(next.runtime, st.runtime);
+  // the input is not mutated
+  assert.equal(st.gateways[0].status, "up");
+});
+
+test("applyStatusEventToStatus: model events, kind guards and no-ops", () => {
+  const st = {
+    server_time: "t",
+    gateways: [{ id: "gw1", name: "n1", kind: "openai", status: "up", inflight: 0, tok_s: 0, ttft_ms: 0, paid: false, external: false, discovery_stale: false, budget: null }],
+    models: [
+      { id: "gw1/m1", gateway: "gw1", status: "up", inflight: 0, active_sessions: 0, tok_s_agg: 0 },
+      { id: "gw1/m2", gateway: "gw1", status: "up", inflight: 0, active_sessions: 0, tok_s_agg: 0 },
+    ],
+    routes: [],
+    switches: [],
+    runtime: { goroutines: 1, heap_bytes: 2, gc_pause_ms_avg: 3, hub_overhead_ms_p50: 4, hub_overhead_ms_p99: 5 },
+    relay: { enabled: false, connected: false },
+  };
+  // a model event patches the model row only
+  const next = applyStatusEventToStatus(st, { ts: 1, kind: "model", target: "gw1/m2", status: "degraded" });
+  assert.equal(next.models[1].status, "degraded");
+  assert.equal(next.models[0], st.models[0]);
+  assert.equal(next.gateways[0], st.gateways[0]);
+  // a gateway-kind event never touches the models
+  const gwOnly = applyStatusEventToStatus(st, { ts: 1, kind: "gateway", target: "gw1/m2", status: "down" });
+  assert.equal(gwOnly.models[1], st.models[1]);
+  // an unknown target is a no-op (the next slow refresh corrects)
+  const unknown = applyStatusEventToStatus(st, { ts: 1, kind: "model", target: "gw9/m9", status: "down" });
+  assert.equal(unknown, st);
+  // an empty target is a no-op too
+  const empty = applyStatusEventToStatus(st, { ts: 1, kind: "gateway", target: "", status: "down" });
+  assert.equal(empty, st);
+  // a repeated identical status is a no-op (the transition already landed)
+  const same = applyStatusEventToStatus(st, { ts: 1, kind: "gateway", target: "gw1", status: "up" });
+  assert.equal(same, st);
 });
 
 test("relayStatusLine: the vanilla relay status line forms", () => {

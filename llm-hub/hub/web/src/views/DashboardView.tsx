@@ -5,19 +5,28 @@
 // `point` patches the card numbers and appends chart samples, `status`
 // refetches the snapshot, every (re)open re-seeds the history (B.17). No
 // model is dropped from the charts by any cap (owner bug report 2026-12-30):
-// every inventory model renders its own card + chart, in the order the
-// inventory provides.
+// every inventory model renders its own card + chart. Cards sort
+// active-first (owner request 2026-12-31), the chart hue stays keyed to the
+// PRE-SORT inventory position so a moving card keeps its colour, and the
+// model metrics render as one compact ledger line (owner report 2026-12-31,
+// the rig-web tok-hints look in plain markup).
+//
+// The polling reads are PUBLIC reads (owner directive 2026-12-31,
+// AUTH-CLIENT): they pass skipAuthGate and fail silently into the inline
+// ConnBanner — no toast per poll, no ejection to /login; the SSE reconnect
+// cadence stays as it is, silent.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getStatus, getHistory, isUnauthorizedError } from "../api/client";
+import { getStatus, getHistory } from "../api/client";
+import { publicPollDecision } from "../api/pollState";
 import type { Point, StatusResponse } from "../api/types";
 import { fmtInt, fmtNum, statusText, sseStateText } from "../format";
-import { appendSample, applyPointToStatus, buildModelSeries, type Sample } from "../logic";
+import { appendSample, applyPointToStatus, buildModelSeries, modelStatusKind, orderModelCards, type ModelStatusKind, type Sample } from "../logic";
 import { connect, type SseState } from "../sse";
 import { Chart } from "../components/Chart";
+import { ConnBanner } from "../components/ConnBanner";
 import { Hint } from "../components/Hint";
 import { TopBar } from "../components/TopBar";
-import { toastErr } from "../components/Toasts";
 
 /** the canonical series palette (tokens.css): the card charts cycle through
  *  it exactly like the vanilla palette slots (seriesIndex) */
@@ -38,9 +47,60 @@ function statusBadgeClass(s: string): string {
   return "badge badge-err"; // down + misconfigured read as errors (vanilla)
 }
 
+/** the full Russian label of each model status kind (owner directive
+ *  2026-12-31: the three-state wording — «недоступен» / «доступен (не
+ *  активен) — модель простаивает» / «доступен (активен) — модель
+ *  используется» — plus the retained degraded state). The glyph renders no
+ *  text of its own: the label rides in title + aria-label, so nothing is
+ *  lost when the pictogram is all that renders. */
+const STATUS_LABEL_RU: Record<ModelStatusKind, string> = {
+  unavailable: "Недоступен",
+  idle: "Доступен (не активен) — модель простаивает",
+  active: "Доступен (активен) — модель используется",
+  degraded: "Деградация — отвечает с ошибками",
+};
+
+/** the compact status pictogram of a model card head (owner directive
+ *  2026-12-31: the text pill clipped on narrow cards): a 16 px currentColor
+ *  inline SVG per kind — crossed circle (unavailable), hollow circle (idle),
+ *  filled circle (active), warning triangle (degraded) — with the full label
+ *  in title + aria-label. */
+function ModelStatusGlyph({ kind }: { kind: ModelStatusKind }) {
+  const label = STATUS_LABEL_RU[kind];
+  return (
+    <span className={"status-glyph status-glyph-" + kind} title={label} role="img" aria-label={label}>
+      {kind === "unavailable" && (
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <path d="M3.6 3.6 L12.4 12.4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
+      )}
+      {kind === "idle" && (
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <circle cx="8" cy="8" r="5.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
+        </svg>
+      )}
+      {kind === "active" && (
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <circle cx="8" cy="8" r="5.4" fill="currentColor" />
+        </svg>
+      )}
+      {kind === "degraded" && (
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <path d="M8 1.9 L14.7 13.7 H1.3 Z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+          <path d="M8 6.3 V9.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          <circle cx="8" cy="11.6" r="0.95" fill="currentColor" />
+        </svg>
+      )}
+    </span>
+  );
+}
+
 export function DashboardView() {
   const [status, setStatus] = useState<StatusResponse | null>(null);
-  const [winS, setWinS] = useState(300);
+  // owner decision 2026-12-31: the default chart window is 1 MINUTE (the
+  // WINDOWS chip group below keeps all three choices)
+  const [winS, setWinS] = useState(60);
   const [sseState, setSseState] = useState<SseState>("connecting");
   // the chart rings live in refs (mutable, trimmed on append); `rev` bumps
   // so the render reads the fresh buffers
@@ -51,25 +111,34 @@ export function DashboardView() {
 
   const bump = useCallback(() => setRev((r) => r + 1), []);
 
+  // the quiet connection banner of the public polls (AUTH-CLIENT): a failed
+  // status/history read switches it on, the first success switches it off —
+  // the polls never toast and never fire the central auth gate (the reads
+  // pass skipAuthGate; the decision is pinned by api/pollState.ts)
+  const [connDown, setConnDown] = useState(false);
+  const applyPoll = useCallback((err: unknown) => {
+    setConnDown(publicPollDecision(err).banner);
+  }, []);
+
   const seedHistory = useCallback(() => {
-    getHistory(winRef.current)
+    getHistory(winRef.current, { skipAuthGate: true })
       .then((points) => {
         const series = buildModelSeries(points);
         for (const [id, samples] of series) seriesRef.current.set(id, samples);
+        applyPoll(null);
         bump();
       })
-      .catch((err) => {
-        if (!isUnauthorizedError(err)) toastErr(err);
-      });
-  }, [bump]);
+      .catch((err) => applyPoll(err));
+  }, [bump, applyPoll]);
 
   const refreshStatus = useCallback(() => {
-    getStatus()
-      .then(setStatus)
-      .catch((err) => {
-        if (!isUnauthorizedError(err)) toastErr(err);
-      });
-  }, []);
+    getStatus({ skipAuthGate: true })
+      .then((st) => {
+        setStatus(st);
+        applyPoll(null);
+      })
+      .catch((err) => applyPoll(err));
+  }, [applyPoll]);
 
   const applyPoint = useCallback(
     (pt: Point) => {
@@ -117,11 +186,17 @@ export function DashboardView() {
 
   const gateways = status?.gateways ?? [];
   const models = status?.models ?? [];
+  // the chart hue follows the PRE-SORT inventory order (keyed by model id),
+  // so a card keeps its colour when the active-first sort moves it
+  const colorById = new Map<string, string>();
+  models.forEach((m, i) => colorById.set(m.id, PALETTE[i % PALETTE.length]));
+  const orderedModels = orderModelCards(models);
 
   return (
     <>
       <TopBar page="/dashboard" />
       <main className="main">
+        <ConnBanner visible={connDown} />
         <div className="page-head">
           <h1>Дашборд</h1>
           <div className="controls">
@@ -196,32 +271,33 @@ export function DashboardView() {
         <section>
           <h2>
             Модели
-            <Hint text="Карточки моделей: ток/с (агрегат), запросы в работе, активные сессии — и график скорости генерации за выбранное окно. Порядок — как в состоянии хаба, без обрезки списка." />
+            <Hint text="Карточки моделей: статус — компактная пиктограмма у названия (недоступен, простаивает, используется или деградация; полная подпись открывается при наведении), ток/с (агрегат), запросы в работе, активные сессии — и график скорости генерации за выбранное окно. Активные карточки — наверху; список не обрезается." />
           </h2>
           <div className="cards">
-            {models.map((m, i) => {
+            {orderedModels.map((m) => {
               const arr = seriesRef.current.get(m.id) ?? [];
-              const color = PALETTE[i % PALETTE.length];
+              const color = colorById.get(m.id) ?? PALETTE[0];
               return (
                 <div className="card" key={m.id}>
                   <div className="block-head">
                     <span className="block-title">{m.id}</span>
-                    <span className={statusBadgeClass(m.status)}>{statusText(m.status)}</span>
+                    {/* the status pictogram instead of the text pill (owner
+                        directive 2026-12-31): the pill clipped on narrow
+                        cards — the glyph is 16 px and never overflows */}
+                    <ModelStatusGlyph kind={modelStatusKind(m)} />
                   </div>
                   <div className="block-sub">шлюз: {m.gateway || "—"}</div>
-                  <div className="metrics">
-                    <div className="metric">
-                      <div className="k">ток/с</div>
-                      <div className="v">{fmtNum(m.tok_s_agg, 1)}</div>
-                    </div>
-                    <div className="metric">
-                      <div className="k">в работе</div>
-                      <div className="v">{fmtInt(m.inflight)}</div>
-                    </div>
-                    <div className="metric">
-                      <div className="k">сессии</div>
-                      <div className="v">{fmtInt(m.active_sessions)}</div>
-                    </div>
+                  {/* the compact ledger line (owner report 2026-12-31, the
+                      rig-web dashboard tok-hints recipe in plain markup —
+                      llm-hub has no data-tip hover bubbles): the numbers on
+                      ONE line, the metric words in the named series hues */}
+                  <div className="tok-line">
+                    <span className="tok tok-cyan">ток/с</span>{" "}
+                    {fmtNum(m.tok_s_agg, 1)} ·{" "}
+                    <span className="tok tok-amber">в работе</span>{" "}
+                    {fmtInt(m.inflight)} ·{" "}
+                    <span className="tok tok-violet">сессии</span>{" "}
+                    {fmtInt(m.active_sessions)}
                   </div>
                   {/* the chart area is always rendered (fill reserves the
                       16:9 box): no layout jump when the first samples arrive */}

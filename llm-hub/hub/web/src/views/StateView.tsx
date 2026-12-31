@@ -1,19 +1,35 @@
 // The state view (vanilla state.html + the pageState controller): the four
 // live tables (gateways, models, routes, switches) plus the server runtime
-// metrics. Both stream events trigger a DEBOUNCED (250 ms) refetch of
-// /api/status — the vanilla refresh() timer.
+// metrics. Live updates FOLD the event payloads into the displayed snapshot
+// instead of refetching per event (N129: the old per-event 250 ms debounce
+// refetched /api/status at the 500 ms point cadence — 120 reads/min per
+// open tab against the 60/min/IP public read budget): a `point` patches
+// the live numbers (applyPointToStatus), a `status` transition patches the
+// status column (applyStatusEventToStatus) — zero reads per event — and
+// the fields no event carries (routes, switches, runtime, the gateway flag
+// badges) refresh on a slow 30 s timer only: two reads/min per tab, well
+// inside the budget.
+//
+// The status read stays a PUBLIC read (owner directive 2026-12-31,
+// AUTH-CLIENT): it passes skipAuthGate and fails silently into the inline
+// ConnBanner — no toast, no ejection to /login; the event cadence stays as
+// it is, silent.
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { getStatus, isUnauthorizedError } from "../api/client";
-import type { StatusResponse } from "../api/types";
+import { useCallback, useEffect, useState } from "react";
+import { getStatus } from "../api/client";
+import { publicPollDecision } from "../api/pollState";
+import type { Point, StatusEvent, StatusResponse } from "../api/types";
 import { fmtBytes, fmtInt, fmtNum, fmtTime, statusText, sseStateText } from "../format";
-import { gatewayFlags } from "../logic";
+import { applyPointToStatus, applyStatusEventToStatus, gatewayFlags } from "../logic";
 import { connect, type SseState } from "../sse";
+import { ConnBanner } from "../components/ConnBanner";
 import { Hint } from "../components/Hint";
 import { TopBar } from "../components/TopBar";
-import { toastErr } from "../components/Toasts";
 
-const REFRESH_DEBOUNCE_MS = 250;
+/** the slow refresh of the fields no event carries (routes, switches,
+ *  runtime, the gateway flag badges): 30 s — two reads/min per open tab
+ *  against the 60/min/IP public read budget (N129). Never per event. */
+const SLOW_REFRESH_MS = 30_000;
 
 function statusBadgeClass(s: string): string {
   if (s === "up") return "badge badge-ok";
@@ -24,35 +40,49 @@ function statusBadgeClass(s: string): string {
 export function StateView() {
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [sseState, setSseState] = useState<SseState>("connecting");
-  const refreshTimer = useRef(0);
 
-  const fetchStatus = useCallback(() => {
-    getStatus()
-      .then(setStatus)
-      .catch((err) => {
-        if (!isUnauthorizedError(err)) toastErr(err);
-      });
+  // the quiet connection banner of the public poll (AUTH-CLIENT): a failed
+  // refetch switches it on, the first success switches it off — no toast,
+  // no auth gate (the decision is pinned by api/pollState.ts)
+  const [connDown, setConnDown] = useState(false);
+  const applyPoll = useCallback((err: unknown) => {
+    setConnDown(publicPollDecision(err).banner);
   }, []);
 
-  // the vanilla debounce: every event resets the 250 ms timer
-  const refresh = useCallback(() => {
-    window.clearTimeout(refreshTimer.current);
-    refreshTimer.current = window.setTimeout(fetchStatus, REFRESH_DEBOUNCE_MS);
-  }, [fetchStatus]);
+  const fetchStatus = useCallback(() => {
+    getStatus({ skipAuthGate: true })
+      .then((st) => {
+        setStatus(st);
+        applyPoll(null);
+      })
+      .catch((err) => applyPoll(err));
+  }, [applyPoll]);
 
   useEffect(() => {
     const conn = connect("/api/events", {
       onState: setSseState,
-      onEvent: (name) => {
-        if (name === "status" || name === "point") refresh();
+      onEvent: (name, data) => {
+        // the events fold into the snapshot WITHOUT a refetch (N129): the
+        // point carries the live numbers, the status event the health
+        // transition — both patch the displayed status in place
+        if (name === "point") {
+          const pt = data as Point;
+          setStatus((st) => (st ? applyPointToStatus(st, pt) : st));
+        } else if (name === "status") {
+          const ev = data as StatusEvent;
+          setStatus((st) => (st ? applyStatusEventToStatus(st, ev) : st));
+        }
       },
     });
-    fetchStatus();
+    fetchStatus(); // the initial snapshot: one read per mount
+    // the slow timer: the fields no event carries refresh on schedule —
+    // never per event
+    const slow = window.setInterval(fetchStatus, SLOW_REFRESH_MS);
     return () => {
       conn.close();
-      window.clearTimeout(refreshTimer.current);
+      window.clearInterval(slow);
     };
-  }, [refresh, fetchStatus]);
+  }, [fetchStatus]);
 
   const gateways = status?.gateways ?? [];
   const models = status?.models ?? [];
@@ -64,6 +94,7 @@ export function StateView() {
     <>
       <TopBar page="/state" />
       <main className="main">
+        <ConnBanner visible={connDown} />
         <div className="page-head">
           <h1>Состояние</h1>
           <div className="controls">
@@ -72,7 +103,7 @@ export function StateView() {
             >
               {sseStateText(sseState)}
             </span>
-            <Hint text="Состояние потока событий хаба: таблицы обновляются после каждого события (с задержкой 250 мс)." />
+            <Hint text="Состояние потока событий хаба: числа обновляются по событиям потока (раз в 500 мс); маршруты, переключения и метрики сервера — раз в 30 секунд." />
           </div>
         </div>
 

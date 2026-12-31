@@ -23,6 +23,14 @@ export default function App() {
   // Already parked on /login (e.g. a failed login attempt answering 401
   // invalid_credentials): stay put — the banner names a LOST session, not a
   // rejected credential.
+  //
+  // The redirect fires AT MOST ONCE per session-loss episode: after the
+  // first replace the pathname is /login, so the guard above parks every
+  // later 401 of the same episode silently (the settings sections all 401
+  // together — no redirect storm, no duplicate replaces). PUBLIC views
+  // never reach this gate at all: every read of dashboard/state/stats
+  // opts out with skipAuthGate and degrades to a silent banner
+  // (api/pollState.ts, AUTH-CLIENT batch).
   useEffect(() => {
     setUnauthorizedHandler(() => {
       if (window.location.pathname === "/login") return;

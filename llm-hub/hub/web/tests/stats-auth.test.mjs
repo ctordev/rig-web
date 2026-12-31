@@ -94,22 +94,24 @@ test("without skipAuthGate a 401 still parks the app on /login", async (t) => {
 test("the client source threads skipAuthGate through RequestOptions and getToolcalls", () => {
   // source-level pin (node --test setup): the option exists on the shared
   // RequestOptions, request() honours it in the central gate, and the
-  // toolcall read keeps passing its opts through
+  // toolcall read keeps passing its opts through (the window query moved
+  // to the shared StatsQueryParams shape — owner task 2026-12-31)
   const src = readFileSync(new URL("../src/api/client.ts", import.meta.url), "utf8");
   assert.match(src, /skipAuthGate\?:\s*boolean/, "RequestOptions.skipAuthGate missing");
   assert.match(src, /skipAuthGate\s*=\s*false/, "request() must destructure skipAuthGate with a false default");
   assert.match(src, /!skipAuthGate\s*&&\s*isUnauthorizedError/, "the gate must fire only when NOT skipped");
   const fn = src.match(/export function getToolcalls\([\s\S]*?\n\}/);
   assert.ok(fn, "getToolcalls not found");
-  assert.match(fn[0], /opts\?:\s*RequestOptions/);
-  assert.match(fn[0], /,\s*opts\s*\)/, "getToolcalls must thread opts into request()");
+  assert.match(fn[0], /query:\s*StatsQueryParams/);
+  assert.match(fn[0], /opts\?:\s*RequestOptions\)/, "getToolcalls must accept RequestOptions");
+  assert.match(fn[0], /,\s*undefined,\s*opts\)/, "getToolcalls must thread opts into request()");
 });
 
 test("StatsView opts the toolcall read out of the auth gate", () => {
   const src = readFileSync(new URL("../src/views/StatsView.tsx", import.meta.url), "utf8");
   assert.match(
     src,
-    /getToolcalls\(window_,\s*\{\s*skipAuthGate:\s*true\s*\}\)/,
+    /getToolcalls\(params,\s*\{\s*skipAuthGate:\s*true\s*\}\)/,
     "StatsView must call getToolcalls with skipAuthGate: true",
   );
   // the anonymous 401 degrades to a local hint, not a toast or a redirect

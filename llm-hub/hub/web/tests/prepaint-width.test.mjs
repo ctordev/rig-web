@@ -42,8 +42,10 @@ test("every prepaint preset resolves through widthPrefs resolveWidth", () => {
 });
 
 test("prepaint keeps the default-first shape (full is the fallback)", () => {
-  // the script applies "full" as attribute-absent; pin the default token
-  // so a rename of DEFAULT_WIDTH cannot pass prepaint silently
+  // the script applies the default ("full") like every other value — the
+  // data-width attribute is always set (owner bug report 2026-12-31);
+  // pin the default token so a rename of DEFAULT_WIDTH cannot pass
+  // prepaint silently
   assert.ok(
     prepaint.includes('var width = "full";'),
     'prepaint default must stay "full"',

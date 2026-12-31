@@ -6,7 +6,8 @@
 // a successful login clears it with the navigation.
 
 import { useState, type FormEvent } from "react";
-import { ApiError, login } from "../api/client";
+import { ApiError, humanError, login } from "../api/client";
+import { rememberLogin } from "../api/sessionState";
 import { navigate } from "../router";
 import { TopBar } from "../components/TopBar";
 
@@ -26,13 +27,20 @@ export function LoginView() {
     setBusy(true);
     login(token)
       .then(() => {
+        // the remembered-login flag of the TopBar session indicator
+        // (sessionState.ts): set on the successful login response
+        rememberLogin();
         navigate("/dashboard");
       })
       .catch((err) => {
+        // the 401 keeps its own wording (a rejected credential, not a
+        // lost session); everything else reads through humanError — the
+        // auth-throttled login now says «Слишком много попыток входа…»
+        // instead of the raw envelope message
         setError(
           err instanceof ApiError && err.status === 401
             ? "Неверный токен администратора"
-            : "Не удалось войти: " + (err instanceof Error ? err.message : String(err)),
+            : "Не удалось войти: " + humanError(err),
         );
       })
       .finally(() => setBusy(false));
