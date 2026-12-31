@@ -23,9 +23,11 @@ import org.junit.Test;
  *
  * <p>Golden pipeline fixtures: complete PNG images embedded as base64
  * literals, generated once during development with the web encoder of
- * §17.10 step 6 ({@code hub/web/assets/js/qr.js}: byte mode, EC L,
- * minimal version selection, 4-module quiet zone, 6 px per module) for a
- * v1, a v3 and a v10 payload. Each test decodes its PNG with
+ * §17.10 step 6 (the dependency-free {@code qr.js} of the llm-hub web
+ * UI — since replaced by the npm {@code qrcode} package, owner decision
+ * Q40; byte mode, EC L, minimal version selection, 4-module quiet zone,
+ * 6 px per module) for a v1, a v3 and a v10 payload. Each test decodes
+ * its PNG with
  * {@code javax.imageio.ImageIO}, converts the ARGB pixels to luminance
  * with the same (77 R + 150 G + 29 B) &gt;&gt; 8 formula as
  * {@code decodeBitmap}, and calls the decoder. Nothing is generated in

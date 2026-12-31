@@ -666,8 +666,8 @@ const ru = {
   // «Хаб (релей)» block: the relay status and the setup recipe while the
   // relay is off — the block exists so the hub leg of the product is
   // discoverable (before it, enabling the relay meant reading
-  // deploy/README.md). The recipe mirrors hub/README.md («Релей-сторона
-  // рига») + deploy/README.md — keep the two in sync
+  // deploy/README.md). The recipe mirrors vps-hub/README.md
+  // («Релей-сторона рига») + deploy/README.md — keep the two in sync
   "settings.hubSection": "Хаб (релей)",
   "settings.hubStateOff": "релей выключен",
   "settings.hubStateConnected": "туннель подключён",
@@ -680,11 +680,11 @@ const ru = {
   "settings.hubLastError": "последняя ошибка",
   "settings.hubOnHint": "Значения релея — deployment-level: правятся в /etc/rig-web.env на риге (root-only), в UI только показываются; строки RIG_WEB_RELAY_* лежат в блоке «Безопасность» (токены маскируются). После смены переменных перезапусти сервис rig-web и нажми «обновить».",
   "settings.hubOffLead": "Релей связывает риг с публичным хабом: исходящий wss-туннель риг → хаб и второй QR «Через хаб» в блоке «Доступ» — по нему киоск подключается к ригу из любой сети. Сейчас релей выключен: в /etc/rig-web.env рига нет RIG_WEB_RELAY_URL. Чтобы включить:",
-  "settings.hubStep1": "Подними хаб на VPS (нужны только адрес VPS и доступ по ssh): скопируй hub/deploy.conf.example в hub/deploy.conf (файл 0600, вне git), заполни RIGWEB_HUB_HOST, RIGWEB_HUB_PORT, RIGWEB_HUB_DEPLOY_USER, RIGWEB_HUB_DEPLOY_DIR и запусти hub/deploy.sh — токены деплой сгенерирует сам и вернёт их в deploy.conf. Пошагово — hub/README.md.",
-  "settings.hubStep2": "Скопируй CA хаба на риг: после деплоя он лежит на станции в hub/certs/ca.pem (хаб отдаёт тот же CA по GET /ca). Положи файл на риг, например, в /etc/rig-web/hub-ca.pem.",
-  "settings.hubStep3": "Добавь в /etc/rig-web.env на риге четыре строки (токены — из hub/deploy.conf после деплоя хаба):",
+  "settings.hubStep1": "Подними хаб на VPS (нужны только адрес VPS и доступ по ssh): скопируй vps-hub/deploy.conf.example в vps-hub/deploy.conf (файл 0600, вне git), заполни RIGWEB_HUB_HOST, RIGWEB_HUB_PORT, RIGWEB_HUB_DEPLOY_USER, RIGWEB_HUB_DEPLOY_DIR и запусти vps-hub/deploy.sh — токены деплой сгенерирует сам и вернёт их в deploy.conf. Пошагово — vps-hub/README.md.",
+  "settings.hubStep2": "Скопируй CA хаба на риг: после деплоя он лежит на станции в vps-hub/certs/ca.pem (хаб отдаёт тот же CA по GET /ca). Положи файл на риг, например, в /etc/rig-web/hub-ca.pem.",
+  "settings.hubStep3": "Добавь в /etc/rig-web.env на риге четыре строки (токены — из vps-hub/deploy.conf после деплоя хаба):",
   "settings.hubStep4": "Перезапусти сервис рига (sudo systemctl restart rig-web) и нажми «обновить» — блок покажет состояние туннеля.",
-  "settings.hubTplHint": "Шаблон нейтрален к языку: <HOST>:<PORT> — адрес VPS и порт хаба; <TUNNEL_TOKEN>, <KIOSK_TOKEN> — токены из hub/deploy.conf; путь CA — тот, куда ты положил файл на риге.",
+  "settings.hubTplHint": "Шаблон нейтрален к языку: <HOST>:<PORT> — адрес VPS и порт хаба; <TUNNEL_TOKEN>, <KIOSK_TOKEN> — токены из vps-hub/deploy.conf; путь CA — тот, куда ты положил файл на риге.",
   // «Киоск (APK)» block: the staged release + the download link + the QR
   "settings.kioskSection": "Киоск (APK)",
   "settings.kioskStateError": "статус недоступен",

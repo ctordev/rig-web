@@ -2,7 +2,7 @@
 //!
 //! Pure functions only — no I/O, no state. The rig-side duplicate in
 //! `server/relay.py` implements the SAME table and the SAME normalization
-//! order; the parity fixture `hub/whitelist.json` pins both (its Rust half
+//! order; the parity fixture `vps-hub/whitelist.json` pins both (its Rust half
 //! lives in the unit tests below). The fixture is a TEST asset only: the
 //! runtime never reads it, the table below is the single source.
 //!
@@ -31,7 +31,7 @@ pub struct Entry {
 }
 
 /// The whitelist table — byte-identical to the `entries` array of
-/// `hub/whitelist.json` (pinned by the unit tests below).
+/// `vps-hub/whitelist.json` (pinned by the unit tests below).
 pub const ENTRIES: &[Entry] = &[
     Entry { method: "GET",  pattern: "/api/kiosk/state",       token_required: true },
     Entry { method: "GET",  pattern: "/api/kiosk/history",     token_required: true },

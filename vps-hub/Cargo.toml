@@ -5,7 +5,7 @@ edition = "2021"
 description = "rig-web relay hub: one TLS listener with a tunnel leg (the rig) and a kiosk leg (whitelisted HTTP relay)"
 
 # The station's rustc 1.70 (no rustup) is too old for the MSRV of the pinned
-# crates — the primary build path is the Docker rust:1 image (hub/deploy.sh),
+# crates — the primary build path is the Docker rust:1 image (vps-hub/deploy.sh),
 # exactly like the kiosk builds (kiosk/android/build.sh is Docker-only too).
 # Cargo.lock is committed: the build is reproducible from the pins below.
 

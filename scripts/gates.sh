@@ -7,7 +7,7 @@
 # their reports directly.
 #
 # The required files are part of the repository: a missing smoke.py,
-# web/tests/*.test.mjs, hub/Cargo.toml or scripts/relay_e2e.sh is a FAILURE,
+# web/tests/*.test.mjs, vps-hub/Cargo.toml or scripts/relay_e2e.sh is a FAILURE,
 # never a silent "basic coverage" pass.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -23,7 +23,7 @@ rc=0
 # version_ge <got> <want>: compare dotted numbers (missing/empty = older).
 # Same implementation as scripts/deps-check.sh — kept inline because sourcing
 # that script would run the whole dependency audit. The MSRV VALUE itself is
-# not duplicated here: it is parsed from hub/deploy.sh (see the hub gate).
+# not duplicated here: it is parsed from vps-hub/deploy.sh (see the hub gate).
 version_ge() {
   [ -n "$1" ] || return 1
   local g w
@@ -133,11 +133,11 @@ fi
 echo "== hub: unit tests (cargo test)"
 # The station's system rustc (1.70, no rustup) is too old for the MSRV of the
 # pinned crates, so the Docker rust:1 image is the primary path — the same
-# mirror as hub/deploy.sh (named-volume caches rigweb-hub-cargo /
+# mirror as vps-hub/deploy.sh (named-volume caches rigweb-hub-cargo /
 # rigweb-hub-target keep the gate network-free on a warm machine). A missing
-# hub/Cargo.toml is a FAILURE, never a silent skip.
+# vps-hub/Cargo.toml is a FAILURE, never a silent skip.
 #
-# The mount anchor MUST stay /src in every invocation (hub/deploy.sh, this
+# The mount anchor MUST stay /src in every invocation (vps-hub/deploy.sh, this
 # gate, scripts/relay_e2e.sh): the hub's tests read their fixtures via
 # env!("CARGO_MANIFEST_DIR"), which is baked in at COMPILE time, and cargo
 # does not rebuild an artifact when the manifest PATH changes — a target
@@ -146,24 +146,24 @@ echo "== hub: unit tests (cargo test)"
 # rigweb-hub-target volume once (docker run --rm -v rigweb-hub-target:/target
 # rust:1 sh -c 'rm -rf /target/* /target/.[!.]*').
 #
-# The hub crates' MSRV has ONE source: RUST_MSRV_MINOR in hub/deploy.sh (the
+# The hub crates' MSRV has ONE source: RUST_MSRV_MINOR in vps-hub/deploy.sh (the
 # hub deploy script's own tool check reads it from there). Parse it instead of
-# hardcoding the number in this gate — a bump lands in hub/deploy.sh only.
+# hardcoding the number in this gate — a bump lands in vps-hub/deploy.sh only.
 # Parse contract: a line "RUST_MSRV_MINOR=<digits>" (optional trailing
 # whitespace); anything else fails the gate loudly below, never a silent skip.
 _hub_msrv_minor=$(sed -n 's/^RUST_MSRV_MINOR=\([0-9]\{1,\}\)[[:space:]]*$/\1/p' \
-  "$HERE/hub/deploy.sh" 2>/dev/null | head -n1)
+  "$HERE/vps-hub/deploy.sh" 2>/dev/null | head -n1)
 
-if [ ! -f "$HERE/hub/Cargo.toml" ]; then
-  echo "FAIL: hub/Cargo.toml is missing — the hub unit-test gate is mandatory" >&2
+if [ ! -f "$HERE/vps-hub/Cargo.toml" ]; then
+  echo "FAIL: vps-hub/Cargo.toml is missing — the hub unit-test gate is mandatory" >&2
   rc=1
 elif [ -z "$_hub_msrv_minor" ]; then
-  echo "FAIL: RUST_MSRV_MINOR is missing from hub/deploy.sh — the hub crates' MSRV has one source there; the toolchain check cannot run" >&2
+  echo "FAIL: RUST_MSRV_MINOR is missing from vps-hub/deploy.sh — the hub crates' MSRV has one source there; the toolchain check cannot run" >&2
   rc=1
 elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   docker image inspect rust:1 >/dev/null 2>&1 || docker pull rust:1
   # named volumes start root-owned; the build runs as our uid — fix the
-  # ownership once, then the test is a cheap no-op (mirror of hub/deploy.sh)
+  # ownership once, then the test is a cheap no-op (mirror of vps-hub/deploy.sh)
   for _vol_pair in rigweb-hub-cargo:/usr/local/cargo rigweb-hub-target:/target; do
     if ! docker run --rm --user "$(id -u):$(id -g)" -v "$_vol_pair" rust:1 \
         test -w "${_vol_pair#*:}" >/dev/null 2>&1; then
@@ -172,7 +172,7 @@ elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     fi
   done
   if ! docker run --rm \
-      -v "$HERE/hub:/src" -w /src \
+      -v "$HERE/vps-hub:/src" -w /src \
       -v rigweb-hub-cargo:/usr/local/cargo \
       -v rigweb-hub-target:/target \
       -e CARGO_TARGET_DIR=/target \
@@ -185,7 +185,7 @@ elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
 elif command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1 &&
      version_ge "$(rustc --version 2>/dev/null | awk '{print $2}')" \
        "1.$_hub_msrv_minor"; then
-  if ! (cd "$HERE/hub" && cargo test); then
+  if ! (cd "$HERE/vps-hub" && cargo test); then
     echo "FAIL: hub unit tests (cargo test)" >&2
     rc=1
   fi

@@ -635,8 +635,8 @@ const en: Record<DictKeys, DictEntry> = {
   // «Хаб (релей)» block: the relay status and the setup recipe while the
   // relay is off — the block exists so the hub leg of the product is
   // discoverable (before it, enabling the relay meant reading
-  // deploy/README.md). The recipe mirrors hub/README.md + deploy/README.md
-  // — keep the two in sync
+  // deploy/README.md). The recipe mirrors vps-hub/README.md
+  // + deploy/README.md — keep the two in sync
   "settings.hubSection": "Hub (relay)",
   "settings.hubStateOff": "relay is off",
   "settings.hubStateConnected": "tunnel connected",
@@ -649,11 +649,11 @@ const en: Record<DictKeys, DictEntry> = {
   "settings.hubLastError": "last error",
   "settings.hubOnHint": "The relay values are deployment-level: edited in /etc/rig-web.env on the rig (root-only), shown here only; the RIG_WEB_RELAY_* rows live in the «Security» block (tokens masked). After changing the variables, restart the rig-web service and press «refresh».",
   "settings.hubOffLead": "The relay connects the rig to a public hub: an outgoing wss tunnel rig → hub, plus the second «Via hub» QR in the «Access» block — the kiosk is provisioned through it from any network. The relay is off now: RIG_WEB_RELAY_URL is missing from /etc/rig-web.env on the rig. To enable it:",
-  "settings.hubStep1": "Deploy the hub on a VPS (it needs only the VPS address and ssh access): copy hub/deploy.conf.example to hub/deploy.conf (mode 0600, outside git), fill RIGWEB_HUB_HOST, RIGWEB_HUB_PORT, RIGWEB_HUB_DEPLOY_USER, RIGWEB_HUB_DEPLOY_DIR and run hub/deploy.sh — the deploy generates both tokens itself and writes them back into deploy.conf. Step by step: hub/README.md.",
-  "settings.hubStep2": "Copy the hub CA to the rig: after the deploy it sits on the workstation at hub/certs/ca.pem (the hub serves the same CA over GET /ca). Put the file on the rig, e.g. /etc/rig-web/hub-ca.pem.",
-  "settings.hubStep3": "Add four lines to /etc/rig-web.env on the rig (the tokens come from hub/deploy.conf after the hub deploy):",
+  "settings.hubStep1": "Deploy the hub on a VPS (it needs only the VPS address and ssh access): copy vps-hub/deploy.conf.example to vps-hub/deploy.conf (mode 0600, outside git), fill RIGWEB_HUB_HOST, RIGWEB_HUB_PORT, RIGWEB_HUB_DEPLOY_USER, RIGWEB_HUB_DEPLOY_DIR and run vps-hub/deploy.sh — the deploy generates both tokens itself and writes them back into deploy.conf. Step by step: vps-hub/README.md.",
+  "settings.hubStep2": "Copy the hub CA to the rig: after the deploy it sits on the workstation at vps-hub/certs/ca.pem (the hub serves the same CA over GET /ca). Put the file on the rig, e.g. /etc/rig-web/hub-ca.pem.",
+  "settings.hubStep3": "Add four lines to /etc/rig-web.env on the rig (the tokens come from vps-hub/deploy.conf after the hub deploy):",
   "settings.hubStep4": "Restart the rig service (sudo systemctl restart rig-web) and press «refresh» — the block will show the tunnel state.",
-  "settings.hubTplHint": "The template is language-neutral: <HOST>:<PORT> — the VPS address and the hub port; <TUNNEL_TOKEN>, <KIOSK_TOKEN> — the tokens from hub/deploy.conf; the CA path — wherever you put the file on the rig.",
+  "settings.hubTplHint": "The template is language-neutral: <HOST>:<PORT> — the VPS address and the hub port; <TUNNEL_TOKEN>, <KIOSK_TOKEN> — the tokens from vps-hub/deploy.conf; the CA path — wherever you put the file on the rig.",
   // «Киоск (APK)» block: the staged release + the download link + the QR
   "settings.kioskSection": "Kiosk (APK)",
   "settings.kioskStateError": "status unavailable",

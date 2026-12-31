@@ -20,16 +20,16 @@ Source lives here; the rig only receives deploys.
             `gates.sh` (the release gates: QA + smoke + frontend unit tests +
             hub unit tests + the relay e2e — called by deploy.sh, check.sh and
             `make test`; a missing smoke.py, web/tests/*.test.mjs,
-            hub/Cargo.toml or scripts/relay_e2e.sh is an error),
+            vps-hub/Cargo.toml or scripts/relay_e2e.sh is an error),
             `relay_e2e.sh` (the hermetic relay gate: a local hub in a
             resource-limited container + a fake authorized rig over a real
             wss tunnel, the seven checks of plan §9.3),
             `ensure-venv.sh` (the single local server/.venv bootstrap — called
             by the Makefile and check.sh)
-- `hub/`     relay hub (VPS): a self-contained Rust binary (static OpenSSL
-            inside), deployed by `hub/deploy.sh` — NEVER to the rig (`/hub/`
+- `vps-hub/` relay hub (VPS): a self-contained Rust binary (static OpenSSL
+            inside), deployed by `vps-hub/deploy.sh` — NEVER to the rig (`/vps-hub/`
             is in `deploy/rsync-excludes.txt`); from-scratch guide:
-            `hub/README.md`
+            `vps-hub/README.md`
 - `android/` unified Android tree (owner decision Q35, 2026-12-29): ONE
             Gradle build for both kiosks — `common/` (the shared library
             `org.rigweb.android.common`: canvas drawing, screen fonts,
@@ -96,19 +96,25 @@ Source lives here; the rig only receives deploys.
 - Relay via the hub (plan 2026-12-27) — naming discipline: in the rig code
   «hub» means the SSE hub (`server/events.py`); the rig's relay side is
   «relay» (`server/relay.py`, the `RIG_WEB_RELAY_*` env vars); the VPS hub
-  is the `hub/` subproject (`RIGWEB_HUB_*` env vars, deployed by
-  `hub/deploy.sh`, never rsynced to the rig). The route whitelist is
-  duplicated on purpose (`hub/src/whitelist.rs` + `server/relay.py`,
+  is the `vps-hub/` subproject (`RIGWEB_HUB_*` env vars, deployed by
+  `vps-hub/deploy.sh`, never rsynced to the rig). The route whitelist is
+  duplicated on purpose (`vps-hub/src/whitelist.rs` + `server/relay.py`,
   defense in depth — a compromised hub cannot dispatch beyond it): change
-  both tables together — the parity fixture `hub/whitelist.json` is pinned
+  both tables together — the parity fixture `vps-hub/whitelist.json` is pinned
   by the Rust tests and `server/tests/test_qa14_relay.py`; the fixture is
   test-only, the runtime tables are constants of both modules.
 - Relay secrets: `RIG_WEB_RELAY_TUNNEL_TOKEN` / `RIG_WEB_RELAY_KIOSK_TOKEN`
   (rig side) and the hub tokens (VPS side) live only in `/etc/rig-web.env`,
-  `hub/deploy.conf` (outside git, 0600) and `/etc/rig-web-hub.env` — never
+  `vps-hub/deploy.conf` (outside git, 0600) and `/etc/rig-web-hub.env` — never
   in logs, never in API payloads (both tokens are masked in
   `GET /api/settings`), never in argv.
 - No `git push` to remotes; deploys go over ssh/rsync (see `deploy/README.md`).
+- Git branching model (owner decision 2026-12-31): `master` holds only the
+  verified, working state and is updated via merge requests; `develop` is the
+  active development branch (may contain bugs) and carries all work that is
+  not on GitHub yet; `develop` is merged into `master` periodically. New
+  local work goes on `develop` (the former `llm-hub-plan` branch was renamed
+  to `develop`); only the human pushes.
 - The backend must degrade gracefully when the engine is down:
   `strata.engine.up=false`, UI shows "engine stopped", never a 500.
 - Code language (rule for this project): comments, docstrings, `argparse`

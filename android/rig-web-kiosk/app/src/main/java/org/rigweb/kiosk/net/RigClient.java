@@ -1201,7 +1201,7 @@ public final class RigClient {
                     // C3-SEC2: the probe deliberately carries no relay
                     // header (the fourth httpGet argument is null):
                     // /api/auth/status is outside the hub whitelist (both
-                    // tables: hub/src/whitelist.rs and server/relay.py),
+                    // tables: vps-hub/src/whitelist.rs and server/relay.py),
                     // so in hub mode the answer is 404 and the «Режим»
                     // chip keeps its last known state — a deliberate
                     // degradation; the contract is the hub whitelist

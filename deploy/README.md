@@ -166,7 +166,7 @@ SSE-тесты канала), юнит-тесты хаба (`cargo test`; чер
 если локального тулчейна нет) и герметичный e2e релея (`relay_e2e.sh` —
 локальный хаб в ограниченном контейнере + фейковый риг-веб с
 авторизацией, семь проверок плана). Отсутствие `smoke.py`,
-`web/tests/*.test.mjs`, `hub/Cargo.toml` или `relay_e2e.sh` — **ошибка**,
+`web/tests/*.test.mjs`, `vps-hub/Cargo.toml` или `relay_e2e.sh` — **ошибка**,
 а не «базовое покрытие»: релиз/деплой не может молча потерять обязательные
 проверки. Каждый файл QA-набора ограничен таймаутом
 `RIG_WEB_QA_TIMEOUT_SEC` (по умолчанию 300 с), чтобы зависший тест не
@@ -603,7 +603,7 @@ CA в `<rig-dir>/data/tls/` (**один раз, никогда не переге
 Риг за NAT держит постоянное исходящее `wss`-соединение к публичному хабу на
 VPS; киоск подключается к хаб**у** и получает риг из любой сети — на риге не
 открывается ни порт, ни маршрутизация. Полный способ поднятия хаба (отдельный
-подпроект `hub/`, Rust-бинарник на VPS) — [hub/README.md](../hub/README.md);
+подпроект `vps-hub/`, Rust-бинарник на VPS) — [vps-hub/README.md](../vps-hub/README.md);
 контракт протокола и белого списка — [TASK.md](../TASK.md), раздел «Релей
 через публичный хаб».
 
@@ -613,11 +613,11 @@ VPS; киоск подключается к хаб**у** и получает р�
 ВРУЧНУЮ (например, `/etc/rig-web/hub-ca.pem`), путь указывается в строке:
 
 ```sh
-# один раз на риге (CA хаба — с VPS или из hub/certs/ рабочей станции):
+# один раз на риге (CA хаба — с VPS или из vps-hub/certs/ рабочей станции):
 scp <vps-host>:/opt/rig-web-hub/certs/ca.pem /tmp/hub-ca.pem
 sudo -n install -m 0644 -o root -g root /tmp/hub-ca.pem /etc/rig-web/hub-ca.pem
 
-# четыре строки в /etc/rig-web.env (токены — из hub/deploy.conf):
+# четыре строки в /etc/rig-web.env (токены — из vps-hub/deploy.conf):
 RIG_WEB_RELAY_URL=wss://<хост VPS>:<порт>/tunnel
 RIG_WEB_RELAY_TUNNEL_TOKEN=<туннельный токен>
 RIG_WEB_RELAY_KIOSK_TOKEN=<релейный токен>
@@ -642,7 +642,7 @@ curl -s http://<риг>:8090/api/relay/status
 (D10). Данные не теряются: хаб ничего не хранил. Киоскам, спровижиненным
 через хаб, нужен повторный LAN-QR (ответ провижининга без `relay_token`
 сотрёт сохранённый токен) — подробности и откат самого хаба —
-[hub/README.md](../hub/README.md).
+[vps-hub/README.md](../vps-hub/README.md).
 
 ## Зависимости
 
@@ -684,7 +684,7 @@ curl -s http://<риг>:8090/api/relay/status
 
 В рантайме **ничего не нужно**: бинарник самодостаточен (статический
 OpenSSL внутри — `native-tls` c фичей `vendored`), Python/venv на VPS не
-ставятся. Деплой (`hub/deploy.sh`) сверяет только архитектуру VPS и требует
+ставятся. Деплой (`vps-hub/deploy.sh`) сверяет только архитектуру VPS и требует
 `rsync` на VPS (удалённая часть передачи — ставится, как в таблице рида:
 `apt install rsync` / `dnf install rsync`).
 
@@ -722,18 +722,18 @@ VPN не переключать без явной просьбы пользов�
 
 ### Заметка агентам: хаб и релей
 
-- `hub/` — **отдельный подпроект** (Rust-хаб на VPS). Деплоем рига он
-  **не трогается и не уезжает**: каталог `/hub/` исключён из передачи
+- `vps-hub/` — **отдельный подпроект** (Rust-хаб на VPS). Деплоем рига он
+  **не трогается и не уезжает**: каталог `/vps-hub/` исключён из передачи
   (`deploy/rsync-excludes.txt`), серверная часть рига знает о релее только
   через `server/relay.py` и переменные `RIG_WEB_RELAY_*`.
-- Деплой хаба — отдельный скрипт `hub/deploy.sh` (на VPS, см.
-  [hub/README.md](../hub/README.md)); в `deploy/deploy.sh` рига его шагов
+- Деплой хаба — отдельный скрипт `vps-hub/deploy.sh` (на VPS, см.
+  [vps-hub/README.md](../vps-hub/README.md)); в `deploy/deploy.sh` рига его шагов
   нет, и смешивать их нельзя.
 - Белый список маршрутов релея живёт **в двух местах и меняется только
-  вместе**: `hub/src/whitelist.rs` (хаб) и `server/relay.py` (риг); паритет
-  пинит фикстура `hub/whitelist.json` (Rust-тесты + `test_qa14_relay.py`).
+  вместе**: `vps-hub/src/whitelist.rs` (хаб) и `server/relay.py` (риг); паритет
+  пинит фикстура `vps-hub/whitelist.json` (Rust-тесты + `test_qa14_relay.py`).
 - Токены релея (`RIG_WEB_RELAY_TUNNEL_TOKEN`, `RIG_WEB_RELAY_KIOSK_TOKEN`) —
-  секреты: только в `/etc/rig-web.env` рига и `hub/deploy.conf`/
+  секреты: только в `/etc/rig-web.env` рига и `vps-hub/deploy.conf`/
   `/etc/rig-web-hub.env` VPS (вне git), никогда в логах, API-ответах и
   абсолютных путях документации.
 

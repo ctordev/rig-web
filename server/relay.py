@@ -10,8 +10,8 @@ cookie) and answers with one `res` frame.
 
 Defense in depth (D3): the hub's path whitelist is duplicated here as a
 pure function — the table and the normalization rules are identical to
-hub/src/whitelist.rs — so even a compromised hub cannot dispatch a route
-outside the table through the tunnel. The parity fixture hub/whitelist.json
+vps-hub/src/whitelist.rs — so even a compromised hub cannot dispatch a route
+outside the table through the tunnel. The parity fixture vps-hub/whitelist.json
 pins both implementations (server/tests/test_qa14_relay.py); the fixture is
 a TEST asset only, the runtime never reads it.
 
@@ -35,7 +35,7 @@ from _audit import _audit_safe
 
 _log = logging.getLogger("rig-web.relay")
 
-# The hub defaults the rig mirrors (hub/src/config.rs): constants on purpose
+# The hub defaults the rig mirrors (vps-hub/src/config.rs): constants on purpose
 # — no new env variable on the rig, and a divergence shows up as a parity
 # failure, not as a silent runtime difference (plan §6.1).
 MAX_REQUEST_BODY_KB = 1024   # mirror of RIGWEB_HUB_MAX_BODY_KB (default)
@@ -67,10 +67,10 @@ _PEER_EXTENSION = "rigweb.relay_peer_ip"
 _FALLBACK_PEER_IP = "127.0.0.1"
 
 # ---------------------------------------------------------------------------
-# The whitelist — the rig-side duplicate of hub/src/whitelist.rs (D3).
+# The whitelist — the rig-side duplicate of vps-hub/src/whitelist.rs (D3).
 # ---------------------------------------------------------------------------
 
-# The table — byte-identical to the `entries` array of hub/whitelist.json
+# The table — byte-identical to the `entries` array of vps-hub/whitelist.json
 # (the parity test pins both). `{id}` stands for exactly ONE non-empty
 # segment. The token flag mirrors the hub table (the hub checks the relay
 # token on its own leg); the rig enforces the path bound alone. The hub's
@@ -179,7 +179,7 @@ def _decoded_path_refused(decoded: bytes) -> str | None:
 
 
 def normalize_path(raw: str) -> str | None:
-    """Steps 1-4 of the hub normalization (hub/src/whitelist.rs): None =
+    """Steps 1-4 of the hub normalization (vps-hub/src/whitelist.rs): None =
     refuse (the caller answers 404); the value is the canonical path.
     Idempotent for an already normalized path — the hub forwards the
     normalized form, and the rig runs the same rules over what it receives
@@ -405,7 +405,7 @@ async def _call_asgi(asgi_app, method: str, path: str, query: str,
 # hop-by-hop and framing headers never travel in a res frame: the hub
 # computes Content-Length itself and takes only its response allowlist
 # (Content-Type, Set-Cookie, Content-Disposition — the kiosk APK download
-# name) anyway (hub/src/kiosk.rs).
+# name) anyway (vps-hub/src/kiosk.rs).
 _HOP_BY_HOP_HEADERS = frozenset({
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailer", "transfer-encoding", "upgrade", "content-length",

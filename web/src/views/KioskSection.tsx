@@ -5,7 +5,7 @@
 // the page-origin link (works from the LAN the page is opened from) and,
 // while the relay is up, a second «Через хаб» link + QR on the hub's public
 // origin — the hub relays /api/kiosk/apk without a relay token (whitelist
-// of hub/src/whitelist.rs, user decision 2026-12-28), so that leg works
+// of vps-hub/src/whitelist.rs, user decision 2026-12-28), so that leg works
 // from any network. When the page itself is served through the hub the two
 // legs coincide and only one row/QR renders. The state decision is pure
 // (kioskRelease.ts); this component only renders it. The QR column reuses

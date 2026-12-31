@@ -15,9 +15,9 @@ deploy/deploy.conf
 # deploy identity.
 .dev-data*/
 # rig-web hub (Rust subproject): the machine config carries the VPS tokens,
-# hub/certs/ the CA material (the closed keys never go into git) and
-# hub/target/ the build output. Cargo.lock is NOT ignored — a binary project
+# vps-hub/certs/ the CA material (the closed keys never go into git) and
+# vps-hub/target/ the build output. Cargo.lock is NOT ignored — a binary project
 # commits it for reproducible builds.
-hub/deploy.conf
-hub/certs/
-hub/target/
+vps-hub/deploy.conf
+vps-hub/certs/
+vps-hub/target/

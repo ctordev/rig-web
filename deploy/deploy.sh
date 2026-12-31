@@ -43,7 +43,7 @@ done
 
 # machine-specific overrides, not in git (cp deploy.conf.example deploy.conf).
 # The loader is shared: scripts/deploy-conf.sh (_load_deploy_conf) — the one
-# implementation hub/deploy.sh and scripts/deps-check.sh source too; the
+# implementation vps-hub/deploy.sh and scripts/deps-check.sh source too; the
 # parsing rules (DATA, never executed) live in that file. ENVIRONMENT wins
 # over the file; RIG_DEPLOY_CONF=/dev/null (or empty) disables the file.
 # shellcheck source=scripts/deploy-conf.sh
@@ -112,7 +112,7 @@ if [ "${#SSH_ARGV[@]}" -gt 0 ]; then
 fi
 
 # DELIBERATE MIRROR: _sh_quote/_ssh_bash_stdin/_ssh_bash below, _sed_escape,
-# _need and the SSH_OPTS guards duplicate the same blocks in hub/deploy.sh on
+# _need and the SSH_OPTS guards duplicate the same blocks in vps-hub/deploy.sh on
 # purpose — the two deploy scripts stay standalone (consolidation is deferred
 # work). Change both sides together. "Both sides" means the same behaviour,
 # NOT identical bodies: _sed_escape exists in two different sed forms whose
@@ -1014,7 +1014,7 @@ _need rsync "rsync is required but not found — the deploy transfers with it: a
 _need node "node >= 18.13 is required but not found — the frontend build runs on it: install a current Node.js (https://nodejs.org; the project pins Node 18.13 for the Vite 5 build)"
 _need npm "npm is required but not found — the frontend build runs on it: npm ships with Node.js, reinstall Node (https://nodejs.org)"
 # openssl on the station: the gates run before rsync and the relay e2e gate
-# generates its throwaway test CA with it (hub/tools/gen-ca.sh)
+# generates its throwaway test CA with it (vps-hub/tools/gen-ca.sh)
 _need openssl "openssl is required but not found — the relay e2e gate generates its test CA with it: apt install openssl (Debian/Ubuntu) or dnf install openssl (Fedora/RHEL)"
 
 # One deploy at a time per rig+dir: parallel runs race the .prev backup against

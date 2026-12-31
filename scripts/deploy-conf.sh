@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # deploy-conf.sh — the shared DATA loader of the deploy.conf machine files:
-# deploy/deploy.conf (rig deploy) and hub/deploy.conf (hub deploy). Sourced by
-# deploy/deploy.sh, hub/deploy.sh and scripts/deps-check.sh; never run
+# deploy/deploy.conf (rig deploy) and vps-hub/deploy.conf (hub deploy). Sourced by
+# deploy/deploy.sh, vps-hub/deploy.sh and scripts/deps-check.sh; never run
 # directly — it defines one function, _load_deploy_conf. One implementation
 # for all three paths: the copies used to drift apart (deps-check.sh carried
 # a partial one).

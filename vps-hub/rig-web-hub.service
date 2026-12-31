@@ -5,11 +5,11 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# This file is a TEMPLATE: hub/deploy.sh substitutes @RIGWEB_HUB_USER@,
+# This file is a TEMPLATE: vps-hub/deploy.sh substitutes @RIGWEB_HUB_USER@,
 # @RIGWEB_HUB_ENV_FILE@ and @RIGWEB_HUB_BIN@ before installing it.
 User=@RIGWEB_HUB_USER@
 # All RIGWEB_HUB_* settings — including both tokens — live in the env file:
-# 0600, owned by the service user, written by hub/deploy.sh outside the
+# 0600, owned by the service user, written by vps-hub/deploy.sh outside the
 # repository tree. The unit file itself carries NO secrets. Strict (no
 # leading "-"): a missing env file must fail the unit, not run half-configured.
 EnvironmentFile=@RIGWEB_HUB_ENV_FILE@

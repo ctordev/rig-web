@@ -5,7 +5,7 @@
 // enabling the relay meant reading deploy/README.md, because every settings
 // block starts collapsed and the RIG_WEB_RELAY_* rows sit locked under
 // «Безопасность» with empty values. The state decision is pure (hubStatus.ts);
-// this component only renders it. The recipe mirrors hub/README.md
+// this component only renders it. The recipe mirrors vps-hub/README.md
 // («Релей-сторона рига») and deploy/README.md — keep the two in sync.
 
 import type { RelayStatus } from "../api";

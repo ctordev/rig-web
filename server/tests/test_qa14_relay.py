@@ -4,7 +4,7 @@
 Covers: the RIG_WEB_RELAY_* config fail-fast (fresh `import config`
 subprocesses — config binds at import, the qa13 TLS pattern), the peer-IP
 plumbing (D9: _client_host, the frame validation), the whitelist
-duplicate parity against hub/whitelist.json (D3, defense in depth), the
+duplicate parity against vps-hub/whitelist.json (D3, defense in depth), the
 provisioning answer's relay_token field (D7), the GET /api/relay/status
 shape (never a token), the dispatch through the FULL middleware stack (D8:
 LocalNetOnly, SameOriginWrites, RequireAuth) and the settings masking of
@@ -40,8 +40,8 @@ from starlette.requests import Request  # noqa: E402
 
 SERVER_DIR = Path(_bootstrap.SERVER_DIR)
 # the parity fixture lives in the hub subproject — tests only, the runtime
-# never reads it (the hub excludes /hub/ from the rig rsync)
-FIXTURE = SERVER_DIR.parent / "hub" / "whitelist.json"
+# never reads it (the hub excludes /vps-hub/ from the rig rsync)
+FIXTURE = SERVER_DIR.parent / "vps-hub" / "whitelist.json"
 ADMIN = "qa14-admin-token-0123456789"
 MASK = "********"
 
@@ -202,8 +202,8 @@ class PeerIpValidationTests(unittest.TestCase):
 
 # ------------------------------------------------------- whitelist parity (D3)
 class WhitelistParityTests(unittest.TestCase):
-    """The rig-side duplicate of hub/src/whitelist.rs must stay identical
-    to the hub table: hub/whitelist.json is the parity fixture BOTH sides
+    """The rig-side duplicate of vps-hub/src/whitelist.rs must stay identical
+    to the hub table: vps-hub/whitelist.json is the parity fixture BOTH sides
     pin (the Rust unit tests read it too). A req frame with a path outside
     the table must be refused even when the hub is compromised."""
 

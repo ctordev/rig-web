@@ -21,8 +21,8 @@
 # TLS verification cannot apply yet (the same chicken-and-egg fetch-ca.
 # sh solves with its https -k retry). The script prints the sha256
 # fingerprint of the fetched PEM — COMPARE IT BY HAND with the hub CA
-# fingerprint the hub deploy prints (hub/deploy.sh prints it on every
-# run) before trusting an APK built with it.
+# fingerprint the hub deploy prints (vps-hub/deploy.sh prints it on
+# every run) before trusting an APK built with it.
 #
 # After a successful fetch:
 #   1. rebuild:  cd android && ./build.sh apk
@@ -104,8 +104,9 @@ cp "$body" "$CA_RAW"
 chmod 644 "$CA_RAW"
 
 # First contact: the fingerprint for the manual verification — compare
-# it with the hub CA fingerprint printed by the hub deploy (hub/deploy.
-# sh prints it on every run) before trusting an APK built with it.
+# it with the hub CA fingerprint printed by the hub deploy
+# (vps-hub/deploy.sh prints it on every run) before trusting an APK
+# built with it.
 fingerprint="$(sha256sum "$CA_RAW" | cut -d' ' -f1)"
 
 echo "OK: hub CA written to $CA_RAW"

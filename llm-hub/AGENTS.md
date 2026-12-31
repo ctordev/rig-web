@@ -82,7 +82,10 @@ dependency is one-way: common knows nothing about the monitor).
   registry and iteration reports stay outside the repository.
 - **Git**: only the human pushes; commits carry trailers (`Assisted-by:`,
   `Signed-off-by:`) per the git-policy skill; the task branch is
-  `<tracker>-<topic>` when a ticket exists.
+  `<tracker>-<topic>` when a ticket exists. Branching model (owner decision
+  2026-12-31): `master` = verified working state, updated only via merge
+  requests; `develop` = active development (may contain bugs), carries all
+  unpushed work; `develop` merges into `master` periodically.
 - **Russian text** (localization strings only): no CJK glyphs and no
   half-Latin letters inside Cyrillic words (the russian-hygiene skill).
 

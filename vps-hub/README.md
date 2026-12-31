@@ -1,4 +1,4 @@
-# Релей-хаб (подпроект `hub/`)
+# Релей-хаб (подпроект `vps-hub/`)
 
 Хаб — публичный релей между киосками (киоск-ногой) и ригом (туннельной
 ногой) для доступа к ригу из интернета: риг за NAT держит постоянное
@@ -9,7 +9,7 @@
 («Релей через хаб»).
 
 Хаб — **отдельный подпроект**: Rust-бинарник, который деплоится на VPS
-скриптом `hub/deploy.sh` и **никогда не уезжает на риг** (каталог `/hub/`
+скриптом `vps-hub/deploy.sh` и **никогда не уезжает на риг** (каталог `/vps-hub/`
 исключён из rsync деплоя рига — `deploy/rsync-excludes.txt`).
 
 ## Что нужно
@@ -33,26 +33,26 @@
 
 ## Деплой с нуля
 
-1. **Сконфигурируй** `hub/deploy.conf` (копия `hub/deploy.conf.example`,
+1. **Сконфигурируй** `vps-hub/deploy.conf` (копия `vps-hub/deploy.conf.example`,
    файл не попадает в git): `RIGWEB_HUB_HOST` — адрес VPS (публичный IP или
    хост; уходит в SAN сертификата), `RIGWEB_HUB_PORT` — порт хаба (один на
    обе ноги, пример: 8443), `RIGWEB_HUB_DEPLOY_USER`, `RIGWEB_HUB_DEPLOY_DIR`
    (дефолт `/opt/rig-web-hub`), `SSH_OPTS` (ключ — через `-i`).
    **Токены (`RIGWEB_HUB_TUNNEL_TOKEN`, `RIGWEB_HUB_KIOSK_TOKEN`) можно
-   оставить пустыми**: `hub/deploy.sh` сгенерирует их (`openssl rand -hex 32`)
+   оставить пустыми**: `vps-hub/deploy.sh` сгенерирует их (`openssl rand -hex 32`)
    при первом прогоне и запишет обратно в `deploy.conf` (права 0600).
    Файл парсится как DATA, не как shell-код; окружение имеет приоритет над
    файлом.
 
-2. **Проверка без мутаций** (необязательно): `hub/deploy.sh --check` —
+2. **Проверка без мутаций** (необязательно): `vps-hub/deploy.sh --check` —
    валидирует конфигурацию и печатает план; `deploy.conf` в этом режиме не
    читается.
 
-3. **Деплой**: `hub/deploy.sh`. Что происходит:
+3. **Деплой**: `vps-hub/deploy.sh`. Что происходит:
    - **CA + лист генерируются АВТОМАТИЧЕСКИ при первом прогоне НА СТАНЦИИ**
-     (`hub/tools/gen-ca.sh`): свой CA на 10 лет + лист на адрес VPS
+     (`vps-hub/tools/gen-ca.sh`): свой CA на 10 лет + лист на адрес VPS
      (`RIGWEB_HUB_HOST`, + опциональный SAN `RIGWEB_HUB_SAN_HOST`), TLS 1.2+.
-     Хранение — `hub/certs/` (режим 0700, в `.gitignore`): закрытые ключи
+     Хранение — `vps-hub/certs/` (режим 0700, в `.gitignore`): закрытые ключи
      никогда не коммитятся. **Идемпотентно**: существующие файлы НЕ
      перегенерируются; перевыпуск — только явный `--force-ca`.
      **Отпечаток CA (sha256) печатается при КАЖДОМ прогоне** — при первом
@@ -63,7 +63,7 @@
      архитектуры станции — кросс-сборка через `buildx --platform`
      (образы `rust:1` многоплатформенные).
    - **rsync уезжает ТОЛЬКО бинарник + сертификаты + отрендеренные юнит и
-     env-файл** — исходники `hub/` на VPS не переносится (компиляция только
+     env-файл** — исходники `vps-hub/` на VPS не переносится (компиляция только
      на станции). Токены едут только через env-файл VPS (0600, владелец —
      сервисный пользователь), никогда через argv и юнит.
    - установка `rig-web-hub.service` (сервисный пользователь
@@ -75,7 +75,7 @@
    HTTP-нога киоска — один и тот же (решение D2).
 
 5. **Проверка**:
-   - `curl --cacert hub/certs/ca.pem https://<хост VPS>:<порт>/healthz` —
+   - `curl --cacert vps-hub/certs/ca.pem https://<хост VPS>:<порт>/healthz` —
      `ok`;
    - `GET /ca` отдаёт PEM-файл CA (`rigweb_hub_ca.pem`, attachment) — тот
      самый CA, что печатается деплоем;
@@ -91,8 +91,8 @@
 
 ```sh
 RIG_WEB_RELAY_URL=wss://<хост VPS>:<порт>/tunnel
-RIG_WEB_RELAY_TUNNEL_TOKEN=<токен из hub/deploy.conf>
-RIG_WEB_RELAY_KIOSK_TOKEN=<токен из hub/deploy.conf>
+RIG_WEB_RELAY_TUNNEL_TOKEN=<токен из vps-hub/deploy.conf>
+RIG_WEB_RELAY_KIOSK_TOKEN=<токен из vps-hub/deploy.conf>
 RIG_WEB_RELAY_CA=/etc/rig-web/hub-ca.pem
 ```
 
@@ -124,24 +124,24 @@ RIG_WEB_RELAY_CA=/etc/rig-web/hub-ca.pem
 прогонами):
 
 ```sh
-# сборка: выход — hub/target/release/rig-web-hub (в деплое кэш крейтов
-# хранится в именованных томах — см. hub/deploy.sh и scripts/relay_e2e.sh)
+# сборка: выход — vps-hub/target/release/rig-web-hub (в деплое кэш крейтов
+# хранится в именованных томах — см. vps-hub/deploy.sh и scripts/relay_e2e.sh)
 docker run --rm \
-  -v "$PWD/hub:/src" -w /src \
+  -v "$PWD/vps-hub:/src" -w /src \
   -v rigweb-hub-cargo:/usr/local/cargo \
   -e CARGO_TERM_COLOR=never \
   --user "$(id -u):$(id -g)" \
   rust:1 cargo build --release
 
 # тест-CA и лист (если ещё нет; хост — адрес, на котором будешь тестить)
-bash hub/tools/gen-ca.sh --certs-dir hub/certs --host 127.0.0.1
+bash vps-hub/tools/gen-ca.sh --certs-dir vps-hub/certs --host 127.0.0.1
 
 # запуск в контейнере с лимитами (зеркалят systemd-юнит: 128 MiB / 0.5 ЦП /
 # 64 задачи); токен — любой тестовый, его же прописываешь фейковому ригу
 docker run --rm --memory=128m --cpus=0.5 --pids-limit=64 \
   -p 127.0.0.1:8443:8443 \
-  -v "$PWD/hub/certs:/certs:ro" \
-  -v "$PWD/hub/target/release/rig-web-hub:/hub-bin:ro" \
+  -v "$PWD/vps-hub/certs:/certs:ro" \
+  -v "$PWD/vps-hub/target/release/rig-web-hub:/hub-bin:ro" \
   -e RIGWEB_HUB_PORT=8443 \
   -e RIGWEB_HUB_TUNNEL_TOKEN=e2e-tunnel-token \
   -e RIGWEB_HUB_KIOSK_TOKEN=e2e-kiosk-token \
@@ -166,19 +166,19 @@ docker run --rm --memory=128m --cpus=0.5 --pids-limit=64 \
 
 **Юнит-тесты**: `cargo test` (модульные в `src/*.rs` + интеграционные в
 `tests/`); через Docker — в гейтах (`scripts/gates.sh`, блок «hub: unit
-tests») и в `hub/deploy.sh` перед сборкой.
+tests») и в `vps-hub/deploy.sh` перед сборкой.
 
 ## Заметка агентам
 
 - **Белый список хаба и его дубль на риге — МЕНЯТЬ ТОЛЬКО ВМЕСТЕ**: таблица
-  и правила нормализации пути идентичны в `hub/src/whitelist.rs` и
+  и правила нормализации пути идентичны в `vps-hub/src/whitelist.rs` и
   `server/relay.py` (defense in depth, D3). Паритет пинит фикстура
-  `hub/whitelist.json`: его сверяют и Rust-тесты, и
+  `vps-hub/whitelist.json`: его сверяют и Rust-тесты, и
   `server/tests/test_qa14_relay.py`.
-- **Фикстура `hub/whitelist.json` — только для тестов**: рантайм-таблицы —
-  константы в `hub/src/whitelist.rs` и `server/relay.py` (на риг каталог
-  `/hub/` не уезжает, читать фикстуру в рантайме нечем).
-- **Секреты**: токены хаба — только в `hub/deploy.conf` (вне git) и в
+- **Фикстура `vps-hub/whitelist.json` — только для тестов**: рантайм-таблицы —
+  константы в `vps-hub/src/whitelist.rs` и `server/relay.py` (на риг каталог
+  `/vps-hub/` не уезжает, читать фикстуру в рантайме нечем).
+- **Секреты**: токены хаба — только в `vps-hub/deploy.conf` (вне git) и в
   `/etc/rig-web-hub.env` на VPS; риг-сторона — `/etc/rig-web.env`. Никогда
   не пишутся в логи, не печатаются в API-ответах и не попадают в `deploy.conf`
   рига.

@@ -19,13 +19,13 @@
 #  7. wrong TUNNEL_TOKEN on the rig side         -> the hub refuses (the rig
 #     log carries the 4401 close), kiosk requests -> 503
 #
-# Requirements: openssl (the test CA via hub/tools/gen-ca.sh), curl, the repo
+# Requirements: openssl (the test CA via vps-hub/tools/gen-ca.sh), curl, the repo
 # venv (the fake rig) — and either a reachable docker or the explicit opt-out
-# RIG_WEB_E2E_NO_CONTAINER=1 (then the prebuilt hub/target/release/rig-web-hub
+# RIG_WEB_E2E_NO_CONTAINER=1 (then the prebuilt vps-hub/target/release/rig-web-hub
 # runs directly, WITHOUT the resource limits; a missing binary is a FAILURE).
 # The build itself runs in the Docker rust:1 image with the named-volume
 # caches rigweb-hub-cargo / rigweb-hub-target (the same volumes as
-# hub/deploy.sh), so on a warm machine the gate needs no network at all.
+# vps-hub/deploy.sh), so on a warm machine the gate needs no network at all.
 #
 # The fake rig runs with authorization on (auth.json + a device account in a
 # temporary DATA_DIR): without it the cookie scenario would test nothing —
@@ -64,10 +64,10 @@ die() {
 # setup: required files and tools
 # ---------------------------------------------------------------------------
 
-[ -f "$HERE/hub/Cargo.toml" ] ||
-  die "hub/Cargo.toml is missing — the relay e2e gate needs the hub subproject"
-[ -f "$HERE/hub/tools/gen-ca.sh" ] ||
-  die "hub/tools/gen-ca.sh is missing — the test CA generation needs it"
+[ -f "$HERE/vps-hub/Cargo.toml" ] ||
+  die "vps-hub/Cargo.toml is missing — the relay e2e gate needs the hub subproject"
+[ -f "$HERE/vps-hub/tools/gen-ca.sh" ] ||
+  die "vps-hub/tools/gen-ca.sh is missing — the test CA generation needs it"
 [ -f "$HERE/server/app.py" ] ||
   die "server/app.py is missing — the fake rig needs it"
 [ -x "$PY" ] ||
@@ -88,7 +88,7 @@ elif command -v docker >/dev/null 2>&1; then
 fi
 
 if [ "$HAVE_DOCKER" != 1 ] && [ "${RIG_WEB_E2E_NO_CONTAINER:-}" != 1 ]; then
-  die "docker is required for the relay e2e gate (the hub builds and runs in a resource-limited container; plan §9.5). Install docker (apt install docker.io / dnf install docker, then systemctl enable --now docker) or opt out explicitly: RIG_WEB_E2E_NO_CONTAINER=1 runs the prebuilt hub/target/release/rig-web-hub directly, without the limits"
+  die "docker is required for the relay e2e gate (the hub builds and runs in a resource-limited container; plan §9.5). Install docker (apt install docker.io / dnf install docker, then systemctl enable --now docker) or opt out explicitly: RIG_WEB_E2E_NO_CONTAINER=1 runs the prebuilt vps-hub/target/release/rig-web-hub directly, without the limits"
 fi
 
 # ---------------------------------------------------------------------------
@@ -144,12 +144,12 @@ echo "== relay e2e setup (temp dir: $TMP)"
 echo "   hub port: $HUB_PORT, fake rig port: $RIG_PORT"
 
 # ---------------------------------------------------------------------------
-# 1. the throwaway test CA + the leaf on 127.0.0.1 (hub/tools/gen-ca.sh:
+# 1. the throwaway test CA + the leaf on 127.0.0.1 (vps-hub/tools/gen-ca.sh:
 #    the same generator the deploy uses, pointed at the temporary directory)
 # ---------------------------------------------------------------------------
 
 echo "== generating the test CA + leaf (127.0.0.1)"
-bash "$HERE/hub/tools/gen-ca.sh" --certs-dir "$TMP/certs" --host 127.0.0.1 \
+bash "$HERE/vps-hub/tools/gen-ca.sh" --certs-dir "$TMP/certs" --host 127.0.0.1 \
   >/dev/null || die "the test CA generation failed"
 for _f in "$CA_FILE" "$TMP/certs/cert.pem" "$TMP/certs/key.pem"; do
   [ -f "$_f" ] || die "the certificate material is incomplete: $_f is missing"
@@ -168,7 +168,7 @@ if [ "$HAVE_DOCKER" = 1 ]; then
     docker pull rust:1 >/dev/null || die "the rust:1 image is unavailable and could not be pulled"
   }
   # named volumes start root-owned; the build runs as our uid — fix the
-  # ownership once (the same mirror as hub/deploy.sh)
+  # ownership once (the same mirror as vps-hub/deploy.sh)
   for _pair in rigweb-hub-cargo:/usr/local/cargo rigweb-hub-target:/target; do
     if ! docker run --rm --user "$(id -u):$(id -g)" -v "$_pair" rust:1 \
         test -w "${_pair#*:}" >/dev/null 2>&1; then
@@ -178,7 +178,7 @@ if [ "$HAVE_DOCKER" = 1 ]; then
     fi
   done
   docker run --rm \
-    -v "$HERE/hub:/src" -w /src \
+    -v "$HERE/vps-hub:/src" -w /src \
     -v rigweb-hub-cargo:/usr/local/cargo \
     -v rigweb-hub-target:/target \
     -e CARGO_TARGET_DIR=/target \
@@ -194,9 +194,9 @@ if [ "$HAVE_DOCKER" = 1 ]; then
     die "the release binary is not in the rigweb-hub-target volume"
 else
   echo "== hub binary: the opt-out path (RIG_WEB_E2E_NO_CONTAINER=1, no limits)"
-  HUB_BIN="$HERE/hub/target/release/rig-web-hub"
+  HUB_BIN="$HERE/vps-hub/target/release/rig-web-hub"
   [ -x "$HUB_BIN" ] ||
-    die "RIG_WEB_E2E_NO_CONTAINER=1 but $HUB_BIN is missing — build it first (hub/deploy.sh or a docker cargo build --release)"
+    die "RIG_WEB_E2E_NO_CONTAINER=1 but $HUB_BIN is missing — build it first (vps-hub/deploy.sh or a docker cargo build --release)"
 fi
 
 # the hub runtime configuration. The container variant carries the container

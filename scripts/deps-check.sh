@@ -14,7 +14,7 @@
 #     the file the rig checks are skipped, not failed. An unreachable ssh is a
 #     WARNING; a missing dependency ON the rig is a FAILURE;
 #   - VPS: nothing is needed at runtime (the hub binary is self-contained);
-#     hub/deploy.sh checks the architecture at deploy time.
+#     vps-hub/deploy.sh checks the architecture at deploy time.
 #
 # Exit code: 0 — everything green (missing optional tools are notes);
 #           1 — a required tool is missing (or a rig dependency is missing).
@@ -129,22 +129,22 @@ else
   _warn "shellcheck is missing [optional] — install it for shell linting: apt install shellcheck / dnf install ShellCheck"
 fi
 
-# The hub crates' MSRV has ONE source: RUST_MSRV_MINOR in hub/deploy.sh (the
+# The hub crates' MSRV has ONE source: RUST_MSRV_MINOR in vps-hub/deploy.sh (the
 # hub deploy script reads it from there). Parse it instead of hardcoding the
-# number here — a bump lands in hub/deploy.sh only.
+# number here — a bump lands in vps-hub/deploy.sh only.
 _hub_msrv_minor=$(sed -n 's/^RUST_MSRV_MINOR=\([0-9]\{1,\}\)[[:space:]]*$/\1/p' \
-  "$HERE/hub/deploy.sh" 2>/dev/null | head -n1)
+  "$HERE/vps-hub/deploy.sh" 2>/dev/null | head -n1)
 if command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1; then
   _rustcver=$(rustc --version 2>/dev/null | awk '{print $2}')
   if [ -z "$_hub_msrv_minor" ]; then
-    _warn "RUST_MSRV_MINOR is missing from hub/deploy.sh — the rustc version check is skipped [optional]"
+    _warn "RUST_MSRV_MINOR is missing from vps-hub/deploy.sh — the rustc version check is skipped [optional]"
   elif version_ge "${_rustcver:-0}" "1.$_hub_msrv_minor"; then
     _ok "cargo/rustc $_rustcver (>= 1.$_hub_msrv_minor, the hub crates' MSRV) [optional]"
   else
-    _warn "rustc $_rustcver is older than the hub crates' MSRV (1.$_hub_msrv_minor) [optional] — no problem: the hub builds in the Docker rust:1 image (hub/deploy.sh)"
+    _warn "rustc $_rustcver is older than the hub crates' MSRV (1.$_hub_msrv_minor) [optional] — no problem: the hub builds in the Docker rust:1 image (vps-hub/deploy.sh)"
   fi
 else
-  _warn "cargo/rustc are missing [optional] — no problem: the hub builds in the Docker rust:1 image (hub/deploy.sh)"
+  _warn "cargo/rustc are missing [optional] — no problem: the hub builds in the Docker rust:1 image (vps-hub/deploy.sh)"
 fi
 
 # adb (the kiosk fleet installs): PATH first, then $KIOSK_ADB, then a hint
@@ -162,7 +162,7 @@ echo "== rig (ssh, read-only)"
 
 # RIG_HOST: environment first, then deploy/deploy.conf — the shared DATA
 # loader (scripts/deploy-conf.sh): the one implementation deploy/deploy.sh
-# and hub/deploy.sh source; values are never executed as shell code and
+# and vps-hub/deploy.sh source; values are never executed as shell code and
 # ENVIRONMENT wins over the file.
 # shellcheck source=scripts/deploy-conf.sh
 source "$HERE/scripts/deploy-conf.sh"
@@ -248,7 +248,7 @@ fi
 echo "== vps"
 # ---------------------------------------------------------------------------
 
-echo "VPS: nothing needed at runtime (self-contained binary); hub/deploy.sh checks the architecture"
+echo "VPS: nothing needed at runtime (self-contained binary); vps-hub/deploy.sh checks the architecture"
 
 # ---------------------------------------------------------------------------
 if [ "$rc" -eq 0 ]; then

@@ -24,7 +24,7 @@ pub struct Config {
     pub tls_cert: PathBuf,
     pub tls_key: PathBuf,
     /// `RIGWEB_HUB_CA_FILE` — the CA served by `GET /ca` (the kiosk trust
-    /// anchor; deployed next to the leaf by hub/deploy.sh).
+    /// anchor; deployed next to the leaf by vps-hub/deploy.sh).
     pub ca_file: PathBuf,
     /// `RIGWEB_HUB_MAX_BODY_KB` — the kiosk request body cap (default 1024).
     pub max_body_bytes: usize,

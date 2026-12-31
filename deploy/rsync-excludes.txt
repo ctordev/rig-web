@@ -27,16 +27,16 @@ __pycache__
 deploy/deploy.conf
 # rig-web hub subproject: its sources, machine config (the VPS tokens!) and
 # CA material never travel to the rig — the hub deploys to the VPS itself
-# (hub/deploy.sh), the rig deployment must not carry any of it.
-/hub/
+# (vps-hub/deploy.sh), the rig deployment must not carry any of it.
+/vps-hub/
 # Android build tree (both kiosk apps + the shared common library):
 # never deploy it to the rig — the APKs are installed on the kiosk
-# devices, not on the rig (same policy as /hub/ and /llm-hub/).
+# devices, not on the rig (same policy as /vps-hub/ and /llm-hub/).
 /android/
 # llm-hub subproject: the local LLM hub runs on the workstation, not on the
 # rig — none of it ever travels with the rig deployment.
 /llm-hub/
 # Shared web foundation (design tokens, recipes, theme/heat/vars helpers):
 # build-time only — the rig gets the built web/dist, never the sources
-# (same policy as /hub/ and /llm-hub/).
+# (same policy as /vps-hub/ and /llm-hub/).
 /web-common/

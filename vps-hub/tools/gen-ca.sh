@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # gen-ca.sh — the hub CA + leaf certificate generator (plan 2026-12-27 §5.5).
 #
-# Runs on the WORKSTATION during the first deploy (hub/deploy.sh calls it);
+# Runs on the WORKSTATION during the first deploy (vps-hub/deploy.sh calls it);
 # the certificate material travels to the VPS together with the binary —
 # nothing is installed on the VPS itself. Mirror of the rig's TLS runbook
 # (deploy/deploy.sh, _setup_tls): own CA (10 years) + a leaf on the VPS
 # address, TLS 1.2+.
 #
-# Storage: hub/certs/ (mode 0700; the CA key goes there too — the CA file
+# Storage: vps-hub/certs/ (mode 0700; the CA key goes there too — the CA file
 # itself is the public part). IDEMPOTENT: existing files are NEVER
 # regenerated — only an explicit --force-ca does that. The CA fingerprint
 # (sha256) is printed on EVERY run (first creation — from the new file,
@@ -17,7 +17,7 @@
 # Usage:
 #   gen-ca.sh [--certs-dir DIR] [--host HOST] [--san-host HOST] [--force-ca]
 #
-#   --certs-dir DIR   where the material lives (default: <repo>/hub/certs)
+#   --certs-dir DIR   where the material lives (default: <repo>/vps-hub/certs)
 #   --host HOST       the VPS address for the leaf SAN (default: the
 #                     RIGWEB_HUB_HOST environment variable)
 #   --san-host HOST   an optional extra SAN hostname (DNS or IP)
@@ -33,18 +33,18 @@ FORCE=0
 
 usage() {
   # The help text is explicit (a heredoc, the pattern of deploy/deploy.sh and
-  # hub/deploy.sh): extracting it from the header by line numbers broke on
+  # vps-hub/deploy.sh): extracting it from the header by line numbers broke on
   # every header shift; keep this text in sync with the header by hand.
   cat <<'EOF'
 gen-ca.sh — the hub CA + leaf certificate generator (plan 2026-12-27 §5.5).
 
-Runs on the WORKSTATION during the first deploy (hub/deploy.sh calls it);
+Runs on the WORKSTATION during the first deploy (vps-hub/deploy.sh calls it);
 the certificate material travels to the VPS together with the binary —
 nothing is installed on the VPS itself. Mirror of the rig's TLS runbook
 (deploy/deploy.sh, _setup_tls): own CA (10 years) + a leaf on the VPS
 address, TLS 1.2+.
 
-Storage: hub/certs/ (mode 0700; the CA key goes there too — the CA file
+Storage: vps-hub/certs/ (mode 0700; the CA key goes there too — the CA file
 itself is the public part). IDEMPOTENT: existing files are NEVER
 regenerated — only an explicit --force-ca does that. The CA fingerprint
 (sha256) is printed on EVERY run (first creation — from the new file,
@@ -54,7 +54,7 @@ kiosk, like with the rig CA.
 Usage:
   gen-ca.sh [--certs-dir DIR] [--host HOST] [--san-host HOST] [--force-ca]
 
-  --certs-dir DIR   where the material lives (default: <repo>/hub/certs)
+  --certs-dir DIR   where the material lives (default: <repo>/vps-hub/certs)
   --host HOST       the VPS address for the leaf SAN (default: the
                     RIGWEB_HUB_HOST environment variable)
   --san-host HOST   an optional extra SAN hostname (DNS or IP)

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # deploy.sh — build and deploy the rig-web hub to the VPS (plan §5.6).
-# Machine-specific settings live in hub/deploy.conf (template:
+# Machine-specific settings live in vps-hub/deploy.conf (template:
 # deploy.conf.example). Mirror of deploy/deploy.sh: DATA-parsed conf,
 # --check without reading the conf file, tools checked before the heavy
 # steps, the unit installed with sudo -n, the health-check at the end.
 #
 # The hub is a SEPARATE subproject: it is never deployed to the rig. The
-# hub/ sources never travel to the VPS either — only the staged binary,
+# vps-hub/ sources never travel to the VPS either — only the staged binary,
 # the certificates, the rendered unit and the rendered env file.
 #
 # SC2016: single quotes are intentional — only the remote bash expands $1/$2.
@@ -35,7 +35,7 @@ Usage: deploy.sh [--check|--dry-run] [--force-ca]
 
   --check, --dry-run  validate the configuration and print the plan; no
                       build, no rsync, no mutations on the VPS. The machine
-                      file hub/deploy.conf is NOT read in this mode.
+                      file vps-hub/deploy.conf is NOT read in this mode.
   --force-ca          regenerate the CA and the leaf certificate (default:
                       existing files are never regenerated).
   -h, --help          this help.
@@ -188,7 +188,7 @@ _sed_escape() { printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g'; }
 
 _validate_config() {
   if [ -z "$RIGWEB_HUB_HOST" ]; then
-    _fail "RIGWEB_HUB_HOST is not set — put it in hub/deploy.conf (cp deploy.conf.example deploy.conf) or export it"
+    _fail "RIGWEB_HUB_HOST is not set — put it in vps-hub/deploy.conf (cp deploy.conf.example deploy.conf) or export it"
   fi
   case "$RIGWEB_HUB_HOST" in
     *[!A-Za-z0-9._@:-]*)
@@ -225,12 +225,12 @@ _validate_config() {
 _validate_config
 
 if [ "$MODE" = check ]; then
-  _step "configuration check (hub/deploy.conf NOT read in this mode)"
+  _step "configuration check (vps-hub/deploy.conf NOT read in this mode)"
   echo "   host: $RIGWEB_HUB_HOST, port: $RIGWEB_HUB_PORT, deploy dir: $RIGWEB_HUB_DEPLOY_DIR"
   echo "   service user: ${RIGWEB_HUB_USER:-<rigweb-hub>}, env file: $RIGWEB_HUB_ENV_FILE"
   echo "   certificate material: $CERTS_DIR"
   if [ -z "$RIGWEB_HUB_TUNNEL_TOKEN" ] || [ -z "$RIGWEB_HUB_KIOSK_TOKEN" ]; then
-    echo "WARN: one or both tokens are empty — the deploy generates them (openssl rand -hex 32) and writes them back into hub/deploy.conf" >&2
+    echo "WARN: one or both tokens are empty — the deploy generates them (openssl rand -hex 32) and writes them back into vps-hub/deploy.conf" >&2
   fi
   if [ -z "$RIGWEB_HUB_DEPLOY_USER" ]; then
     echo "NOTE: RIGWEB_HUB_DEPLOY_USER is empty — taken from user@host or determined once via ssh whoami at deploy time"
@@ -287,7 +287,7 @@ if [ -z "$TOOLCHAIN" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# tokens: empty ones are generated and written back into hub/deploy.conf
+# tokens: empty ones are generated and written back into vps-hub/deploy.conf
 # (the file is local and git-ignored; nothing secret reaches the logs)
 # ---------------------------------------------------------------------------
 
@@ -394,7 +394,7 @@ _step "VPS contact"
 # with the default user, the previous behaviour
 if [ -z "$RIGWEB_HUB_DEPLOY_USER" ]; then
   RIGWEB_HUB_DEPLOY_USER=$(_ssh_bash 'whoami') ||
-    _fail "ssh to $RIGWEB_HUB_HOST failed and RIGWEB_HUB_DEPLOY_USER is empty — set it in hub/deploy.conf"
+    _fail "ssh to $RIGWEB_HUB_HOST failed and RIGWEB_HUB_DEPLOY_USER is empty — set it in vps-hub/deploy.conf"
 fi
 echo "OK: deploy user $RIGWEB_HUB_DEPLOY_USER, target $RIGWEB_HUB_DEPLOY_DIR"
 
@@ -485,7 +485,7 @@ _run_cargo build --release
 
 # ---------------------------------------------------------------------------
 # staging + transfer: ONLY the binary, the certificates, the rendered unit
-# and the rendered env file — the hub/ sources never leave the workstation
+# and the rendered env file — the vps-hub/ sources never leave the workstation
 # ---------------------------------------------------------------------------
 
 _step "staging the transfer"
@@ -496,7 +496,7 @@ mkdir -p "$STAGING/certs"
 if [ "$TOOLCHAIN" = docker ]; then
   # the build output lives in the target NAMED VOLUME — extract the binary
   # into the staging directory (a named volume never syncs back to its host
-  # anchor, so there is nothing to copy from hub/target/)
+  # anchor, so there is nothing to copy from vps-hub/target/)
   docker run --rm --user "$(id -u):$(id -g)" \
     -v "$CARGO_TARGET_VOLUME:/target" -v "$STAGING:/out" rust:1 \
     install -m 0755 /target/release/rig-web-hub /out/rig-web-hub ||
