@@ -7,14 +7,18 @@
 // 2026-12-31, AUTH-CLIENT addendum): a dead web session must be visible
 // from every page, not only by stumbling into the settings. The state
 // machine and the remembered-login flag live in api/sessionState.ts; the
-// probe hook below is the wiring.
+// probe hook below is the wiring. The hook is exported and takes a probe
+// flag: the settings page owns ONE instance of the machine and passes its
+// verdict down as a prop instead of probing twice (SETTINGS-PUBLIC batch).
 //
 // Two more public-header additions (owner directive 2026-12-31): the
 // content-width presets left the admin-gated settings for the WidthControl
 // popover below («в настройках есть опции которые могут быть видны всем.
 // все что касается интерфейса веб»), and the quiet build-version badge
 // (VERSION-CORE batch) rides the version/commit fields of the public
-// GET /api/status.
+// GET /api/status. A third (SETTINGS-PUBLIC): the quiet «Войти» text link
+// for visitors without a remembered session — the settings page hides its
+// admin sections behind the login instead of walling the visitor off.
 
 import { useEffect, useRef, useState } from "react";
 import { getSettings, getStatus, logout } from "../api/client";
@@ -24,6 +28,7 @@ import {
   isLoginRemembered,
   probeVerdict,
   sessionStateOf,
+  topbarLoginLinkVisible,
   type SessionState,
 } from "../api/sessionState";
 import { versionBadgeText } from "../format";
@@ -50,11 +55,16 @@ const PROBE_INTERVAL_MS = 60_000;
  *  the credential-less admin GET must answer 401 WITHOUT feeding the auth
  *  throttle — that is the parallel AUTH-SERVER change; both halves ship in
  *  the same deploy. A network failure or 5xx is NOT an auth verdict: the
- *  state keeps its last known value. */
-function useSessionState(): SessionState {
+ *  state keeps its last known value.
+ *
+ *  The `enabled` flag lets an owner page (settings, SETTINGS-PUBLIC batch)
+ *  run the machine itself and pass the verdict down: with enabled=false
+ *  the hook keeps the initial flag-derived state and fires nothing. */
+export function useSessionState(enabled = true): SessionState {
   const [state, setState] = useState<SessionState>(() => initialSessionState(isLoginRemembered()));
 
   useEffect(() => {
+    if (!enabled) return;
     let disposed = false;
 
     const probe = () => {
@@ -85,7 +95,7 @@ function useSessionState(): SessionState {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, []);
+  }, [enabled]);
 
   return state;
 }
@@ -185,10 +195,23 @@ function WidthControl() {
   );
 }
 
-export function TopBar({ page, withLogout = true }: { page?: string; withLogout?: boolean }) {
+export function TopBar({
+  page,
+  withLogout = true,
+  sessionState,
+}: {
+  page?: string;
+  withLogout?: boolean;
+  /** the owner page passes its own session-state verdict (settings,
+   *  SETTINGS-PUBLIC batch): the bar renders the same state instead of
+   *  probing a second machine; unset everywhere else */
+  sessionState?: SessionState;
+}) {
   const theme = useTheme();
   const [busy, setBusy] = useState(false);
-  const session = useSessionState();
+  // the bar probes its own machine only when no owner page supplies one
+  const ownSession = useSessionState(sessionState === undefined);
+  const session = sessionState ?? ownSession;
   const version = useBuildVersion();
 
   // the label names the theme the click switches to (the vanilla relabel)
@@ -242,6 +265,22 @@ export function TopBar({ page, withLogout = true }: { page?: string; withLogout?
           </span>
         )}
         <WidthControl />
+        {topbarLoginLinkVisible(session) && !onLoginPage && (
+          // the quiet «Войти» link for visitors without a remembered
+          // session (SETTINGS-PUBLIC, owner directive 2026-12-31: «все что
+          // скрыто без токена должно просто скрываться» — the settings page
+          // hides its admin sections instead of walling the visitor off,
+          // and the header offers the way in). Muted tokens only; hidden
+          // when alive («Выход» already there) and when dead (the amber
+          // pill below carries the login action).
+          <a
+            className="muted"
+            {...linkProps("/login")}
+            style={{ fontSize: "13px", textDecoration: "none", whiteSpace: "nowrap" }}
+          >
+            Войти
+          </a>
+        )}
         {session === "dead" && !onLoginPage && (
           // the dead-session pill (state c): the browser remembers a login
           // the server rejects — the amber link parks the visitor on the

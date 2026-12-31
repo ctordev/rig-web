@@ -94,15 +94,19 @@ test("the revoke button carries the label and the kill-switch hint", () => {
 test("the revoke flow clears the remembered-login flag only on success", () => {
   const src = readFileSync(new URL("../src/views/SettingsView.tsx", import.meta.url), "utf8");
   // the flag key is NEVER forked: the wiring imports forgetLogin from
-  // the session-state module, which owns the key string
-  assert.match(src, /import \{ forgetLogin \} from "\.\.\/api\/sessionState";/);
+  // the session-state module, which owns the key string (the import list
+  // grew with the SETTINGS-PUBLIC rendering contract — the pin stays on
+  // the source of the flag helper, not on the exact list shape)
+  assert.match(src, /import \{[^}]*\bforgetLogin\b[^}]*\} from "\.\.\/api\/sessionState";/);
   assert.doesNotMatch(src, /hub-web-logged-in/);
   // the flow: confirm -> revoke -> success clears the flag, toasts and
   // reloads the listing; the failure path is the human error toast
   const block = src.match(/function revokeOthers\(\)[\s\S]*?\n  \}/);
   assert.ok(block, "the revokeOthers block not found");
   assert.match(block[0], /window\.confirm/);
-  assert.match(block[0], /revokeOtherSessions\(\)/);
+  // the revoke call carries the page-wide gate opts (SETTINGS-PUBLIC): a
+  // lost session toasts through toastErr instead of redirecting
+  assert.match(block[0], /revokeOtherSessions\(NO_GATE\)/);
   assert.match(block[0], /\.then\(\(\) => \{[\s\S]*?forgetLogin\(\);[\s\S]*?reload\(\);/);
   assert.match(block[0], /\.catch\(toastErr\)/);
   // exactly one flag clear, inside the success path: the failure path

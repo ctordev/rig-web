@@ -198,13 +198,17 @@ test("the toast layer humanizes the known envelope codes", () => {
 
 test("the settings view carries no polling loop (the first 401 cannot storm)", () => {
   // item 3 of the directive: no interval exists to clear — every section
-  // loads once on mount, so a lost cookie produces one 401 per in-flight
-  // read and the central gate redirects exactly once (the App handler
-  // stays put on /login)
+  // loads once on mount. The SETTINGS-PUBLIC batch replaced the gate
+  // contract below: the page never redirects on its own — the session-state
+  // machine decides what renders, and every request opts out of the central
+  // gate (a 401 read fails silently, a 401 save toasts through toastErr)
   const settings = readFileSync(new URL("../src/views/SettingsView.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(settings, /setInterval/, "an admin view must not grow a polling loop");
-  // the admin surface keeps the gate: no skipAuthGate here
-  assert.doesNotMatch(settings, /skipAuthGate/);
+  // the shared opts constant carries the flag (SETTINGS-PUBLIC): every
+  // admin request of the page passes it, so the page itself never parks
+  // the app on /login (the settings-public test pins every call site)
+  assert.match(settings, /skipAuthGate:\s*true/);
+  assert.doesNotMatch(settings, /\breplace\(/, "the page must not navigate on its own");
 });
 
 test("the central gate stays installed and parks once on /login", () => {

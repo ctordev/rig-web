@@ -2,11 +2,15 @@
 // (owner follow-up directive 2026-12-31, AUTH-CLIENT addendum): a dead web
 // session must be discoverable from EVERY page, not only by stumbling into
 // the settings. The pure half lives here (no React) so the node tests pin
-// the contract; TopBar.tsx carries the probe hook and the pill.
+// the contract; TopBar.tsx carries the probe hook and the pill, and
+// SettingsView.tsx carries the hidden-states rendering contract below.
 //
 // The three states:
-//   anonymous — no remembered login in this browser: nothing rendered (the
-//               dashboard is public — do not nag);
+//   anonymous — no remembered login in this browser: the public pages stay
+//               quiet (the dashboard is public — do not nag), but the
+//               settings page renders its «Конфигурация скрыта» card and
+//               the TopBar carries the quiet «Войти» link (SETTINGS-PUBLIC
+//               batch below);
 //   alive     — the browser remembers a login and the server still accepts
 //               the session: nothing rendered;
 //   dead      — the browser remembers a login but the server rejects it
@@ -103,4 +107,50 @@ export function forgetLogin(): void {
   } catch {
     /* nothing to clear */
   }
+}
+
+// --- the settings page rendering contract -----------------------------------
+// (SETTINGS-PUBLIC batch, owner directive 2026-12-31, verbatim fragment:
+// «все что скрыто без токена должно просто скрываться»): the settings page
+// must NOT wall off anonymous visitors with a login prompt — everything
+// that needs a token simply HIDES, and the interface itself stays
+// configurable without any token (the theme toggle and the width presets
+// ride the public TopBar on every page). The pure decisions live here so
+// the node tests pin the contract; SettingsView.tsx and TopBar.tsx carry
+// the wiring.
+
+/** the «Конфигурация скрыта» card title: ONE card for both hidden states
+ *  (anonymous and dead share the title and the hint) */
+export const HIDDEN_CONFIG_TITLE = "Конфигурация скрыта";
+
+/** the card hint: the admin sections need a login, while the interface
+ *  controls stay in the public header on every page */
+export const HIDDEN_CONFIG_HINT =
+  "Разделы конфигурации видны только после входа; настройки интерфейса — в шапке на всех страницах";
+
+/** whether the admin sections of the settings page render: ONLY an alive
+ *  session. Anonymous and dead visitors get the «Конфигурация скрыта» card
+ *  instead — the sections never mount, so their admin reads never fire (no
+ *  skeletons, no error toasts, no redirect from this page). */
+export function adminSectionsVisible(state: SessionState): boolean {
+  return state === "alive";
+}
+
+/** the login action of the hidden-config card: anonymous → «Войти»; dead →
+ *  the TopBar pill wording «Сессия истекла — войти» (the card reuses the
+ *  sentence the amber pill already carries); alive → null (no card renders
+ *  for an alive session). */
+export function hiddenConfigLoginLabel(state: SessionState): string | null {
+  if (state === "anonymous") return "Войти";
+  if (state === "dead") return "Сессия истекла — войти";
+  return null;
+}
+
+/** whether the quiet «Войти» text link of the TopBar shows: only for
+ *  visitors WITHOUT a remembered session. An alive session already carries
+ *  «Выход»; a dead one already carries the login action in the amber pill —
+ *  a second link would be noise. (The /login page itself stays quiet: the
+ *  bar hides the link there through its onLoginPage guard.) */
+export function topbarLoginLinkVisible(state: SessionState): boolean {
+  return state === "anonymous";
 }

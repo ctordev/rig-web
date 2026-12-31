@@ -15,16 +15,21 @@
 // everyone — «все что касается интерфейса веб»): the control lives in the
 // public header (components/TopBar.tsx) and reuses widthPrefs.ts as-is.
 //
-// Session-loss handling (AUTH-CLIENT verification, owner directive
-// 2026-12-31): this view carries NO polling loops — every section loads
-// its admin reads once on mount (the refresh buttons are user-driven), so
-// there is no interval to clear and no retry storm after a lost cookie:
-// each in-flight read answers 401 once, the central gate parks the app on
-// /login?session=expired exactly once (the App handler stays put on
-// /login), and the sections unmount with the view. Keep it that way: a
-// polling section must stop on the first 401 instead of retrying into the
-// gate, and an admin view never opts out of the gate (it IS the answer
-// here).
+// Session handling (SETTINGS-PUBLIC batch, owner directive 2026-12-31,
+// verbatim fragment «все что скрыто без токена должно просто скрываться»):
+// this page never walls a visitor off with a login redirect. It owns ONE
+// instance of the session-state machine (the useSessionState hook exported
+// from TopBar, passed back down as a prop): an ALIVE session renders the
+// admin sections; ANONYMOUS and DEAD render the «Конфигурация скрыта» card
+// instead — the sections never mount, so their admin reads never fire (no
+// skeletons, no error toasts, no redirect). Every request the page does
+// send opts out of the central gate (NO_GATE below): a read that lost its
+// session fails silently, and a save answering 401 reports through the
+// existing humanError toast path — the server answer stays the only gate.
+// Keep it that way: the page never calls the router redirect on its own,
+// and a polling section must stop on the first 401 instead of retrying.
+// (This view carries NO polling loops — every section loads its admin
+// reads once on mount; the refresh buttons are user-driven.)
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
@@ -56,12 +61,20 @@ import {
   putRouting,
   putSettings,
   putToolPolicy,
+  type RequestOptions,
   revokeOtherSessions,
   testGateway,
   updateAlias,
   updateGateway,
 } from "../api/client";
-import { forgetLogin } from "../api/sessionState";
+import {
+  adminSectionsVisible,
+  forgetLogin,
+  HIDDEN_CONFIG_HINT,
+  HIDDEN_CONFIG_TITLE,
+  hiddenConfigLoginLabel,
+  type SessionState,
+} from "../api/sessionState";
 import type {
   AliasConfig,
   GatewayConfig,
@@ -100,8 +113,17 @@ import { ChainBuilder } from "../components/ChainBuilder";
 import { Hint } from "../components/Hint";
 import { Modal } from "../components/Modal";
 import { QrImage } from "../components/QrImage";
-import { TopBar } from "../components/TopBar";
+import { TopBar, useSessionState } from "../components/TopBar";
 import { toast, toastErr } from "../components/Toasts";
+import { linkProps } from "../router";
+
+/** the shared request opts of this page (SETTINGS-PUBLIC): EVERY read and
+ *  mutation opts out of the central auth gate, so no request from this page
+ *  can trigger the /login redirect on its own. An anonymous or dead visitor
+ *  gets the «Конфигурация скрыта» card instead of the sections (their reads
+ *  never fire), and a save that lost its session in between reports through
+ *  the existing humanError toast path — the server answer stays the gate. */
+const NO_GATE: RequestOptions = { skipAuthGate: true };
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -141,24 +163,53 @@ function FieldLabel({
 }
 
 export function SettingsView() {
+  // the page owns ONE instance of the session-state machine (the hook
+  // lives in TopBar and comes back down as a prop): the same verdict
+  // drives the bar and what renders below the heading
+  const session = useSessionState();
   return (
     <>
-      <TopBar page="/settings" />
+      <TopBar page="/settings" sessionState={session} />
       <main className="main">
         <h1>Настройки</h1>
-        <GatewaysSection />
-        <AliasesSection />
-        <HealthSection />
-        <PricesSection />
-        <HiddenModelsSection />
-        <SessionsSection />
-        <RoutingSection />
-        <PolicySection />
-        <ToolPolicySection />
-        <RemoteSection />
-        <LanQrSection />
+        {adminSectionsVisible(session) ? (
+          <>
+            <GatewaysSection />
+            <AliasesSection />
+            <HealthSection />
+            <PricesSection />
+            <HiddenModelsSection />
+            <SessionsSection />
+            <RoutingSection />
+            <PolicySection />
+            <ToolPolicySection />
+            <RemoteSection />
+            <LanQrSection />
+          </>
+        ) : (
+          <HiddenConfigCard state={session} />
+        )}
       </main>
     </>
+  );
+}
+
+/** the «Конфигурация скрыта» card (SETTINGS-PUBLIC batch, owner directive
+ *  2026-12-31: «все что скрыто без токена должно просто скрываться»): the
+ *  anonymous and dead visitors get ONE inline card instead of the admin
+ *  sections — nothing hides behind a login wall, and the interface stays
+ *  configurable without any token (the theme toggle and the width presets
+ *  ride the public TopBar on every page). The login action reuses the
+ *  TopBar pill wording for a dead session («Сессия истекла — войти»). */
+function HiddenConfigCard({ state }: { state: SessionState }) {
+  return (
+    <Section title={HIDDEN_CONFIG_TITLE} hint={HIDDEN_CONFIG_HINT}>
+      <div className="form-actions">
+        <a className="btn btn-primary" {...linkProps("/login")}>
+          {hiddenConfigLoginLabel(state) ?? "Войти"}
+        </a>
+      </div>
+    </Section>
   );
 }
 
@@ -197,7 +248,7 @@ function GatewaysSection() {
   const [modalError, setModalError] = useState<string | null>(null);
 
   const reload = useCallback(() => {
-    getGateways()
+    getGateways(NO_GATE)
       .then((l) => {
         setList(l ?? []);
         setLoaded(true);
@@ -269,8 +320,8 @@ function GatewaysSection() {
     ev.preventDefault();
     const body = buildGatewayBody(form, editing);
     const promise = editing
-      ? updateGateway(editing, body as unknown as Omit<GatewayConfig, "id">)
-      : createGateway(body as unknown as GatewayConfig);
+      ? updateGateway(editing, body as unknown as Omit<GatewayConfig, "id">, NO_GATE)
+      : createGateway(body as unknown as GatewayConfig, NO_GATE);
     promise
       .then(() => {
         toast(editing ? "Шлюз обновлён" : "Шлюз создан", "ok");
@@ -281,7 +332,7 @@ function GatewaysSection() {
   }
 
   function test(id: string) {
-    testGateway(id)
+    testGateway(id, NO_GATE)
       .then((r) => {
         if (r && r.ok) toast(gatewayTestText(id, r), "ok");
         else toast(gatewayTestText(id, r), "err");
@@ -291,7 +342,7 @@ function GatewaysSection() {
 
   function remove(g: GatewayConfig) {
     if (!window.confirm("Удалить шлюз «" + g.id + "»?")) return;
-    deleteGateway(g.id)
+    deleteGateway(g.id, NO_GATE)
       .then(() => {
         toast("Шлюз удалён", "ok");
         if (editing === g.id) {
@@ -551,7 +602,7 @@ function AliasesSection() {
   const inventory = useMemo(() => buildChainGroups(gatewayList, models), [gatewayList, models]);
 
   const reload = useCallback(() => {
-    getAliases()
+    getAliases(NO_GATE)
       .then((l) => {
         setList(l ?? []);
         setLoaded(true);
@@ -561,11 +612,11 @@ function AliasesSection() {
       });
     // the primary-gateway select of the form and the chain builder's
     // enabled-gateway filter: the gateway list (vanilla)
-    getGateways()
+    getGateways(NO_GATE)
       .then((gws) => setGatewayList(gws ?? []))
       .catch(() => {});
     // the chain builder's inventory: the model rows of the live status
-    getStatus()
+    getStatus(NO_GATE)
       .then((st) => setModels(st?.models ?? []))
       .catch(() => {});
   }, []);
@@ -604,7 +655,7 @@ function AliasesSection() {
       return;
     }
     setModalError(null);
-    const promise = editing ? updateAlias(editing, body) : createAlias(body);
+    const promise = editing ? updateAlias(editing, body, NO_GATE) : createAlias(body, NO_GATE);
     promise
       .then(() => {
         toast(editing ? "Псевдоним обновлён" : "Псевдоним создан", "ok");
@@ -616,7 +667,7 @@ function AliasesSection() {
 
   function remove(a: AliasConfig) {
     if (!window.confirm("Удалить псевдоним «" + a.id + "»?")) return;
-    deleteAlias(a.id)
+    deleteAlias(a.id, NO_GATE)
       .then(() => {
         toast("Псевдоним удалён", "ok");
         if (editing === a.id) closeModal();
@@ -788,6 +839,7 @@ const SETTINGS_FIELDS: Array<[key: string, path: string]> = [
   ["lm-max-body", "limits.max_body_bytes"],
   ["lm-read-header", "limits.read_header_timeout_s"],
   ["lm-idle", "limits.idle_timeout_s"],
+  ["lm-stream-idle", "limits.stream_idle_timeout_s"],
   ["lm-stream-duration", "limits.stream_max_duration_s"],
   ["lm-stream-bytes", "limits.stream_max_bytes"],
   ["lm-sse-max", "limits.sse_clients_max"],
@@ -804,24 +856,70 @@ function getPath(obj: unknown, path: string): unknown {
   return cur;
 }
 
+/** the settings form contract, exported for the settings-form tests
+ *  (web/tests/settings-form.test.mjs): the form state mirrors GET
+ *  /api/settings field by field, and the save body carries EVERY field
+ *  back — the server replaces the whole limits block, so a field missing
+ *  from the PUT body resets to zero. That is the T-N gap (report-idle.md):
+ *  a save used to drop limits.stream_idle_timeout_s and silently disable
+ *  the stream idle cut. */
+export function settingsFormFrom(s: SettingsResponse): SettingsForm {
+  const next: SettingsForm = {};
+  for (const [key, path] of SETTINGS_FIELDS) {
+    const v = getPath(s, path);
+    next[key] =
+      v === undefined || v === null
+        ? ""
+        : Array.isArray(v)
+          ? v.join(", ")
+          : String(v);
+  }
+  return next;
+}
+
+/** serialize the settings form into the PUT /api/settings body; an empty
+ *  input becomes 0 — for stream_idle_timeout_s 0 is the documented
+ *  "disabled" value, matching the field hint. */
+export function settingsPutBody(form: SettingsForm, probesEnabled: boolean) {
+  return {
+    health: {
+      probes_enabled: probesEnabled,
+      probe_interval_s: numOrNull(form["st-probe-interval"]) || 0,
+      probe_max_tokens: numOrNull(form["st-probe-max-tokens"]) || 0,
+      probe_daily_token_cap: numOrNull(form["st-probe-daily-cap"]) || 0,
+      fail_threshold: numOrNull(form["st-fail-threshold"]) || 0,
+      recover_threshold: numOrNull(form["st-recover-threshold"]) || 0,
+      retry_statuses: csvToList(form["st-retry-statuses"])
+        .map(Number)
+        .filter((n) => Number.isFinite(n)),
+      models_refresh_s: numOrNull(form["st-models-refresh"]) || 0,
+      degraded_error_rate_pct: numOrNull(form["st-degraded-rate"]) || 0,
+      degraded_window_s: numOrNull(form["st-degraded-window"]) || 0,
+    },
+    limits: {
+      max_body_bytes: numOrNull(form["lm-max-body"]) || 0,
+      read_header_timeout_s: numOrNull(form["lm-read-header"]) || 0,
+      idle_timeout_s: numOrNull(form["lm-idle"]) || 0,
+      stream_idle_timeout_s: numOrNull(form["lm-stream-idle"]) || 0,
+      stream_max_duration_s: numOrNull(form["lm-stream-duration"]) || 0,
+      stream_max_bytes: numOrNull(form["lm-stream-bytes"]) || 0,
+      sse_clients_max: numOrNull(form["lm-sse-max"]) || 0,
+      auth_throttle: {
+        attempts_per_minute: numOrNull(form["lm-throttle-attempts"]) || 0,
+        retry_after_s: numOrNull(form["lm-throttle-retry"]) || 0,
+      },
+    },
+  };
+}
+
 function HealthSection() {
   const [form, setForm] = useState<SettingsForm>({});
   const [probesEnabled, setProbesEnabled] = useState(false);
 
   useEffect(() => {
-    getSettings()
+    getSettings(NO_GATE)
       .then((s: SettingsResponse) => {
-        const next: SettingsForm = {};
-        for (const [key, path] of SETTINGS_FIELDS) {
-          const v = getPath(s, path);
-          next[key] =
-            v === undefined || v === null
-              ? ""
-              : Array.isArray(v)
-                ? v.join(", ")
-                : String(v);
-        }
-        setForm(next);
+        setForm(settingsFormFrom(s));
         setProbesEnabled(!!s.health?.probes_enabled);
       })
       .catch((err) => {
@@ -831,35 +929,7 @@ function HealthSection() {
 
   function onSubmit(ev: FormEvent) {
     ev.preventDefault();
-    const body = {
-      health: {
-        probes_enabled: probesEnabled,
-        probe_interval_s: numOrNull(form["st-probe-interval"]) || 0,
-        probe_max_tokens: numOrNull(form["st-probe-max-tokens"]) || 0,
-        probe_daily_token_cap: numOrNull(form["st-probe-daily-cap"]) || 0,
-        fail_threshold: numOrNull(form["st-fail-threshold"]) || 0,
-        recover_threshold: numOrNull(form["st-recover-threshold"]) || 0,
-        retry_statuses: csvToList(form["st-retry-statuses"])
-          .map(Number)
-          .filter((n) => Number.isFinite(n)),
-        models_refresh_s: numOrNull(form["st-models-refresh"]) || 0,
-        degraded_error_rate_pct: numOrNull(form["st-degraded-rate"]) || 0,
-        degraded_window_s: numOrNull(form["st-degraded-window"]) || 0,
-      },
-      limits: {
-        max_body_bytes: numOrNull(form["lm-max-body"]) || 0,
-        read_header_timeout_s: numOrNull(form["lm-read-header"]) || 0,
-        idle_timeout_s: numOrNull(form["lm-idle"]) || 0,
-        stream_max_duration_s: numOrNull(form["lm-stream-duration"]) || 0,
-        stream_max_bytes: numOrNull(form["lm-stream-bytes"]) || 0,
-        sse_clients_max: numOrNull(form["lm-sse-max"]) || 0,
-        auth_throttle: {
-          attempts_per_minute: numOrNull(form["lm-throttle-attempts"]) || 0,
-          retry_after_s: numOrNull(form["lm-throttle-retry"]) || 0,
-        },
-      },
-    };
-    putSettings(body)
+    putSettings(settingsPutBody(form, probesEnabled), NO_GATE)
       .then(() => {
         toast("Настройки сохранены", "ok");
       })
@@ -939,6 +1009,12 @@ function HealthSection() {
         <FieldLabel text="Таймаут простоя, с" hint="Сколько секунд соединение может простаивать без данных, прежде чем хаб его закрывает.">
           {field("lm-idle", { type: "number", min: "1", step: "0.1" })}
         </FieldLabel>
+        <FieldLabel
+          text="Таймаут бездействия потока, с"
+          hint="Обрывает стрим при тишении апстрима; 0 — отключено; таймер сбрасывается каждым чанком."
+        >
+          {field("lm-stream-idle", { type: "number", min: "0", step: "0.1" })}
+        </FieldLabel>
         <FieldLabel text="Макс. длительность потока, с" hint="Максимальная длительность SSE-стрима в секундах; после — поток закрывается.">
           {field("lm-stream-duration", { type: "number", min: "1" })}
         </FieldLabel>
@@ -983,7 +1059,7 @@ function PricesSection() {
   const [loaded, setLoaded] = useState(false);
 
   const reload = useCallback(() => {
-    getPrices()
+    getPrices(NO_GATE)
       .then((map: PricesMap) => {
         // the stored keys split into (gateway, model): a qualified
         // «шлюз/модель» key fills the gateway selector, a bare key stays
@@ -1005,7 +1081,7 @@ function PricesSection() {
         if (!isUnauthorizedError(err)) toastErr(err);
       });
     // the gateway selector options: the configured gateways
-    getGateways()
+    getGateways(NO_GATE)
       .then((gws) => setGwIds((gws ?? []).map((g) => g.id).filter((id) => id)))
       .catch(() => {});
   }, []);
@@ -1039,7 +1115,7 @@ function PricesSection() {
         cache_per_m: Number(r.cachePerM) || 0,
       };
     }
-    putPrices(map)
+    putPrices(map, NO_GATE)
       .then(() => {
         toast("Цены сохранены", "ok");
         reload();
@@ -1170,7 +1246,7 @@ function HiddenModelsSection() {
   const [loaded, setLoaded] = useState(false);
 
   const reload = useCallback(() => {
-    getGateways()
+    getGateways(NO_GATE)
       .then((gws) => {
         const list = gws ?? [];
         setGatewayList(list);
@@ -1186,7 +1262,7 @@ function HiddenModelsSection() {
         if (!isUnauthorizedError(err)) toastErr(err);
       });
     // the current inventory: the model rows of the live status
-    getStatus()
+    getStatus(NO_GATE)
       .then((st) => setModels(st?.models ?? []))
       .catch(() => {});
   }, []);
@@ -1223,7 +1299,7 @@ function HiddenModelsSection() {
     let chain: Promise<unknown> = Promise.resolve();
     for (const g of changed) {
       const body = { ...g, hidden_models: normalizeHidden(hidden[g.id] ?? []) };
-      chain = chain.then(() => updateGateway(g.id, body));
+      chain = chain.then(() => updateGateway(g.id, body, NO_GATE));
     }
     chain
       .then(() => {
@@ -1275,7 +1351,7 @@ function SessionsSection() {
   const [loaded, setLoaded] = useState(false);
 
   const reload = useCallback(() => {
-    getSessions(600)
+    getSessions(600, NO_GATE)
       .then((l) => {
         setList(l ?? []);
         setLoaded(true);
@@ -1290,7 +1366,7 @@ function SessionsSection() {
   }, [reload]);
 
   function drop(s: SessionInfo) {
-    dropSession(s.key)
+    dropSession(s.key, NO_GATE)
       .then(() => {
         toast("Сессия сброшена", "ok");
         reload();
@@ -1306,7 +1382,7 @@ function SessionsSection() {
   // listing reloads afterwards.
   function revokeOthers() {
     if (!window.confirm("Отозвать все остальные веб-сессии?")) return;
-    revokeOtherSessions()
+    revokeOtherSessions(NO_GATE)
       .then(() => {
         // the remembered-login flag goes through the session-state
         // module — it owns the localStorage key (never fork the
@@ -1390,10 +1466,10 @@ function RoutingSection() {
   const [tokForm, setTokForm] = useState({ id: "", class: "", file: "" });
 
   const reload = useCallback(() => {
-    getAliases()
+    getAliases(NO_GATE)
       .then((list) => {
         setAliasOptions((list ?? []).map((a) => a.id));
-        return getRouting();
+        return getRouting(NO_GATE);
       })
       .then((routing: RoutingResponse) => {
         setResolvers((routing.resolvers ?? []).map((name) => ({ name, enabled: true })));
@@ -1408,7 +1484,7 @@ function RoutingSection() {
   }, []);
 
   const reloadTokens = useCallback(() => {
-    listRoutingTokens()
+    listRoutingTokens(NO_GATE)
       .then((l) => {
         setTokens(l ?? []);
         setTokensLoaded(true);
@@ -1445,7 +1521,10 @@ function RoutingSection() {
       const k = r.key.trim();
       if (k && r.val) agentRegistry[k] = r.val;
     }
-    putRouting({ resolvers: enabledResolvers, class_default_alias: classDefault, agent_registry: agentRegistry })
+    putRouting(
+      { resolvers: enabledResolvers, class_default_alias: classDefault, agent_registry: agentRegistry },
+      NO_GATE,
+    )
       .then(() => {
         toast("Маршрутизация сохранена", "ok");
       })
@@ -1458,7 +1537,7 @@ function RoutingSection() {
       id: tokForm.id.trim(),
       class: tokForm.class.trim(),
       token_file: tokForm.file.trim(),
-    })
+    }, NO_GATE)
       .then(() => {
         toast("Токен создан", "ok");
         setTokForm({ id: "", class: "", file: "" });
@@ -1469,7 +1548,7 @@ function RoutingSection() {
 
   function removeToken(t: RoutingToken) {
     if (!window.confirm("Удалить токен «" + t.id + "»?")) return;
-    deleteRoutingToken(t.id)
+    deleteRoutingToken(t.id, NO_GATE)
       .then(() => {
         toast("Токен удалён", "ok");
         reloadTokens();
@@ -1677,10 +1756,10 @@ function PolicySection() {
   const [allowRows, setAllowRows] = useState<AllowRow[]>([]);
 
   useEffect(() => {
-    getGateways()
+    getGateways(NO_GATE)
       .then((gws) => {
         setGatewayIds((gws ?? []).map((g) => g.id));
-        return getPolicy();
+        return getPolicy(NO_GATE);
       })
       .then((policy: PolicyResponse) => {
         setExternal(!!policy.external_enabled);
@@ -1722,7 +1801,7 @@ function PolicySection() {
       on_exhausted: onExhausted,
       budgets: budgetList,
       allow_classes: allowClasses,
-    })
+    }, NO_GATE)
       .then(() => {
         toast("Политика сохранена", "ok");
       })
@@ -1881,7 +1960,7 @@ function ToolPolicySection() {
   const [rulesLoaded, setRulesLoaded] = useState(false);
 
   useEffect(() => {
-    getToolPolicy()
+    getToolPolicy(NO_GATE)
       .then((tp: ToolPolicy) => {
         tp = tp ?? ({} as ToolPolicy);
         setMode(tp.mode || "off");
@@ -1914,7 +1993,7 @@ function ToolPolicySection() {
         repeat_streak: numOrNull(limits.repeatStreak) || 0,
       },
       rules: ruleList,
-    })
+    }, NO_GATE)
       .then(() => {
         toast("Правила сохранены", "ok");
       })
@@ -2065,7 +2144,7 @@ function RemoteSection() {
   const [relayMissing, setRelayMissing] = useState(false);
 
   const loadStatus = useCallback(() => {
-    getRelayStatus()
+    getRelayStatus(NO_GATE)
       .then((r: RelayStatusInfo) => setRelay(relayStatusLine(r)))
       .catch((err) => {
         setRelay(
@@ -2077,7 +2156,7 @@ function RemoteSection() {
 
   const loadQr = useCallback(() => {
     setQrError(null);
-    getQrRelay()
+    getQrRelay(NO_GATE)
       .then((p: QrRelayPayload) => {
         setRelayPayload(p);
         setRelayMissing(false);
@@ -2163,7 +2242,7 @@ function LanQrSection() {
 
   const load = useCallback(() => {
     setError(null);
-    getQrLan()
+    getQrLan(NO_GATE)
       .then((p: QrLanPayload) => setPayload(p))
       .catch((err) => setError(qrErrorText(err)));
   }, []);
