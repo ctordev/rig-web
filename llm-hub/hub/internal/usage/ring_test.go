@@ -124,6 +124,7 @@ func TestSamplerPointFields(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	j.samplerInterval = 20 * time.Millisecond
+	j.livePublish = 20 * time.Millisecond
 	j.StartSampler(ctx, src, pub)
 
 	pt := waitPoint(t, pub)
@@ -192,6 +193,7 @@ func TestSamplerErrMinAndProbeExclusion(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	j.samplerInterval = 20 * time.Millisecond
+	j.livePublish = 20 * time.Millisecond
 	j.StartSampler(ctx, src, pub)
 
 	pt := waitPoint(t, pub)
@@ -222,17 +224,45 @@ func TestStartSamplerIdempotent(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	j.samplerInterval = 30 * time.Millisecond
+	j.livePublish = 30 * time.Millisecond
 	j.StartSampler(ctx, src, pub)
 	j.StartSampler(ctx, src, pub) // second call must be a no-op
 	waitPoint(t, pub)
-	// One sampler at a 30 ms tick publishes at most ~11 points in the
-	// sampled span (a ticker never runs faster than its interval); a
-	// doubled sampler would publish roughly twice as many.
+	// One sampler with a 30 ms live publish cadence publishes at most
+	// ~11 points in the sampled span (a ticker never runs faster than
+	// its interval); a doubled sampler would publish roughly twice as
+	// many.
 	time.Sleep(300 * time.Millisecond)
 	cancel()
 	time.Sleep(50 * time.Millisecond)
 	if n := len(pub.snapshot()); n > 15 {
 		t.Errorf("published %d points in ~330 ms; sampler probably runs twice", n)
+	}
+}
+
+func TestSamplerPublishDecoupledFromRingAppend(t *testing.T) {
+	// Owner request 2026-12-31: the live publish cadence is decoupled
+	// from the ring append cadence (history retention): with a 10 ms
+	// livePublish and a 300 ms samplerInterval, the publisher receives
+	// many points while the ring stays nearly empty.
+	j, _ := newTestJournal(t, nil)
+	src := &fakeLoadSource{}
+	pub := &fakePublisher{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	j.livePublish = 10 * time.Millisecond
+	j.samplerInterval = 300 * time.Millisecond
+	j.StartSampler(ctx, src, pub)
+
+	time.Sleep(250 * time.Millisecond)
+	cancel()
+	time.Sleep(50 * time.Millisecond)
+
+	if n := len(pub.snapshot()); n < 5 {
+		t.Errorf("published %d points in ~250 ms at a 10 ms live cadence; want >= 5", n)
+	}
+	if n := len(j.Points(0)); n > 2 {
+		t.Errorf("ring holds %d points at a 300 ms append cadence over ~250 ms; want <= 2", n)
 	}
 }
 

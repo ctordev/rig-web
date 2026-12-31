@@ -13,9 +13,18 @@ const (
 	// ringCapacity is the fixed capacity of the history ring: 4500 points
 	// at one point per ~2 s ≈ 2.5 h of history (§9.2).
 	ringCapacity = 4500
-	// defaultSamplerInterval is the ring tick period (§9.2: one point
-	// every ~2 s).
+	// defaultSamplerInterval is the ring append cadence (§9.2: one
+	// point every ~2 s) — it drives history retention and stays as it
+	// is. Live publishing runs on its own faster cadence
+	// (livePublishInterval) so a faster UI does not shrink the ring.
 	defaultSamplerInterval = 2 * time.Second
+	// livePublishInterval is the live publish cadence (owner request
+	// 2026-12-31: live status updates at 500 ms). The sampler
+	// publishes a live point at this period without appending to the
+	// ring; the ring append cadence — history retention — stays at
+	// defaultSamplerInterval. Settings-based tuning is a future item;
+	// the value is visible here per the project rule.
+	livePublishInterval = 500 * time.Millisecond
 	// gatewayWindowS is the sliding window of the per-gateway series
 	// (tok_s rolling mean, ttft_ms, req_min, err_min — §9.2). 60 s keeps
 	// req_min/err_min directly readable as per-minute rates.
@@ -304,52 +313,88 @@ func (w *windowSet) reset() {
 	w.mdl = make(map[string][]mdlBucket)
 }
 
-// StartSampler appends one ring point every ~2 s from src.LoadRows() and
-// the internal per-gateway/per-model windows, and publishes it to pub
-// (§9.2, §17.4 step 8). The sampler runs until ctx is done; calling it
-// more than once is a no-op (the composition root starts it once). Ring
-// series cover source=real records only.
+// StartSampler runs two cadences over src.LoadRows() and the internal
+// per-gateway/per-model windows (§9.2, §17.4 step 8): the ring append
+// cadence adds one history point every ~2 s (history retention), while
+// the faster live cadence (500 ms, owner request 2026-12-31) publishes
+// points to pub without appending. The sampler runs until ctx is done;
+// calling it more than once is a no-op (the composition root starts it
+// once). Ring series cover source=real records only.
 func (j *Journal) StartSampler(ctx context.Context, src LoadSource, pub events.Publisher) {
 	j.samplerOnce.Do(func() {
 		go j.samplerLoop(ctx, src, pub)
 	})
 }
 
+// samplerLoop drives the two cadences of StartSampler: the ring ticker
+// (j.samplerInterval, default ~2 s) ONLY appends to the ring (history
+// retention), the live ticker (j.livePublish, default 500 ms) ONLY
+// publishes to pub without appending. The live ticker exists only when
+// pub != nil; otherwise the select ignores its (nil) channel.
 func (j *Journal) samplerLoop(ctx context.Context, src LoadSource, pub events.Publisher) {
 	interval := j.samplerInterval
 	if interval <= 0 {
 		interval = defaultSamplerInterval
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	ringTicker := time.NewTicker(interval)
+	defer ringTicker.Stop()
+
+	liveInterval := j.livePublish
+	if liveInterval <= 0 {
+		liveInterval = livePublishInterval
+	}
+	var liveC <-chan time.Time // nil when pub == nil: the select never fires
+	if pub != nil {
+		liveTicker := time.NewTicker(liveInterval)
+		defer liveTicker.Stop()
+		liveC = liveTicker.C
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			p := j.buildPoint(src, time.Now())
-			j.ring.append(p)
-			if pub != nil {
-				pub.Point(p)
-			}
+		case <-ringTicker.C:
+			j.ring.append(j.buildPoint(src, time.Now()))
+		case <-liveC:
+			pub.Point(j.buildPoint(src, time.Now()))
 		}
 	}
 }
 
+// liveRates returns the live per-model rate snapshot (Δtokens/Δt since
+// the previous consumed read, advancing the windows), or nil when no
+// registry is attached. Journals opened by Open always have one; the
+// nil guard keeps hand-built journals on the pure fallback path.
+func (j *Journal) liveRates(now time.Time) map[string]float64 {
+	if j.live == nil {
+		return nil
+	}
+	return j.live.Rates(now)
+}
+
 // buildPoint assembles one history point (§9.2): per-model values
-// (inflight, active_sessions from the router snapshot plus tok_s_agg from
-// the internal window) and per-gateway values (tok_s, ttft_ms, req_min,
-// err_min from the internal window).
+// (inflight, active_sessions from the router snapshot plus tok_s_agg)
+// and per-gateway values (tok_s, ttft_ms, req_min, err_min). The
+// tok_s_agg / gateway tok_s values prefer the LIVE registry (the
+// current aggregate throughput measured over Δtokens/Δt — owner
+// semantics 2026-12-31); the commit-driven windows (noteModelTokens /
+// gatewayValues) stay as the FALLBACK for models and gateways without
+// live entries (e.g. right after a restart, before new traffic).
 func (j *Journal) buildPoint(src LoadSource, now time.Time) events.Point {
 	nowS := now.Unix()
 	p := events.Point{TS: nowS}
 
 	tokAgg := j.win.modelTokSAgg(nowS)
+	live := j.liveRates(now)
 
-	// Per-model series: the union of the router rows and the models with
-	// recent token activity (a model whose last request just finished
-	// still shows its aggregate speed).
-	seen := make(map[string]events.ModelValues, len(tokAgg))
+	// Per-model series: the union of the router rows, the models with
+	// recent committed token activity (the fallback) and the models
+	// with live registry entries. The live loop runs last so its value
+	// wins over the fallback: it measures what the model generates NOW
+	// (sum over all parallel connections), the fallback covers models
+	// without a live entry.
+	seen := make(map[string]events.ModelValues, len(tokAgg)+len(live))
 	if src != nil {
 		for _, row := range src.LoadRows() {
 			seen[row.Model] = events.ModelValues{
@@ -367,6 +412,14 @@ func (j *Journal) buildPoint(src LoadSource, now time.Time) events.Point {
 		mv.TokSAgg = v
 		seen[id] = mv
 	}
+	for id, v := range live {
+		mv, ok := seen[id]
+		if !ok {
+			mv = events.ModelValues{ID: id}
+		}
+		mv.TokSAgg = v
+		seen[id] = mv
+	}
 	if len(seen) > 0 {
 		p.Models = make([]events.ModelValues, 0, len(seen))
 		for _, mv := range seen {
@@ -375,18 +428,35 @@ func (j *Journal) buildPoint(src LoadSource, now time.Time) events.Point {
 		sort.Slice(p.Models, func(i, k int) bool { return p.Models[i].ID < p.Models[k].ID })
 	}
 
-	// Per-gateway series.
+	// Per-gateway series. The commit-driven window keeps the ttft_ms /
+	// req_min / err_min series and the tok_s fallback; the gateway's
+	// tok_s prefers the live sum of its models' rates (owner: «общую
+	// скорость на модель шлюза»). A gateway with ONLY live entries (busy
+	// before any completion landed) still shows its throughput.
+	gwLive := gatewayRateSums(live)
 	gwVals := j.win.gatewayValues(nowS)
-	if len(gwVals) > 0 {
-		p.Gateways = make([]events.GatewayValues, 0, len(gwVals))
-		for id, gs := range gwVals {
-			p.Gateways = append(p.Gateways, events.GatewayValues{
-				ID:     id,
-				TokS:   gs.tokS,
-				TTFTMs: gs.ttftMs,
-				ReqMin: gs.reqMin,
-				ErrMin: gs.errMin,
-			})
+	gwOut := make(map[string]events.GatewayValues, len(gwVals)+len(gwLive))
+	for id, gs := range gwVals {
+		gwOut[id] = events.GatewayValues{
+			ID:     id,
+			TokS:   gs.tokS,
+			TTFTMs: gs.ttftMs,
+			ReqMin: gs.reqMin,
+			ErrMin: gs.errMin,
+		}
+	}
+	for id, rate := range gwLive {
+		gv, ok := gwOut[id]
+		if !ok {
+			gv = events.GatewayValues{ID: id}
+		}
+		gv.TokS = rate
+		gwOut[id] = gv
+	}
+	if len(gwOut) > 0 {
+		p.Gateways = make([]events.GatewayValues, 0, len(gwOut))
+		for _, gv := range gwOut {
+			p.Gateways = append(p.Gateways, gv)
 		}
 		sort.Slice(p.Gateways, func(i, k int) bool { return p.Gateways[i].ID < p.Gateways[k].ID })
 	}

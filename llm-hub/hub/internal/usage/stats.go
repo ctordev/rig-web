@@ -453,13 +453,32 @@ func (j *Journal) Speeds() []ModelSpeed {
 	return out
 }
 
-// GatewaySpeeds returns the live per-gateway rolling means (the same
-// window values the ring sampler publishes — real records only, §9.2).
+// GatewaySpeeds returns the live per-gateway view (the same values the
+// ring sampler publishes — real records only, §9.2). The gateway tok_s
+// prefers the LIVE registry (the sum of the gateway's models' current
+// aggregate rates, owner semantics 2026-12-31) and falls back to the
+// commit-driven rolling mean for gateways without live entries;
+// ttft_ms stays commit-driven. A gateway with only live entries (busy
+// before any completion landed) is listed too.
 func (j *Journal) GatewaySpeeds() []GatewaySpeed {
-	vals := j.win.gatewayValues(time.Now().Unix())
-	out := make([]GatewaySpeed, 0, len(vals))
+	now := time.Now()
+	vals := j.win.gatewayValues(now.Unix())
+	live := gatewayRateSums(j.liveRates(now))
+	out := make([]GatewaySpeed, 0, len(vals)+len(live))
+	seen := make(map[string]bool, len(vals)+len(live))
 	for id, gs := range vals {
-		out = append(out, GatewaySpeed{Gateway: id, TokS: gs.tokS, TTFTMs: gs.ttftMs})
+		seen[id] = true
+		g := GatewaySpeed{Gateway: id, TokS: gs.tokS, TTFTMs: gs.ttftMs}
+		if rate, ok := live[id]; ok {
+			g.TokS = rate
+		}
+		out = append(out, g)
+	}
+	for id, rate := range live {
+		if seen[id] {
+			continue
+		}
+		out = append(out, GatewaySpeed{Gateway: id, TokS: rate})
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].Gateway < out[k].Gateway })
 	return out
@@ -468,10 +487,13 @@ func (j *Journal) GatewaySpeeds() []GatewaySpeed {
 // ToolCallStats answers GET /api/toolcalls (§9.3, B.12): calls and
 // blocks by tool, model, gateway and agent class, the top list and the
 // aggregated block reasons. Real records only (the method carries no
-// include_probes flag).
-func (j *Journal) ToolCallStats(window string) (ToolCallStats, error) {
+// include_probes flag). The window contract is the shared one of
+// resolveWindow: a named window plus the optional RFC3339 from/to
+// overrides, bounds half-open [from, to) — the same window /api/stats
+// answers, so every stats section honors one period.
+func (j *Journal) ToolCallStats(q StatsQuery) (ToolCallStats, error) {
 	now := time.Now()
-	from, to, _, err := resolveWindow(StatsQuery{Window: window}, now)
+	from, to, _, err := resolveWindow(q, now)
 	if err != nil {
 		return ToolCallStats{}, err
 	}

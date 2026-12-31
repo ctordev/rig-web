@@ -268,7 +268,7 @@ func TestToolCallStats(t *testing.T) {
 			ToolCalls: []string{"read_file"}},
 	)
 
-	st, err := j.ToolCallStats("all")
+	st, err := j.ToolCallStats(StatsQuery{Window: "all"})
 	if err != nil {
 		t.Fatalf("ToolCallStats: %v", err)
 	}
@@ -312,6 +312,64 @@ func TestToolCallStats(t *testing.T) {
 	blk := st.Blocks[0]
 	if blk.Tool != "shell_exec" || blk.Count != 1 || blk.Rule != "class:scout" || blk.Reason != "deny" {
 		t.Errorf("block = %+v", blk)
+	}
+}
+
+func TestToolCallStatsWindowRange(t *testing.T) {
+	// The toolcalls endpoint honors the same half-open window contract as
+	// /api/stats (owner task 2026-12-31 «контроль + ручной диапазон»):
+	// from/to are RFC3339 bounds applied after the named window, and the
+	// covered range is half-open [from, to).
+	j, _ := newTestJournal(t, nil)
+	now := time.Now().Unix()
+	from := now - 2*86400
+	to := now - 86400
+	seedRecords(t, j,
+		// exactly at the lower bound: included (ts >= from)
+		Record{TS: from, Gateway: "gateway-a", Model: "model-pro", Source: "real", Status: 200,
+			ToolCalls: []string{"edge_in"}},
+		// one second below the upper bound: included (ts < to)
+		Record{TS: to - 1, Gateway: "gateway-a", Model: "model-pro", Source: "real", Status: 200,
+			ToolCalls: []string{"inside"}, ToolBlocked: "inside|class:scout|deny"},
+		// exactly at the upper bound: excluded (half-open)
+		Record{TS: to, Gateway: "gateway-a", Model: "model-pro", Source: "real", Status: 200,
+			ToolCalls: []string{"edge_out"}},
+		// below the lower bound: excluded
+		Record{TS: from - 86400, Gateway: "gateway-a", Model: "model-pro", Source: "real", Status: 200,
+			ToolCalls: []string{"older"}},
+	)
+
+	q := StatsQuery{Window: "today", From: rfc3339(from), To: rfc3339(to)}
+	st, err := j.ToolCallStats(q)
+	if err != nil {
+		t.Fatalf("ToolCallStats(range): %v", err)
+	}
+	if st.Totals.Calls != 2 || st.Totals.Blocked != 1 {
+		t.Errorf("totals = %+v, want 2 calls / 1 blocked (edge_in + inside)", st.Totals)
+	}
+	byTool := toolRow(st.ByTool, "Tool")
+	if _, ok := byTool["edge_in"]; !ok {
+		t.Error("edge_in missing: the lower bound must be inclusive")
+	}
+	if _, ok := byTool["edge_out"]; ok {
+		t.Error("edge_out present: the upper bound must be exclusive")
+	}
+	if _, ok := byTool["older"]; ok {
+		t.Error("older present: a record before from leaked in")
+	}
+
+	// from > to: the resolveWindow error path (the API answers 400).
+	if _, err := j.ToolCallStats(StatsQuery{Window: "all", From: rfc3339(now), To: rfc3339(now - 10)}); err == nil {
+		t.Error("from after to accepted")
+	}
+	// malformed bounds: same error path.
+	if _, err := j.ToolCallStats(StatsQuery{Window: "all", From: "nope"}); err == nil {
+		t.Error("malformed from accepted")
+	}
+	// window-only behavior unchanged: an empty window name resolves to
+	// today through resolveWindow (TestToolCallStats covers "all").
+	if _, err := j.ToolCallStats(StatsQuery{}); err != nil {
+		t.Errorf("ToolCallStats(empty query): %v", err)
 	}
 }
 
@@ -601,7 +659,7 @@ func TestStatsEmptyWindow(t *testing.T) {
 	if len(res.ByGateway) != 0 || len(res.ByModel) != 0 || len(res.ByClass) != 0 || len(res.Series) != 0 {
 		t.Error("empty result must carry no rows")
 	}
-	if st, err := j.ToolCallStats("all"); err != nil {
+	if st, err := j.ToolCallStats(StatsQuery{Window: "all"}); err != nil {
 		t.Errorf("ToolCallStats: %v", err)
 	} else if st.ByTool == nil || st.ByModel == nil || st.ByGateway == nil || st.ByClass == nil || st.Top == nil || st.Blocks == nil {
 		t.Error("empty toolcall result slices must be non-nil")

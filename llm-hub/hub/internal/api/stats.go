@@ -106,11 +106,12 @@ func (s *Server) handleStatsReset(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleToolCalls answers GET /api/toolcalls?window= with the §9.3
-// toolcall statistics.
+// handleToolCalls answers GET /api/toolcalls?window=&from=&to= with the
+// §9.3 toolcall statistics: the same window parameters as /api/stats
+// (the RFC3339 from/to bounds apply after the named window; invalid
+// bounds answer 400 through the resolveWindow error path).
 func (s *Server) handleToolCalls(w http.ResponseWriter, r *http.Request) {
-	window := r.URL.Query().Get("window")
-	res, err := s.deps.Usage.ToolCallStats(window)
+	res, err := s.deps.Usage.ToolCallStats(statsQuery(r))
 	if err != nil {
 		writeErrorf(w, http.StatusBadRequest, "malformed_request", "%v", err)
 		return

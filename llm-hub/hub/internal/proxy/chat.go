@@ -10,12 +10,14 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"llm-hub/internal/auth"
@@ -45,6 +47,7 @@ type chatCtx struct {
 	key          router.SessionKeyResult
 	agentClass   string
 	insp         *inspector
+	idle         *streamIdleGuard // the current attempt's idle watchdog (set before every Chat call)
 	promptChars  int64
 	firstFailure string // the first failed variant of this request ("" none)
 }
@@ -241,13 +244,25 @@ func (h *Handler) serveChat(w http.ResponseWriter, req *http.Request) {
 		}
 
 		h.deps.Router.InflightStart(c.key, dec.Variant)
-		resp, cerr := client.Chat(req.Context(), body)
+		// The idle watchdog starts before the send (owner directive
+		// 2026-12-31): a gateway that answers nothing at all is also
+		// "no movement"; a pre-first-token idle cut fails over like any
+		// other transport failure. The total gateway timeout stays the
+		// outer cap.
+		c.idle = newStreamIdleGuard(c.snap, req.Context())
+		resp, cerr := client.Chat(c.idle.ctx, body)
 		if cerr != nil {
+			c.idle.stop()
 			// A pre-first-token failure (§6.2): failover along the chain.
 			h.deps.Router.InflightDone(c.key, dec.Variant)
 			h.deps.Router.ReportRealRequest(dec.Gateway, 0, true)
 			c.firstFailure = firstFailureOr(c.firstFailure, dec.Variant)
 			lastErr = cerr.Error()
+			if c.idle.fired.Load() {
+				// The idle watchdog cut the attempt: journal the idle
+				// text, distinct from the transport/total-cap error.
+				lastErr = c.idle.cutText()
+			}
 			next, continued := h.nextVariant(c, dec, explicit, lastErr)
 			if !continued {
 				return
@@ -256,6 +271,7 @@ func (h *Handler) serveChat(w http.ResponseWriter, req *http.Request) {
 			continue
 		}
 		if isRetryStatus(snap, resp.StatusCode) {
+			c.idle.stop()
 			// The status counts as a failure (§6.2): drop the answer and
 			// failover while nothing reached the client.
 			resp.Body.Close()
@@ -377,22 +393,151 @@ func (h *Handler) finishFailed(c *chatCtx, dec router.Decision, firstFailure, er
 // post-stream hand-offs (§8.3, §9.1, §7.4).
 func (h *Handler) answerUpstream(c *chatCtx, dec router.Decision, resp *http.Response) {
 	defer resp.Body.Close()
+	if c.idle != nil {
+		// The watchdog lives until the answer is fully proxied (owner
+		// directive 2026-12-31).
+		defer c.idle.stop()
+		if c.idle.idle > 0 {
+			// Every received chunk resets the idle timer: both the SSE
+			// and the buffered paths read through the wrapper, so both
+			// note every chunk without touching the loop below.
+			resp.Body = &idleNotingBody{ReadCloser: resp.Body, idle: c.idle}
+		}
+	}
 	var res streamResult
 	if isSSEResponse(resp) {
 		copyResponseHeaders(c.w.Header(), resp.Header)
 		c.w.WriteHeader(resp.StatusCode)
-		res = h.streamSSE(c, resp)
+		res = h.streamSSE(c, dec, resp)
 	} else {
 		res = h.streamBuffered(c, resp)
 	}
 	h.finalize(c, dec, res)
 }
 
+// streamIdleGuard implements the stream inactivity timeout (owner
+// directive 2026-12-31): cut an upstream stream when NO chunks arrive
+// for the configured idle duration; every received chunk RESETS the
+// timer. The gateway timeout_s stays the outer cap — both apply: the
+// stream dies on idle silence OR on the total cap.
+//
+// The mechanism is a request-scoped context the watchdog cancels: a
+// blocked resp.Body read fails with the context error within microseconds
+// of the cancel (probe-verified; the hand-built Transport never
+// negotiates HTTP/2, so the cancel path is uniform). Hot-path rules
+// (§Performance): the per-chunk note is one atomic store of
+// time.Now().UnixNano() — no allocation, no mutex; the watchdog is one
+// goroutine per streaming request.
+type streamIdleGuard struct {
+	idle   time.Duration // the idle budget (<= 0: disabled)
+	last   atomic.Int64  // unix nanos of the last received chunk (0: none yet)
+	fired  atomic.Bool   // the watchdog cut the stream (idle, not transport)
+	ctx    context.Context
+	cancel context.CancelFunc // nil when disabled
+}
+
+// newStreamIdleGuard starts the idle watchdog for one upstream attempt.
+// A non-positive limits.stream_idle_timeout_s disables the check: the
+// guard carries the plain parent context, never fires and needs no
+// cleanup beyond the no-op stop.
+func newStreamIdleGuard(snap *config.Config, parent context.Context) *streamIdleGuard {
+	idle := time.Duration(snap.Limits.StreamIdleTimeoutS * float64(time.Second))
+	g := &streamIdleGuard{idle: idle}
+	if idle <= 0 {
+		g.ctx = parent
+		return g
+	}
+	ctx, cancel := context.WithCancel(parent)
+	g.ctx = ctx
+	g.cancel = cancel
+	g.last.Store(time.Now().UnixNano())
+	go g.watch()
+	return g
+}
+
+// watch is the watchdog: it checks every idle/2 (capped at 1 s) and
+// cancels the attempt context when the last received chunk is older
+// than the idle budget. It ends with the attempt (ctx.Done).
+func (g *streamIdleGuard) watch() {
+	tick := g.idle / 2
+	if tick > time.Second {
+		tick = time.Second
+	}
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	for {
+		select {
+		case <-g.ctx.Done():
+			return
+		case <-t.C:
+			if last := g.last.Load(); last > 0 && time.Since(time.Unix(0, last)) > g.idle {
+				g.fired.Store(true)
+				g.cancel()
+				return
+			}
+		}
+	}
+}
+
+// stop ends the watchdog; safe to call repeatedly and on a disabled
+// guard.
+func (g *streamIdleGuard) stop() {
+	if g.cancel != nil {
+		g.cancel()
+	}
+}
+
+// note marks one received chunk: movement resets the idle timer (the
+// owner semantics — movement resets the timer, silence cuts it). One
+// atomic store per chunk: the hot-path rule.
+func (g *streamIdleGuard) note() {
+	g.last.Store(time.Now().UnixNano())
+}
+
+// cutText is the journal error text of an idle cut — distinct from the
+// total-timeout error text so the journal records tell them apart.
+func (g *streamIdleGuard) cutText() string {
+	return fmt.Sprintf("stream idle: no upstream chunks for %s", g.idle)
+}
+
+// idleNotingBody wraps a response body and notes every successful read
+// on the guard: both the SSE and the buffered paths read through it, so
+// both reset the idle timer per chunk (owner directive 2026-12-31).
+// One wrapper per request; the per-chunk cost is one atomic store.
+type idleNotingBody struct {
+	io.ReadCloser
+	idle *streamIdleGuard
+}
+
+func (b *idleNotingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.idle.note()
+	}
+	return n, err
+}
+
 // streamSSE forwards one SSE answer with an immediate Flush per chunk
 // (§6.1): the scanner runs ahead of the forwarder so a verdict lands
 // before the bytes of its line reach the client.
-func (h *Handler) streamSSE(c *chatCtx, resp *http.Response) (res streamResult) {
+func (h *Handler) streamSSE(c *chatCtx, dec router.Decision, resp *http.Response) (res streamResult) {
 	res.status = resp.StatusCode
+
+	// The live token-rate registry (owner semantics 2026-12-31): the
+	// cumulative estimated completion tokens of this stream feed the
+	// model card and the chart with the current aggregate throughput
+	// (the sum over all parallel connections of the model). The counter
+	// is looked up ONCE here — the only mutex touch of the registry;
+	// the chunk loop below stays allocation-free and mutex-free (one
+	// atomic add per chunk, §Performance). The buffered path has no
+	// incremental emission and contributes nothing until completion.
+	var rate *atomic.Int64
+	if h.deps.Journal != nil {
+		if lr := h.deps.Journal.LiveRate(); lr != nil {
+			rate = lr.Counter(dec.Gateway + "/" + dec.Model)
+		}
+	}
+	var rateLast int64 // the per-request estimate already added (monotonic)
 
 	st := getStreamScan()
 	defer putStreamScan(st)
@@ -430,6 +575,20 @@ func (h *Handler) streamSSE(c *chatCtx, resp *http.Response) (res streamResult) 
 				h.overhead.add(float64(res.ttft.Nanoseconds()) / 1e6)
 			}
 			st.feed(buf.b[:n], fw)
+			if rate != nil {
+				// Per-chunk live-rate contribution: the estimate is
+				// (contentChars+argsChars)/4 — the same rule as
+				// completionTokenCount, monotonic across chunks — so
+				// the per-request `last` value turns it into a
+				// non-negative delta and ONE atomic add carries it to
+				// the registry (no allocation, no mutex, §Performance).
+				// Tokens fed before a verdict kill stay counted.
+				est := (st.contentChars + st.argsChars) / 4
+				if d := est - rateLast; d > 0 {
+					rate.Add(d)
+					rateLast = est
+				}
+			}
 			if flusher != nil {
 				flusher.Flush()
 			}
@@ -460,7 +619,14 @@ func (h *Handler) streamSSE(c *chatCtx, resp *http.Response) (res streamResult) 
 		}
 		if rerr != nil {
 			if !errors.Is(rerr, io.EOF) {
-				res.errText = "stream interrupted: " + rerr.Error()
+				if g := c.idle; g != nil && g.fired.Load() {
+					// The idle watchdog cut a silent stream (owner
+					// directive 2026-12-31): the journal records the
+					// idle text, distinct from the total-cap error.
+					res.errText = g.cutText()
+				} else {
+					res.errText = "stream interrupted: " + rerr.Error()
+				}
 			}
 			break
 		}
@@ -568,7 +734,14 @@ func (h *Handler) streamBuffered(c *chatCtx, resp *http.Response) streamResult {
 		return res
 	}
 	if rerr != nil {
-		res.errText = "upstream read failed: " + rerr.Error()
+		if g := c.idle; g != nil && g.fired.Load() {
+			// The idle watchdog cut a silent body (owner directive
+			// 2026-12-31): the journal records the idle text, distinct
+			// from the transport/total-cap error.
+			res.errText = g.cutText()
+		} else {
+			res.errText = "upstream read failed: " + rerr.Error()
+		}
 		res.networkErr = true
 		res.total = time.Since(c.start)
 		res.status = http.StatusBadGateway

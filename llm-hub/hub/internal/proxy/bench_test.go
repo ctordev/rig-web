@@ -70,6 +70,37 @@ func BenchmarkScanner(b *testing.B) {
 	putStreamScan(st)
 }
 
+// BenchmarkLiveRateChunkTransit measures the per-chunk hot path WITH
+// the live token-rate hook (owner semantics 2026-12-31): the scanner
+// walk plus the per-chunk estimate delta and ONE atomic add on the
+// shared per-model counter — the exact shape of the streamSSE chunk
+// loop contribution. Steady state: zero allocations per chunk.
+func BenchmarkLiveRateChunkTransit(b *testing.B) {
+	lr := usage.NewLiveRate()
+	rate := lr.Counter("gateway-a/model-pro")
+	var rateLast int64
+	st := getStreamScan()
+	st.reset(nil, 40)
+	fw := &lineForwarder{w: io.Discard, st: st}
+	chunk := []byte(sseFrame(contentChunk("The quick brown fox jumps over the lazy dog")))
+	st.feed(chunk, fw) // warm the pooled buffers
+	st.reset(nil, 40)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		st.feed(chunk, fw)
+		// The streamSSE hook: monotonic estimate delta + one atomic add.
+		est := (st.contentChars + st.argsChars) / 4
+		if d := est - rateLast; d > 0 {
+			rate.Add(d)
+			rateLast = est
+		}
+	}
+	b.StopTimer()
+	putStreamScan(st)
+}
+
 // BenchmarkSessionHash measures the per-request session-key computation
 // (§7.1) the proxy runs once per chat request: the header branch of the
 // router chain (normalize + SHA-256 + hex).
