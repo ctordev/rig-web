@@ -5,11 +5,13 @@
 // `point` patches the card numbers and appends chart samples, `status`
 // refetches the snapshot, every (re)open re-seeds the history (B.17). No
 // model is dropped from the charts by any cap (owner bug report 2026-12-30):
-// every inventory model renders its own card + chart. Cards sort
-// active-first (owner request 2026-12-31), the chart hue stays keyed to the
-// PRE-SORT inventory position so a moving card keeps its colour, and the
-// model metrics render as one compact ledger line (owner report 2026-12-31,
-// the rig-web tok-hints look in plain markup).
+// every inventory model renders its own card + chart. The card order is
+// transition-driven (owner directive 2026-12-31, the «плашки скачут» fix:
+// ring-buffer ordering — promotions only, never a per-tick re-sort; see
+// cardOrder.ts), the chart hue stays keyed to the PRE-SORT inventory
+// position so a moving card keeps its colour, and the model metrics render
+// as one compact ledger line (owner report 2026-12-31, the rig-web
+// tok-hints look in plain markup).
 //
 // The polling reads are PUBLIC reads (owner directive 2026-12-31,
 // AUTH-CLIENT): they pass skipAuthGate and fail silently into the inline
@@ -27,7 +29,8 @@ import { getStatus, getHistory } from "../api/client";
 import { publicPollDecision } from "../api/pollState";
 import type { Point, StatusResponse } from "../api/types";
 import { fmtInt, fmtNum, statusText, sseStateText } from "../format";
-import { appendSample, applyPointToStatus, buildModelSeries, modelCardSpecs, modelCardValues, modelStatusKind, orderModelCards, type ModelStatusKind, type Sample } from "../logic";
+import { appendSample, applyPointToStatus, buildModelSeries, modelCardSpecs, modelCardValues, modelStatusKind, type ModelStatusKind, type Sample } from "../logic";
+import { applyCardOrderPoint, cardOrderSeedTs, initCardOrder, orderModelsByCardOrder, type CardOrderState } from "../cardOrder";
 import { connect, type SseState } from "../sse";
 import { Chart } from "../components/Chart";
 import { ConnBanner } from "../components/ConnBanner";
@@ -126,6 +129,12 @@ export function DashboardView() {
     setConnDown(publicPollDecision(err).banner);
   }, []);
 
+  // the explicit model-card order (owner directive 2026-12-31): seeded once
+  // when the first snapshot lands, then mutated ONLY by activation
+  // transitions — repeated points with unchanged activity keep the SAME
+  // order (the «не перемешивать» pin), the cards never jump on a data tick
+  const [cardOrder, setCardOrder] = useState<CardOrderState | null>(null);
+
   const seedHistory = useCallback(() => {
     getHistory(winRef.current, { skipAuthGate: true })
       .then((points) => {
@@ -141,6 +150,9 @@ export function DashboardView() {
     getStatus({ skipAuthGate: true })
       .then((st) => {
         setStatus(st);
+        // ONE initial arrangement per page load; later refreshes never
+        // re-sort — they only patch the numbers (the order state survives)
+        setCardOrder((s) => s ?? initCardOrder(st.models, cardOrderSeedTs(st.server_time)));
         applyPoll(null);
       })
       .catch((err) => applyPoll(err));
@@ -149,6 +161,10 @@ export function DashboardView() {
   const applyPoint = useCallback(
     (pt: Point) => {
       setStatus((st) => (st ? applyPointToStatus(st, pt) : st));
+      // the transition-driven order: points carry the only clock the
+      // reducer sees (the integer unix ts of the wire); a point without an
+      // activation transition returns the identical order
+      setCardOrder((s) => (s ? applyCardOrderPoint(s, pt.models ?? [], pt.ts) : s));
       const edge = pt.ts;
       for (const m of pt.models ?? []) {
         // every model gets its ring — no cap, no silent drop (the merged
@@ -195,10 +211,10 @@ export function DashboardView() {
   const gateways = status?.gateways ?? [];
   const models = status?.models ?? [];
   // the chart hue follows the PRE-SORT inventory order (keyed by model id),
-  // so a card keeps its colour when the active-first sort moves it
+  // so a card keeps its colour when the card order moves it
   const colorById = new Map<string, string>();
   models.forEach((m, i) => colorById.set(m.id, PALETTE[i % PALETTE.length]));
-  const orderedModels = orderModelCards(models);
+  const orderedModels = orderModelsByCardOrder(models, cardOrder);
 
   return (
     <>

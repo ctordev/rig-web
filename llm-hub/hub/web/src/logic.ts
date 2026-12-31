@@ -145,12 +145,15 @@ export function modelCardSpecs(modelId: string, color: string): SeriesSpec[] {
   ];
 }
 
-/** the model-card display order (owner request 2026-12-31: «активные
+/** the INITIAL model-card arrangement (owner request 2026-12-31: «активные
  *  карточки должны подниматься наверх списка»): tier 0 = currently active
  *  (inflight or active sessions), then the status rank among the inactive
  *  (up, degraded, everything else); within a tier the inventory order is
  *  preserved (Array.prototype.sort is stable). Returns a NEW array — the
- *  input is never mutated. */
+ *  input is never mutated. NOTE (owner directive 2026-12-31, the card-order
+ *  batch): the dashboard no longer re-sorts per tick — this arrangement
+ *  seeds the order ONCE (initCardOrder in cardOrder.ts) and the live order
+ *  mutates only on activation transitions (hysteresis + promotion). */
 export function orderModelCards(models: ModelStatus[]): ModelStatus[] {
   const tier = (m: ModelStatus): number => {
     if (m.inflight > 0 || m.active_sessions > 0) return 0; // the active tier
