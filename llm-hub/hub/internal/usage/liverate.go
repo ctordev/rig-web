@@ -17,9 +17,9 @@
 // emission and contributes nothing until completion.
 //
 // Calibration (SPEED-CAL, owner complaint 2026-12-31): the raw
-// (contentChars+argsChars)/4 estimate under-reports engines whose true
-// tokens-per-char ratio differs from 4 chars/token (measured ≈1.8× for
-// qwen on mixed text). Every completed request whose upstream reported
+// (contentChars+argsChars+reasoningChars)/4 estimate under-reports
+// engines whose true tokens-per-char ratio differs from 4 chars/token
+// (measured ≈1.8× for qwen on mixed text). Every completed request whose upstream reported
 // usage feeds one sample — reported tokens / accumulated base estimate
 // — into a per-key coefficient: the first accepted sample SEEDS the
 // coefficient (convergence takes exactly one completed request per
@@ -193,9 +193,10 @@ func (r *LiveRate) StreamCounter(key string) (*atomic.Int64, int64) {
 
 // NoteCompletion feeds one completed request's calibration sample
 // (SPEED-CAL): reported is the upstream usage.completion_tokens (the
-// engine truth — the final SSE chunk or the buffered whole body), base
-// the request's accumulated (contentChars+argsChars)/4 estimate — the
-// same base the live hook adds, pre-calibration. sample =
+// engine truth — reasoning included; the final SSE chunk or the buffered
+// whole body), base the request's accumulated
+// (contentChars+argsChars+reasoningChars)/4 estimate — the same base
+// the live hook adds, pre-calibration. sample =
 // reported/base outside [coeffMin, coeffMax] is IGNORED; the first
 // accepted sample seeds the coefficient directly (convergence takes
 // exactly one completed request per model) and later samples blend

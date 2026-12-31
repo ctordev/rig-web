@@ -1,8 +1,8 @@
 // liverate_test.go — the live token-rate hook of the SSE chunk loop
 // (owner semantics 2026-12-31, calibration SPEED-CAL): the per-chunk
 // estimate feeds the journal registry; after the stream the counter
-// equals the estimated completion tokens ((contentChars+argsChars)/4 —
-// the documented estimate rule of completionTokenCount). The first two
+// equals the estimated completion tokens
+// ((contentChars+argsChars+reasoningChars)/4). The first two
 // tests run with the idle watchdog ACTIVE: the registry hook and the
 // IDLE guard's per-chunk note coexist in the same read loop. The
 // calibration tests stream through a hermetic fake SSE gateway with a
@@ -141,14 +141,14 @@ func TestBufferedStreamNoLiveRate(t *testing.T) {
 
 // TestSSEStreamCalibratesFromUsageChunk: the first completed request
 // whose upstream reported usage seeds the per-key coefficient
-// (SPEED-CAL). Stream 1: 10 chunks × 40 content chars → base estimate
-// 100; the final usage chunk reports 180 true tokens → the coefficient
-// seeds at 1800 (1.8). Stream 1's own adds used the default 1.0 (the
-// coefficient is read at STREAM START — no sample existed yet).
-// Stream 2 reads the seeded coefficient at its start: its per-chunk
-// adds are scaled at ADD time (the counter grows by the calibrated
-// estimate 180, not the raw 100) — the published rates are directly in
-// true tokens.
+// (SPEED-CAL). Each of the 10 logical chunks carries 40 content chars
+// and 40 reasoning_content chars, so the combined estimate base is 200.
+// The final usage chunk reports 360 true tokens (reasoning included),
+// so the coefficient seeds at 1800 (1.8). Stream 1's own adds used the
+// default 1.0 (the coefficient is read at STREAM START — no sample
+// existed yet). Stream 2 reads the seeded coefficient at its start: its
+// adds are scaled at ADD time over the combined estimate (the counter
+// grows by 360, not the raw 200).
 func TestSSEStreamCalibratesFromUsageChunk(t *testing.T) {
 	cfg := testConfig()
 	env := newTestEnv(t, cfg)
@@ -158,11 +158,12 @@ func TestSSEStreamCalibratesFromUsageChunk(t *testing.T) {
 		fl, _ := w.(http.Flusher)
 		for i := 0; i < 10; i++ {
 			_, _ = io.WriteString(w, sseFrame(contentChunk(strings.Repeat("a", 40))))
+			_, _ = io.WriteString(w, sseFrame(reasoningChunk("reasoning_content", strings.Repeat("r", 40))))
 			if fl != nil {
 				fl.Flush()
 			}
 		}
-		_, _ = io.WriteString(w, sseFrame(usageChunk(600, 180, 0)))
+		_, _ = io.WriteString(w, sseFrame(usageWithReasoningChunk(600, 360, 180)))
 		_, _ = io.WriteString(w, sseFrame(finishChunk("stop")))
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 		if fl != nil {
@@ -172,30 +173,31 @@ func TestSSEStreamCalibratesFromUsageChunk(t *testing.T) {
 	env.wire(t, map[string]string{"gateway-a": fuA.url()}, nil)
 
 	// Stream 1: coefficient 1.0 at stream start (no sample yet) — the
-	// counter grows by the raw estimate; the completion seeds 1800.
+	// counter grows by the raw combined estimate; the completion seeds
+	// 1800.
 	w := env.do(t, chatReq(t, chatBodyShort))
 	if w.Code != http.StatusOK {
 		t.Fatalf("stream 1 status = %d (body %q)", w.Code, w.Body.String())
 	}
-	if got := env.journal.LiveRate().Counter("gateway-a/model-pro").Load(); got != 100 {
-		t.Errorf("counter after stream 1 = %d, want 100 (the raw estimate: no sample existed at its start)", got)
+	if got := env.journal.LiveRate().Counter("gateway-a/model-pro").Load(); got != 200 {
+		t.Errorf("counter after stream 1 = %d, want 200 (raw combined estimate: no sample existed at its start)", got)
 	}
 	if _, coeff := env.journal.LiveRate().StreamCounter("gateway-a/model-pro"); coeff != 1800 {
-		t.Fatalf("coefficient = %d, want 1800 (180 true / 100 base seeds the key)", coeff)
+		t.Fatalf("coefficient = %d, want 1800 (360 true / 200 combined base seeds the key)", coeff)
 	}
 	rows := waitForRows(t, env.dbPath, 1)
-	if rows[0].CompletionTokens != 180 || rows[0].TokensEstimated != 0 {
-		t.Errorf("row = %d tokens (estimated %d), want 180 true tokens (usage wins)", rows[0].CompletionTokens, rows[0].TokensEstimated)
+	if rows[0].CompletionTokens != 360 || rows[0].TokensEstimated != 0 {
+		t.Errorf("row = %d tokens (estimated %d), want 360 true tokens (usage wins)", rows[0].CompletionTokens, rows[0].TokensEstimated)
 	}
 
 	// Stream 2: the stream-start read hands the seeded coefficient
-	// (1800) to the chunk loop: the adds are calibrated (180 total).
+	// (1800) to the chunk loop: the combined adds are calibrated.
 	w = env.do(t, chatReq(t, chatBodyShort))
 	if w.Code != http.StatusOK {
 		t.Fatalf("stream 2 status = %d (body %q)", w.Code, w.Body.String())
 	}
-	if got := env.journal.LiveRate().Counter("gateway-a/model-pro").Load(); got != 280 {
-		t.Errorf("counter after stream 2 = %d, want 280 (100 raw + 180 calibrated)", got)
+	if got := env.journal.LiveRate().Counter("gateway-a/model-pro").Load(); got != 560 {
+		t.Errorf("counter after stream 2 = %d, want 560 (200 raw + 360 calibrated)", got)
 	}
 	// The same-ratio sample keeps the coefficient (EMA of 1.8 toward
 	// 1.8 stays 1.8).
@@ -235,28 +237,29 @@ func modelTokSAgg(pt events.Point, id string) (float64, bool) {
 }
 
 // TestSSEStreamPublishedRateConverges: the hermetic end-to-end shape
-// of the owner complaint «скорость все еще неверно считается»
-// (SPEED-CAL). A fake SSE gateway streams chunks of a known text
-// length at a known pace and reports the true token count in the final
-// usage chunk. Stream 1 (unpaced) completes first and seeds the
-// per-key coefficient at 1.8 (180 true over the 100-token base).
-// Stream 2 streams 150 chunks of 40 chars (base estimate 1500) at a
-// 20 ms pace — 3.0 s — while the REAL ring sampler publishes at its
-// default 500 ms cadence; its usage chunk reports 2700 true tokens
-// (ratio 1.8 → true rate 900 tok/s). The calibrated adds are 18 tokens
-// per chunk — exactly the engine truth — so the published model rates
-// of the steady phase converge within ±15% of the true rate over ≥3
-// publish ticks. An uncalibrated stream would publish ≈500 tok/s
-// (base rate only), 44% below the truth.
+// of the owner complaint about incorrect tok/s (SPEED-CAL). A fake SSE
+// gateway streams chunks of 40 content chars plus 20 reasoning chars at
+// a known pace and reports the true token count in the final usage
+// chunk. Stream 1 (unpaced) completes first and seeds the per-key
+// coefficient at 1.8 (270 true over the 150-token combined base).
+// Stream 2 streams 150 chunks (base estimate 2250) at a 20 ms pace —
+// 3.0 s — while the REAL ring sampler publishes at its default 500 ms
+// cadence; its usage chunk reports 4050 true tokens (ratio 1.8 → true
+// rate 1350 tok/s). The calibrated adds are 27 tokens per chunk —
+// exactly the engine truth — so the published model rates of the steady
+// phase converge within ±15% of the true rate over ≥3 publish ticks. An
+// uncalibrated stream would publish ≈500 tok/s (content-only rate),
+// 63% below the truth.
 func TestSSEStreamPublishedRateConverges(t *testing.T) {
 	cfg := testConfig()
 	env := newTestEnv(t, cfg)
 	const (
-		chunkChars = 40                    // content chars per chunk (base estimate 10)
-		pace       = 20 * time.Millisecond // the known chunk pace of stream 2
-		nChunks    = 150                   // stream 2 chunk count (3.0 s at the pace)
-		trueToks2  = 2700                  // stream 2 usage: 1500 base × 1.8
-		trueRate   = 900.0                 // 2700 tokens / 3.0 s
+		chunkChars          = 40                    // content chars per chunk
+		reasoningChunkChars = 20                    // reasoning chars per chunk (combined base 15)
+		pace                = 20 * time.Millisecond // the known chunk pace of stream 2
+		nChunks             = 150                   // stream 2 chunk count (3.0 s at the pace)
+		trueToks2           = 4050                  // stream 2 usage: 2250 base × 1.8
+		trueRate            = 1350.0                // 4050 tokens / 3.0 s
 	)
 	var reqNo int32
 	fuA := newFakeUpstream(t, nil, func(w http.ResponseWriter, _ *http.Request) {
@@ -264,7 +267,7 @@ func TestSSEStreamPublishedRateConverges(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		fl, _ := w.(http.Flusher)
-		chunks, trueToks := 10, int64(180) // stream 1: unpaced warm-up
+		chunks, trueToks := 10, int64(270) // stream 1: unpaced warm-up
 		if n >= 2 {
 			chunks, trueToks = nChunks, trueToks2 // stream 2: paced measurement
 		}
@@ -273,11 +276,12 @@ func TestSSEStreamPublishedRateConverges(t *testing.T) {
 				time.Sleep(pace) // the known pace
 			}
 			_, _ = io.WriteString(w, sseFrame(contentChunk(strings.Repeat("a", chunkChars))))
+			_, _ = io.WriteString(w, sseFrame(reasoningChunk("reasoning_content", strings.Repeat("r", reasoningChunkChars))))
 			if fl != nil {
 				fl.Flush()
 			}
 		}
-		_, _ = io.WriteString(w, sseFrame(usageChunk(600, trueToks, 0)))
+		_, _ = io.WriteString(w, sseFrame(usageWithReasoningChunk(600, trueToks, trueToks/3)))
 		_, _ = io.WriteString(w, sseFrame(finishChunk("stop")))
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 		if fl != nil {
@@ -344,10 +348,10 @@ func TestSSEStreamPublishedRateConverges(t *testing.T) {
 	if inTol < 3 {
 		t.Errorf("published rate converged on the true rate in only %d of %d steady ticks (tolerance ±15%% of %.0f tok/s); the uncalibrated estimate would read ≈500", inTol, total, trueRate)
 	}
-	// The calibrated adds landed in the counter: 100 (stream 1, raw) +
-	// 2700 (stream 2, calibrated at ADD time).
-	if got := env.journal.LiveRate().Counter("gateway-a/model-pro").Load(); got != 2800 {
-		t.Errorf("counter = %d, want 2800 (100 raw + 2700 calibrated)", got)
+	// The calibrated adds landed in the counter: 150 (stream 1, raw
+	// combined base) + 4050 (stream 2, calibrated at ADD time).
+	if got := env.journal.LiveRate().Counter("gateway-a/model-pro").Load(); got != 4200 {
+		t.Errorf("counter = %d, want 4200 (150 raw + 4050 calibrated)", got)
 	}
 }
 

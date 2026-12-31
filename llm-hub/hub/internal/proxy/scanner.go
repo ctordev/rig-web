@@ -66,6 +66,7 @@ type streamScan struct {
 	cachedTokens     int64
 	contentChars     int64 // streamed content characters (estimate base)
 	argsChars        int64 // streamed tool-argument characters (estimate base)
+	reasoningChars   int64 // streamed reasoning characters (estimate base)
 	done             bool  // the [DONE] marker was seen
 
 	// tool-call assembly
@@ -94,6 +95,7 @@ func (st *streamScan) reset(insp *inspector, promptChars int64) {
 	st.cachedTokens = 0
 	st.contentChars = 0
 	st.argsChars = 0
+	st.reasoningChars = 0
 	st.done = false
 	// The tool-call slots are kept for reuse across pooled streams:
 	// each one is cleared and marked free (index -1), so a new stream
@@ -458,6 +460,17 @@ func (st *streamScan) walkMessage(p []byte, i int) int {
 		case bytes.Equal(key, keyContent):
 			if raw, next2, ok2 := scanJSONString(p, i); ok2 {
 				st.contentChars += int64(len(raw))
+				i = next2
+			} else {
+				i = skipJSONValue(p, i)
+			}
+		case bytes.Equal(key, keyReasoningContent) || bytes.Equal(key, keyReasoning):
+			// OpenCode's compatibility layer uses reasoning_content;
+			// other OpenAI-compatible servers use reasoning. Both carry
+			// generated reasoning text counted by the engine's
+			// completion_tokens, so both belong in the estimate base.
+			if raw, next2, ok2 := scanJSONString(p, i); ok2 {
+				st.reasoningChars += int64(len(raw))
 				i = next2
 			} else {
 				i = skipJSONValue(p, i)
@@ -887,6 +900,8 @@ var (
 	keyMessage             = []byte("message")
 	keyFinishReason        = []byte("finish_reason")
 	keyContent             = []byte("content")
+	keyReasoningContent    = []byte("reasoning_content")
+	keyReasoning           = []byte("reasoning")
 	keyToolCalls           = []byte("tool_calls")
 	keyIndex               = []byte("index")
 	keyID                  = []byte("id")

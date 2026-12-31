@@ -1219,10 +1219,12 @@ SQLite at `DATA_DIR/usage.db` (mode 0600 inside the 0700 `DATA_DIR`). Tables:
     throughput (owner semantics 2026-12-31) — the sum of the speeds of all
     parallel connections through the model, measured live as Δestimated
     completion tokens / Δt over the latest read window (~1 s; while a stream
-    runs the estimate is (content + arguments chars) / 4 scaled by the
-    per-model calibration coefficient — SPEED-CAL: the first completed
-    request's usage sample seeds it, so one completed request per model
-    converges it; later samples blend with EMA α=0.3, samples outside
+    runs the estimate is (content + tool-argument + reasoning chars) / 4
+    scaled by the per-model calibration coefficient — SPEED-CAL learns the
+    reported/estimated ratio with reasoning included on both sides; the
+    first completed request's usage sample seeds it, so one completed
+    request per model converges it; later samples blend with EMA α=0.3,
+    samples outside
     [0.5, 4.0] are ignored, and before any completion it is 1.0; the exact
     upstream `usage` applies only at completion). The published value is
     the time-aware EWMA of that raw rate (τ = 2 s, owner directive

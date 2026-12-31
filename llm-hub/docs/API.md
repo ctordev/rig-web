@@ -139,12 +139,14 @@ Speed semantics (owner decision 2026-12-31, calibration SPEED-CAL):
 the speeds of all parallel connections through the model, measured
 live as Δestimated completion tokens / Δt over the latest read window
 (~1 s). While a stream runs the estimate is CALIBRATED:
-(content + arguments chars) / 4 scaled by a per-model coefficient
-learned from completed requests — the first accepted usage sample
-seeds it (one completed request per model converges it), later samples
-blend with EMA α=0.3, samples outside [0.5, 4.0] are ignored, and
-before any completion it is 1.0 (the exact upstream `usage` applies
-only at completion). The gateway `tok_s` is the sum of its models'
+(content + tool-argument + reasoning chars) / 4 scaled by a per-model
+coefficient learned from completed requests; calibration learns the
+reported/estimated ratio per model with reasoning included on both
+sides. The first accepted usage sample seeds it (one completed request
+per model converges it), later samples blend with EMA α=0.3, samples
+outside [0.5, 4.0] are ignored, and before any completion it is 1.0
+(the exact upstream `usage` applies only at completion). The gateway
+`tok_s` is the sum of its models'
 live rates. The published rates are SMOOTHED (owner directive
 2026-12-31, RATE-SMOOTH): the sampler folds every consumed window's
 raw Δ/Δt rate into a time-aware EWMA (τ = 2 s — the blend weight
