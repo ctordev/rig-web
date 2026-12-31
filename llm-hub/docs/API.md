@@ -94,7 +94,9 @@ Field notes:
 - `gateways[].tok_s` and `models[].tok_s_agg` carry the live aggregate
   throughput semantics documented under
   `GET /api/monitor/history` (the current Δtokens/Δt rate, with the
-  commit-driven windows as the fallback).
+  commit-driven windows as the fallback). They are the values the ring
+  sampler LAST PUBLISHED: status reads never advance the rate windows —
+  the card and the chart read from one source.
 - `routes[].reason` is `affinity`, `strategy:<name>` or `failover`.
 - `switches[].ts` is RFC3339; `from` is empty for the first switch of
   an alias.
@@ -125,22 +127,43 @@ value returns the whole ring.
 ]
 ```
 
-Per-model series are exactly three: `inflight`, `active_sessions`,
-`tok_s_agg`. Per-gateway series: `tok_s`, `ttft_ms`, `req_min`,
+Per-model series are three: `inflight`, `active_sessions`,
+`tok_s_agg`, plus the optional `rig_tok_s` (present only on the model
+row the rig currently serves — see the speed semantics below).
+Per-gateway series: `tok_s`, `ttft_ms`, `req_min`,
 `err_min`.
 
-Speed semantics (owner decision 2026-12-31): `tok_s_agg` is the
-model's CURRENT aggregate throughput — the sum of the speeds of all
-parallel connections through the model, measured live as Δestimated
-completion tokens / Δt over the latest read window (~1 s; while a
-stream runs the estimate is (content + arguments chars) / 4, the exact
-upstream `usage` applies only at completion). The gateway `tok_s` is
-the sum of its models' live rates. A model or gateway without live
+Speed semantics (owner decision 2026-12-31, calibration SPEED-CAL):
+`tok_s_agg` is the model's CURRENT aggregate throughput — the sum of
+the speeds of all parallel connections through the model, measured
+live as Δestimated completion tokens / Δt over the latest read window
+(~1 s). While a stream runs the estimate is CALIBRATED:
+(content + arguments chars) / 4 scaled by a per-model coefficient
+learned from completed requests — the first accepted usage sample
+seeds it (one completed request per model converges it), later samples
+blend with EMA α=0.3, samples outside [0.5, 4.0] are ignored, and
+before any completion it is 1.0 (the exact upstream `usage` applies
+only at completion). The gateway `tok_s` is the sum of its models'
+live rates. Only the ring sampler advances the Δ/Δt windows: the
+status and monitor reads report the LAST PUBLISHED rates — the card
+and the chart read from one source. A model or gateway without live
 entries (for example right after a hub restart, before new traffic)
 falls back to the commit-driven windows: the model's completion tokens
 spread over its generation interval within a sliding ~10 s window, the
 gateway's rolling mean of the completed requests' `tok_s` over 60 s.
 `ttft_ms`, `req_min` and `err_min` stay commit-driven.
+
+The gray rig line (owner directive 2026-12-31, batch T-M):
+`rig_tok_s` is the rig-side answer rate of the model the rig currently
+serves — the hub polls each enabled `kind: "rig"` gateway's
+`state_url` (the existing `state_url`/`state_ca_file` pair, pinned CA)
+at 1 s cadence, reads `strata.monitor.rates.answer_tok_s` (a 1 s mean
+on the rig side), smooths it per gateway with an EWMA α=0.5, holds the
+last value between polls and drops it after 5 s without a valid sample
+(engine down, still loading, or the rig unreachable). The value joins
+the model row by exact `gateway/model` key match — alias ids never
+join — and the field is simply ABSENT (never 0) on every other row:
+the web draws a gap. A gateway without `state_url` contributes nothing.
 
 ## GET /api/monitor/events
 

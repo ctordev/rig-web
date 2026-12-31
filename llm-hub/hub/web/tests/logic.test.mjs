@@ -58,24 +58,24 @@ test("appendSample: a same-ts point replaces the last value (last-write-wins)", 
   // (livePublishInterval, internal/usage/ring.go): two publishes inside one
   // wall-clock second share the same ts — the value replaces, the array does
   // not grow, the kept t stays the original
-  const arr = appendSample([], 10, 1, 10, 60);
+  const arr = appendSample([], 10, 1, undefined, 10, 60);
   assert.deepEqual(arr, [{ t: 10, v: 1 }]);
-  appendSample(arr, 10, 2, 10, 60);
+  appendSample(arr, 10, 2, undefined, 10, 60);
   assert.equal(arr.length, 1); // no growth
   assert.deepEqual(arr[0], { t: 10, v: 2 }); // value replaced, t kept
-  appendSample(arr, 10, 3, 10, 60); // a third publish inside the same second
+  appendSample(arr, 10, 3, undefined, 10, 60); // a third publish inside the same second
   assert.equal(arr.length, 1);
   assert.deepEqual(arr[0], { t: 10, v: 3 });
 });
 
 test("appendSample: an older ts is dropped, a newer ts appends", () => {
-  const arr = appendSample([], 10, 1, 10, 60);
+  const arr = appendSample([], 10, 1, undefined, 10, 60);
   // t < last.t: out of order, dropped
-  appendSample(arr, 9, 3, 10, 60);
+  appendSample(arr, 9, 3, undefined, 10, 60);
   assert.equal(arr.length, 1);
   assert.deepEqual(arr[0], { t: 10, v: 1 });
   // t > last.t: appended as before
-  appendSample(arr, 11, 4, 11, 60);
+  appendSample(arr, 11, 4, undefined, 11, 60);
   assert.equal(arr.length, 2);
   assert.deepEqual(arr[1], { t: 11, v: 4 });
 });
@@ -83,13 +83,13 @@ test("appendSample: an older ts is dropped, a newer ts appends", () => {
 test("appendSample: the ring trims to window*2 + 30 s past the edge, keeping >= 2", () => {
   const arr = [];
   // edge 1000, window 60 -> cut at 1000 - 120 - 30 = 850
-  for (let t = 100; t <= 1000; t += 100) appendSample(arr, t, t / 1000, t, 60);
+  for (let t = 100; t <= 1000; t += 100) appendSample(arr, t, t / 1000, undefined, t, 60);
   assert.ok(arr.length >= 2);
   assert.ok(arr[0].t >= 850, `oldest sample must survive past the cut: ${arr[0].t}`);
   assert.equal(arr.at(-1).t, 1000);
   // the floor: even a far edge keeps the two newest samples
   const tiny = [{ t: 1, v: 1 }, { t: 2, v: 2 }];
-  appendSample(tiny, 3, 3, 10_000, 60);
+  appendSample(tiny, 3, 3, undefined, 10_000, 60);
   assert.equal(tiny.length, 2);
   assert.equal(tiny[0].t, 2);
 });

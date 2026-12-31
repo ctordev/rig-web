@@ -1211,7 +1211,7 @@ SQLite at `DATA_DIR/usage.db` (mode 0600 inside the 0700 `DATA_DIR`). Tables:
   2026-12-31). One point carries: `ts`, per-model values and
   per-gateway values. Points are compact; `/api/history` and
   `/api/monitor/history` are the single source for web and monitor charts.
-- Per-model series — exactly three per model:
+- Per-model series — three per model plus one optional field:
   - `inflight` — in-flight requests on that model;
   - `active_sessions` — distinct sessions with at least one in-flight request
     on that model;
@@ -1219,14 +1219,32 @@ SQLite at `DATA_DIR/usage.db` (mode 0600 inside the 0700 `DATA_DIR`). Tables:
     throughput (owner semantics 2026-12-31) — the sum of the speeds of all
     parallel connections through the model, measured live as Δestimated
     completion tokens / Δt over the latest read window (~1 s; while a stream
-    runs the estimate is (content + arguments chars) / 4, the exact upstream
-    `usage` applies only at completion). Fallback for models without live
-    entries (e.g. right after a restart): the completion tokens of that
+    runs the estimate is (content + arguments chars) / 4 scaled by the
+    per-model calibration coefficient — SPEED-CAL: the first completed
+    request's usage sample seeds it, so one completed request per model
+    converges it; later samples blend with EMA α=0.3, samples outside
+    [0.5, 4.0] are ignored, and before any completion it is 1.0; the exact
+    upstream `usage` applies only at completion). Fallback for models without
+    live entries (e.g. right after a restart): the completion tokens of that
     model over a sliding ~10 s window divided by the window.
+  - `rig_tok_s` (optional, batch T-M, owner directive 2026-12-31) — the
+    rig-side answer rate of the model the rig currently serves: the hub
+    polls each enabled `kind: "rig"` gateway's `state_url` (the existing
+    `state_url`/`state_ca_file` pair — no new config) at 1 s, smooths
+    `strata.monitor.rates.answer_tok_s` per gateway with an EWMA α=0.5,
+    holds it between polls and drops it after 5 s without a valid sample
+    (engine down / loading / rig unreachable). It joins the row by exact
+    `gateway/model` key (aliases never join) and is ABSENT — never 0 — on
+    every other row; the web draws a gap.
 - Per-gateway series: `tok_s` (the live sum of the gateway's models' rates;
   fallback: rolling mean of the completed requests' `tok_s` over 60 s),
   `ttft_ms`, `req_min` (requests per minute), `err_min` (errors per minute)
-  — the latter three commit-driven.
+  — the latter three commit-driven. Only the ring sampler advances the
+  Δ/Δt rate windows: the status and monitor readers report the last
+  published rates (the card and the chart read from one source). The
+  rig line (T-M) rides the same points without adding a consumer:
+  buildPoint copies a pointer from the poller's published snapshot into
+  the matching model row.
 - Token counts come from the upstream `usage` when present, otherwise from
   chunk estimation (marked as an estimate).
 - Ring series are computed over `source=real` records only — probe traffic

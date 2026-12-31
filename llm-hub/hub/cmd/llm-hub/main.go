@@ -202,6 +202,10 @@ func run() error {
 	go discovery.Start(ctx)
 	go scheduler.Start(ctx)
 	journal.StartSampler(ctx, rt, pub)
+	// T-M gray rig line: the 1 s rig-web state poll (no new config —
+	// it reuses the state_url/state_ca_file pair of the rig gateways;
+	// gateways without it contribute nothing).
+	usage.StartRigPoll(ctx, mgr)
 	relayClient.Start(ctx)
 
 	// 16. The main listener: TLS on `listen` (§14.1) or plain HTTP when

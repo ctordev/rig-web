@@ -63,6 +63,19 @@ type streamResult struct {
 	completion int64
 	cached     int64
 	estimated  bool // the token counts came from the chunk estimate
+
+	// The live-rate calibration sample (SPEED-CAL): rateKey is the
+	// live-registry key the stream fed ("" none), rateBase the
+	// accumulated (contentChars+argsChars)/4 estimate the stream's
+	// live hook worked with (pre-calibration), rateTrue the upstream
+	// usage.completion_tokens (the final SSE chunk or the buffered
+	// whole body). rateSample says the upstream reported usage — a
+	// sample exists. finalize feeds them to the registry's per-key
+	// coefficient (NoteCompletion).
+	rateKey    string
+	rateBase   int64
+	rateTrue   int64
+	rateSample bool
 }
 
 // serveChat runs the §6.1 request flow.
@@ -410,7 +423,7 @@ func (h *Handler) answerUpstream(c *chatCtx, dec router.Decision, resp *http.Res
 		c.w.WriteHeader(resp.StatusCode)
 		res = h.streamSSE(c, dec, resp)
 	} else {
-		res = h.streamBuffered(c, resp)
+		res = h.streamBuffered(c, dec, resp)
 	}
 	h.finalize(c, dec, res)
 }
@@ -523,18 +536,25 @@ func (b *idleNotingBody) Read(p []byte) (int, error) {
 func (h *Handler) streamSSE(c *chatCtx, dec router.Decision, resp *http.Response) (res streamResult) {
 	res.status = resp.StatusCode
 
-	// The live token-rate registry (owner semantics 2026-12-31): the
-	// cumulative estimated completion tokens of this stream feed the
-	// model card and the chart with the current aggregate throughput
-	// (the sum over all parallel connections of the model). The counter
-	// is looked up ONCE here — the only mutex touch of the registry;
-	// the chunk loop below stays allocation-free and mutex-free (one
-	// atomic add per chunk, §Performance). The buffered path has no
-	// incremental emission and contributes nothing until completion.
+	// The live token-rate registry (owner semantics 2026-12-31,
+	// calibration SPEED-CAL): the cumulative estimated completion
+	// tokens of this stream feed the model card and the chart with the
+	// current aggregate throughput (the sum over all parallel
+	// connections of the model). The counter AND the calibration
+	// coefficient are looked up ONCE here — the only mutex touch of the
+	// registry for the whole request; the chunk loop below stays
+	// allocation-free and mutex-free (one atomic add per chunk,
+	// §Performance). The coefficient stays fixed for the whole stream
+	// (a mid-stream completion must not rescale tokens already added).
+	// The buffered path has no incremental emission and contributes
+	// nothing until completion.
 	var rate *atomic.Int64
+	var rateCoeff int64 = 1000 // fixed-point 1.0: the raw chars/4 estimate
+	var rateKey string
 	if h.deps.Journal != nil {
 		if lr := h.deps.Journal.LiveRate(); lr != nil {
-			rate = lr.Counter(dec.Gateway + "/" + dec.Model)
+			rateKey = dec.Gateway + "/" + dec.Model
+			rate, rateCoeff = lr.StreamCounter(rateKey)
 		}
 	}
 	var rateLast int64 // the per-request estimate already added (monotonic)
@@ -552,6 +572,18 @@ func (h *Handler) streamSSE(c *chatCtx, dec router.Decision, resp *http.Response
 		res.completion = cTok
 		res.prompt = pTok
 		res.estimated = cEst || pEst
+		// The calibration sample (SPEED-CAL): when the upstream
+		// reported usage, its completion_tokens is the engine truth
+		// the per-key coefficient learns from; rateBase is the
+		// accumulated estimate the live hook worked with
+		// (pre-calibration). No usage → no sample (the coefficient
+		// keeps its current value).
+		if rate != nil && st.hasUsage && st.completionTokens > 0 {
+			res.rateKey = rateKey
+			res.rateBase = (st.contentChars + st.argsChars) / 4
+			res.rateTrue = st.completionTokens
+			res.rateSample = true
+		}
 	}()
 
 	maxBytes := c.snap.Limits.StreamMaxBytes
@@ -578,12 +610,24 @@ func (h *Handler) streamSSE(c *chatCtx, dec router.Decision, resp *http.Response
 			if rate != nil {
 				// Per-chunk live-rate contribution: the estimate is
 				// (contentChars+argsChars)/4 — the same rule as
-				// completionTokenCount, monotonic across chunks — so
-				// the per-request `last` value turns it into a
-				// non-negative delta and ONE atomic add carries it to
-				// the registry (no allocation, no mutex, §Performance).
-				// Tokens fed before a verdict kill stay counted.
+				// completionTokenCount, monotonic across chunks —
+				// scaled by the stream-start calibration coefficient
+				// (fixed point ×1000, SPEED-CAL) and carried to the
+				// registry as a non-negative delta with ONE atomic
+				// add (no allocation, no mutex, §Performance).
+				// ADD-time multiplication (not read-time): the
+				// cumulative counter mixes segments of different
+				// requests, so a read-time coefficient could only
+				// scale it with the CURRENT coefficient — wrongly
+				// re-scaling tokens already added under older ones;
+				// add-time keeps every published rate directly in
+				// true tokens and every consumer coefficient-blind.
+				// The coefficient is fixed per stream (read once at
+				// stream start), so the scaled estimate stays
+				// monotonic across chunks. Tokens fed before a
+				// verdict kill stay counted.
 				est := (st.contentChars + st.argsChars) / 4
+				est = est * rateCoeff / 1000
 				if d := est - rateLast; d > 0 {
 					rate.Add(d)
 					rateLast = est
@@ -714,7 +758,7 @@ func (f *lineForwarder) writeTail(b []byte) {
 // (bounded by stream_max_bytes), the tool policy runs over the parsed
 // answer and the result is written once (§6.1: proxied unchanged unless
 // a rule matched).
-func (h *Handler) streamBuffered(c *chatCtx, resp *http.Response) streamResult {
+func (h *Handler) streamBuffered(c *chatCtx, dec router.Decision, resp *http.Response) streamResult {
 	var res streamResult
 	res.status = resp.StatusCode
 
@@ -758,6 +802,21 @@ func (h *Handler) streamBuffered(c *chatCtx, resp *http.Response) streamResult {
 		writeV1Error(c.w, http.StatusBadGateway, "upstream_error", abortText)
 		return res
 	}
+	// Calibration sample from the whole-body usage (SPEED-CAL): when
+	// enforceBuffered took the usage branch (res.completion is the
+	// upstream truth, not an estimate), the base is the same chars/4
+	// estimate the SSE path produces over the answer text. The
+	// buffered path emits nothing to the live registry during the
+	// stream — the sample only trains the coefficient the NEXT
+	// streams of the key multiply by. An aborted answer never trains.
+	if res.completion > 0 && !res.estimated && h.deps.Journal != nil {
+		if base := bufferedEstimateBase(data); base > 0 {
+			res.rateKey = dec.Gateway + "/" + dec.Model
+			res.rateBase = base
+			res.rateTrue = res.completion
+			res.rateSample = true
+		}
+	}
 	copyResponseHeaders(c.w.Header(), resp.Header)
 	c.w.WriteHeader(res.status)
 	_, _ = c.w.Write(out)
@@ -766,6 +825,39 @@ func (h *Handler) streamBuffered(c *chatCtx, resp *http.Response) streamResult {
 	}
 	res.total = time.Since(c.start)
 	return res
+}
+
+// bufferedEstimateBase returns the accumulated estimate base of one
+// buffered chat answer: the content + tool-argument characters over 4 —
+// the same rule enforceBuffered applies when the upstream reports no
+// usage (toolcall.go). It re-parses the body minimally with the shared
+// bufferedResponse shape: the calibration sample (SPEED-CAL) needs the
+// base even when usage IS present — enforceBuffered does not compute
+// it in that branch — and the buffered path is not the chunk hot path,
+// so one extra parse per buffered completion is acceptable. The two
+// estimate rules must stay in sync (toolcall.go enforceBuffered).
+func bufferedEstimateBase(data []byte) int64 {
+	var br bufferedResponse
+	if err := json.Unmarshal(data, &br); err != nil {
+		return 0
+	}
+	var chars int64
+	for i := range br.Choices {
+		msg := br.Choices[i].Message
+		if msg == nil {
+			continue
+		}
+		if len(msg.Content) > 0 && msg.Content[0] == '"' {
+			var s string
+			if json.Unmarshal(msg.Content, &s) == nil {
+				chars += int64(len(s))
+			}
+		}
+		for _, tc := range msg.ToolCalls {
+			chars += int64(len(tc.Function.Arguments))
+		}
+	}
+	return chars / 4
 }
 
 // finalize runs the post-stream hand-offs (§17.7 step 2): the journal
@@ -812,6 +904,19 @@ func (h *Handler) finalize(c *chatCtx, dec router.Decision, res streamResult) {
 	}
 	if h.deps.Journal != nil {
 		h.deps.Journal.Record(rec)
+	}
+	// Live-rate calibration (SPEED-CAL): the completed request's
+	// upstream usage against its accumulated base estimate feeds the
+	// per-key coefficient the next streams of the model multiply their
+	// per-chunk estimates by (the first accepted sample seeds it,
+	// later ones blend with EMA α=0.3, samples outside [0.5, 4.0] are
+	// ignored — the registry holds the rule).
+	if res.rateSample {
+		if h.deps.Journal != nil {
+			if lr := h.deps.Journal.LiveRate(); lr != nil {
+				lr.NoteCompletion(res.rateKey, res.rateBase, res.rateTrue)
+			}
+		}
 	}
 	h.deps.Router.NoteRequest(c.key, dec.Variant, res.prompt+res.completion)
 	h.deps.Router.InflightDone(c.key, dec.Variant)

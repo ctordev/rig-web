@@ -1,8 +1,12 @@
 // liverate_test.go — the live token-rate registry (owner semantics
-// 2026-12-31): cumulative counters, Δ/Δt rate computation, decay to
-// zero after the last add, the short-read hold window, gateway summing
-// and the live-preferred buildPoint / GatewaySpeeds semantics with the
-// commit-driven fallback retention.
+// 2026-12-31, calibration SPEED-CAL): cumulative counters, Δ/Δt rate
+// computation, decay to zero after the last add, the short-read hold
+// window, gateway summing, the per-key calibration coefficient (seed,
+// EMA α=0.3, clamp) and the live-preferred buildPoint / GatewaySpeeds
+// semantics with the commit-driven fallback retention. The
+// single-consumer rule is pinned: only the sampler (Rates via
+// buildPoint) advances the Δ/Δt windows; GatewaySpeeds reads the last
+// published value (PublishedRates) without consuming.
 
 package usage
 
@@ -268,11 +272,15 @@ func TestGatewaySpeedsLivePrefer(t *testing.T) {
 	)
 	lr := j.LiveRate()
 	// The counter exists before the window start (the production shape):
-	// start gateway-a's window 2 s back and add 200 estimated tokens —
-	// the live rate reads ≈100 tok/s, clearly above the commit mean 30.
+	// start gateway-a's window 2 s back and add 200 estimated tokens.
 	ca := lr.Counter("gateway-a/model-pro")
 	lr.Rates(now.Add(-2 * time.Second))
 	ca.Add(200)
+	// The sampler is the only consumer of the Δ/Δt windows (SPEED-CAL):
+	// one consumed read publishes 200/2 s = 100 tok/s, clearly above the
+	// commit mean 30; GatewaySpeeds then reports the last published
+	// value without advancing the window.
+	lr.Rates(now)
 
 	speeds := j.GatewaySpeeds()
 	if len(speeds) != 2 {
@@ -302,6 +310,7 @@ func TestGatewaySpeedsLivePrefer(t *testing.T) {
 	lr.Rates(time.Now())
 	cz.Add(100)
 	time.Sleep(80 * time.Millisecond) // cross minRateWindow
+	lr.Rates(time.Now())              // the sampler consumes: publishes ≈1250 tok/s
 	speeds = j.GatewaySpeeds()
 	found := false
 	for _, gs := range speeds {
@@ -314,5 +323,158 @@ func TestGatewaySpeedsLivePrefer(t *testing.T) {
 	}
 	if !found {
 		t.Error("gateway-c missing from GatewaySpeeds (live-only gateway must be listed)")
+	}
+}
+
+// gatewayValue returns the TokS of one gateway of a point; a missing
+// gateway reads as NaN so every comparison fails.
+func gatewayValue(p events.Point, id string) float64 {
+	for _, g := range p.Gateways {
+		if g.ID == id {
+			return g.TokS
+		}
+	}
+	return math.NaN()
+}
+
+func TestLiveRatePublishedRatesNonConsuming(t *testing.T) {
+	lr := NewLiveRate()
+	c := lr.Counter("gateway-a/model-pro")
+	// A key whose window the sampler never consumed publishes 0 (the
+	// first chart point of a new key reads 0 by the same rule).
+	if got := lr.PublishedRates()["gateway-a/model-pro"]; got != 0 {
+		t.Fatalf("unconsumed key published = %v, want 0", got)
+	}
+	t0 := time.Now()
+	lr.Rates(t0) // sampler read #1: window start
+	c.Add(100)
+	t1 := t0.Add(time.Second)
+	if got := lr.Rates(t1)["gateway-a/model-pro"]; math.Abs(got-100) > 1e-9 {
+		t.Fatalf("published rate = %v, want 100 (100 tokens / 1 s)", got)
+	}
+	// Status polling between sampler ticks: the non-consuming reads
+	// repeat the last published rate any number of times.
+	for i := 0; i < 3; i++ {
+		if got := lr.PublishedRates()["gateway-a/model-pro"]; math.Abs(got-100) > 1e-9 {
+			t.Fatalf("published rate (read %d) = %v, want the held 100", i, got)
+		}
+	}
+	// The sampler keeps owning the window: 100 more tokens over the
+	// 1 s since the last CONSUMED read still read exactly 100 tok/s —
+	// a consuming reader would have sliced the window into short
+	// segments and published a different value.
+	c.Add(100)
+	if got := lr.Rates(t1.Add(time.Second))["gateway-a/model-pro"]; math.Abs(got-100) > 1e-9 {
+		t.Fatalf("rate = %v, want 100 (the non-consuming reads must not advance the windows)", got)
+	}
+	if got := lr.PublishedRates()["gateway-a/model-pro"]; math.Abs(got-100) > 1e-9 {
+		t.Fatalf("published rate = %v, want 100 (the consumed read published it)", got)
+	}
+}
+
+func TestLiveRateCoefficientDefaultAndSeed(t *testing.T) {
+	lr := NewLiveRate()
+	// First-request behavior: no usage sample yet → coefficient 1.0
+	// (today's chars/4 behavior).
+	c, coeff := lr.StreamCounter("gateway-a/model-pro")
+	if c == nil || coeff != 1000 {
+		t.Fatalf("StreamCounter = (counter %v, coeff %d), want a counter and coefficient 1000 (1.0)", c != nil, coeff)
+	}
+	// The first accepted sample seeds the coefficient: 180/100 = 1.8 —
+	// convergence takes exactly one completed request per model.
+	lr.NoteCompletion("gateway-a/model-pro", 100, 180)
+	if _, coeff := lr.StreamCounter("gateway-a/model-pro"); coeff != 1800 {
+		t.Errorf("coefficient = %d, want 1800 (the first sample seeds the key)", coeff)
+	}
+	// Another key stays at the default until its own completion.
+	if _, coeff := lr.StreamCounter("gateway-b/model-x"); coeff != 1000 {
+		t.Errorf("other key coefficient = %d, want 1000 (per-key calibration)", coeff)
+	}
+}
+
+func TestLiveRateCoefficientEMA(t *testing.T) {
+	lr := NewLiveRate()
+	lr.StreamCounter("gateway-a/model-pro") // entry exists
+	// Seed at 1.8, then one sample at 1.0: EMA α=0.3 in integer fixed
+	// point — (7×1800 + 3×1000)/10 = 1560.
+	lr.NoteCompletion("gateway-a/model-pro", 100, 180)
+	lr.NoteCompletion("gateway-a/model-pro", 100, 100)
+	if _, coeff := lr.StreamCounter("gateway-a/model-pro"); coeff != 1560 {
+		t.Errorf("coefficient = %d, want 1560 (EMA α=0.3 toward 1.0)", coeff)
+	}
+	// A third sample keeps the EMA going: (7×1560 + 3×1800)/10 = 1632.
+	lr.NoteCompletion("gateway-a/model-pro", 100, 180)
+	if _, coeff := lr.StreamCounter("gateway-a/model-pro"); coeff != 1632 {
+		t.Errorf("coefficient = %d, want 1632 ((7×1560 + 3×1800)/10)", coeff)
+	}
+}
+
+func TestLiveRateCoefficientIgnoresOutOfRange(t *testing.T) {
+	lr := NewLiveRate()
+	lr.StreamCounter("gateway-a/model-pro")
+	// Below the clamp floor (0.4 < 0.5): ignored.
+	lr.NoteCompletion("gateway-a/model-pro", 100, 40)
+	// Above the clamp ceiling (5.0 > 4.0): ignored.
+	lr.NoteCompletion("gateway-a/model-pro", 100, 500)
+	// Degenerate samples (zero base or zero reported): ignored.
+	lr.NoteCompletion("gateway-a/model-pro", 0, 180)
+	lr.NoteCompletion("gateway-a/model-pro", 100, 0)
+	if _, coeff := lr.StreamCounter("gateway-a/model-pro"); coeff != 1000 {
+		t.Errorf("coefficient = %d, want 1000 (out-of-range and degenerate samples ignored)", coeff)
+	}
+	// The clamp bounds themselves are accepted: 0.5 seeds 500.
+	lr.NoteCompletion("gateway-a/model-pro", 100, 50)
+	if _, coeff := lr.StreamCounter("gateway-a/model-pro"); coeff != 500 {
+		t.Errorf("coefficient = %d, want 500 (the clamp floor is inclusive)", coeff)
+	}
+	// The ceiling blends after the seed: (7×500 + 3×4000)/10 = 1550.
+	lr.NoteCompletion("gateway-a/model-pro", 100, 400)
+	if _, coeff := lr.StreamCounter("gateway-a/model-pro"); coeff != 1550 {
+		t.Errorf("coefficient = %d, want 1550 ((7×500 + 3×4000)/10)", coeff)
+	}
+}
+
+func TestGatewaySpeedsSameSourceAsChart(t *testing.T) {
+	// Owner rule «карточка и график из одного источника» (SPEED-CAL):
+	// the status/monitor readers (GatewaySpeeds) report the last
+	// published chart values WITHOUT advancing the Δ/Δt windows — only
+	// the sampler (buildPoint) consumes them. A status poll between
+	// sampler ticks must not slice the windows: the next published
+	// value stays the pure-stream Δ/Δt.
+	j, _ := newTestJournal(t, nil)
+	src := &fakeLoadSource{}
+	lr := j.LiveRate()
+	c := lr.Counter("gateway-a/model-pro")
+	t0 := time.Now()
+	lr.Rates(t0) // sampler read #1: window start
+	c.Add(100)
+	t1 := t0.Add(time.Second)
+	p1 := j.buildPoint(src, t1) // sampler read #2: publishes 100 tok/s
+	if got := gatewayValue(p1, "gateway-a"); math.Abs(got-100) > 1e-9 {
+		t.Fatalf("published gateway rate = %v, want 100 (100 tokens / 1 s)", got)
+	}
+	// Status polling between sampler ticks (the /api/status and the
+	// monitor shape): repeated reads return the last published value.
+	for i := 0; i < 5; i++ {
+		speeds := j.GatewaySpeeds()
+		if len(speeds) != 1 {
+			t.Fatalf("gateway speeds = %d, want 1 (read %d)", len(speeds), i)
+		}
+		if math.Abs(speeds[0].TokS-100) > 1e-9 {
+			t.Fatalf("GatewaySpeeds tok_s = %v, want the last published 100 (read %d)", speeds[0].TokS, i)
+		}
+	}
+	// The sampler keeps the pure-stream value: 100 more tokens over
+	// the 1 s since the last consumed read → exactly 100 tok/s.
+	c.Add(100)
+	t2 := t1.Add(time.Second)
+	p2 := j.buildPoint(src, t2)
+	if got := gatewayValue(p2, "gateway-a"); math.Abs(got-100) > 1e-9 {
+		t.Errorf("sampler rate = %v, want 100 (the status polls must not advance the windows)", got)
+	}
+	// And the status value equals the newly published chart value.
+	speeds := j.GatewaySpeeds()
+	if len(speeds) != 1 || math.Abs(speeds[0].TokS-100) > 1e-9 {
+		t.Errorf("GatewaySpeeds = %+v, want the newly published 100 tok/s", speeds)
 	}
 }

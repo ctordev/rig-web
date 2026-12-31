@@ -455,15 +455,18 @@ func (j *Journal) Speeds() []ModelSpeed {
 
 // GatewaySpeeds returns the live per-gateway view (the same values the
 // ring sampler publishes — real records only, §9.2). The gateway tok_s
-// prefers the LIVE registry (the sum of the gateway's models' current
-// aggregate rates, owner semantics 2026-12-31) and falls back to the
-// commit-driven rolling mean for gateways without live entries;
-// ttft_ms stays commit-driven. A gateway with only live entries (busy
-// before any completion landed) is listed too.
+// prefers the LIVE registry: the sum of the gateway's models' LAST
+// PUBLISHED rates. The read is NON-CONSUMING (single-consumer rule,
+// SPEED-CAL): it never advances the Δ/Δt windows, so the status/monitor
+// tok_s equals the last published chart value by construction — card
+// and chart from one source. Gateways without live entries fall back
+// to the commit-driven rolling mean; ttft_ms stays commit-driven. A
+// gateway with only live entries (busy before any completion landed)
+// is listed too.
 func (j *Journal) GatewaySpeeds() []GatewaySpeed {
 	now := time.Now()
 	vals := j.win.gatewayValues(now.Unix())
-	live := gatewayRateSums(j.liveRates(now))
+	live := gatewayRateSums(j.publishedRates())
 	out := make([]GatewaySpeed, 0, len(vals)+len(live))
 	seen := make(map[string]bool, len(vals)+len(live))
 	for id, gs := range vals {

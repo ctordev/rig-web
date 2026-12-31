@@ -364,8 +364,12 @@ func (j *Journal) samplerLoop(ctx context.Context, src LoadSource, pub events.Pu
 
 // liveRates returns the live per-model rate snapshot (Δtokens/Δt since
 // the previous consumed read, advancing the windows), or nil when no
-// registry is attached. Journals opened by Open always have one; the
-// nil guard keeps hand-built journals on the pure fallback path.
+// registry is attached. The sampler (buildPoint) is the ONLY consumer
+// that advances the Δ/Δt windows (single-consumer rule, SPEED-CAL):
+// every other reader takes publishedRates instead, so status polls
+// cannot slice the sampler's windows. Journals opened by Open always
+// have one; the nil guard keeps hand-built journals on the pure
+// fallback path.
 func (j *Journal) liveRates(now time.Time) map[string]float64 {
 	if j.live == nil {
 		return nil
@@ -373,14 +377,32 @@ func (j *Journal) liveRates(now time.Time) map[string]float64 {
 	return j.live.Rates(now)
 }
 
+// publishedRates returns the NON-CONSUMING live snapshot — each key's
+// last published rate — or nil when no registry is attached
+// (single-consumer rule, SPEED-CAL: the status/monitor readers must
+// never advance the sampler's Δ/Δt windows, so the value they report
+// equals the last published chart value by construction).
+func (j *Journal) publishedRates() map[string]float64 {
+	if j.live == nil {
+		return nil
+	}
+	return j.live.PublishedRates()
+}
+
 // buildPoint assembles one history point (§9.2): per-model values
 // (inflight, active_sessions from the router snapshot plus tok_s_agg)
 // and per-gateway values (tok_s, ttft_ms, req_min, err_min). The
 // tok_s_agg / gateway tok_s values prefer the LIVE registry (the
-// current aggregate throughput measured over Δtokens/Δt — owner
-// semantics 2026-12-31); the commit-driven windows (noteModelTokens /
+// current aggregate throughput measured over Δtokens/Δt of the
+// CALIBRATED estimates — owner semantics 2026-12-31, calibration
+// SPEED-CAL); the commit-driven windows (noteModelTokens /
 // gatewayValues) stay as the FALLBACK for models and gateways without
-// live entries (e.g. right after a restart, before new traffic).
+// live entries (e.g. right after a restart, before new traffic). The
+// buildPoint path is the only consumer that advances the Δ/Δt windows
+// (single-consumer rule): both the ring append tick and the live
+// publish tick run on the one sampler goroutine. The gray rig line
+// (T-M) rides the same path: the merged rig rate is a pointer copy
+// from the poller's published snapshot — no new Δ/Δt consumer.
 func (j *Journal) buildPoint(src LoadSource, now time.Time) events.Point {
 	nowS := now.Unix()
 	p := events.Point{TS: nowS}
@@ -419,6 +441,22 @@ func (j *Journal) buildPoint(src LoadSource, now time.Time) events.Point {
 		}
 		mv.TokSAgg = v
 		seen[id] = mv
+	}
+	// T-M gray rig line: merge the poller's smoothed rig rate into the
+	// rows whose "gateway/model" key the rig currently serves (the
+	// poller pre-joins on the exact gateway-scoped key — alias ids are
+	// routing variants, never physical rows, so they never match).
+	// Every other row keeps RigTokS nil: the field stays absent on the
+	// wire and the web draws a gap. The merge is one atomic snapshot
+	// load plus a map lookup and a pointer copy per matching row — no
+	// allocation on this path (T-M hot-path rule).
+	if rig := loadRigRates(); len(rig) > 0 {
+		for id, mv := range seen {
+			if rigTokS, ok := rig[id]; ok {
+				mv.RigTokS = rigTokS
+				seen[id] = mv
+			}
+		}
 	}
 	if len(seen) > 0 {
 		p.Models = make([]events.ModelValues, 0, len(seen))

@@ -12,6 +12,10 @@ import type {
   StatusEvent,
   StatusResponse,
 } from "./api/types";
+// type-only import: the SeriesSpec shape lives with the chart layers, but
+// logic.ts stays DOM-free (esbuild erases the import, the node tests never
+// load the component tree)
+import type { SeriesSpec } from "./components/chart/types";
 import { fmtNum, fmtTime } from "./format";
 
 /** "a, b ,, c" -> ["a", "b", "c"] (the vanilla csvToList) */
@@ -42,7 +46,14 @@ export function computeStatsSpan(firstT: number, lastT: number): number {
 /** one chart sample */
 export interface Sample {
   t: number;
+  /** the hub-side rate (tok_s_agg) — always present */
   v: number;
+  /** the rig-side rate (the optional PointModel.rig_tok_s field, owner
+   *  directive 2026-12-31): undefined when the point did not carry it —
+   *  the chart draws a gap there, NEVER a zero segment. The value is drawn
+   *  AS RECEIVED: the join and the expiry are server-side decisions, the
+   *  web applies no smoothing and no hold-last of its own. */
+  rig?: number;
 }
 
 /** append one point with the ring rules: the wire ts is integer unix
@@ -52,20 +63,35 @@ export interface Sample {
  *  the last sample's t therefore REPLACES its value (last-write-wins, the
  *  t is kept) — the chart stays in step with the card numbers instead of
  *  dropping every same-second publish; an older t is dropped (out of
- *  order), a newer one appends. The ring is trimmed to the window plus a
- *  margin (edge - windowS*2 - 30 s), always keeping at least two samples.
+ *  order), a newer one appends. The replacement is total: a same-ts publish
+ *  without rig_tok_s clears the rig value too (the newest publish of that
+ *  second wins for both numbers, so an expired rig field never survives as
+ *  a stale dot). `rig` keeps the optional-field rule: undefined stores no
+ *  key at all (never 0). The ring is trimmed to the window plus a margin
+ *  (edge - windowS*2 - 30 s), always keeping at least two samples.
  *  `edge` is the viewport frontier (data seconds); mutates and returns
  *  `arr`. */
-export function appendSample(arr: Sample[], t: number, v: number, edge: number, windowS: number): Sample[] {
+export function appendSample(
+  arr: Sample[],
+  t: number,
+  v: number,
+  rig: number | undefined,
+  edge: number,
+  windowS: number,
+): Sample[] {
   const last = arr.length ? arr[arr.length - 1] : null;
   if (last) {
     if (t < last.t) return arr; // out of order: dropped
     if (t === last.t) {
       last.v = v; // same second: last-write-wins, the kept t stays
+      if (rig === undefined) delete last.rig;
+      else last.rig = rig;
       return arr;
     }
   }
-  arr.push({ t, v });
+  const sample: Sample = { t, v };
+  if (rig !== undefined) sample.rig = rig;
+  arr.push(sample);
   const cut = edge - windowS * 2 - 30;
   while (arr.length > 2 && arr[0].t < cut) arr.shift();
   return arr;
@@ -81,10 +107,42 @@ export function buildModelSeries(points: Point[] | null | undefined): Map<string
         arr = [];
         series.set(m.id, arr);
       }
-      arr.push({ t: p.ts, v: m.tok_s_agg });
+      const sample: Sample = { t: p.ts, v: m.tok_s_agg };
+      if (m.rig_tok_s !== undefined) sample.rig = m.rig_tok_s;
+      arr.push(sample);
     }
   }
   return series;
+}
+
+// ------------------------------------------------- the model-card chart series
+// owner directive 2026-12-31 (the second chart line on the model cards):
+// every card chart carries a SECOND series — the rig-side rate from the
+// optional rig_tok_s point field, in the gray --dim hue. The wiring lives
+// here (not in the view) so the node:test suite exercises the real code.
+
+/** the rig line hue: the EXISTING web-common --dim token (owner default
+ *  decision 2026-12-31 — no new token in the shared foundation; the light
+ *  theme variant rides along automatically through the var()) */
+export const RIG_SERIES_COLOR = "var(--dim)";
+
+/** the values arrays of one model-card chart, aligned with the sample
+ *  times: [hub rate, rig rate]. An absent rig value maps to null — the
+ *  chart's real gap (the overlay splits the line at every null slot),
+ *  never a zero segment. */
+export function modelCardValues(samples: Sample[]): (number | null)[][] {
+  return [samples.map((s) => s.v), samples.map((s) => s.rig ?? null)];
+}
+
+/** the series specs of one model-card chart: the hub rate in the card's
+ *  palette hue (with the area fill, as before) + the rig rate as a plain
+ *  gray line (no fill — the comparison line stays visually lighter than
+ *  the card's own series). Two entries = two series = two legend chips. */
+export function modelCardSpecs(modelId: string, color: string): SeriesSpec[] {
+  return [
+    { label: modelId, color: color, fill: color },
+    { label: "риг", color: RIG_SERIES_COLOR },
+  ];
 }
 
 /** the model-card display order (owner request 2026-12-31: «активные

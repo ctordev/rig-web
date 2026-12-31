@@ -92,6 +92,14 @@ export interface PointModel {
   inflight: number;
   active_sessions: number;
   tok_s_agg: number;
+  /** the rig-side answer rate of the loaded model (owner directive
+   *  2026-12-31: the gray second line on the model cards). Additive and
+   *  optional on the wire (Go side: `rig_tok_s *float64, omitempty`) —
+   *  absent when the rig has no matching loaded model or its fetch is
+   *  stale; the card chart draws a gap where it is absent, never a zero.
+   *  Already smoothed server-side (the rig publishes a 1 s mean, the hub
+   *  EWMA-filters it): the web draws it AS RECEIVED, no extra smoothing. */
+  rig_tok_s?: number;
 }
 
 export interface PointGateway {

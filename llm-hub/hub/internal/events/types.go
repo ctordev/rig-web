@@ -6,19 +6,32 @@ package events
 
 // Point is one ring sample (§9.2) — the wire format of /api/history,
 // /api/monitor/history and the SSE "point" event. Per-model series are
-// exactly three (§2): inflight, active_sessions, tok_s_agg.
+// exactly three (§2): inflight, active_sessions, tok_s_agg; RigTokS is
+// an optional fourth field carried only for the model row the rig
+// currently serves (T-M gray line).
 type Point struct {
 	TS       int64           `json:"ts"` // unix seconds
 	Models   []ModelValues   `json:"models"`
 	Gateways []GatewayValues `json:"gateways"`
 }
 
-// ModelValues carries the three per-model series.
+// ModelValues carries the per-model series.
 type ModelValues struct {
 	ID             string  `json:"id"` // "gateway/model"
 	Inflight       int64   `json:"inflight"`
 	ActiveSessions int64   `json:"active_sessions"`
 	TokSAgg        float64 `json:"tok_s_agg"`
+	// RigTokS is the rig-side answer rate of the model the rig
+	// currently serves (T-M gray line, owner directive 2026-12-31):
+	// the EWMA-smoothed strata.monitor.rates.answer_tok_s of the
+	// rig-web /api/state snapshot, merged ONLY into the row whose
+	// "gateway/model" key matches the rig's loaded model exactly.
+	// A POINTER because absent means unknown, never zero: nil (field
+	// omitted) when the rig is down, still loading, the gateway has no
+	// state_url or the sample expired — the web draws a gap; a reported
+	// 0 (a loaded but idle engine) is published as 0. Old consumers
+	// ignore the key (they read fields by name), so no wire break.
+	RigTokS *float64 `json:"rig_tok_s,omitempty"`
 }
 
 // GatewayValues carries the per-gateway series.

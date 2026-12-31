@@ -2,6 +2,9 @@ package usage
 
 import (
 	"context"
+	"encoding/json"
+	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -431,5 +434,137 @@ func TestModelTokSAggCompletionOnly(t *testing.T) {
 		buckets[0].tokens != 100 || buckets[1].tokens != 100 || buckets[2].tokens != 100 ||
 		buckets[2].sec != now+2 {
 		t.Errorf("model-y buckets = %+v, want three buckets of 100 at now..now+2", j.win.mdl["gateway-b/model-y"])
+	}
+}
+
+// TestBuildPointRigMergeOnlyMatchingRow pins the T-M merge site: the
+// poller's published rig rate lands ONLY on the model row whose
+// "gateway/model" key matches exactly; every other row keeps RigTokS
+// nil (absent on the wire). The merge copies the published pointer —
+// the snapshot value stays untouched.
+func TestBuildPointRigMergeOnlyMatchingRow(t *testing.T) {
+	j, _ := newTestJournal(t, nil)
+	src := &fakeLoadSource{}
+	src.set(
+		LoadRow{Model: "gateway-a/model-pro", Inflight: 1, ActiveSessions: 1},
+		LoadRow{Model: "gateway-a/model-x"},
+		LoadRow{Model: "gateway-b/model-x"},
+	)
+	rate := 42.5
+	setRigRatesForTest(t, map[string]*float64{"gateway-a/model-pro": &rate})
+
+	p := j.buildPoint(src, time.Now())
+	byID := make(map[string]events.ModelValues, len(p.Models))
+	for _, mv := range p.Models {
+		byID[mv.ID] = mv
+	}
+	if len(byID) != 3 {
+		t.Fatalf("point models = %d, want 3: %+v", len(byID), p.Models)
+	}
+	mv := byID["gateway-a/model-pro"]
+	if mv.RigTokS == nil || math.Abs(*mv.RigTokS-42.5) > 1e-9 {
+		t.Errorf("gateway-a/model-pro RigTokS = %v, want 42.5", mv.RigTokS)
+	}
+	if byID["gateway-a/model-x"].RigTokS != nil {
+		t.Errorf("gateway-a/model-x RigTokS = %v, want nil (the rig does not serve it)", byID["gateway-a/model-x"].RigTokS)
+	}
+	if byID["gateway-b/model-x"].RigTokS != nil {
+		t.Errorf("gateway-b/model-x RigTokS = %v, want nil (different gateway)", byID["gateway-b/model-x"].RigTokS)
+	}
+	// The merge copies the pointer: the published snapshot is untouched.
+	if rate != 42.5 {
+		t.Errorf("published rate mutated: %v", rate)
+	}
+
+	// Wire format: only the matching row carries rig_tok_s (omitempty).
+	body, err := json.Marshal(p.Models)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if n := strings.Count(string(body), "rig_tok_s"); n != 1 {
+		t.Errorf("marshalled point = %s, want exactly one rig_tok_s key", body)
+	}
+}
+
+// TestBuildPointRigJoinMismatchPublishesNothing pins the join rule:
+// when the rig serves a model the hub does not list (a mid-flight model
+// swap), no row matches — no row carries the field and the gray line
+// simply does not exist (T-M degradation: absent, never stale).
+func TestBuildPointRigJoinMismatchPublishesNothing(t *testing.T) {
+	j, _ := newTestJournal(t, nil)
+	src := &fakeLoadSource{}
+	src.set(
+		LoadRow{Model: "gateway-a/model-pro"},
+		LoadRow{Model: "gateway-a/model-x"},
+	)
+	rate := 99.0
+	setRigRatesForTest(t, map[string]*float64{"gateway-a/other-model": &rate})
+
+	p := j.buildPoint(src, time.Now())
+	if len(p.Models) != 2 {
+		t.Fatalf("point models = %d, want 2", len(p.Models))
+	}
+	for _, mv := range p.Models {
+		if mv.RigTokS != nil {
+			t.Errorf("row %s RigTokS = %v, want nil (join mismatch publishes nothing)", mv.ID, mv.RigTokS)
+		}
+	}
+	body, err := json.Marshal(p.Models)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(body), "rig_tok_s") {
+		t.Errorf("marshalled point = %s, want no rig_tok_s key", body)
+	}
+}
+
+// TestBuildPointRigMergeKeepsSingleConsumerRule pins the SPEED-CAL
+// interaction: the rig merge must not add a Δ/Δt consumer — with a rig
+// snapshot installed and status-style (non-consuming) reads interleaved,
+// the published tok_s_agg stays the pure Δtokens/Δt of the sampler
+// reads, and the rig value rides along on the same row.
+func TestBuildPointRigMergeKeepsSingleConsumerRule(t *testing.T) {
+	j, _ := newTestJournal(t, nil)
+	src := &fakeLoadSource{}
+	src.set(LoadRow{Model: "gateway-a/model-pro"})
+	rigRate := 9.0
+	setRigRatesForTest(t, map[string]*float64{"gateway-a/model-pro": &rigRate})
+
+	lr := j.LiveRate()
+	c := lr.Counter("gateway-a/model-pro")
+	t0 := time.Now()
+	lr.Rates(t0) // sampler read #1: window start (publishes 0)
+	c.Add(100)
+	p1 := j.buildPoint(src, t0.Add(time.Second)) // sampler read #2: 100 tok/s
+	mv := p1.Models[0]
+	if mv.ID != "gateway-a/model-pro" {
+		t.Fatalf("model row = %q, want gateway-a/model-pro", mv.ID)
+	}
+	if math.Abs(mv.TokSAgg-100) > 1e-9 {
+		t.Fatalf("tok_s_agg = %v, want 100 (100 tokens / 1 s)", mv.TokSAgg)
+	}
+	if mv.RigTokS == nil || math.Abs(*mv.RigTokS-9) > 1e-9 {
+		t.Fatalf("RigTokS = %v, want 9 (the rig merge rides the same row)", mv.RigTokS)
+	}
+
+	// Status-style reads between sampler ticks (the /api/status and the
+	// monitor shapes): repeated, they must NOT advance the windows.
+	for i := 0; i < 3; i++ {
+		if got := j.publishedRates()["gateway-a/model-pro"]; math.Abs(got-100) > 1e-9 {
+			t.Fatalf("publishedRates = %v, want the last published 100 (read %d)", got, i)
+		}
+		_ = j.GatewaySpeeds()
+	}
+
+	// The sampler keeps the pure-stream value: 50 more tokens over the
+	// 1 s since the last consumed read → exactly 50 tok/s.
+	c.Add(50)
+	p2 := j.buildPoint(src, t0.Add(2*time.Second))
+	mv2 := p2.Models[0]
+	if math.Abs(mv2.TokSAgg-50) > 1e-9 {
+		t.Errorf("tok_s_agg = %v, want 50 (the interleaved reads must not slice the windows)", mv2.TokSAgg)
+	}
+	if mv2.RigTokS == nil || math.Abs(*mv2.RigTokS-9) > 1e-9 {
+		t.Errorf("RigTokS = %v, want 9 on every point of the matching row", mv2.RigTokS)
 	}
 }

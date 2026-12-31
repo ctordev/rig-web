@@ -71,13 +71,16 @@ func BenchmarkScanner(b *testing.B) {
 }
 
 // BenchmarkLiveRateChunkTransit measures the per-chunk hot path WITH
-// the live token-rate hook (owner semantics 2026-12-31): the scanner
-// walk plus the per-chunk estimate delta and ONE atomic add on the
-// shared per-model counter — the exact shape of the streamSSE chunk
-// loop contribution. Steady state: zero allocations per chunk.
+// the live token-rate hook (owner semantics 2026-12-31, calibration
+// SPEED-CAL): the scanner walk plus the per-chunk estimate delta, the
+// add-time calibration multiply (the coefficient is read ONCE at
+// stream start into a local fixed-point value — the exact shape of the
+// streamSSE contribution) and ONE atomic add on the shared per-model
+// counter. Steady state: zero allocations per chunk.
 func BenchmarkLiveRateChunkTransit(b *testing.B) {
 	lr := usage.NewLiveRate()
-	rate := lr.Counter("gateway-a/model-pro")
+	// The stream-start read (once per stream): counter + coefficient.
+	rate, rateCoeff := lr.StreamCounter("gateway-a/model-pro")
 	var rateLast int64
 	st := getStreamScan()
 	st.reset(nil, 40)
@@ -90,8 +93,10 @@ func BenchmarkLiveRateChunkTransit(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		st.feed(chunk, fw)
-		// The streamSSE hook: monotonic estimate delta + one atomic add.
+		// The streamSSE hook: monotonic estimate delta, calibrated at
+		// ADD time (fixed point ×1000), + one atomic add.
 		est := (st.contentChars + st.argsChars) / 4
+		est = est * rateCoeff / 1000
 		if d := est - rateLast; d > 0 {
 			rate.Add(d)
 			rateLast = est

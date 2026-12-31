@@ -15,13 +15,19 @@
 // AUTH-CLIENT): they pass skipAuthGate and fail silently into the inline
 // ConnBanner — no toast per poll, no ejection to /login; the SSE reconnect
 // cadence stays as it is, silent.
+//
+// The model-card chart carries a SECOND series (owner directive
+// 2026-12-31, the gray rig line): the rig-side answer rate from the
+// optional rig_tok_s point field, drawn in var(--dim) AS RECEIVED — the
+// join and the expiry are server-side decisions, the chart applies no
+// client-side smoothing; an absent field is a gap, never a zero segment.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getStatus, getHistory } from "../api/client";
 import { publicPollDecision } from "../api/pollState";
 import type { Point, StatusResponse } from "../api/types";
 import { fmtInt, fmtNum, statusText, sseStateText } from "../format";
-import { appendSample, applyPointToStatus, buildModelSeries, modelStatusKind, orderModelCards, type ModelStatusKind, type Sample } from "../logic";
+import { appendSample, applyPointToStatus, buildModelSeries, modelCardSpecs, modelCardValues, modelStatusKind, orderModelCards, type ModelStatusKind, type Sample } from "../logic";
 import { connect, type SseState } from "../sse";
 import { Chart } from "../components/Chart";
 import { ConnBanner } from "../components/ConnBanner";
@@ -146,13 +152,15 @@ export function DashboardView() {
       const edge = pt.ts;
       for (const m of pt.models ?? []) {
         // every model gets its ring — no cap, no silent drop (the merged
-        // cards render one chart per inventory model)
+        // cards render one chart per inventory model). The optional
+        // rig_tok_s rides into the ring next to the hub rate: undefined
+        // stays undefined (the chart draws a gap, never a zero)
         let arr = seriesRef.current.get(m.id);
         if (!arr) {
           arr = [];
           seriesRef.current.set(m.id, arr);
         }
-        appendSample(arr, pt.ts, m.tok_s_agg, edge, winRef.current);
+        appendSample(arr, pt.ts, m.tok_s_agg, m.rig_tok_s, edge, winRef.current);
       }
       bump();
     },
@@ -271,7 +279,7 @@ export function DashboardView() {
         <section>
           <h2>
             Модели
-            <Hint text="Карточки моделей: статус — компактная пиктограмма у названия (недоступен, простаивает, используется или деградация; полная подпись открывается при наведении), ток/с (агрегат), запросы в работе, активные сессии — и график скорости генерации за выбранное окно. Активные карточки — наверху; список не обрезается." />
+            <Hint text="Карточки моделей: статус — компактная пиктограмма у названия (недоступен, простаивает, используется или деградация; полная подпись открывается при наведении), ток/с (агрегат), запросы в работе, активные сессии — и график скорости генерации за выбранное окно: цветная линия — хаб, серая линия — скорость рига (через rig-web API); пропуск серой линии означает, что данные рига недоступны. Активные карточки — наверху; список не обрезается." />
           </h2>
           <div className="cards">
             {orderedModels.map((m) => {
@@ -300,13 +308,20 @@ export function DashboardView() {
                     {fmtInt(m.active_sessions)}
                   </div>
                   {/* the chart area is always rendered (fill reserves the
-                      16:9 box): no layout jump when the first samples arrive */}
-                  <div className="model-chart" role="img" aria-label={"График скорости генерации модели " + m.id}>
+                      16:9 box): no layout jump when the first samples arrive.
+                      Two series (owner directive 2026-12-31): the hub rate
+                      in the card hue + the rig rate in gray (var(--dim));
+                      an absent rig value is a null gap, never a zero */}
+                  <div
+                    className="model-chart"
+                    role="img"
+                    aria-label={"График скорости генерации модели " + m.id + " и скорость рига"}
+                  >
                     <Chart
                       fill
                       times={arr.map((s) => s.t)}
-                      values={[arr.map((s) => s.v)]}
-                      specs={[{ label: m.id, color: color, fill: color }]}
+                      values={modelCardValues(arr)}
+                      specs={modelCardSpecs(m.id, color)}
                       windowSec={winS}
                       yMinFixed={0}
                       fmt={(v) => fmtNum(v, 1)}
