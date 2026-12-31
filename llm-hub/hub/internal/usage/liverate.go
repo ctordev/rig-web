@@ -29,13 +29,30 @@
 // time, so the published rates are directly in true tokens and every
 // consumer of the registry stays coefficient-blind.
 //
+// Smoothing (RATE-SMOOTH, owner directive 2026-12-31: the tok/s
+// numbers «слишком быстро скачут» — they must not jump 0 → 200 between
+// ticks): the published rate is a time-aware EWMA over the raw Δ/Δt
+// windows — s += (1 − exp(−Δt/τ))·(raw − s) with τ = rateSmoothTau,
+// Δt the time since the key's last smoothed update. The weight derives
+// from Δt, so the smoothing is cadence-independent: the 500 ms live
+// ticks and the 2 s ring ticks converge with the same τ. The state
+// lives in liveEntry and is touched ONLY by the sampler path; the
+// smoothed value becomes the published rate (e.rate), so /api/status,
+// the monitor API, the kiosk cards and the chart all equal it by
+// construction. The first measured window SEEDS the value directly (a
+// restart mid-stream shows the measured rate instead of ramping up
+// from an artificial zero); a raw 0 (no traffic) decays exponentially
+// toward 0.
+//
 // Single-consumer rule (SPEED-CAL): ONLY the ring sampler (the
-// buildPoint path) calls Rates — the one method that advances the
-// Δ/Δt windows. Every other reader (GatewaySpeeds behind /api/status
-// and the monitor) calls PublishedRates, which repeats the last
-// published value without touching the windows: the status tok_s equals
-// the last published chart value by construction (the owner rule —
-// card and chart from one source).
+// buildPoint path) consumes the Δ/Δt windows — via RatesSmoothed, the
+// sampler-only publish path that advances each window exactly once and
+// folds the raw rate into the smoothing EWMA. Every other reader
+// (GatewaySpeeds behind /api/status and the monitor) calls
+// PublishedRates, which repeats the last published value without
+// touching the windows: the status tok_s equals the last published
+// chart value by construction (the owner rule — card and chart from
+// one source).
 //
 // The registry belongs to the Journal (opened by Open, reached by the
 // proxy through the already-injected Deps.Journal): the composition
@@ -44,6 +61,7 @@
 package usage
 
 import (
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,6 +75,16 @@ import (
 // 2 s; without this guard the second buildPoint of such a pair would
 // consume a Δt≈0 window and publish a garbage rate.
 const minRateWindow = 50 * time.Millisecond
+
+// rateSmoothTau is the time constant τ of the publish-side EWMA
+// smoothing (RATE-SMOOTH, owner directive 2026-12-31). τ = 2 s makes a
+// step change in the raw rate ramp over ~5 s (≈3τ, 95%) — calm enough
+// for the owner's complaint scale (single-tick jumps of 0 → 200 tok/s)
+// yet responsive enough that a sustained rate is readable within a few
+// seconds; it lands on the same scale as the rig gray line's EWMA
+// (α=0.3 at the 1 s poll cadence → τ ≈ 2.8 s). A named constant, not a
+// knob: the owner asked for behaviour, not configuration.
+const rateSmoothTau = 2 * time.Second
 
 // Calibration constants (SPEED-CAL): the coefficient is stored as a
 // fixed-point integer (coefficient × 1000) and blended with integer
@@ -98,11 +126,20 @@ type liveEntry struct {
 	// coefficient, later ones EMA-blend into it.
 	coeffSeen bool
 
-	// Read state below is touched ONLY by Rates under LiveRate.mu (the
-	// sampler goroutine); the request path never reads it.
+	// Read state below is touched ONLY by the sampler path under
+	// r.mu (Rates / RatesSmoothed; the request path never reads it).
 	lastCum int64     // cumulative value at the previous consumed read
 	lastT   time.Time // time of the previous consumed read (zero: none yet)
 	rate    float64   // last published rate (held across short reads)
+
+	// Smoothing state (RATE-SMOOTH): the time-aware EWMA whose value
+	// becomes the published rate. Touched ONLY by RatesSmoothed under
+	// r.mu — the same single-consumer rule as the state above (only
+	// the sampler goroutine consumes); PublishedRates repeats the
+	// smoothed value through rate.
+	smoothed       float64   // the EWMA value (the published rate)
+	smoothedSeeded bool      // a consumed window has seeded the EWMA
+	smoothedT      time.Time // time of the last smoothed update
 }
 
 // LiveRate is the per-model live token-rate registry. The zero value
@@ -190,18 +227,29 @@ func (r *LiveRate) NoteCompletion(key string, base, reported int64) {
 // less than minRateWindow after the previous one holds the previous
 // rate instead of consuming a too-short window. All parallel
 // connections of a model add into ONE counter, so the rate reads as
-// the aggregate throughput of the model.
+// the aggregate throughput of the model. This is the PURE Δ/Δt window
+// primitive — unsmoothed; the production publish path is RatesSmoothed.
 //
-// SINGLE CONSUMER (SPEED-CAL): this is the only method that advances
-// the Δ/Δt windows, and its caller is the sampler goroutine
-// (buildPoint). Every other reader takes PublishedRates — a second
-// consuming reader would slice the sampler's windows into noisy short
-// segments and the status value would diverge from the published chart
-// value (the owner rule: card and chart from one source). The method
-// stays mutex-guarded: the entries map is shared with the request path.
+// SINGLE CONSUMER (SPEED-CAL): this is one of the two methods that
+// advance the Δ/Δt windows (RatesSmoothed advances them exactly once
+// per tick through the shared ratesLocked), and its callers are the
+// sampler goroutine (buildPoint) and the tests that pin the window
+// math. Every other reader takes PublishedRates — a second consuming
+// reader would slice the sampler's windows into noisy short segments
+// and the status value would diverge from the published chart value
+// (the owner rule: card and chart from one source). The method stays
+// mutex-guarded: the entries map is shared with the request path.
 func (r *LiveRate) Rates(now time.Time) map[string]float64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.ratesLocked(now)
+}
+
+// ratesLocked advances the Δ/Δt windows and returns the RAW rates: the
+// shared primitive behind Rates (the pure window primitive) and
+// RatesSmoothed (the sampler's smoothing wrapper) — the window math
+// lives here exactly once. The caller holds r.mu.
+func (r *LiveRate) ratesLocked(now time.Time) map[string]float64 {
 	out := make(map[string]float64, len(r.entries))
 	for key, e := range r.entries {
 		cum := e.total.Load()
@@ -223,6 +271,81 @@ func (r *LiveRate) Rates(now time.Time) map[string]float64 {
 		e.lastT = now
 		e.rate = rate
 		out[key] = rate
+	}
+	return out
+}
+
+// RatesSmoothed is the SAMPLER-ONLY publish path (RATE-SMOOTH): it
+// advances the Δ/Δt windows exactly like Rates (one consumption per
+// tick, through the shared ratesLocked primitive) and then folds every
+// CONSUMED window's raw rate into a time-aware EWMA — s += (1 −
+// exp(−Δt/τ))·(raw − s) with τ = rateSmoothTau and Δt the time since
+// this key's last smoothed update — and publishes the SMOOTHED value
+// (e.rate). PublishedRates, /api/status, the monitor API, the kiosk
+// cards and the chart therefore all equal the smoothed value by
+// construction.
+//
+// Why the weight derives from Δt instead of being a fixed per-tick
+// α: the sampler publishes on two cadences (500 ms live ticks, 2 s
+// ring ticks, back-to-back pairs guarded by minRateWindow), and a
+// fixed α would make the effective τ depend on which tick happens to
+// consume the window. With α = 1 − exp(−Δt/τ) the remaining gap after
+// T seconds is exp(−T/τ) at ANY subdivision — the 500 ms and the 2 s
+// timelines converge identically (pinned by
+// TestLiveRateSmoothedCadenceIndependent).
+//
+// Why a wrapper instead of folding the smoothing into Rates: Rates
+// stays the pure Δ/Δt window primitive (its tests pin the window math
+// without smoothing), and the smoothing state keeps the same
+// single-consumer owner — only the sampler goroutine reaches this
+// method (buildPoint via Journal.liveRates).
+//
+// Seeding: the FIRST consumed window of a key seeds the smoothed value
+// with its raw measurement — a hub restart mid-stream jumps straight to
+// the measured rate instead of ramping up from an artificial zero. The
+// window-start zero of a never-consumed key is NOT a measurement: it
+// leaves the EWMA unseeded (the raw window start publishes 0, as
+// before). A short-read hold (< minRateWindow) repeats the last
+// published value and does not move the EWMA (its raw value equals the
+// smoothed value) nor smoothedT, so a hold never distorts the Δt of
+// the next real update. A raw 0 (no traffic) decays exponentially
+// toward 0.
+func (r *LiveRate) RatesSmoothed(now time.Time) map[string]float64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// Snapshot the window-start times BEFORE the consuming read: the
+	// smoothing layer must tell a consumed window (a real Δ/Δt
+	// measurement) from a window start and a short-read hold, and
+	// ratesLocked overwrites lastT for exactly those keys.
+	pre := make(map[string]time.Time, len(r.entries))
+	for key, e := range r.entries {
+		pre[key] = e.lastT
+	}
+	raw := r.ratesLocked(now)
+	out := make(map[string]float64, len(raw))
+	for key, rate := range raw {
+		e := r.entries[key]
+		switch {
+		case pre[key].IsZero():
+			// Window start: publishes 0, not a measurement — the EWMA
+			// stays unseeded.
+			out[key] = rate
+		case now.Sub(pre[key]) < minRateWindow:
+			// Short-read hold: the raw value repeats the last published
+			// value; the EWMA does not move.
+			out[key] = rate
+		default:
+			// Consumed window: a real Δ/Δt measurement.
+			if !e.smoothedSeeded {
+				e.smoothed = rate
+				e.smoothedSeeded = true
+			} else if dt := now.Sub(e.smoothedT); dt > 0 {
+				e.smoothed += (1 - math.Exp(-dt.Seconds()/rateSmoothTau.Seconds())) * (rate - e.smoothed)
+			}
+			e.smoothedT = now
+			e.rate = e.smoothed
+			out[key] = e.rate
+		}
 	}
 	return out
 }

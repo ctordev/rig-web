@@ -93,8 +93,9 @@ Field notes:
 - `status` is one of `up`, `degraded`, `down`, `misconfigured`.
 - `gateways[].tok_s` and `models[].tok_s_agg` carry the live aggregate
   throughput semantics documented under
-  `GET /api/monitor/history` (the current Δtokens/Δt rate, with the
-  commit-driven windows as the fallback). They are the values the ring
+  `GET /api/monitor/history` (the current Δtokens/Δt rate smoothed with
+  a time-aware EWMA τ=2 s, with the commit-driven windows as the
+  fallback). They are the values the ring
   sampler LAST PUBLISHED: status reads never advance the rate windows —
   the card and the chart read from one source.
 - `routes[].reason` is `affinity`, `strategy:<name>` or `failover`.
@@ -144,9 +145,18 @@ seeds it (one completed request per model converges it), later samples
 blend with EMA α=0.3, samples outside [0.5, 4.0] are ignored, and
 before any completion it is 1.0 (the exact upstream `usage` applies
 only at completion). The gateway `tok_s` is the sum of its models'
-live rates. Only the ring sampler advances the Δ/Δt windows: the
-status and monitor reads report the LAST PUBLISHED rates — the card
-and the chart read from one source. A model or gateway without live
+live rates. The published rates are SMOOTHED (owner directive
+2026-12-31, RATE-SMOOTH): the sampler folds every consumed window's
+raw Δ/Δt rate into a time-aware EWMA (τ = 2 s — the blend weight
+derives from Δt, so the 500 ms live ticks and the 2 s ring ticks
+converge identically) and publishes the smoothed value, so a step
+change ramps over ~5 s (≈3τ) instead of jumping and an idle model
+decays exponentially toward 0. The first measured window seeds the
+smoothed value directly: a restart mid-stream shows the measured rate
+at once instead of ramping up from an artificial zero. Only the ring
+sampler advances the Δ/Δt windows: the status and monitor reads report
+the LAST PUBLISHED rates — the smoothed ones — the card and the chart
+read from one source. A model or gateway without live
 entries (for example right after a hub restart, before new traffic)
 falls back to the commit-driven windows: the model's completion tokens
 spread over its generation interval within a sliding ~10 s window, the
@@ -158,7 +168,9 @@ The gray rig line (owner directive 2026-12-31, batch T-M):
 serves — the hub polls each enabled `kind: "rig"` gateway's
 `state_url` (the existing `state_url`/`state_ca_file` pair, pinned CA)
 at 1 s cadence, reads `strata.monitor.rates.answer_tok_s` (a 1 s mean
-on the rig side), smooths it per gateway with an EWMA α=0.5, holds the
+on the rig side), smooths it per gateway with an EWMA α=0.3 (RATE-SMOOTH:
+the gray line calms consistently with the amber publish-side smoothing),
+holds the
 last value between polls and drops it after 5 s without a valid sample
 (engine down, still loading, or the rig unreachable). The value joins
 the model row by exact `gateway/model` key match — alias ids never

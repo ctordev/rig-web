@@ -1224,14 +1224,23 @@ SQLite at `DATA_DIR/usage.db` (mode 0600 inside the 0700 `DATA_DIR`). Tables:
     request's usage sample seeds it, so one completed request per model
     converges it; later samples blend with EMA α=0.3, samples outside
     [0.5, 4.0] are ignored, and before any completion it is 1.0; the exact
-    upstream `usage` applies only at completion). Fallback for models without
+    upstream `usage` applies only at completion). The published value is
+    the time-aware EWMA of that raw rate (τ = 2 s, owner directive
+    2026-12-31 RATE-SMOOTH): the blend weight derives from Δt
+    (cadence-independent — the 500 ms live ticks and the 2 s ring ticks
+    converge identically), a step change ramps over ~5 s instead of
+    jumping, the first measured window seeds it directly (a restart shows
+    the measured rate at once), and an idle model decays exponentially
+    toward 0. Fallback for models without
     live entries (e.g. right after a restart): the completion tokens of that
     model over a sliding ~10 s window divided by the window.
   - `rig_tok_s` (optional, batch T-M, owner directive 2026-12-31) — the
     rig-side answer rate of the model the rig currently serves: the hub
     polls each enabled `kind: "rig"` gateway's `state_url` (the existing
     `state_url`/`state_ca_file` pair — no new config) at 1 s, smooths
-    `strata.monitor.rates.answer_tok_s` per gateway with an EWMA α=0.5,
+    `strata.monitor.rates.answer_tok_s` per gateway with an EWMA α=0.3
+    (RATE-SMOOTH: the gray line calms consistently with the amber
+    publish-side smoothing),
     holds it between polls and drops it after 5 s without a valid sample
     (engine down / loading / rig unreachable). It joins the row by exact
     `gateway/model` key (aliases never join) and is ABSENT — never 0 — on

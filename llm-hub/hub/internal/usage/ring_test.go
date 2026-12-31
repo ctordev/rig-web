@@ -521,8 +521,9 @@ func TestBuildPointRigJoinMismatchPublishesNothing(t *testing.T) {
 // TestBuildPointRigMergeKeepsSingleConsumerRule pins the SPEED-CAL
 // interaction: the rig merge must not add a Δ/Δt consumer — with a rig
 // snapshot installed and status-style (non-consuming) reads interleaved,
-// the published tok_s_agg stays the pure Δtokens/Δt of the sampler
-// reads, and the rig value rides along on the same row.
+// the published tok_s_agg stays the pure Δtokens/Δt window of the
+// sampler reads (smoothed by the RATE-SMOOTH EWMA, nothing else), and
+// the rig value rides along on the same row.
 func TestBuildPointRigMergeKeepsSingleConsumerRule(t *testing.T) {
 	j, _ := newTestJournal(t, nil)
 	src := &fakeLoadSource{}
@@ -556,13 +557,17 @@ func TestBuildPointRigMergeKeepsSingleConsumerRule(t *testing.T) {
 		_ = j.GatewaySpeeds()
 	}
 
-	// The sampler keeps the pure-stream value: 50 more tokens over the
-	// 1 s since the last consumed read → exactly 50 tok/s.
+	// The sampler keeps the pure-stream window: 50 more tokens over the
+	// 1 s since the last consumed read → the raw Δ/Δt still reads
+	// exactly 50 tok/s, and the published value is the RATE-SMOOTH EWMA
+	// step toward it: s = 100 + α·(50 − 100), α = 1 − exp(−Δt/τ) with
+	// Δt = 1 s and τ = rateSmoothTau = 2 s.
 	c.Add(50)
 	p2 := j.buildPoint(src, t0.Add(2*time.Second))
 	mv2 := p2.Models[0]
-	if math.Abs(mv2.TokSAgg-50) > 1e-9 {
-		t.Errorf("tok_s_agg = %v, want 50 (the interleaved reads must not slice the windows)", mv2.TokSAgg)
+	want := 100 - 50*(1-math.Exp(-1/rateSmoothTau.Seconds()))
+	if math.Abs(mv2.TokSAgg-want) > 1e-9 {
+		t.Errorf("tok_s_agg = %v, want %v (the EWMA step toward the raw 50; the interleaved reads must not slice the windows)", mv2.TokSAgg, want)
 	}
 	if mv2.RigTokS == nil || math.Abs(*mv2.RigTokS-9) > 1e-9 {
 		t.Errorf("RigTokS = %v, want 9 on every point of the matching row", mv2.RigTokS)

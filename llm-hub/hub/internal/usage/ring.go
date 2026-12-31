@@ -362,19 +362,19 @@ func (j *Journal) samplerLoop(ctx context.Context, src LoadSource, pub events.Pu
 	}
 }
 
-// liveRates returns the live per-model rate snapshot (Δtokens/Δt since
-// the previous consumed read, advancing the windows), or nil when no
-// registry is attached. The sampler (buildPoint) is the ONLY consumer
-// that advances the Δ/Δt windows (single-consumer rule, SPEED-CAL):
-// every other reader takes publishedRates instead, so status polls
-// cannot slice the sampler's windows. Journals opened by Open always
-// have one; the nil guard keeps hand-built journals on the pure
-// fallback path.
+// liveRates returns the live per-model rate snapshot — the SMOOTHED
+// publish path (RATE-SMOOTH, owner directive 2026-12-31): RatesSmoothed
+// advances the Δ/Δt windows exactly once (single-consumer rule,
+// SPEED-CAL) and folds each consumed window's raw rate into the
+// time-aware EWMA (τ = 2 s) whose value becomes the published rate —
+// the chart, /api/status, the monitor and the cards all read it back
+// through publishedRates. Or nil when no registry is attached: the nil
+// guard keeps hand-built journals on the pure fallback path.
 func (j *Journal) liveRates(now time.Time) map[string]float64 {
 	if j.live == nil {
 		return nil
 	}
-	return j.live.Rates(now)
+	return j.live.RatesSmoothed(now)
 }
 
 // publishedRates returns the NON-CONSUMING live snapshot — each key's
@@ -395,7 +395,8 @@ func (j *Journal) publishedRates() map[string]float64 {
 // tok_s_agg / gateway tok_s values prefer the LIVE registry (the
 // current aggregate throughput measured over Δtokens/Δt of the
 // CALIBRATED estimates — owner semantics 2026-12-31, calibration
-// SPEED-CAL); the commit-driven windows (noteModelTokens /
+// SPEED-CAL — smoothed by the time-aware EWMA τ=2 s of RatesSmoothed,
+// RATE-SMOOTH: step changes ramp instead of jumping); the commit-driven windows (noteModelTokens /
 // gatewayValues) stay as the FALLBACK for models and gateways without
 // live entries (e.g. right after a restart, before new traffic). The
 // buildPoint path is the only consumer that advances the Δ/Δt windows

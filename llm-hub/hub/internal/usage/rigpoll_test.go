@@ -95,7 +95,8 @@ func setRigRatesForTest(t *testing.T, rates map[string]*float64) {
 
 // TestRigPollPublishesJoinedModelAfterEWMA pins the core contract: the
 // first valid sample seeds the EWMA and publishes under the exact
-// "gateway/model" join key; later samples blend with α=0.5.
+// "gateway/model" join key; later samples blend with α=0.3 (the
+// RATE-SMOOTH calming of the gray line).
 func TestRigPollPublishesJoinedModelAfterEWMA(t *testing.T) {
 	src := &fakeSource{cfg: rigTestConfig()}
 	sample := 0.0
@@ -117,11 +118,11 @@ func TestRigPollPublishesJoinedModelAfterEWMA(t *testing.T) {
 		t.Fatalf("published after seed = %v, want gateway-a/model-pro = 100", p.published.Load())
 	}
 
-	// Second sample (200): EWMA α=0.5 → (100+200)/2 = 150.
+	// Second sample (200): EWMA α=0.3 → 100 + 0.3×(200−100) = 130.
 	p.pollOnce(ctx, now.Add(10*time.Millisecond))
 	v, ok = (*p.published.Load())["gateway-a/model-pro"]
-	if !ok || v == nil || math.Abs(*v-150) > 1e-9 {
-		t.Fatalf("published after blend = %v, want 150 (EWMA α=0.5 of 100 and 200)", p.published.Load())
+	if !ok || v == nil || math.Abs(*v-130) > 1e-9 {
+		t.Fatalf("published after blend = %v, want 130 (EWMA α=0.3 toward 200)", p.published.Load())
 	}
 
 	// A failed poll holds the last value INSIDE the expiry window.

@@ -3,7 +3,7 @@
 // as a second (gray) series next to the hub-measured amber line. ONE
 // shared loop polls the state_url of every enabled kind=rig gateway at
 // 1 s cadence, smooths rates.answer_tok_s per gateway with an EWMA
-// (α=0.5), holds the last value between polls and expires it after 5 s
+// (α=0.3), holds the last value between polls and expires it after 5 s
 // without a valid sample. buildPoint merges the value into the model
 // row the rig currently serves (exact "gateway/model" key match);
 // every other row keeps RigTokS nil and the web draws a gap.
@@ -66,10 +66,12 @@ const (
 	// not "loaded") the gateway's rate expires and RigTokS is omitted.
 	rigPollExpiry = 5 * time.Second
 	// rigEWMAAlpha is the smoothing factor of the hub-side EWMA
-	// (α=0.5 → τ ≈ 1.44 s): the rig value is already a 1 s mean; the
-	// EWMA suppresses single-sample spikes so the gray line's jitter
-	// scale lands on the amber Δ/Δt line (T-M design).
-	rigEWMAAlpha = 0.5
+	// (α=0.3 → τ ≈ 2.8 s at the 1 s poll cadence). Lowered from 0.5 by
+	// the RATE-SMOOTH directive (owner, 2026-12-31) so the gray rig line
+	// calms consistently with the amber publish-side smoothing (τ=2 s):
+	// the rig value is already a 1 s mean; the EWMA suppresses
+	// single-sample spikes without the visible jumps of α=0.5 (T-M design).
+	rigEWMAAlpha = 0.3
 	// maxRigStatePollBytes bounds the state body read (the
 	// maxRigStateBytes precedent of upstream/client.go: the payload is
 	// a few small fields — the live one is ~19 KB).
@@ -304,7 +306,7 @@ func (p *rigPoller) prune(pollable map[string]struct{}) {
 // noteSample folds one valid sample into the gateway's smoothing state:
 // the first sample SEEDS the EWMA, a model swap RESETS it (the new
 // model's rate must not inherit the old one) and later samples blend
-// with α=0.5.
+// with α=0.3.
 func (p *rigPoller) noteSample(gwID, modelID string, tokS float64, now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
