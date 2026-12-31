@@ -24,9 +24,11 @@ Authorization: Bearer <monitor token>
 - The monitor contract is read-only: there are no accounts, no login
   and no cookies. A mutating method under `/api/monitor/` answers
   `405 method_not_allowed`.
-- A missing or wrong token answers `401 unauthorized`. Repeated failed
-  attempts from one source are throttled: `429 auth_throttled` with a
-  `Retry-After` header.
+- A missing or wrong token answers `401 unauthorized`; the failure is
+  recorded against the per-source auth-throttle budget (plan §10.1).
+  The `429 auth_throttled` block (with a `Retry-After` header) applies
+  to the login and admin scopes only — the monitor reads are never
+  blocked by the auth throttle (owner decision 2026-12-31).
 - When the hub has no monitor token configured, the whole namespace
   answers `503 no_monitor_token` (fail-closed mode).
 - The monitor token is provisioned once by scanning the provisioning QR
@@ -89,10 +91,19 @@ and the day brief.
 Field notes:
 
 - `status` is one of `up`, `degraded`, `down`, `misconfigured`.
+- `gateways[].tok_s` and `models[].tok_s_agg` carry the live aggregate
+  throughput semantics documented under
+  `GET /api/monitor/history` (the current Δtokens/Δt rate, with the
+  commit-driven windows as the fallback).
 - `routes[].reason` is `affinity`, `strategy:<name>` or `failover`.
 - `switches[].ts` is RFC3339; `from` is empty for the first switch of
   an alias.
 - `stats_brief` covers the current local day.
+- `version` and `commit` carry the llm-hub subproject version and the
+  short git hash: `version` is always present (the `llm-hub/VERSION`
+  stamp of the binary), `commit` is omitted when the build carries no
+  git stamp — the kiosk connection header renders them (see the
+  Version reporting section below).
 
 ## GET /api/monitor/history?window_s=600
 
@@ -117,6 +128,19 @@ value returns the whole ring.
 Per-model series are exactly three: `inflight`, `active_sessions`,
 `tok_s_agg`. Per-gateway series: `tok_s`, `ttft_ms`, `req_min`,
 `err_min`.
+
+Speed semantics (owner decision 2026-12-31): `tok_s_agg` is the
+model's CURRENT aggregate throughput — the sum of the speeds of all
+parallel connections through the model, measured live as Δestimated
+completion tokens / Δt over the latest read window (~1 s; while a
+stream runs the estimate is (content + arguments chars) / 4, the exact
+upstream `usage` applies only at completion). The gateway `tok_s` is
+the sum of its models' live rates. A model or gateway without live
+entries (for example right after a hub restart, before new traffic)
+falls back to the commit-driven windows: the model's completion tokens
+spread over its generation interval within a sliding ~10 s window, the
+gateway's rolling mean of the completed requests' `tok_s` over 60 s.
+`ttft_ms`, `req_min` and `err_min` stay commit-driven.
 
 ## GET /api/monitor/events
 
@@ -167,12 +191,61 @@ The app verifies the manifest `sha256` against the downloaded bytes and
 installs only if the hash matches AND the APK signing certificate
 equals the installed app's signing certificate.
 
+`version_name` carries the hub binary's embedded subproject version
+(the `llm-hub/VERSION` stamp), not the sidecar's `version_name` — the
+sidecar field is informational only; `version_code` stays the sidecar
+value.
+
 ## GET /api/monitor/apk
 
 The monitor APK as an `application/octet-stream` body; `404
 not_found` when `monitor.apk_path` is not configured or the file is
 not readable. There is no upload endpoint: the file is placed by the
 operator.
+
+## GET /api/toolcalls (web API)
+
+Not part of the monitor contract: the toolcall statistics endpoint of the
+hub web API, admin-scoped (the web UI consumes it; the Android monitor
+never calls it). Documented here because it shares the stats window
+parameters of plan §9.3.
+
+`GET /api/toolcalls?window=today|yesterday|week|month|all&from=&to=`
+
+- `window` selects the named window (a missing name means `today`).
+- `from`/`to` are RFC3339 bounds applied AFTER the named window; the
+  covered range is half-open `[from, to)`. A `from` after `to`, or a
+  malformed timestamp, answers `400 malformed_request` — the same
+  window contract as `/api/stats`.
+- Toolcall statistics count real records only (no probe inclusion).
+
+## POST /api/sessions/revoke (web API)
+
+Not part of the monitor contract: the web session revocation endpoint of
+the hub web API (plan §10.2), admin-scoped — the `hub_session` cookie
+through the full §10.2 mutation triple, or the admin Bearer token. It
+revokes every persisted web session except the caller's own (a Bearer
+caller carries no session, so every web session goes); the caller's own
+session survives and the endpoint answers `204 No Content`. With
+`session_ttl_s = 0` (no forced expiry) it is the only admin kill switch
+for a stolen cookie — rotating the admin token does not kill existing
+sessions.
+
+## Version reporting
+
+The whole llm-hub subproject carries ONE version — `llm-hub/VERSION`
+(semver) — stamped into the binary at build time together with the
+short git commit. Where it surfaces:
+
+- `GET /api/status` — the management read of plan §10.4 (outside the
+  monitor contract) carries `version` (string, always: the subproject
+  version from `llm-hub/VERSION`) and `commit` (string, optional —
+  omitted when the build carries no git stamp).
+- `GET /api/monitor/state` carries the same two fields (see its field
+  notes); the kiosk connection header renders them.
+- The binary accepts `-version`: it prints
+  `llm-hub <version> (<commit>|no-commit)` and exits; it also logs one
+  startup line carrying version + commit.
 
 ## Provisioning QR payloads
 

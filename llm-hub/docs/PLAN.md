@@ -89,6 +89,7 @@ Fixed before implementation; a change to any row requires an owner decision.
 |---|---|
 | Server language | Go, static binary (`CGO_ENABLED=0`) |
 | Build | Only in the devcontainer (`.devcontainer/`); never on the host |
+| Versioning | The whole llm-hub subproject carries ONE version — `llm-hub/VERSION` (semver) is the single source of truth: the binary stamps it via ldflags at build time (plus the git commit), the monitor API reports it on `/api/status` and `/api/monitor/state`, the self-update manifest's `version_name` reads it, and the kiosk APK's `versionName` is read from the same file at Gradle configuration time (owner directive 2026-12-31) |
 | Storage | SQLite via `modernc.org/sqlite` (no cgo), file in `DATA_DIR` |
 | HTTP | `net/http` + own streaming proxy (SSE via `Flusher`) |
 | Transport | HTTPS (TLS 1.2+) for the server, web, API and proxy; own CA; no plaintext listener except the debug-only `plain_listen` that serves `GET /healthz` and nothing else (§5) |
@@ -96,7 +97,7 @@ Fixed before implementation; a change to any row requires an owner decision.
 | Dashboard | Per-model load (in-flight requests, active agent sessions) + aggregate generation speed of each active model; chart blocks 16:9 |
 | Clients | The agent CLI and any OpenAI-compatible client: `/v1/models` reflects routability — models of enabled gateways plus aliases as ordinary models; external gateways hidden while `external_enabled=false`; class tokens see only permitted gateways; health does not affect listing (§6) |
 | Monitor auth | Single design: read-only monitor token from `monitor_token_file` (§5), sent as `Authorization: Bearer`; provisioned to Android via QR containing the server base URL + monitor token; no accounts, no login, no cookies for the monitor (§10, §13) |
-| Web auth | Login page accepts the admin token; the server sets a session cookie (HttpOnly, Secure, SameSite=Strict, TTL 12 h, in-memory, cleared on restart); every mutating `/api` request requires the cookie AND the `X-Hub-UI: 1` header AND a matching Origin/Referer; SSE `/api/events` authorizes via the same cookie; pprof stays admin-token-only (§10) |
+| Web auth | Login page accepts the admin token; the server sets a session cookie (HttpOnly, Secure, SameSite=Strict; sessions persist in SQLite and survive restarts; TTL from `session_ttl_s`, default 0 = no forced expiry — revocation is the only kill switch); every mutating `/api` request requires the cookie AND the `X-Hub-UI: 1` header AND a matching Origin/Referer; SSE `/api/events` authorizes via the same cookie; pprof stays admin-token-only (§10) |
 | Fail-closed | No admin token configured → all mutations return 503; no monitor token → `/api/monitor/*` returns 503; proxy `/v1/*` works without admin tokens as designed (§10) |
 | Audit | Every mutation writes a row into the SQLite table `audit_log` (`ts`, `actor`, `ip`, `method`, `path`, `diff`); `actor` is a credential identifier, never a token value (§9, §10) |
 | Agent routing | All four mechanisms at once — tier aliases, class tokens, headers, registry; the active set and their order are chosen by settings (§7) |
@@ -308,6 +309,7 @@ file take the default.
 | `admin_token_file` | string \| null | null | — | 0600 file with the admin token. Null and no `LLM_HUB_ADMIN_TOKEN` → fail-closed mutations (§10) |
 | `monitor_token_file` | string \| null | null | — | 0600 file with the read-only monitor token. Null and no `LLM_HUB_MONITOR_TOKEN` → `/api/monitor/*` returns 503 (§10) |
 | `sessions_max` | integer | 10000 | sessions | Max entries in the session pin table (LRU bound) |
+| `session_ttl_s` | integer | 0 | seconds | Web session TTL (§10.2): 0 = no forced expiry (the session lives in `sessions.db` until revoked — owner directive 2026-12-31); positive = expiry after that many seconds; negative is a validation error |
 | `max_concurrent_requests` | integer | 256 | requests | Global in-flight limit for `/v1/chat/completions`; exceeded → 429 |
 | `admin_ips` | array of strings | `[]` | — | When non-empty, requests carrying or issuing admin credentials are accepted only from these IPs/CIDRs; empty = any |
 | `tls` | object | see below | — | TLS settings |
@@ -442,7 +444,7 @@ missing entry = 0. Managed at runtime via `GET/PUT /api/stats/prices` (§10).
 | `stream_max_duration_s` | number | 1800 | s | Max duration of one streaming response; exceeded → the hub cancels the upstream and closes the client stream |
 | `stream_max_bytes` | integer | 268435456 | bytes | Max bytes proxied from one upstream response; exceeded → cancel and close |
 | `sse_clients_max` | integer | 64 | clients | Max concurrent SSE connections (`/api/events` + `/api/monitor/events` combined); a new one beyond the cap → 503 |
-| `auth_throttle.attempts_per_minute` | integer | 10 | attempts | Failed auth attempts per source IP per trailing 60 s window; at/above the threshold → 429 |
+| `auth_throttle.attempts_per_minute` | integer | 10 | attempts | Failed auth attempts per source IP per trailing 60 s window; at/above the threshold → 429 on the login and admin scopes only |
 | `auth_throttle.retry_after_s` | integer | 60 | s | `Retry-After` value on throttle 429 |
 
 #### `relay` (§11)
@@ -470,6 +472,7 @@ defined above it, every alias id appears once, and the `/v1/models` example in
   "admin_token_file": "/etc/llm-hub/keys/admin.token",
   "monitor_token_file": "/etc/llm-hub/keys/monitor.token",
   "sessions_max": 10000,
+  "session_ttl_s": 0,
   "max_concurrent_requests": 256,
   "admin_ips": [],
   "tls": {
@@ -1203,18 +1206,27 @@ SQLite at `DATA_DIR/usage.db` (mode 0600 inside the 0700 `DATA_DIR`). Tables:
 ### 9.2 Series and the ring
 
 - The ring is an in-memory fixed-size circular buffer of points; the server
-  writes one point every ~2 s. One point carries: `ts`, per-model values and
+  appends one point every ~2 s (history retention) and the sampler also
+  publishes a live point every 500 ms without appending (owner request
+  2026-12-31). One point carries: `ts`, per-model values and
   per-gateway values. Points are compact; `/api/history` and
   `/api/monitor/history` are the single source for web and monitor charts.
 - Per-model series — exactly three per model:
   - `inflight` — in-flight requests on that model;
   - `active_sessions` — distinct sessions with at least one in-flight request
     on that model;
-  - `tok_s_agg` — aggregate generation speed: tokens of that model over a
-    sliding ~10 s window divided by the window (sum across all its requests,
-    including those completed inside the window).
-- Per-gateway series: `tok_s` (with a rolling mean), `ttft_ms`, `req_min`
-  (requests per minute), `err_min` (errors per minute).
+  - `tok_s_agg` — aggregate generation speed: the model's CURRENT aggregate
+    throughput (owner semantics 2026-12-31) — the sum of the speeds of all
+    parallel connections through the model, measured live as Δestimated
+    completion tokens / Δt over the latest read window (~1 s; while a stream
+    runs the estimate is (content + arguments chars) / 4, the exact upstream
+    `usage` applies only at completion). Fallback for models without live
+    entries (e.g. right after a restart): the completion tokens of that
+    model over a sliding ~10 s window divided by the window.
+- Per-gateway series: `tok_s` (the live sum of the gateway's models' rates;
+  fallback: rolling mean of the completed requests' `tok_s` over 60 s),
+  `ttft_ms`, `req_min` (requests per minute), `err_min` (errors per minute)
+  — the latter three commit-driven.
 - Token counts come from the upstream `usage` when present, otherwise from
   chunk estimation (marked as an estimate).
 - Ring series are computed over `source=real` records only — probe traffic
@@ -1231,8 +1243,10 @@ SQLite at `DATA_DIR/usage.db` (mode 0600 inside the 0700 `DATA_DIR`). Tables:
   speed per window; sessions carry the class.
 - Paid and external: cost and tokens for paid gateways per window, budget
   remainders (day/month), the share and cost of external traffic.
-- `GET /api/toolcalls?window=...` — tool calls and blocks: by tool, model,
-  gateway, agent class; top lists; block reasons.
+- `GET /api/toolcalls?window=...&from=&to=` — tool calls and blocks: by
+  tool, model, gateway, agent class; top lists; block reasons. The same
+  window parameters as `/api/stats`: `from`/`to` are RFC3339 bounds applied
+  after the named window, the covered range half-open `[from, to)`.
 - `GET /api/history?window_s=...` — ring points for dashboard charts.
 - `GET/PUT /api/stats/prices` — read/write prices (admin). This is the
   canonical prices endpoint; `/api/settings` does not manage prices.
@@ -1265,6 +1279,11 @@ Rules:
   failed authentication attempts (401 outcomes) from one source IP within a
   trailing 60 s window, further attempts from that IP receive 429 with
   `Retry-After: <limits.auth_throttle.retry_after_s>` (default 60). The
+  block applies to the login and admin scopes only (owner decision
+  2026-12-31): the public reads and the monitor reads are never blocked
+  by it, and an admin request carrying no credential at all answers 401
+  without consuming the budget — only a failed login or a credential that
+  fails verification records. The
   source IP is the tunnel context value for tunneled traffic (§11.2),
   else the TCP peer; the hub never reads `X-Hub-Client-Ip` from the
   network — the middleware strips it on every listener (§17.9 step 2).
@@ -1280,10 +1299,15 @@ Rules:
 
 - `POST /api/login` — request body `{"admin_token": "<token>"}` over TLS; no
   other auth required. On success: `204 No Content` plus `Set-Cookie:
-  hub_session=<id>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200`
-  (12 h TTL). Wrong token: `401 {"error": "invalid_credentials"}` (counted
-  by the auth throttle). The session store is in memory and cleared on
-  restart; there is no persistent login.
+  hub_session=<id>; Path=/; HttpOnly; Secure; SameSite=Strict;
+  Max-Age=<TTL>`. The cookie `Max-Age` follows `session_ttl_s` (§5.2): a
+  positive value becomes the Max-Age in seconds; the default 0 means no
+  forced expiry (owner directive 2026-12-31) and the cookie carries a long
+  fixed Max-Age (315360000 s, ten years) so it survives browser restarts —
+  the server row never expires and revocation (logout) is the only kill
+  switch. Wrong token: `401 {"error": "invalid_credentials"}` (counted
+  by the auth throttle). Sessions are persisted to SQLite (`sessions.db`
+  in the data dir) and survive hub restarts.
 - Every mutating `/api` request (POST/PUT/DELETE except `/api/login`)
   requires ALL of:
   1. a valid `hub_session` cookie;
@@ -1303,6 +1327,14 @@ Rules:
   HttpOnly; Secure; SameSite=Strict; Max-Age=0` — the session is dropped
   server-side and the cookie is cleared. Logout mutates nothing else and
   is not audited (§10.3).
+- `POST /api/sessions/revoke` — the revocation kill switch for the web
+  sessions: admin scope (the session cookie via the full mutation triple,
+  or the admin Bearer token). Revokes every persisted web session EXCEPT
+  the caller's own (a Bearer caller carries no session, so every web
+  session goes); the caller's session survives. Response: `204 No
+  Content`; audited (§10.3). With `session_ttl_s = 0` (no forced expiry)
+  this is the only admin-side kill switch: rotating the admin token does
+  NOT kill existing sessions.
 
 ### 10.3 Audit
 
@@ -1376,7 +1408,9 @@ middleware (`POST /api/login` included; exceeded → 413
 | `GET /api/qr/relay` | relay provisioning QR payload (§11.5) | — | `{"v":1,"relay":"...","token":"...","header":"..."}` — the shared token value, admin scope only |
 | `GET /api/audit?limit=` | audit trail, newest first (default 100, max 1000) | — | array of audit records (§10.3) |
 
-Unknown `/api` path → 404; wrong scope credential → 401 (throttled per §10.1).
+Unknown `/api` path → 404; wrong scope credential → 401 (recorded per
+§10.1; an admin request carrying no credential at all answers 401 without
+consuming the throttle budget — owner decision 2026-12-31).
 
 ### 10.5 SSE hubs
 
@@ -2133,7 +2167,9 @@ green.
   (`admin`/`web`), ip, method, path and diff; the actor column never
   contains a token value.
 - Auth throttle: at the tenth failed auth attempt from one IP within 60 s,
-  further attempts get 429 with `Retry-After: 60`.
+  further attempts on the login and admin scopes get 429 with
+  `Retry-After: 60`; the public reads stay open (owner decision
+  2026-12-31).
 
 ### 15.3 Integration tests with fake gateways (`httptest`)
 
@@ -2498,7 +2534,8 @@ handovers inside one file: `cmd/llm-hub/main.go` (0 → 3A), the three
 
 - **Goal.** Implement the SQLite journal (async records, sync audit),
   aggregates, prices, budgets, session aggregates, the history ring with
-  its 2 s sampler and all statistics queries.
+  its 2 s append sampler (plus the 500 ms live publish cadence, owner
+  request 2026-12-31) and all statistics queries.
 - **Files.** `internal/usage/journal.go`, `internal/usage/schema.go`,
   `internal/usage/record.go`, `internal/usage/aggregate.go`,
   `internal/usage/prices.go`, `internal/usage/budgets.go`,
@@ -2540,19 +2577,30 @@ handovers inside one file: `cmd/llm-hub/main.go` (0 → 3A), the three
   7. `sessions.go`: window aggregates over the masked hash prefixes —
      top dialogs by requests/tokens/cost; no content.
   8. `ring.go`: fixed-capacity ring (4500 points ≈ 2.5 h at one point
-     per ~2 s); `StartSampler(ctx, src, pub)` ticks every 2 s: build
-     one `events.Point` from `src.LoadRows()` (per-model `inflight`,
-     `active_sessions`) and the internal per-gateway windows
-     (`tok_s` rolling mean, `ttft_ms`, `req_min`, `err_min`) and the
-     per-model `tok_s_agg` (tokens of that model over a sliding ~10 s
-     window divided by the window); append to the ring and
+     per ~2 s); `StartSampler(ctx, src, pub)` runs two cadences: the
+     ring ticker appends one point every ~2 s (history retention), the
+     live ticker publishes every 500 ms without appending (owner
+     request 2026-12-31). Each point is built from `src.LoadRows()`
+     (per-model `inflight`, `active_sessions`), the live per-model
+     token-rate registry (`liverate.go`: Δtokens/Δt of the cumulative
+     per-chunk completion estimates fed by the proxy SSE loop — the
+     current aggregate throughput, owner semantics 2026-12-31; the
+     gateway `tok_s` is the per-gateway sum of the same rates) and the
+     internal per-gateway windows (`tok_s` rolling mean, `ttft_ms`,
+     `req_min`, `err_min`) plus the per-model `tok_s_agg` commit-driven
+     fallback (tokens of that model over a sliding ~10 s window
+     divided by the window) for models/gateways without live entries;
+     the ring tick appends it to the ring, the live tick only calls
      `pub.Point(p)`. Ring series are computed over `source=real`
-     records only — probes never enter the ring. `Points(windowS)`
+     records only — probes never enter the ring (they also never reach
+     the live registry: they bypass the proxy). `Points(windowS)`
      returns the tail for the window.
   9. `stats.go`: `Stats(q)` — totals, series (hourly buckets),
      breakdowns by gateway/model/agent class, cost, external share;
      `Speeds()` (per model, from the last 60 s of records, with the
-     estimate flag), `GatewaySpeeds()` (rolling means), `ToolCallStats`
+     estimate flag), `GatewaySpeeds()` (live-preferred gateway speeds:
+     the per-gateway sum of the live rates, commit-driven rolling means
+     as the fallback), `ToolCallStats`
      (calls/blocks by tool, model, gateway, class; top list; block
      reasons), `DayBrief()` (today's requests/tokens/errors and the
      external share); `include_probes` honored everywhere except the
@@ -2889,9 +2937,12 @@ handovers inside one file: `cmd/llm-hub/main.go` (0 → 3A), the three
      every request body — every `/api/*` endpoint (`POST /api/login`
      included) and the `/v1` proxy path alike — is wrapped with
      `http.MaxBytesReader` at `limits.max_body_bytes` (exceeded → 413
-     `body_too_large`, §5.2); throttle
-     check first (`Throttle.Blocked` → 429
-     `{"error":"auth_throttled"}` + `Retry-After`); scope split:
+     `body_too_large`, §5.2); scope split first, then the
+     scope-aware throttle check inside the login and admin scopes
+     (`Throttle.Blocked` → 429
+     `{"error":"auth_throttled"}` + `Retry-After`; the public reads and
+     the monitor namespace are never blocked — owner decision
+     2026-12-31);
      `/api/monitor/*` → monitor token (missing token configured →
      503 `no_monitor_token`; wrong → 401); `/api/login` → public;
      everything else → admin scope: valid `hub_session` cookie OR
@@ -2900,7 +2951,9 @@ handovers inside one file: `cmd/llm-hub/main.go` (0 → 3A), the three
      admin-credential requests → 403; mutations with the cookie
      require `X-Hub-UI: 1` AND a matching `Origin`/`Referer` → else
      403 `csrf_rejected`; Bearer-authenticated mutations skip the
-     CSRF triple (CLI use); failed auth calls `Throttle.Fail`. SSE
+     CSRF triple (CLI use); failed auth calls `Throttle.Fail`, except
+     an admin request carrying no credential at all (passive rule,
+     owner decision 2026-12-31). SSE
      endpoints: `/api/events` authorizes via the cookie (Bearer also
      accepted), `/api/monitor/events` via the monitor token — both
      are the injected hub handlers (`Deps.Hub`) wrapped in that
@@ -3513,7 +3566,8 @@ handovers inside one file: `cmd/llm-hub/main.go` (0 → 3A), the three
     Origin/Referer; a request missing any of the three is rejected; SSE
     authorizes via the cookie; pprof accepts the admin token only; the auth
     throttle returns 429 with `Retry-After` after 10 failed attempts per IP
-    per minute.
+    per minute on the login and admin scopes (the public reads are never
+    blocked — owner decision 2026-12-31).
 17. Audit trail: every mutation writes an `audit_log` row with `ts`,
     `actor`, `ip`, `method`, `path` and `diff`; the actor never contains a
     token value; the rows are covered by tests.
@@ -3695,6 +3749,7 @@ type Config struct {
 	AdminTokenFile        *string          `json:"admin_token_file"`
 	MonitorTokenFile      *string          `json:"monitor_token_file"`
 	SessionsMax           int              `json:"sessions_max"`
+	SessionTTLS           int              `json:"session_ttl_s"`
 	MaxConcurrentRequests int              `json:"max_concurrent_requests"`
 	AdminIPs              []string         `json:"admin_ips"`
 	TLS                   TLS              `json:"tls"`
@@ -4255,9 +4310,10 @@ func (j *Journal) Reset() error
 // Points returns the ring tail covering windowS (§9.2, §10.5).
 func (j *Journal) Points(windowS int) []events.Point
 
-// StartSampler appends one ring point every 2 s from src + the
-// internal per-gateway/per-model windows and publishes it to pub.
-// Ring series cover source=real records only.
+// StartSampler appends one ring point every ~2 s from src + the
+// internal per-gateway/per-model windows (history retention) and
+// publishes a live point every 500 ms without appending (owner
+// request 2026-12-31). Ring series cover source=real records only.
 func (j *Journal) StartSampler(ctx context.Context, src LoadSource, pub events.Publisher)
 ```
 
@@ -5189,7 +5245,9 @@ monitor-facing subset (B.17, B.18, B.15, B.20).
 ```
 
 Success: `204 No Content` +
-`Set-Cookie: hub_session=<id>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200`.
+`Set-Cookie: hub_session=<id>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=<TTL>`
+(`<TTL>` = `session_ttl_s` when positive; the default 0 — no forced expiry,
+§10.2 — carries the long fixed `315360000`).
 Wrong token: `401` with `{"error": "invalid_credentials", "message": "wrong admin token"}`.
 
 `POST /api/logout` — auth: `Admin`. Request body: none. Success:
