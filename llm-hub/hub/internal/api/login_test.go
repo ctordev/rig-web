@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"llm-hub/internal/config"
 )
 
 func TestLoginSuccessSetsSessionCookie(t *testing.T) {
@@ -26,11 +28,33 @@ func TestLoginSuccessSetsSessionCookie(t *testing.T) {
 		"HttpOnly",
 		"Secure",
 		"SameSite=Strict",
-		"Max-Age=43200",
+		// The default configuration carries session_ttl_s=0 (no forced
+		// expiry, owner directive 2026-12-31): the cookie gets the long
+		// fixed Max-Age (noExpiryCookieMaxAgeS, 10 years) so it survives
+		// browser restarts; revocation is the only kill switch.
+		"Max-Age=315360000",
 	} {
 		if !strings.Contains(c, want) {
 			t.Fatalf("cookie %q missing %q", c, want)
 		}
+	}
+}
+
+// TestLoginCookieMaxAgeFollowsConfigTTL covers the positive-TTL half
+// of the session_ttl_s rule (§10.2): a configured TTL becomes the
+// cookie Max-Age verbatim — the handler reads the configuration
+// snapshot at call time, not at import.
+func TestLoginCookieMaxAgeFollowsConfigTTL(t *testing.T) {
+	ts := newStack(t, stackOpts{mutate: func(cfg *config.Config) {
+		cfg.SessionTTLS = 3600
+	}})
+	resp := ts.do("POST", "/api/login", map[string]string{"admin_token": testAdminToken}, nil)
+	if resp.status != http.StatusNoContent {
+		t.Fatalf("login = %d, want 204 (body %q)", resp.status, resp.body)
+	}
+	c := resp.header.Get("Set-Cookie")
+	if !strings.Contains(c, "Max-Age=3600") {
+		t.Fatalf("cookie %q missing Max-Age=3600 (the configured session_ttl_s)", c)
 	}
 }
 

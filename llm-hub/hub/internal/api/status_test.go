@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"llm-hub/internal/version"
 )
 
 func TestStatusShape(t *testing.T) {
@@ -18,6 +20,19 @@ func TestStatusShape(t *testing.T) {
 	}
 	var st statusResponse
 	decode(t, resp, &st)
+
+	// The version block carries the subproject version (the
+	// llm-hub/VERSION stamp of the binary; "dev" in an unstamped test
+	// build) — owner directive 2026-12-31.
+	if st.Version != version.Version || st.Version == "" {
+		t.Fatalf("status version = %q, want %q", st.Version, version.Version)
+	}
+	if st.Commit != version.Commit {
+		t.Fatalf("status commit = %q, want %q", st.Commit, version.Commit)
+	}
+	if !contains(string(resp.body), `"version"`) {
+		t.Fatalf("status body carries no version field: %s", resp.body)
+	}
 
 	// server_time is RFC3339.
 	if _, err := time.Parse(time.RFC3339, st.ServerTime); err != nil {

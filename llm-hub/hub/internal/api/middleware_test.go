@@ -528,13 +528,13 @@ var adminScopeTargets = []struct{ method, target string }{
 }
 
 // TestAdminRoutesStayLockedAnonymous is the admin half of the split:
-// every configuration surface answers 401 without a credential. The
-// throttle budget is raised: the sweep of failed anonymous attempts
-// feeds the §10.1 throttle by design, and the test must not trip it.
+// every configuration surface answers 401 without a credential. Under
+// the passive rule (owner decision 2026-12-31) these credential-less
+// attempts never feed the §10.1 throttle, so the default budget is
+// enough — the sweep itself pins that no anonymous attempt trips the
+// block.
 func TestAdminRoutesStayLockedAnonymous(t *testing.T) {
-	ts := newStack(t, baseConfig(func(cfg *config.Config) {
-		cfg.Limits.AuthThrottle.AttemptsPerMinute = 10000
-	}))
+	ts := newStack(t, stackOpts{})
 	for _, c := range adminScopeTargets {
 		r := ts.do(c.method, c.target, nil, nil)
 		if r.status != http.StatusUnauthorized {
@@ -589,33 +589,185 @@ func TestPublicReadsLeaveNoAuditRows(t *testing.T) {
 	}
 }
 
-// TestPublicReadsStillThrottled pins that the split does not weaken
-// the §10.1 throttle for the public routes: a source blocked by failed
-// login attempts answers 429 on the public reads too — the throttle
-// check runs in wrap before the scope dispatch.
-func TestPublicReadsStillThrottled(t *testing.T) {
-	ts := newStack(t, stackOpts{mutate: func(cfg *config.Config) {
+// TestAuthThrottleBlocksCredentialScopesOnly retargets the former
+// global-blocking test to the owner decision 2026-12-31 semantics: the
+// §10.1 auth throttle guards the credential surface only. A source
+// that burned its budget with failed logins still gets EVERY publicReads
+// route (the walk covers the whole table), while the login and admin
+// scopes answer 429 auth_throttled with Retry-After — the admin scope
+// even for a request carrying a VALID credential (the Blocked check
+// runs before the credential checks).
+func TestAuthThrottleBlocksCredentialScopesOnly(t *testing.T) {
+	ts := newStack(t, baseConfig(func(cfg *config.Config) {
 		cfg.Limits.AuthThrottle.AttemptsPerMinute = 2
-	}})
+	}))
+	const peer = "192.0.2.20:5555"
 	// Two failed logins fill one peer's budget.
 	for i := range 2 {
-		if r := doLoginFrom(ts, "192.0.2.20:5555", nil); r.status != http.StatusUnauthorized {
+		if r := doLoginFrom(ts, peer, nil); r.status != http.StatusUnauthorized {
 			t.Fatalf("failed login %d = %d, want 401", i+1, r.status)
 		}
 	}
-	// The blocked peer now answers 429 even on the public reads.
-	req := httptest.NewRequest("GET", "/api/status", nil)
-	req.RemoteAddr = "192.0.2.20:5555"
+	// Every publicReads route stays open for the blocked peer. The two
+	// SSE streams cannot be walked through a recorder (the stream stays
+	// open); TestPublicEventsStreamHeaders pins them separately. The
+	// version/apk reads answer the handler's own 404 with no apk_path
+	// configured — the point is that they are NOT 429.
+	for key := range publicReads {
+		method, path, _ := strings.Cut(key, " ")
+		if path == "/api/events" || path == "/api/monitor/events" {
+			continue
+		}
+		req := httptest.NewRequest(method, path, nil)
+		req.RemoteAddr = peer
+		rec := httptest.NewRecorder()
+		ts.srv.Handler().ServeHTTP(rec, req)
+		if rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("blocked source on public read %q = 429, want the public outcome", key)
+		}
+		if rec.Code != http.StatusOK && rec.Code != http.StatusNotFound {
+			t.Fatalf("blocked source on public read %q = %d, want 200 (or the handler 404)", key, rec.Code)
+		}
+	}
+	// The admin scope answers the block — even with a valid admin
+	// bearer (the Blocked check runs before the credential checks).
+	req := httptest.NewRequest("GET", "/api/settings", nil)
+	req.RemoteAddr = peer
+	req.Header.Set("Authorization", "Bearer "+testAdminToken)
 	rec := httptest.NewRecorder()
 	ts.srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("throttled public read = %d, want 429", rec.Code)
+		t.Fatalf("blocked source on admin scope = %d, want 429", rec.Code)
 	}
 	if got := rec.Header().Get("Retry-After"); got == "" {
-		t.Fatal("throttled public read carries no Retry-After")
+		t.Fatal("throttled admin route carries no Retry-After")
+	}
+	var eb ErrorBody
+	decode(t, testResp{status: rec.Code, body: rec.Body.Bytes(), header: rec.Header()}, &eb)
+	if eb.Error != "auth_throttled" {
+		t.Fatalf("error code = %q, want auth_throttled", eb.Error)
+	}
+	// So does the login scope for that peer.
+	r := doLoginFrom(ts, peer, nil)
+	if r.status != http.StatusTooManyRequests {
+		t.Fatalf("blocked source on login = %d, want 429", r.status)
+	}
+	if got := r.header.Get("Retry-After"); got == "" {
+		t.Fatal("throttled login carries no Retry-After")
 	}
 	// An untouched peer still reads anonymously.
 	if r := ts.do("GET", "/api/status", nil, nil); r.status != http.StatusOK {
 		t.Fatalf("anonymous status from an untouched peer = %d, want 200", r.status)
+	}
+}
+
+// TestPassiveAdminRequestsNeverFillThrottle pins the passive-credential
+// rule (owner decision 2026-12-31): an admin request that carries NO
+// credential at all (lost/expired cookie, restarted browser) answers
+// 401 WITHOUT recording a throttle failure. The sweep below runs well
+// past the budget, and neither the admin scope nor the public reads
+// suffer a block afterwards; a credential-ful failure still records.
+func TestPassiveAdminRequestsNeverFillThrottle(t *testing.T) {
+	ts := newStack(t, stackOpts{mutate: func(cfg *config.Config) {
+		cfg.Limits.AuthThrottle.AttemptsPerMinute = 3
+	}})
+	// Five credential-less admin GETs — more than the budget of three.
+	for i := range 5 {
+		r := ts.do("GET", "/api/settings", nil, nil)
+		if r.status != http.StatusUnauthorized {
+			t.Fatalf("passive admin GET %d = %d, want 401", i+1, r.status)
+		}
+	}
+	// The budget was untouched: a valid credential still works ...
+	if r := ts.do("GET", "/api/settings", nil, ts.adminHdr()); r.status != http.StatusOK {
+		t.Fatalf("credentialed admin GET after the passive sweep = %d, want 200", r.status)
+	}
+	// ... and the public reads still answer.
+	if r := ts.do("GET", "/api/status", nil, nil); r.status != http.StatusOK {
+		t.Fatalf("public read after the passive sweep = %d, want 200", r.status)
+	}
+	// A credential-ful failure still records: with the budget at 3,
+	// three wrong bearers answer 401 and the fourth hits the block.
+	wrong := map[string]string{"Authorization": "Bearer test-wrong-token-value"}
+	for i := range 3 {
+		r := ts.do("GET", "/api/settings", nil, wrong)
+		if r.status != http.StatusUnauthorized {
+			t.Fatalf("wrong bearer %d = %d, want 401", i+1, r.status)
+		}
+	}
+	if r := ts.do("GET", "/api/settings", nil, wrong); r.status != http.StatusTooManyRequests {
+		t.Fatalf("wrong bearer after the budget = %d, want 429", r.status)
+	}
+}
+
+// TestCredentialFailsRecordAndBlockScopeOnly pins the other side of the
+// passive rule (owner decision 2026-12-31): a request that CARRIES a
+// credential but fails verification — a wrong bearer, a stale cookie
+// value — records the failure and blocks the login/admin scopes for
+// that source, while the public reads of the same source stay 200.
+func TestCredentialFailsRecordAndBlockScopeOnly(t *testing.T) {
+	// A wrong bearer records (budget 1): the next attempt is blocked.
+	ts := newStack(t, stackOpts{mutate: func(cfg *config.Config) {
+		cfg.Limits.AuthThrottle.AttemptsPerMinute = 1
+	}})
+	wrong := map[string]string{"Authorization": "Bearer test-wrong-token-value"}
+	if r := ts.do("GET", "/api/settings", nil, wrong); r.status != http.StatusUnauthorized {
+		t.Fatalf("wrong bearer = %d, want 401", r.status)
+	}
+	if r := ts.do("GET", "/api/settings", nil, wrong); r.status != http.StatusTooManyRequests {
+		t.Fatalf("wrong bearer after the record = %d, want 429 (the scope is blocked)", r.status)
+	}
+	// The public reads of the same blocked source stay open.
+	if r := ts.do("GET", "/api/status", nil, nil); r.status != http.StatusOK {
+		t.Fatalf("public read on the blocked source = %d, want 200", r.status)
+	}
+	// A stale cookie records too: log in, drop the session
+	// server-side, then the stale cookie carries a credential that
+	// fails verification.
+	ts2 := newStack(t, stackOpts{mutate: func(cfg *config.Config) {
+		cfg.Limits.AuthThrottle.AttemptsPerMinute = 1
+	}})
+	cookie := loginCookie(t, ts2)
+	ts2.srv.deps.Sessions.Drop(cookie)
+	hdr := map[string]string{"Cookie": "hub_session=" + cookie}
+	if r := ts2.do("GET", "/api/settings", nil, hdr); r.status != http.StatusUnauthorized {
+		t.Fatalf("stale cookie = %d, want 401", r.status)
+	}
+	if r := ts2.do("GET", "/api/settings", nil, hdr); r.status != http.StatusTooManyRequests {
+		t.Fatalf("stale cookie after the record = %d, want 429", r.status)
+	}
+}
+
+// TestWrongLoginTokenBlocksLoginScopeOnly pins the login side of the
+// owner decision 2026-12-31 throttle: failed logins record and block
+// /api/login for that source, while the public reads of the same
+// source stay 200.
+func TestWrongLoginTokenBlocksLoginScopeOnly(t *testing.T) {
+	ts := newStack(t, stackOpts{mutate: func(cfg *config.Config) {
+		cfg.Limits.AuthThrottle.AttemptsPerMinute = 2
+	}})
+	const peer = "192.0.2.30:5555"
+	for i := range 2 {
+		if r := doLoginFrom(ts, peer, nil); r.status != http.StatusUnauthorized {
+			t.Fatalf("failed login %d = %d, want 401", i+1, r.status)
+		}
+	}
+	// /api/login is blocked for that peer.
+	r := doLoginFrom(ts, peer, nil)
+	if r.status != http.StatusTooManyRequests {
+		t.Fatalf("login after the budget = %d, want 429", r.status)
+	}
+	var eb ErrorBody
+	decode(t, r, &eb)
+	if eb.Error != "auth_throttled" {
+		t.Fatalf("error code = %q, want auth_throttled", eb.Error)
+	}
+	// The public reads of the same peer stay open.
+	req := httptest.NewRequest("GET", "/api/status", nil)
+	req.RemoteAddr = peer
+	rec := httptest.NewRecorder()
+	ts.srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("public read on the blocked peer = %d, want 200", rec.Code)
 	}
 }

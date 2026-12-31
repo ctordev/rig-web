@@ -12,7 +12,11 @@
 // a route not listed here keeps its previous scope. Server.wrap
 // consults the table at request time and TestRouteClassificationGuard
 // walks the registered route tree against the same table (the
-// rig-web route-guard spirit), so the two can never disagree.
+// rig-web route-guard spirit), so the two can never disagree. The
+// routes this table opens are NEVER blocked by the §10.1 auth
+// throttle: the throttle guards the credential surface only (owner
+// decision 2026-12-31 — the public dashboard and the kiosk reads must
+// keep answering even when a source burned its throttle budget).
 
 package api
 
@@ -36,7 +40,8 @@ var publicReads = map[string]bool{
 
 	// Monitor contract reads (§10.6): the kiosk surface follows the
 	// same split — reads open, mutations stay rejected (monitorScope
-	// answers 405) and the auth throttle is unchanged. The QR
+	// answers 405) and the auth throttle never blocks the monitor
+	// namespace (owner decision 2026-12-31). The QR
 	// provisioning payloads (GET /api/qr/*) carry credential values
 	// and stay behind the admin scope — never public here.
 	"GET /api/monitor/state":   true,

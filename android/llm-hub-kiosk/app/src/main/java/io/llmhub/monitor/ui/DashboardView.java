@@ -111,6 +111,10 @@ public final class DashboardView extends ViewGroup {
     // ---- data -------------------------------------------------------------------
 
     private String statusText = "";
+    /** The optional version line under the status line (the installed
+     *  app version + the connected hub's version; empty hides it —
+     *  owner directive 2026-12-31). */
+    private String versionText = "";
     private GatewayRow[] gateways = new GatewayRow[0];
     private ModelRow[] models = new ModelRow[0];
     private String[] routes = new String[0];
@@ -155,6 +159,7 @@ public final class DashboardView extends ViewGroup {
     private float sectionBottom;
     private float titleTop;
     private float statusTop;
+    private float versionBaseline;
     private float contentY;
     private float titleBaseline;
     private float statusBaseline;
@@ -292,6 +297,14 @@ public final class DashboardView extends ViewGroup {
         invalidate();
     }
 
+    /** The version line under the status line; an empty text hides the
+     *  line (the hub version is absent until the first state poll, the
+     *  app version is always shown). */
+    public void setVersionText(String text) {
+        versionText = text == null ? "" : text;
+        invalidate();
+    }
+
     public void setGatewayRows(GatewayRow[] rows) {
         gateways = rows == null ? new GatewayRow[0] : rows;
         requestLayout();
@@ -381,12 +394,16 @@ public final class DashboardView extends ViewGroup {
             winH = Math.max(winH, pill.getMeasuredHeight());
         }
         float headerH = titleTop + Math.max(titleLineH, navH);
-        float statusH = statusTop + body12LineH;
+        // The optional version line adds one body line under the status
+        // line while its text is non-empty (owner directive 2026-12-31).
+        float versionH = versionText.isEmpty() ? 0f : body12LineH;
+        float statusH = statusTop + body12LineH + versionH;
         float windowH = Math.max(captionLineH, winH);
 
         contentY = headerH + statusH + windowH + pad;
         titleBaseline = titleTop + titleLineH / 2f;
         statusBaseline = headerH + statusTop + body12LineH / 2f;
+        versionBaseline = headerH + statusTop + body12LineH + versionH / 2f;
         windowRowY = headerH + statusH;
         navPillY = titleTop + (Math.max(titleLineH, navH) - navH) / 2f;
         windowPillY = windowRowY + (windowH - winH) / 2f;
@@ -533,11 +550,19 @@ public final class DashboardView extends ViewGroup {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        // header: title (the hidden settings gesture target), status, caption
+        // header: title (the hidden settings gesture target), status,
+        // the optional version line, caption
         Draw.text(canvas, pTitle, titleText, pad,
                 Draw.baseline(pTitle, titleBaseline));
         Draw.text(canvas, pBody12, statusText, pad,
                 Draw.baseline(pBody12, statusBaseline));
+        if (!versionText.isEmpty()) {
+            // pCaption carries the fixed dim tier color (set once in the
+            // constructor; nothing mutates it), so the line needs no
+            // color juggling here.
+            Draw.text(canvas, pCaption, versionText, pad,
+                    Draw.baseline(pCaption, versionBaseline));
+        }
         Draw.text(canvas, pCaption, captionText, pad,
                 Draw.baseline(pCaption, windowRowY + captionLineH / 2f));
 

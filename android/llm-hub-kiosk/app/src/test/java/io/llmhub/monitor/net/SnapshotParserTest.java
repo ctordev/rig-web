@@ -108,6 +108,10 @@ public class SnapshotParserTest {
     public void parseStateMatchesDocsExample() throws Exception {
         SnapshotParser.State state = SnapshotParser.parseState(STATE_JSON);
         assertEquals("2026-12-29T12:00:00Z", state.serverTime);
+        // The docs example predates the version block (owner directive
+        // 2026-12-31): a state without it parses with an empty version —
+        // the connection header hides the hub part (old-hub parity).
+        assertEquals("", state.version);
 
         assertEquals(1, state.gateways.length);
         SnapshotParser.Gateway gw = state.gateways[0];
@@ -175,6 +179,20 @@ public class SnapshotParserTest {
         } catch (JSONException expected) {
             // expected
         }
+    }
+
+    @Test
+    public void parseStateReadsHubVersion() throws Exception {
+        // The version block of GET /api/monitor/state (owner directive
+        // 2026-12-31): the connection header shows the hub version.
+        String json = "{\"server_time\":\"2026-12-29T12:00:00Z\","
+                + "\"version\":\"1.2.0\","
+                + "\"gateways\":[],\"models\":[],\"routes\":[],"
+                + "\"switches\":[],"
+                + "\"stats_brief\":{\"requests_today\":0,\"tokens_today\":0,"
+                + "\"errors_today\":0,\"external_share_pct\":0}}";
+        SnapshotParser.State state = SnapshotParser.parseState(json);
+        assertEquals("1.2.0", state.version);
     }
 
     @Test

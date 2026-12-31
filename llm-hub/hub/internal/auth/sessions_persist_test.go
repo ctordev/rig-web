@@ -140,6 +140,71 @@ func TestSessionsEvictionPersists(t *testing.T) {
 	}
 }
 
+// TestSessionsNoExpiryPersists covers the owner directive 2026-12-31
+// in the persistent backend: a ttl<=0 store writes the expires=0
+// sentinel, the row survives restarts, the on-Create sweep never
+// touches it (even in a restarted store with a positive TTL), and
+// Drop is the only kill switch.
+func TestSessionsNoExpiryPersists(t *testing.T) {
+	base := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	clock := &fixedClock{t: base}
+
+	s1, path := openSessionsFile(t, 0, 0)
+	s1.now = clock.Now
+	id, expires := s1.Create()
+	if !expires.IsZero() {
+		t.Fatalf("Create must return the zero-time no-expiry sentinel, got %v", expires)
+	}
+	// The sentinel must be stored as expires=0.
+	var stored int64
+	if err := s1.db.QueryRow(`SELECT expires FROM sessions WHERE id = ?`, id).Scan(&stored); err != nil {
+		t.Fatalf("read the stored row: %v", err)
+	}
+	if stored != 0 {
+		t.Errorf("stored expires = %d, want the 0 sentinel", stored)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// Restart with a positive-TTL store: the sentinel row must stay
+	// valid, the sweep must not touch it, and Drop must kill it.
+	s2, err := OpenSessions(time.Hour, path, 0)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+	s2.now = clock.Now
+	clock.Set(base.AddDate(10, 0, 0)) // far past any real expiry
+	if !s2.Valid(id) {
+		t.Error("a persisted no-expiry session must survive the restart")
+	}
+	s2.Create() // triggers the sweep on the restarted store
+	if !s2.Valid(id) {
+		t.Error("the sweep must keep the persisted sentinel row")
+	}
+	s2.Drop(id)
+	if s2.Valid(id) {
+		t.Error("a dropped no-expiry session must not be valid")
+	}
+}
+
+// TestSessionsEvictionNoExpiry covers the sessions_max bound with a
+// ttl=0 store: the eviction is independent of the TTL — the oldest
+// rows go, the newest survive.
+func TestSessionsEvictionNoExpiry(t *testing.T) {
+	s, _ := openSessionsFile(t, 0, 2)
+	first, _ := s.Create()
+	second, _ := s.Create()
+	third, _ := s.Create() // overflow: evicts `first`
+	if s.Valid(first) {
+		t.Error("the oldest session must be evicted on overflow even with ttl=0")
+	}
+	if !s.Valid(second) || !s.Valid(third) {
+		t.Error("the sessions within the bound must stay valid")
+	}
+}
+
 // TestSessionsFilePermissions checks the §9.1 permission model
 // extended to sessions.db: the file is 0600.
 func TestSessionsFilePermissions(t *testing.T) {
@@ -184,6 +249,75 @@ func TestSessionsConcurrentPersistent(t *testing.T) {
 				s.Valid(id)
 				if i%10 == 0 {
 					s.Drop(id)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// TestSessionsRevokeAllExceptPersists covers the admin kill switch in
+// the persistent backend (§10.2, the ttl=0 scenario): the revoked rows
+// are deleted for good — a reopened store ("restart") does not see
+// them — and the kept session survives the restart.
+func TestSessionsRevokeAllExceptPersists(t *testing.T) {
+	base := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	clock := &fixedClock{t: base}
+
+	s1, path := openSessionsFile(t, 0, 0) // ttl=0: no forced expiry
+	s1.now = clock.Now
+	keep, _ := s1.Create()
+	goneA, _ := s1.Create()
+	goneB, _ := s1.Create()
+	s1.RevokeAllExcept(keep)
+	if !s1.Valid(keep) {
+		t.Fatal("precondition: the kept session must be valid after the revocation")
+	}
+	if s1.Valid(goneA) || s1.Valid(goneB) {
+		t.Fatal("the revoked sessions must not be valid after RevokeAllExcept")
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// After the restart: a new instance on the same file.
+	s2, err := OpenSessions(0, path, 0)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+	s2.now = clock.Now
+	if !s2.Valid(keep) {
+		t.Error("the kept session must survive the restart")
+	}
+	if s2.Valid(goneA) || s2.Valid(goneB) {
+		t.Error("a revoked session must not come back after the restart")
+	}
+	// The rows are deleted for good: exactly one row is left.
+	var n int
+	if err := s2.db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&n); err != nil {
+		t.Fatalf("count the sessions rows: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("sessions rows = %d, want 1 (the kept session only)", n)
+	}
+}
+
+// TestSessionsRevokeAllExceptConcurrentPersistent is the persistent
+// -race counterpart: concurrent Create/Valid/RevokeAllExcept on one
+// store must not race or deadlock.
+func TestSessionsRevokeAllExceptConcurrentPersistent(t *testing.T) {
+	s, _ := openSessionsFile(t, 0, 0)
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				id, _ := s.Create()
+				s.Valid(id)
+				if i%10 == 0 {
+					s.RevokeAllExcept(id)
 				}
 			}
 		}()

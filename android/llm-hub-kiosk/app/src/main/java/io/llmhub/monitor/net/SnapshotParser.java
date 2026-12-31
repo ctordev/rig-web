@@ -34,6 +34,10 @@ public final class SnapshotParser {
         JSONObject o = new JSONObject(json);
         State state = new State();
         state.serverTime = o.getString("server_time");
+        // The hub version block (owner directive 2026-12-31): optional —
+        // an older hub does not carry it, the field then stays empty
+        // and the connection header hides the hub part.
+        state.version = o.optString("version", "");
         JSONArray gwArr = o.getJSONArray("gateways");
         state.gateways = new Gateway[gwArr.length()];
         for (int i = 0; i < gwArr.length(); i++) {
@@ -153,6 +157,10 @@ public final class SnapshotParser {
     public static final class State {
         /** RFC3339 server time. */
         public String serverTime;
+        /** The subproject version of the connected hub (the llm-hub
+         *  VERSION stamp carried by GET /api/monitor/state); empty when
+         *  the hub does not report it (an older build). */
+        public String version;
         public Gateway[] gateways;
         public Model[] models;
         public Route[] routes;

@@ -112,6 +112,9 @@ func TestDefaults(t *testing.T) {
 	if d.SessionsMax != 10000 {
 		t.Errorf("sessions_max = %d, want 10000", d.SessionsMax)
 	}
+	if d.SessionTTLS != 0 {
+		t.Errorf("session_ttl_s = %d, want 0 (no forced expiry by default)", d.SessionTTLS)
+	}
 	if d.MaxConcurrentRequests != 256 {
 		t.Errorf("max_concurrent_requests = %d, want 256", d.MaxConcurrentRequests)
 	}
@@ -157,7 +160,7 @@ func TestDefaults(t *testing.T) {
 	}
 	l := d.Limits
 	if l.MaxBodyBytes != 10485760 || l.ReadHeaderTimeoutS != 10 || l.IdleTimeoutS != 120 ||
-		l.StreamMaxDurationS != 1800 || l.StreamMaxBytes != 268435456 || l.SSEClientsMax != 64 ||
+		l.StreamIdleTimeoutS != 120 || l.StreamMaxDurationS != 1800 || l.StreamMaxBytes != 268435456 || l.SSEClientsMax != 64 ||
 		l.AuthThrottle.AttemptsPerMinute != 10 || l.AuthThrottle.RetryAfterS != 60 {
 		t.Errorf("limits defaults wrong: %+v", l)
 	}
@@ -197,7 +200,7 @@ func TestLoadMergesDefaults(t *testing.T) {
 	if !c.TLS.Enabled {
 		t.Error("a file setting only tls.min_version must keep tls.enabled=true")
 	}
-	if c.Listen != "0.0.0.0:8095" || c.SessionsMax != 10000 || c.MaxConcurrentRequests != 256 {
+	if c.Listen != "0.0.0.0:8095" || c.SessionsMax != 10000 || c.SessionTTLS != 0 || c.MaxConcurrentRequests != 256 {
 		t.Errorf("top-level defaults lost: %+v", c)
 	}
 	if c.Health.ProbeIntervalS != 60 || c.Limits.MaxBodyBytes != 10485760 {
@@ -929,6 +932,24 @@ func TestCheckAdminIPs(t *testing.T) {
 	})
 }
 
+// TestCheckSessionTTL covers the §5.4 session_ttl_s rule: a negative
+// value is a config error; 0 (the default — no forced expiry, owner
+// directive 2026-12-31) and positive values pass.
+func TestCheckSessionTTL(t *testing.T) {
+	t.Run("negative rejected", func(t *testing.T) {
+		c := base()
+		c.SessionTTLS = -1
+		expectErr(t, c.Validate(), "session_ttl_s -1: must not be negative")
+	})
+	t.Run("zero and positive pass", func(t *testing.T) {
+		for _, ttl := range []int{0, 1, 3600, 43200} {
+			c := base()
+			c.SessionTTLS = ttl
+			expectNoErr(t, c.Validate())
+		}
+	})
+}
+
 // TestMonitorAPKPathNoValidation covers the §5.4 monitor.apk_path
 // bullet: a missing file is a runtime 404, never a startup failure.
 func TestMonitorAPKPathNoValidation(t *testing.T) {
@@ -965,6 +986,7 @@ func richConfig(t *testing.T) *Config {
 	c.TLS.Enabled = false
 	c.Listen = "127.0.0.1:8095"
 	c.SessionsMax = 42
+	c.SessionTTLS = 3600
 	c.MaxConcurrentRequests = 7
 	c.AdminIPs = []string{"127.0.0.1", "10.0.0.0/8"}
 	c.AdminTokenFile = strPtr(writeSecret(t, dir, "admin.token", "admin-value"))
@@ -1065,4 +1087,42 @@ func TestWriteAtomicDefaultsRoundTrip(t *testing.T) {
 	// by Load for user files.
 	_, err = decodeConfig(bytes.TrimSpace(data))
 	expectNoErr(t, err)
+}
+
+// TestStreamIdleTimeoutField covers limits.stream_idle_timeout_s (owner
+// directive 2026-12-31): the default when absent, the explicit value
+// and the explicit 0 (disabled) through the decode path Load uses. The
+// limits block carries no validation check (the existing pattern: the
+// runtime reads the value — non-positive disables the idle cut, the
+// gateway timeout_s stays the outer cap), so a negative value decodes
+// cleanly and behaves as disabled.
+func TestStreamIdleTimeoutField(t *testing.T) {
+	// Absent: the default.
+	c, err := decodeConfig([]byte(`{}`))
+	expectNoErr(t, err)
+	if c.Limits.StreamIdleTimeoutS != 120 {
+		t.Errorf("stream_idle_timeout_s absent = %v, want the 120 default", c.Limits.StreamIdleTimeoutS)
+	}
+	// Explicit value.
+	c, err = decodeConfig([]byte(`{"limits": {"stream_idle_timeout_s": 45}}`))
+	expectNoErr(t, err)
+	if c.Limits.StreamIdleTimeoutS != 45 {
+		t.Errorf("stream_idle_timeout_s = %v, want 45", c.Limits.StreamIdleTimeoutS)
+	}
+	// Explicit 0: disabled — the decode keeps 0 (the runtime reads a
+	// non-positive value as "idle check off").
+	c, err = decodeConfig([]byte(`{"limits": {"stream_idle_timeout_s": 0}}`))
+	expectNoErr(t, err)
+	if c.Limits.StreamIdleTimeoutS != 0 {
+		t.Errorf("stream_idle_timeout_s = %v, want 0 (disabled)", c.Limits.StreamIdleTimeoutS)
+	}
+	// Negative: decodes cleanly, behaves as disabled at runtime (the
+	// limits block carries no validation check; a full Validate on the
+	// defaults needs a TLS certificate pair, which this fragment has
+	// none of — the existing decode-level pattern).
+	c, err = decodeConfig([]byte(`{"limits": {"stream_idle_timeout_s": -5}}`))
+	expectNoErr(t, err)
+	if c.Limits.StreamIdleTimeoutS != -5 {
+		t.Errorf("stream_idle_timeout_s = %v, want -5", c.Limits.StreamIdleTimeoutS)
+	}
 }

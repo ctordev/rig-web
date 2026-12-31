@@ -12,10 +12,17 @@ type Source interface {
 // Config is the root configuration object (§5.2). Fields absent from the
 // file keep the defaults of Defaults().
 type Config struct {
-	Listen                string           `json:"listen"`
-	AdminTokenFile        *string          `json:"admin_token_file"`
-	MonitorTokenFile      *string          `json:"monitor_token_file"`
-	SessionsMax           int              `json:"sessions_max"`
+	Listen           string  `json:"listen"`
+	AdminTokenFile   *string `json:"admin_token_file"`
+	MonitorTokenFile *string `json:"monitor_token_file"`
+	SessionsMax      int     `json:"sessions_max"`
+	// SessionTTLS is the web session TTL in seconds (§10.2, owner
+	// directive 2026-12-31): 0 (the default) means NO forced expiry —
+	// a session lives until it is revoked (logout / session drop); a
+	// positive value expires the session after that many seconds. A
+	// negative value is a validation error. The session cookie carries
+	// the same TTL as Max-Age (0 → a long fixed Max-Age, login.go).
+	SessionTTLS           int              `json:"session_ttl_s"`
 	MaxConcurrentRequests int              `json:"max_concurrent_requests"`
 	AdminIPs              []string         `json:"admin_ips"`
 	TLS                   TLS              `json:"tls"`
@@ -179,9 +186,15 @@ type Monitor struct {
 
 // Limits is the `limits` block (§5.2, §6.1, §10.1).
 type Limits struct {
-	MaxBodyBytes       int64        `json:"max_body_bytes"`
-	ReadHeaderTimeoutS float64      `json:"read_header_timeout_s"`
-	IdleTimeoutS       float64      `json:"idle_timeout_s"`
+	MaxBodyBytes       int64   `json:"max_body_bytes"`
+	ReadHeaderTimeoutS float64 `json:"read_header_timeout_s"`
+	IdleTimeoutS       float64 `json:"idle_timeout_s"`
+	// StreamIdleTimeoutS is the stream inactivity timeout (owner
+	// directive 2026-12-31): an upstream stream with no chunk arriving
+	// for this long is cut; every received chunk RESETS the timer. The
+	// gateway timeout_s stays the outer cap — both apply. 0 disables the
+	// idle check (total timeout only).
+	StreamIdleTimeoutS float64      `json:"stream_idle_timeout_s"`
 	StreamMaxDurationS float64      `json:"stream_max_duration_s"`
 	StreamMaxBytes     int64        `json:"stream_max_bytes"`
 	SSEClientsMax      int          `json:"sse_clients_max"`

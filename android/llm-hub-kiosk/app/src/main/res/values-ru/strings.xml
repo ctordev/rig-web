@@ -43,6 +43,8 @@
     <string name="switch_line">%1$s · %2$s · %3$s · %4$s</string>
     <string name="first_switch">первый маршрут</string>
     <string name="status_line">Профиль %1$s · режим %2$s · %3$s</string>
+    <string name="app_version_line">Монитор %1$s</string>
+    <string name="hub_version_line">хаб %1$s</string>
     <string name="status_live">в реальном времени (SSE)</string>
     <string name="status_poll_fallback">резервный опрос</string>
     <string name="profile_direct">прямой</string>

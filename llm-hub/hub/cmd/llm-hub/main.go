@@ -28,6 +28,7 @@ import (
 	"llm-hub/internal/router"
 	"llm-hub/internal/upstream"
 	"llm-hub/internal/usage"
+	"llm-hub/internal/version"
 	"llm-hub/internal/web"
 )
 
@@ -50,7 +51,16 @@ func run() error {
 	// /etc/llm-hub/config.json); config.NewManager(path).
 	configPath := flag.String("config", "",
 		"path to the configuration file (flag, then LLM_HUB_CONFIG, then /etc/llm-hub/config.json)")
+	// -version prints the rolled build and exits — it works without a
+	// configuration file (the check runs before the config resolution
+	// below): «llm-hub <version> (<commit>|no-commit)».
+	versionFlag := flag.Bool("version", false,
+		"print the version and exit")
 	flag.Parse()
+	if *versionFlag {
+		fmt.Printf("llm-hub %s (%s)\n", version.Version, commitDisplay())
+		return nil
+	}
 	path := *configPath
 	if path == "" {
 		path = os.Getenv("LLM_HUB_CONFIG")
@@ -67,6 +77,11 @@ func run() error {
 	// 2. slog logger (JSON handler on stdout).
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
+	// The startup line carries the version of the rolled build (the
+	// llm-hub/VERSION stamp and the git commit), so the journal of a
+	// deployed rig always shows which build is running.
+	logger.Info("starting", "version", version.Version,
+		"commit", version.Commit)
 
 	// 3. auth: checker (file + env resolution) and throttle (failed
 	// attempts per minute). The session store is built with the data
@@ -76,7 +91,9 @@ func run() error {
 
 	// 4. DATA_DIR (0700) + the usage journal + the persisted web
 	// session store: sessions.db (0600) keeps login cookies alive
-	// across restarts; sessions_max bounds the store (§10.2, §5.2).
+	// across restarts; sessions_max bounds the store and
+	// session_ttl_s sets its TTL (§10.2, §5.2; 0 = no forced expiry,
+	// owner directive 2026-12-31).
 	dataDir := os.Getenv("LLM_HUB_DATA_DIR")
 	if dataDir == "" {
 		dataDir = defaultDataDir
@@ -88,7 +105,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	sessions, err := auth.OpenSessions(12*time.Hour,
+	sessions, err := auth.OpenSessions(time.Duration(snap.SessionTTLS)*time.Second,
 		filepath.Join(dataDir, "sessions.db"), snap.SessionsMax)
 	if err != nil {
 		return err
@@ -347,6 +364,16 @@ func plainListenHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusForbidden)
 	fmt.Fprintln(w, `{"error":"forbidden","message":"plain_listen serves only GET /healthz"}`)
+}
+
+// commitDisplay renders the commit for the -version line: "no-commit"
+// when the build carries no git stamp (a stripped checkout, a build
+// without git).
+func commitDisplay() string {
+	if version.Commit == "" {
+		return "no-commit"
+	}
+	return version.Commit
 }
 
 // secondsOr converts a positive duration in seconds, else the default.

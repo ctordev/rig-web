@@ -35,6 +35,17 @@ REPO_ROOT     := $(CURDIR)/..
 GO_WORKDIR    := /workspace/llm-hub/hub
 WEB_WORKDIR   := /workspace/llm-hub/hub/web
 
+# Version stamp (owner directive 2026-12-31): the version comes from
+# the llm-hub/VERSION file — the single source of truth of the whole
+# subproject (the Android kiosk reads the same file), so NO copy of the
+# number lives in this Makefile; the commit comes from git. Both are
+# empty-safe: a missing file or git simply omits its -X flag and the
+# binary keeps the internal/version defaults ("dev", no commit).
+HUB_VERSION := $(strip $(shell cat VERSION 2>/dev/null))
+HUB_COMMIT  := $(strip $(shell git rev-parse --short HEAD 2>/dev/null))
+GO_LDFLAGS  := $(if $(HUB_VERSION),-X llm-hub/internal/version.Version=$(HUB_VERSION),) \
+               $(if $(HUB_COMMIT),-X llm-hub/internal/version.Commit=$(HUB_COMMIT),)
+
 .PHONY: dev/build dev/test dev/test-relay dev/lint dev/vuln dev/fmt \
 	dev/android-test dev/android-lint dev/apk dev/shell \
 	dev/web-build dev/web-test \
@@ -66,10 +77,12 @@ _bootstrap:
 
 # The Go gates: dev/web-build first — the hub binary embeds dist/
 # (web/embed.go), so the SPA must be built before go build/go test can
-# compile (owner decision Q38/Q40).
+# compile (owner decision Q38/Q40). dev/build additionally stamps the
+# version (GO_LDFLAGS above: the llm-hub/VERSION file + the git commit)
+# into the binary.
 dev/build: _bootstrap dev/web-build
 	docker exec -it -w $(GO_WORKDIR) $(CONTAINER) \
-		bash -c 'CGO_ENABLED=0 go build -trimpath -o bin/llm-hub ./cmd/llm-hub'
+		bash -c 'CGO_ENABLED=0 go build -trimpath -ldflags "$(GO_LDFLAGS)" -o bin/llm-hub ./cmd/llm-hub'
 
 dev/test: _bootstrap dev/web-build
 	docker exec -it -w $(GO_WORKDIR) $(CONTAINER) go test -race ./...

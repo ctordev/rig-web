@@ -42,6 +42,21 @@ IMAGE="${IMAGE:-android-builder}"
 GRADLE_VOL="${GRADLE_VOL:-kiosk-gradle}"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 WORKSPACE="/workspace"
+# The llm-hub monitor reads its versionName from the repository's
+# llm-hub/VERSION at gradle configuration time (llm-hub-kiosk/app/
+# build.gradle.kts resolves it as rootDir.parentFile/llm-hub/VERSION;
+# rootDir is android/). The android tree is mounted at /workspace below,
+# so rootDir.parentFile is / inside the container: bind-mount the sibling
+# at its own root-level anchor, the same host-variable:container-anchor
+# convention as android/ itself. The anchor does not shift /workspace, so
+# every existing gradle target keeps working. Guarded: a stripped checkout
+# without llm-hub/ skips the mount and gradle falls back to "0.1.0".
+REPO_ROOT="$(cd "$ROOT/.." && pwd)"
+LLM_HUB_DIR="$REPO_ROOT/llm-hub"
+LLM_HUB_MOUNT=()
+if [ -d "$LLM_HUB_DIR" ]; then
+    LLM_HUB_MOUNT+=(-v "$LLM_HUB_DIR:/llm-hub")
+fi
 DEBUG_APK="$ROOT/rig-web-kiosk/app/build/outputs/apk/debug/app-debug.apk"
 DEBUG_OUTPUT="$ROOT/rig-web-kiosk/bin/kiosk-debug.apk"
 RELEASE_APK="$ROOT/rig-web-kiosk/app/build/outputs/apk/release/app-release.apk"
@@ -175,6 +190,7 @@ run_in_image() {
     done
     docker run --rm "${tty[@]}" "${keystore_env[@]}" \
         -v "$ROOT:$WORKSPACE" \
+        "${LLM_HUB_MOUNT[@]}" \
         -v "$GRADLE_VOL:/root/.gradle" \
         -v "$HOME/.android:/root/.android" \
         -w "$WORKSPACE" \
@@ -230,6 +246,7 @@ case "${1:-apk}" in
         ensure_hubweb_ca
         docker run --rm \
             -v "$ROOT:$WORKSPACE" \
+            "${LLM_HUB_MOUNT[@]}" \
             -v "$GRADLE_VOL:/root/.gradle" \
             -v "$KEYSTORE_DIR:/keystore:ro" \
             -e "RIGWEB_KIOSK_KEYSTORE_PROPS=/keystore/keystore.properties" \

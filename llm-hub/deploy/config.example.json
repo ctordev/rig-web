@@ -3,6 +3,7 @@
   "admin_token_file": "/etc/llm-hub/keys/admin.token",
   "monitor_token_file": "/etc/llm-hub/keys/monitor.token",
   "sessions_max": 10000,
+  "session_ttl_s": 0,
   "max_concurrent_requests": 256,
   "admin_ips": [],
   "tls": {

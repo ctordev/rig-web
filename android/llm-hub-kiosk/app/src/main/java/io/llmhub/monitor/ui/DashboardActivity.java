@@ -79,6 +79,11 @@ public final class DashboardActivity extends Activity
     private volatile long feedGen;
     private volatile boolean sseConnected;
     private volatile String lastError;
+    /** The hub version reported by the state payload (owner directive
+     *  2026-12-31); empty while unknown — an older hub does not carry
+     *  the field and the version line hides the hub part. Written and
+     *  read on the main thread only (renderState / updateStatusLine). */
+    private String hubVersion = "";
     private ApiClient.ProfileKind lastProfileKind;
     private final Object seedLock = new Object();
     private volatile boolean seeding;
@@ -220,6 +225,10 @@ public final class DashboardActivity extends Activity
         }
         if (client == null) {
             dashboard.setStatusText(getString(R.string.err_no_token));
+            // The app version does not need a connection: the version
+            // line shows it even unprovisioned (the hub part stays
+            // hidden — owner directive 2026-12-31).
+            dashboard.setVersionText(versionLine(""));
             return;
         }
         profiles = new Profiles();
@@ -430,6 +439,7 @@ public final class DashboardActivity extends Activity
     private void updateStatusLine() {
         if (!feedRunning || client == null) {
             dashboard.setStatusText(getString(R.string.err_no_token));
+            dashboard.setVersionText(versionLine(""));
             return;
         }
         StringBuilder sb = new StringBuilder();
@@ -444,6 +454,44 @@ public final class DashboardActivity extends Activity
             sb.append(" · ").append(getString(R.string.transport_error, lastError));
         }
         dashboard.setStatusText(sb.toString());
+        dashboard.setVersionText(versionLine(hubVersion));
+    }
+
+    /** The header version line (owner directive 2026-12-31): the
+     *  installed app version, plus the connected hub's version when the
+     *  state payload carries it (the hub part stays hidden otherwise —
+     *  an older hub does not report it). */
+    private String versionLine(String hubVersion) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(getString(R.string.app_version_line, appVersion()));
+        if (hubVersion != null && !hubVersion.isEmpty()) {
+            sb.append(" · ").append(
+                    getString(R.string.hub_version_line, hubVersion));
+        }
+        return sb.toString();
+    }
+
+    /** The app version name via PackageManager (the rig-web kiosk
+     *  precedent: BuildConfig is not generated in this project; one pm
+     *  call on a cold path, cached — the version never changes inside
+     *  one process). The value comes from versionName in
+     *  app/build.gradle.kts, which reads llm-hub/VERSION at
+     *  configuration time. */
+    private static volatile String sAppVersion;
+
+    @SuppressWarnings("deprecation") // getPackageInfo(String, int): the API 33+ flags overload
+    private String appVersion() {
+        String v = sAppVersion;
+        if (v == null) {
+            try {
+                v = getPackageManager()
+                        .getPackageInfo(getPackageName(), 0).versionName;
+            } catch (Exception missing) {
+                v = "?";
+            }
+            sAppVersion = v;
+        }
+        return v;
     }
 
     private String modeLabel(Profiles.Mode mode) {
@@ -558,6 +606,9 @@ public final class DashboardActivity extends Activity
     // ---- state rendering -------------------------------------------------------------
 
     private void renderState(SnapshotParser.State state) {
+        // The hub version feeds the header version line (owner directive
+        // 2026-12-31); an older hub leaves it empty.
+        hubVersion = state.version == null ? "" : state.version;
         renderGateways(state.gateways);
         renderModels(state.models);
         renderRoutes(state.routes);

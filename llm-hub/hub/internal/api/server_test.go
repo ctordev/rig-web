@@ -97,7 +97,11 @@ func newStack(t *testing.T, opts stackOpts) *testStack {
 		return ""
 	}
 	checker := auth.NewChecker(mgr, env)
-	sessions := auth.NewSessions(12 * time.Hour)
+	// Production default TTL (config.Defaults: session_ttl_s=0): the
+	// store treats a non-positive TTL as no forced expiry — sessions
+	// live until logout or revocation. The expiry behaviour itself is
+	// covered by the auth package tests (both TTL modes).
+	sessions := auth.NewSessions(0)
 	throttle := auth.NewThrottle(cfg.Limits.AuthThrottle.AttemptsPerMinute)
 
 	journal, err := usage.Open(filepath.Join(dir, "usage.db"), mgr)
@@ -406,12 +410,10 @@ func TestV1OpenModeWithoutCredentials(t *testing.T) {
 // 401, a non-public route must answer 401 — a new route can never slip
 // into either side unnoticed.
 func TestRouteClassificationGuard(t *testing.T) {
-	// The throttle budget is raised: the sweep of failed anonymous
-	// attempts feeds the §10.1 throttle by design, and the walk must
-	// not trip it.
-	ts := newStack(t, stackOpts{mutate: func(cfg *config.Config) {
-		cfg.Limits.AuthThrottle.AttemptsPerMinute = 100000
-	}})
+	// The anonymous sweep carries NO credential, so under the passive
+	// rule (owner decision 2026-12-31) it never feeds the §10.1
+	// throttle: the default budget cannot be tripped by the walk.
+	ts := newStack(t, stackOpts{})
 
 	// 1. Classification of the registered tree.
 	registered := map[string]bool{}

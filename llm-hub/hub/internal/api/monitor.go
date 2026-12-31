@@ -21,10 +21,18 @@ import (
 
 	"llm-hub/internal/router"
 	"llm-hub/internal/usage"
+	"llm-hub/internal/version"
 )
 
 // monitorState is the B.18 wire form.
 type monitorState struct {
+	// Version is the version of the whole llm-hub subproject (the
+	// llm-hub/VERSION stamp of the binary; owner directive
+	// 2026-12-31): the kiosk shows it on the connection header.
+	// Commit is the short git hash, omitted on the wire when the build
+	// carries no stamp.
+	Version    string               `json:"version"`
+	Commit     string               `json:"commit,omitempty"`
 	ServerTime string               `json:"server_time"`
 	Gateways   []monitorGateway     `json:"gateways"`
 	Models     []router.ModelStatus `json:"models"`
@@ -48,7 +56,10 @@ type monitorGateway struct {
 
 // apkManifest is the sidecar JSON that names the served APK version
 // (§13.8: the manifest fields; the file location is monitor.apk_path,
-// the sidecar sits next to it with the ".json" suffix).
+// the sidecar sits next to it with the ".json" suffix). VersionName is
+// informational only: the served manifest answers version_name with the
+// embedded subproject version (handleMonitorVersion), so the sidecar can
+// never drift from the rolled build.
 type apkManifest struct {
 	VersionCode int    `json:"version_code"`
 	VersionName string `json:"version_name"`
@@ -66,6 +77,8 @@ func (s *Server) handleMonitorState(w http.ResponseWriter, _ *http.Request) {
 	tokSAgg := s.latestTokSAgg()
 
 	state := monitorState{
+		Version:    version.Version,
+		Commit:     version.Commit,
 		ServerTime: time.Now().Format(time.RFC3339),
 		Gateways:   make([]monitorGateway, 0, len(snapR.Gateways)),
 		Models:     snapR.Models,
@@ -131,13 +144,16 @@ func (s *Server) sseWeb(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleMonitorVersion answers GET /api/monitor/version with the
-// self-update manifest (§13.8, B.18): version_code and version_name
-// come from the sidecar JSON next to the APK, sha256 and size_bytes
-// are computed from the APK bytes — cached on the file's (mtime, size)
-// (audit cycle 3, N129), so the whole-APK hash runs only when the file
-// changes and anonymous polls never re-hash it per request. A missing
-// or unreadable configuration answers 404 with an explanatory body
-// (§5.4: no startup failure).
+// self-update manifest (§13.8, B.18): version_code comes from the
+// sidecar JSON next to the APK, version_name carries the embedded
+// subproject version (the llm-hub/VERSION stamp of the binary — owner
+// directive 2026-12-31: one version for the whole subproject, so the
+// self-update comparison never regresses against a stale sidecar name),
+// and sha256 + size_bytes are computed from the APK bytes — cached on
+// the file's (mtime, size) (audit cycle 3, N129), so the whole-APK hash
+// runs only when the file changes and anonymous polls never re-hash it
+// per request. A missing or unreadable configuration answers 404 with
+// an explanatory body (§5.4: no startup failure).
 func (s *Server) handleMonitorVersion(w http.ResponseWriter, _ *http.Request) {
 	apkPath, manifest, err := s.loadAPK()
 	if err != nil {
@@ -147,7 +163,7 @@ func (s *Server) handleMonitorVersion(w http.ResponseWriter, _ *http.Request) {
 	if sum, size, ok := s.apkHashCached(apkPath); ok {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"version_code": manifest.VersionCode,
-			"version_name": manifest.VersionName,
+			"version_name": version.Version,
 			"sha256":       sum,
 			"size_bytes":   size,
 		})
@@ -174,7 +190,7 @@ func (s *Server) handleMonitorVersion(w http.ResponseWriter, _ *http.Request) {
 	s.apkHashStore(info, hexSum)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version_code": manifest.VersionCode,
-		"version_name": manifest.VersionName,
+		"version_name": version.Version,
 		"sha256":       hexSum,
 		"size_bytes":   info.Size(),
 	})

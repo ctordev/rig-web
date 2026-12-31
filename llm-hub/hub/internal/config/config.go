@@ -31,6 +31,13 @@ var (
 	ruleActions       = []string{"allow", "deny", "filter_request"}
 )
 
+// streamIdleDefaultS is the §5.2 default of limits.stream_idle_timeout_s
+// (owner directive 2026-12-31): an upstream stream with no chunk
+// arriving for this long is cut; every received chunk resets the timer.
+// The explicit value 0 disables the idle check (the gateway timeout_s
+// stays the outer cap).
+const streamIdleDefaultS = 120.0
+
 // Defaults returns the §5.2 default configuration. Fields absent from a
 // configuration file keep these values. Every call returns freshly
 // allocated slices and maps, so callers may mutate the result freely.
@@ -41,9 +48,13 @@ func Defaults() Config {
 		// file and no environment fallback (internal/auth, §5.1) the
 		// server runs in the fail-closed mode of §10.1 — a mode, not
 		// an error.
-		AdminTokenFile:        nil,
-		MonitorTokenFile:      nil,
-		SessionsMax:           10000,
+		AdminTokenFile:   nil,
+		MonitorTokenFile: nil,
+		SessionsMax:      10000,
+		// Owner directive 2026-12-31: no forced web session expiry by
+		// default — the owner sets session_ttl_s when he wants one;
+		// revocation (logout / session drop) is the kill switch.
+		SessionTTLS:           0,
 		MaxConcurrentRequests: 256,
 		AdminIPs:              []string{},
 		TLS: TLS{
@@ -88,6 +99,9 @@ func Defaults() Config {
 			MaxBodyBytes:       10485760,
 			ReadHeaderTimeoutS: 10,
 			IdleTimeoutS:       120,
+			// Owner directive 2026-12-31: cut an upstream stream when no
+			// chunk arrives for this long; movement resets the timer.
+			StreamIdleTimeoutS: streamIdleDefaultS,
 			StreamMaxDurationS: 1800,
 			StreamMaxBytes:     268435456,
 			SSEClientsMax:      64,
@@ -227,6 +241,10 @@ func decodeStrict(data []byte, v any) error {
 //
 // §5.4 checklist (bullet → check function → test):
 //
+//   - session_ttl_s is not negative; 0 (the default) means no forced
+//     web session expiry, a positive value a lifetime in seconds
+//     (owner directive 2026-12-31) → checkSessionTTL →
+//     TestCheckSessionTTL
 //   - uniqueness of gateway ids, alias ids and proxy-token ids (required
 //     and unique, §5.2); gateway ids must additionally not contain "/"
 //     (the qualified price key and the /api/gateways/{id} addressing) →
@@ -272,6 +290,7 @@ func decodeStrict(data []byte, v any) error {
 //     failure (§5.4, §13.8) → TestMonitorAPKPathNoValidation
 func (c *Config) Validate() error {
 	var errs []error
+	errs = append(errs, c.checkSessionTTL()...)
 	errs = append(errs, c.checkUniqueIDs()...)
 	errs = append(errs, c.checkGatewayBaseURLs()...)
 	errs = append(errs, c.checkSecretFiles()...)
@@ -355,6 +374,17 @@ func enumContains(values []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// checkSessionTTL covers the session_ttl_s field (§10.2): a negative
+// value is a config error; 0 is valid and means no forced expiry (the
+// owner directive 2026-12-31 default — the session lives until it is
+// revoked).
+func (c *Config) checkSessionTTL() []error {
+	if c.SessionTTLS < 0 {
+		return []error{fmt.Errorf("session_ttl_s %d: must not be negative (0 means no forced expiry)", c.SessionTTLS)}
+	}
+	return nil
 }
 
 // checkUniqueIDs covers the §5.4 uniqueness bullet: gateway, alias and

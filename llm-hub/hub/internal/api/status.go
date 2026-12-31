@@ -13,10 +13,17 @@ import (
 	"llm-hub/internal/router"
 	"llm-hub/internal/upstream"
 	"llm-hub/internal/usage"
+	"llm-hub/internal/version"
 )
 
 // statusResponse is the B.6 wire form.
 type statusResponse struct {
+	// Version is the version of the whole llm-hub subproject (the
+	// llm-hub/VERSION stamp of the binary; owner directive
+	// 2026-12-31); Commit is the short git hash, omitted on the wire
+	// when the build carries no stamp.
+	Version    string               `json:"version"`
+	Commit     string               `json:"commit,omitempty"`
 	ServerTime string               `json:"server_time"`
 	Gateways   []statusGateway      `json:"gateways"`
 	Models     []router.ModelStatus `json:"models"`
@@ -80,6 +87,8 @@ func (s *Server) assembleStatus() statusResponse {
 	tokSAgg := s.latestTokSAgg()
 
 	resp := statusResponse{
+		Version:    version.Version,
+		Commit:     version.Commit,
 		ServerTime: now.Format(time.RFC3339),
 		Gateways:   make([]statusGateway, 0, len(snapR.Gateways)),
 		Models:     snapR.Models,

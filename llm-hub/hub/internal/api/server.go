@@ -178,6 +178,9 @@ func (s *Server) register(mux *http.ServeMux) {
 	// pin reset stay behind the token).
 	s.route(mux, "GET /api/sessions", s.wrap(s.handleListSessions))
 	s.route(mux, "DELETE /api/sessions/{id}", s.wrap(s.handleDropSession))
+	// Web session revocation (§10.2): admin scope — the kill switch
+	// for the no-expiry sessions; the CSRF triple applies to cookies.
+	s.route(mux, "POST /api/sessions/revoke", s.wrap(s.handleRevokeSessions))
 
 	// Agent routing and class tokens (§10.4, B.8): admin scope.
 	s.route(mux, "GET /api/routing", s.wrap(s.handleGetRouting))

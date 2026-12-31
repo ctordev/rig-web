@@ -43,6 +43,8 @@
     <string name="switch_line">%1$s · %2$s · %3$s · %4$s</string>
     <string name="first_switch">first route</string>
     <string name="status_line">Profile %1$s · mode %2$s · %3$s</string>
+    <string name="app_version_line">Monitor %1$s</string>
+    <string name="hub_version_line">hub %1$s</string>
     <string name="status_live">live (SSE)</string>
     <string name="status_poll_fallback">polling fallback</string>
     <string name="profile_direct">direct</string>

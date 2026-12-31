@@ -8,8 +8,14 @@ import (
 	"time"
 )
 
-// sessionTTL is the web session lifetime (§10.2: 12 h).
-const sessionTTL = 12 * time.Hour
+// noExpiryCookieMaxAgeS is the cookie Max-Age used when the configured
+// session TTL is 0 — no forced expiry (owner directive 2026-12-31):
+// ten years in seconds. The server row never expires and revocation
+// (logout / session drop) is the only kill switch, so the cookie must
+// survive browser restarts — a session cookie without Max-Age would
+// die with the browser. A long fixed value still bounds a leaked
+// cookie, unlike a true "forever".
+const noExpiryCookieMaxAgeS = 10 * 365 * 24 * 60 * 60 // 315360000
 
 // loginRequest is the §10.2 login body.
 type loginRequest struct {
@@ -32,6 +38,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := s.deps.Sessions.Create()
+	// The cookie Max-Age follows the configured session TTL (config
+	// session_ttl_s, §10.2), read from the snapshot at call time (the
+	// repo auth rule: configuration is read at call time, not at
+	// import): a positive TTL becomes the Max-Age; 0 (no forced
+	// expiry) becomes the long fixed value above.
+	maxAge := noExpiryCookieMaxAgeS
+	if snap := s.deps.Cfg.Snapshot(); snap != nil && snap.SessionTTLS > 0 {
+		maxAge = snap.SessionTTLS
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    id,
@@ -39,7 +54,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		Secure:   true,
 		SameSite: http.SameSiteStrictMode,
-		MaxAge:   int(sessionTTL.Seconds()),
+		MaxAge:   maxAge,
 	})
 	w.WriteHeader(http.StatusNoContent)
 }

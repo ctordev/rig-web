@@ -18,6 +18,23 @@ plugins {
     id("com.android.application")
 }
 
+// The version of the whole llm-hub subproject (owner directive
+// 2026-12-31: one version makes the rolled build identifiable — the
+// hub binary, the monitor API and this APK): read from llm-hub/VERSION
+// at configuration time — the single source of truth shared with the
+// hub binary (the Go side stamps the same file via ldflags in
+// llm-hub/Makefile dev/build). The path resolves from the repository
+// root (rootDir is android/, so ../../llm-hub/VERSION relative to this
+// module). A stripped checkout without the file falls back to "0.1.0"
+// so the build still configures.
+val llmHubVersionFile = rootDir.parentFile?.resolve("llm-hub/VERSION")
+val llmHubVersion = llmHubVersionFile
+    ?.takeIf { it.isFile }
+    ?.readText()
+    ?.trim()
+    ?.ifEmpty { null }
+    ?: "0.1.0"
+
 android {
     namespace = "io.llmhub.monitor"
     compileSdk = 34
@@ -27,7 +44,7 @@ android {
         minSdk = 19
         targetSdk = 34
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = llmHubVersion
     }
 
     buildTypes {

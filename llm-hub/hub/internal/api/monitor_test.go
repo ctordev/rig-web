@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"llm-hub/internal/config"
+	"llm-hub/internal/version"
 )
 
 func TestMonitorState(t *testing.T) {
@@ -23,6 +24,16 @@ func TestMonitorState(t *testing.T) {
 	}
 	var st monitorState
 	decode(t, resp, &st)
+	// The version block carries the subproject version (the
+	// llm-hub/VERSION stamp of the binary; "dev" in an unstamped test
+	// build) — the kiosk connection header shows it (owner directive
+	// 2026-12-31).
+	if st.Version != version.Version || st.Version == "" {
+		t.Fatalf("monitor state version = %q, want %q", st.Version, version.Version)
+	}
+	if st.Commit != version.Commit {
+		t.Fatalf("monitor state commit = %q, want %q", st.Commit, version.Commit)
+	}
 	if len(st.Gateways) != 2 {
 		t.Fatalf("gateway rows = %d, want 2", len(st.Gateways))
 	}
@@ -97,8 +108,13 @@ func TestMonitorVersionAndAPK(t *testing.T) {
 		t.Fatalf("version without manifest = %d, want 404", r.status)
 	}
 
-	// With the sidecar present: the manifest and the APK bytes.
-	manifest := []byte(`{"version_code":3,"version_name":"1.2.0"}`)
+	// With the sidecar present: the manifest and the APK bytes. The
+	// sidecar version_name is informational only — the served
+	// version_name carries the embedded subproject version (owner
+	// directive 2026-12-31: one version for the whole subproject, the
+	// self-update comparison never regresses), so the fixture
+	// deliberately names a different one to pin the override.
+	manifest := []byte(`{"version_code":3,"version_name":"9.9.9"}`)
 	if err := os.WriteFile(apkPath+".json", manifest, 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
@@ -113,8 +129,12 @@ func TestMonitorVersionAndAPK(t *testing.T) {
 		SizeBytes   int64  `json:"size_bytes"`
 	}
 	decode(t, resp, &man)
-	if man.VersionCode != 3 || man.VersionName != "1.2.0" {
-		t.Fatalf("manifest = %+v", man)
+	if man.VersionCode != 3 {
+		t.Fatalf("manifest = %+v, want version_code 3", man)
+	}
+	if man.VersionName != version.Version {
+		t.Fatalf("manifest version_name = %q, want the embedded subproject version %q",
+			man.VersionName, version.Version)
 	}
 	sum := sha256.Sum256(apkBytes)
 	if man.Sha256 != hex.EncodeToString(sum[:]) {
